@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -63,7 +64,7 @@ internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionSto
     private Dictionary<string, SettingDefinition> _CreateSettingDefinitions()
     {
         var settings = new Dictionary<string, SettingDefinition>(StringComparer.Ordinal);
-        var context = new SettingDefinitionContext(settings);
+        var context = new SettingDefinitionContext(settings, StorageJson.ForHost(_serviceProvider));
 
         using var scope = _serviceProvider.CreateScope();
 

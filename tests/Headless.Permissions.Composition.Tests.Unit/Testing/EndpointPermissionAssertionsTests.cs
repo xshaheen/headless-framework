@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Headless.Dashboard;
 using Headless.Permissions;
 using Headless.Permissions.Testing;
@@ -100,6 +101,35 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             .And.MatchRegex(@"GET /mvc/orders/admin \([^\r\n]+\): policy 'Admins' is not a permission name")
             .And.Contain("GET /inline: attached authorization declares no permission name")
             .And.Contain("GET /requirement: attached authorization declares no permission name");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_accept_a_typed_permission_in_both_modes_and_list_an_undefined_one(bool requireName)
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders", () => "orders").RequirePermission(Permission.FromRuntimeName(_Permission));
+            app.MapGroup("/team")
+                .RequirePermission(Permission.FromRuntimeName(_Permission))
+                .MapGet("/orders", () => "orders");
+            app.MapGet("/reports", () => "reports").RequirePermission(Permission.FromRuntimeName("Orders.Typo"));
+        });
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = requireName
+            );
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain("GET /reports: ")
+            .And.Contain("Orders.Typo");
     }
 
     [Fact]
@@ -375,7 +405,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         var definitions = Substitute.For<IPermissionDefinitionManager>();
         definitions
             .FindAsync(_Permission, Arg.Any<CancellationToken>())
-            .Returns(new PermissionGroupDefinition("Orders").AddChild(_Permission));
+            .Returns(new PermissionGroupDefinition("Orders").AddChild(Permission.FromRuntimeName(_Permission)));
 
         builder.Services.AddAuthorizationBuilder().AddPolicy(_RegisteredPolicy, policy => policy.RequireRole("admin"));
         builder.Services.AddSingleton(definitions);

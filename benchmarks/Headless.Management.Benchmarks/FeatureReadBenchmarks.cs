@@ -12,8 +12,8 @@ namespace Headless.Management.Benchmarks;
 /// <summary>One feature read down the provider chain, with every stored value in the cache.</summary>
 public class FeatureReadBenchmarks
 {
-    private const string _SetForTenant = "Billing.Seats";
-    private const string _SetNowhere = "Billing.Export";
+    private static readonly Feature<int> _SetForTenant = new("Billing.Seats");
+    private static readonly Feature<bool> _SetNowhere = new("Billing.Export");
 
     private InMemoryCache _cache = null!;
     private FeatureManager _manager = null!;
@@ -22,12 +22,12 @@ public class FeatureReadBenchmarks
     public async Task SetupAsync()
     {
         _cache = BenchmarkCache.Create();
-        await _SetAsync(_SetForTenant, "500");
-        await _SetAsync(_SetNowhere, value: null);
+        await _SetAsync(_SetForTenant.Name, "500");
+        await _SetAsync(_SetNowhere.Name, value: null);
 
         var group = new FeatureGroupDefinition("Billing");
-        group.AddChild(new FeatureDefinitionCreateOptions { Name = _SetForTenant, DefaultValue = "10" });
-        group.AddChild(new FeatureDefinitionCreateOptions { Name = _SetNowhere, DefaultValue = "false" });
+        group.AddChild(_SetForTenant, defaultValue: 10);
+        group.AddChild(_SetNowhere, defaultValue: false);
         var definitions = new Definitions(group.Features);
         var store = new FeatureValueStore(
             definitions,
@@ -52,6 +52,8 @@ public class FeatureReadBenchmarks
             (await ReadFirst()).Value is not "500"
             || (await ReadDefault()).Value is not "false"
             || (await ReadOwn()).Value is not "500"
+            || await ReadTyped() != 500
+            || await ReadEnabled()
         )
         {
             throw new InvalidOperationException("The cached values did not decide the read.");
@@ -62,14 +64,20 @@ public class FeatureReadBenchmarks
     public void Cleanup() => _cache.Dispose();
 
     [Benchmark(Description = "Set at the first provider")]
-    public Task<FeatureValue> ReadFirst() => _manager.GetAsync(_SetForTenant);
+    public Task<FeatureValue> ReadFirst() => _manager.GetValueAsync(_SetForTenant);
 
     [Benchmark(Description = "Set at no provider, reads the default")]
-    public Task<FeatureValue> ReadDefault() => _manager.GetAsync(_SetNowhere);
+    public Task<FeatureValue> ReadDefault() => _manager.GetValueAsync(_SetNowhere);
 
     [Benchmark(Description = "One named provider, no fallback")]
     public Task<FeatureValue> ReadOwn() =>
-        _manager.GetAsync(_SetForTenant, FeatureValueProviderNames.Tenant, providerKey: null, fallback: false);
+        _manager.GetValueAsync(_SetForTenant, FeatureValueProviderNames.Tenant, providerKey: null, fallback: false);
+
+    [Benchmark(Description = "Typed read, set at the first provider")]
+    public Task<int> ReadTyped() => _manager.GetAsync(_SetForTenant);
+
+    [Benchmark(Description = "On or off, reads the default")]
+    public Task<bool> ReadEnabled() => _manager.IsEnabledAsync(_SetNowhere);
 
     private async Task _SetAsync(string name, string? value) =>
         await _cache.UpsertAsync(

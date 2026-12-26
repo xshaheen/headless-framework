@@ -27,7 +27,11 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup", "Test Group Display");
-        var permission = group.AddChild("TestPermission", "Test Permission Display", isEnabled: true);
+        var permission = group.AddChild(
+            Permission.FromRuntimeName("TestPermission"),
+            "Test Permission Display",
+            isEnabled: true
+        );
 
         // when
         var record = _sut.Serialize(permission, group);
@@ -70,7 +74,7 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
         group["CustomKey"] = "CustomValue";
         group["NumberKey"] = 42;
 
-        var permission = group.AddChild("TestPermission", "Test Permission Display");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"), "Test Permission Display");
         permission["PermissionKey"] = "PermissionValue";
 
         // when
@@ -99,7 +103,7 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
         var group = new PermissionGroupDefinition("Billing");
         group["Order"] = 5;
         group["Kind"] = DayOfWeek.Monday;
-        var permission = group.AddChild("Invoices");
+        var permission = group.AddChild(Permission.FromRuntimeName("Invoices"));
         permission["Group"] = "Billing";
         permission["Tags"] = new[] { "a", "b" };
         var groupRecord = _sut.Serialize(group);
@@ -137,7 +141,7 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
         permission.Providers.Add("Provider1");
         permission.Providers.Add("Provider2");
         permission.Providers.Add("Provider3");
@@ -158,8 +162,8 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var parent = group.AddChild("ParentPermission", "Parent Display");
-        var child = parent.AddChild("ChildPermission", "Child Display");
+        var parent = group.AddChild(Permission.FromRuntimeName("ParentPermission"), "Parent Display");
+        var child = parent.AddChild(Permission.FromRuntimeName("ChildPermission"), "Child Display");
 
         // when
         var record = _sut.Serialize(child, group);
@@ -180,11 +184,11 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group1 = new PermissionGroupDefinition("Group1", "Group 1 Display");
-        group1.AddChild("Permission1", "Permission 1 Display");
-        group1.AddChild("Permission2", "Permission 2 Display");
+        group1.AddChild(Permission.FromRuntimeName("Permission1"), "Permission 1 Display");
+        group1.AddChild(Permission.FromRuntimeName("Permission2"), "Permission 2 Display");
 
         var group2 = new PermissionGroupDefinition("Group2", "Group 2 Display");
-        group2.AddChild("Permission3", "Permission 3 Display");
+        group2.AddChild(Permission.FromRuntimeName("Permission3"), "Permission 3 Display");
 
         // when
         var (groupRecords, permissionRecords) = _sut.Serialize([group1, group2]);
@@ -207,7 +211,7 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
         // No properties set - Properties dictionary is empty
 
         // when
@@ -228,7 +232,7 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
         // No providers added - Providers list is empty
 
         // when
@@ -247,10 +251,10 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("Orders");
-        var original = group.AddChild("Orders.Refund");
+        var original = group.AddChild(Permission.FromRuntimeName("Orders.Refund"));
         var updated = new PermissionGroupDefinition("Orders")
-            .AddChild("Orders.Refund")
-            .AddDependencies("Orders.View", "Payments.View")
+            .AddChild(Permission.FromRuntimeName("Orders.Refund"))
+            .AddDependencies(Permission.FromRuntimeName("Orders.View"), Permission.FromRuntimeName("Payments.View"))
             .WithSecurityCritical();
 
         // when
@@ -299,9 +303,9 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("Orders");
-        var fits = group.AddChild("Orders.View");
+        var fits = group.AddChild(Permission.FromRuntimeName("Orders.View"));
         fits.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength));
-        var tooLong = group.AddChild("Orders.Refund");
+        var tooLong = group.AddChild(Permission.FromRuntimeName("Orders.Refund"));
         tooLong.Providers.Add("Role");
         tooLong.Providers.Add(new string('a', PermissionDefinitionRecordConstants.ProvidersMaxLength - 4));
 

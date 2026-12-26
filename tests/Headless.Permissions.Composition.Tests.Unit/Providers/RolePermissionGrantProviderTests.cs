@@ -226,7 +226,7 @@ public sealed class RolePermissionGrantProviderTests : TestBase
     private static PermissionDefinition _CreatePermission(string name)
     {
         var group = new PermissionGroupDefinition("TestGroup");
-        return group.AddChild(name);
+        return group.AddChild(Permission.FromRuntimeName(name));
     }
 
     private static ICurrentUser _CreateCurrentUser(HashSet<string>? roles = null)

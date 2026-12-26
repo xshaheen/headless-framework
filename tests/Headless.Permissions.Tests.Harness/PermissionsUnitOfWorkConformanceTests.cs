@@ -33,6 +33,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 {
     private const string _Schema = "permissions_uow";
     private const string _Permission = "Users.Create";
+    private static readonly Permission _PermissionKey = new(_Permission);
     private const string _OtherPermission = "Users.Delete";
     private static readonly string[] _Group = [_Permission, _OtherPermission];
 
@@ -75,7 +76,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when
         await using (var unit = await _BeginAsync(host, connection))
         {
-            await unit.Permissions.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+            await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
 
             // then an owned unit stays replayable: its block re-runs the write
             unit.IsRetryPrevented.Should().BeFalse();
@@ -106,7 +107,13 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when
         await using (var unit = await _BeginAsync(host, connection))
         {
-            await unit.Permissions.SetAsync(["Users.Create", "Users.Delete"], "Role", "admin", true, AbortToken);
+            await unit.Permissions.SetAsync(
+                [Permission.FromRuntimeName("Users.Create"), Permission.FromRuntimeName("Users.Delete")],
+                "Role",
+                "admin",
+                true,
+                AbortToken
+            );
             await unit.RollbackAsync();
         }
 
@@ -123,14 +130,14 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // given a committed denial
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<IPermissionManager>();
-        await manager.RevokeFromRoleAsync("Users.Create", "admin", AbortToken);
+        await manager.RevokeFromRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
         var store = host.Services.GetRequiredService<IPermissionGrantStore>();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when the unit flips it to a grant, then commits
         await using (var unit = await _BeginAsync(host, connection))
         {
-            await unit.Permissions.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+            await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
             await unit.CompleteAsync(AbortToken);
         }
 
@@ -162,7 +169,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var unit = fixture.EnlistUnitOfWork(factory, connection, transaction);
 
         // when
-        await unit.Permissions.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
         await transaction.CommitAsync(AbortToken);
         await unit.CompleteAsync(AbortToken);
 
@@ -180,7 +187,8 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var unit = await _BeginAsync(host, connection);
 
         // when
-        var act = () => unit.Permissions.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        var act = () =>
+            unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*database '{connection.Database}'*");
@@ -195,7 +203,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<IPermissionManager>();
         await manager.SetAsync(
-            ["Users.Create", "Users.Delete"],
+            [Permission.FromRuntimeName("Users.Create"), Permission.FromRuntimeName("Users.Delete")],
             PermissionGrantProviderNames.Role,
             "admin",
             isGranted: true,
@@ -207,7 +215,11 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var connection = await _OpenAsync(fixture.ConnectionString);
         await using (var rolledBack = await _BeginAsync(host, connection))
         {
-            await rolledBack.Permissions.UnsetForRoleAsync("Users.Create", "admin", AbortToken);
+            await rolledBack.Permissions.UnsetForRoleAsync(
+                Permission.FromRuntimeName("Users.Create"),
+                "admin",
+                AbortToken
+            );
             await rolledBack.RollbackAsync();
         }
 
@@ -217,7 +229,11 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when — commit the selective unset of Users.Create only
         await using (var committed = await _BeginAsync(host, connection))
         {
-            await committed.Permissions.UnsetForRoleAsync("Users.Create", "admin", AbortToken);
+            await committed.Permissions.UnsetForRoleAsync(
+                Permission.FromRuntimeName("Users.Create"),
+                "admin",
+                AbortToken
+            );
             await committed.CompleteAsync(AbortToken);
         }
 
@@ -225,8 +241,18 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync()).Should().Be(1);
 
         // when — unset the remaining permission via IPermissionManager.UnsetAsync (and unsetting an already-absent name is a no-op)
-        await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
-        await manager.UnsetAsync("Users.Delete", PermissionGrantProviderNames.Role, "admin", AbortToken);
+        await manager.UnsetAsync(
+            Permission.FromRuntimeName("Users.Delete"),
+            PermissionGrantProviderNames.Role,
+            "admin",
+            AbortToken
+        );
+        await manager.UnsetAsync(
+            Permission.FromRuntimeName("Users.Delete"),
+            PermissionGrantProviderNames.Role,
+            "admin",
+            AbortToken
+        );
 
         // then — all rows removed cleanly
         (await _CountGrantsAsync()).Should().Be(0);
@@ -246,20 +272,20 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             ],
             AbortToken
         );
-        await manager.GrantToRoleAsync("Users.Create", "admin", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when one grant is unset autonomously and the other inside a unit
-        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+        await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
 
         await using (var unit = await _BeginAsync(host, connection))
         {
-            await unit.Permissions.UnsetForRoleAsync("Users.Retired", "editor", AbortToken);
+            await unit.Permissions.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "editor", AbortToken);
             await unit.CompleteAsync(AbortToken);
         }
 
         // and unsetting the now absent grant again does nothing
-        await manager.UnsetForRoleAsync("Users.Retired", "admin", AbortToken);
+        await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
 
         // then only the defined permission's grant remains
         (await repository.GetListAsync("Role", "admin", AbortToken))
@@ -268,12 +294,13 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await repository.GetListAsync("Role", "editor", AbortToken)).Should().BeEmpty();
 
         // and setting the retired name still throws, autonomously and inside a unit, without writing
-        var set = () => manager.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+        var set = () => manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
         await set.Should().ThrowAsync<ConflictException>();
 
         await using (var unit = await _BeginAsync(host, connection))
         {
-            var enlistedSet = () => unit.Permissions.GrantToRoleAsync("Users.Retired", "admin", AbortToken);
+            var enlistedSet = () =>
+                unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
             await enlistedSet.Should().ThrowAsync<ConflictException>();
         }
 
@@ -294,9 +321,21 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             ],
             AbortToken
         );
-        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "admin", isGranted: true, AbortToken);
-        await manager.SetAsync(["Users.Create", "Users.Delete"], "Role", "editor", isGranted: true, AbortToken);
-        string[] batch = ["Users.Retired", "Users.Create"];
+        await manager.SetAsync(
+            [Permission.FromRuntimeName("Users.Create"), Permission.FromRuntimeName("Users.Delete")],
+            "Role",
+            "admin",
+            isGranted: true,
+            AbortToken
+        );
+        await manager.SetAsync(
+            [Permission.FromRuntimeName("Users.Create"), Permission.FromRuntimeName("Users.Delete")],
+            "Role",
+            "editor",
+            isGranted: true,
+            AbortToken
+        );
+        Permission[] batch = [Permission.FromRuntimeName("Users.Retired"), Permission.FromRuntimeName("Users.Create")];
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when the batch is unset autonomously for one role and inside a unit for the other
@@ -324,10 +363,10 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<IPermissionManager>();
         var store = host.Services.GetRequiredService<IPermissionGrantStore>();
-        await manager.GrantToRoleAsync("Users.Create", "batch-1", AbortToken);
-        await manager.GrantToRoleAsync("Users.Delete", "batch-2", AbortToken);
-        await manager.GrantToRoleAsync("Users.Create", "batch-3", AbortToken);
-        await manager.GrantToRoleAsync("Users.Create", "batch-keep", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "batch-1", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Delete"), "batch-2", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "batch-3", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "batch-keep", AbortToken);
 
         (await store.IsGrantedAsync("Users.Create", "Role", "batch-1", AbortToken))
             .Should()
@@ -388,11 +427,11 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<IPermissionManager>();
         var store = host.Services.GetRequiredService<IPermissionGrantStore>();
-        await manager.GrantToRoleAsync("Users.Create", "ws_a:u1", AbortToken);
-        await manager.GrantToRoleAsync("Users.Delete", "ws_a:u2", AbortToken);
-        await manager.GrantToRoleAsync("Users.Create", "ws_ab:u1", AbortToken);
-        await manager.GrantToRoleAsync("Users.Create", "ws_%_a[1]\\:u1", AbortToken);
-        await manager.GrantToRoleAsync("Users.Create", "ws_XX_a1\\:u1", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_a:u1", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Delete"), "ws_a:u2", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_ab:u1", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_%_a[1]\\:u1", AbortToken);
+        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_XX_a1\\:u1", AbortToken);
 
         // Warm caches
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
@@ -456,7 +495,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IPermissionManager>();
-        await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         (await _StatusAsync(host)).Should().Be(PermissionGrantStatus.Prohibited);
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
@@ -498,7 +537,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IPermissionManager>();
-        await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -536,7 +575,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         if (stored)
         {
-            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -627,7 +666,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         if (stored)
         {
-            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -658,7 +697,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
         await using var unit = await _BeginAsync(host, connection);
-        await unit.Permissions.GrantToRoleAsync(_Permission, "admin", AbortToken);
+        await unit.Permissions.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
 
         // when a versioned save starts from the version read before it
         var losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
@@ -690,8 +729,8 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         if (scopeWrittenBefore)
         {
             // Cleared again, so only the lock row stays: two writes of one stored grant would conflict without it.
-            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
-            await manager.UnsetAsync(_Permission, "Role", "admin", AbortToken);
+            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
+            await manager.UnsetAsync(_PermissionKey, "Role", "admin", AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -701,7 +740,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await host
             .Services.GetRequiredService<IPermissionGrantRepository>()
             .GetListEnlistedAsync(unit, "Role", "admin", AbortToken);
-        await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+        await manager.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
 
         // when
         var act = async () => await _SaveAsync(unit, (null, false), read.Version);
@@ -751,7 +790,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         Task<VersionedPermissionGrants> readAsync(string name)
         {
-            return manager.GetVersionedAsync([name], "Role", "admin", AbortToken);
+            return manager.GetVersionedAsync([Permission.FromRuntimeName(name)], "Role", "admin", AbortToken);
         }
     }
 
@@ -797,7 +836,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         {
             using (tenant.Change(id))
             {
-                await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+                await manager.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
             }
         }
 
@@ -808,12 +847,12 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when another tenant and the host write the same role before the unit ends
         using (tenant.Change("tenant-b"))
         {
-            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         }
 
         using (tenant.Change(null))
         {
-            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
         }
 
         await unit.CompleteAsync(AbortToken);
@@ -877,7 +916,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await repository.InsertManyAsync([.. creates, .. deletes], AbortToken);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
         await using var unit = await _BeginAsync(host, connection);
-        await unit.Permissions.GrantToRoleAsync("Users.Update", "admin", AbortToken);
+        await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Update"), "admin", AbortToken);
 
         // when
         var first = repository.DeleteManyAsync(creates, AbortToken);
@@ -899,7 +938,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IPermissionManager>();
-        await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+        await manager.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
         await using var unit = await _BeginAsync(host, connection);
@@ -928,7 +967,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IPermissionManager>();
         var read = await _ReadGroupAsync(manager);
-        using var probe = new CommandProbe(() => manager.GrantToRoleAsync(_Permission, "admin", AbortToken));
+        using var probe = new CommandProbe(() => manager.GrantToRoleAsync(_PermissionKey, "admin", AbortToken));
 
         // when
         var version = await host
@@ -1051,7 +1090,12 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     /// </summary>
     private async Task _HoldUnchangedAsync(IPermissionManager manager, IUnitOfWork unit, string role)
     {
-        var group = await manager.GetVersionedAsync([_OtherPermission], "Role", role, AbortToken);
+        var group = await manager.GetVersionedAsync(
+            [Permission.FromRuntimeName(_OtherPermission)],
+            "Role",
+            role,
+            AbortToken
+        );
         await unit.Permissions.SetVersionedAsync(group.Grants, "Role", role, group.Version, AbortToken);
     }
 
@@ -1089,7 +1133,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
     private static Task<VersionedPermissionGrants> _ReadGroupAsync(IPermissionManager manager)
     {
-        return manager.GetVersionedAsync(_Group, "Role", "admin", AbortToken);
+        return manager.GetVersionedAsync([.. _Group.Select(Permission.FromRuntimeName)], "Role", "admin", AbortToken);
     }
 
     private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)
@@ -1210,9 +1254,9 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         public void Define(IPermissionDefinitionContext context)
         {
             var users = context.AddGroup("Users");
-            users.AddChild("Users.Create");
-            users.AddChild("Users.Delete");
-            users.AddChild("Users.Update");
+            users.AddChild(Permission.FromRuntimeName("Users.Create"));
+            users.AddChild(Permission.FromRuntimeName("Users.Delete"));
+            users.AddChild(Permission.FromRuntimeName("Users.Update"));
         }
     }
 }

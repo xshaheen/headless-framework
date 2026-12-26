@@ -41,16 +41,18 @@ internal sealed class FeatureManager(
     private readonly ILogger _logger = logger ?? NullLogger<FeatureManager>.Instance;
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
-    public async Task<FeatureValue> GetAsync(
-        string name,
+    /// <exception cref="ArgumentNullException"><paramref name="feature"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined.</exception>
+    public async Task<FeatureValue> GetValueAsync(
+        Feature feature,
         string? providerName = null,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(feature);
+
         if (!fallback)
         {
             Argument.IsNotNull(providerName);
@@ -61,26 +63,26 @@ internal sealed class FeatureManager(
                 .ConfigureAwait(false)
         )
         {
-            return await _CoreGetOrDefaultAsync(name, providerName, providerKey, fallback, cancellationToken)
+            return await _CoreGetOrDefaultAsync(feature.Name, providerName, providerKey, fallback, cancellationToken)
                 .ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc/>
     public async Task<Dictionary<string, FeatureValue>> GetAllAsync(
-        IReadOnlyCollection<string> featureNames,
+        IReadOnlyCollection<Feature> features,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(featureNames);
+        Argument.IsNotNull(features);
 
-        if (featureNames.Count == 0)
+        if (features.Count == 0)
         {
             return [with(StringComparer.Ordinal)];
         }
 
         // Matching against an ordinal set keeps the definition filter linear and folds duplicate names.
-        var requestedNames = featureNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(features).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var result = new Dictionary<string, FeatureValue>(requestedNames.Count, StringComparer.Ordinal);
 
         // One definition read for the whole set instead of a FindAsync per name.
@@ -170,24 +172,24 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="features"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     public async Task<IReadOnlyList<FeatureValue>> GetAllAsync(
-        IReadOnlyCollection<string> featureNames,
+        IReadOnlyCollection<Feature> features,
         string providerName,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(featureNames);
+        Argument.IsNotNull(features);
         Argument.IsNotNull(providerName);
 
-        if (featureNames.Count == 0)
+        if (features.Count == 0)
         {
             return [];
         }
 
-        var requestedNames = featureNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(features).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var allDefinitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
         var definitions = allDefinitions.Where(d => requestedNames.Contains(d.Name)).ToList();
 
@@ -322,24 +324,6 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
-    public Task SetAsync(
-        string name,
-        string? value,
-        string providerName,
-        string? providerKey,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(name);
-
-        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = value };
-
-        return SetAsync(values, providerName, providerKey, cancellationToken);
-    }
-
-    /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
@@ -361,28 +345,28 @@ internal sealed class FeatureManager(
 
     /// <inheritdoc/>
     public async Task<VersionedFeatureValues> GetVersionedAsync(
-        IReadOnlyCollection<string> names,
+        IReadOnlyCollection<Feature> features,
         string providerName,
         string? providerKey = null,
         bool fallback = false,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNullOrEmpty(features);
         Argument.IsNotNull(providerName);
 
-        var features = new List<FeatureDefinition>(names.Count);
+        var definitions = new List<FeatureDefinition>(features.Count);
 
         // Ordinal, like the version: a duplicate in any other comparison is a different feature.
-        foreach (var name in names.Distinct(StringComparer.Ordinal))
+        foreach (var name in Argument.HasNoNulls(features).Select(x => x.Name).Distinct(StringComparer.Ordinal))
         {
-            features.Add(await _FindWritableAsync(name, providerName, cancellationToken).ConfigureAwait(false));
+            definitions.Add(await _FindWritableAsync(name, providerName, cancellationToken).ConfigureAwait(false));
         }
 
         var providers = _ProvidersFrom(providerName);
         var provider = _VersionedProvider(providerName, _WriteProviders(providerName, providers));
         var stored = await provider
-            .GetAllVersionedAsync(features, providerKey, cancellationToken)
+            .GetAllVersionedAsync(definitions, providerKey, cancellationToken)
             .ConfigureAwait(false);
         var storedByName = new Dictionary<string, string?>(stored.Values.Count, StringComparer.Ordinal);
 
@@ -391,10 +375,10 @@ internal sealed class FeatureManager(
             storedByName[storedValue.Name] = storedValue.Value;
         }
 
-        var resolved = new Dictionary<string, FeatureValue>(features.Count, StringComparer.Ordinal);
+        var resolved = new Dictionary<string, FeatureValue>(definitions.Count, StringComparer.Ordinal);
         var inheriting = new List<FeatureDefinition>();
 
-        foreach (var feature in features)
+        foreach (var feature in definitions)
         {
             if (storedByName.GetValueOrDefault(feature.Name) is { } storedValue)
             {
@@ -436,7 +420,7 @@ internal sealed class FeatureManager(
             }
         }
 
-        var values = features.ConvertAll(feature =>
+        var values = definitions.ConvertAll(feature =>
             resolved.TryGetValue(feature.Name, out var value) ? value : new FeatureValue(feature.Name, Value: null)
         );
 

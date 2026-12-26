@@ -36,6 +36,15 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     }
 
     [Fact]
+    public void should_report_an_undeclared_key_as_an_error()
+    {
+        var descriptor = new KeyDeclarationAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
+
+        descriptor.Id.Should().Be("HF3006");
+        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void should_report_a_raw_result_endpoint_as_an_error()
     {
         var descriptor = new RawResultEndpointAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;

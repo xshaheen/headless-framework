@@ -91,7 +91,7 @@ app.MapGet(
             CancellationToken ct
         ) =>
         {
-            if (names.Length == 0)
+            if (names.Length == 0 || names.Any(string.IsNullOrWhiteSpace))
             {
                 return Results.BadRequest(
                     new
@@ -99,12 +99,16 @@ app.MapGet(
                         type = "https://tools.ietf.org/html/rfc9110#section-15.5.1",
                         title = "Bad Request",
                         status = 400,
-                        detail = "At least one permission name is required",
+                        detail = "At least one permission name is required, and none may be blank",
                     }
                 );
             }
 
-            var results = await permissionManager.GetAllAsync(names, currentUser, cancellationToken: ct);
+            var results = await permissionManager.GetAllAsync(
+                [.. names.Select(Permission.FromRuntimeName)],
+                currentUser,
+                cancellationToken: ct
+            );
             return Results.Ok(results);
         }
     )
@@ -120,8 +124,22 @@ app.MapPost(
         "/api/permissions/grants",
         async ([FromBody] GrantPermissionRequest request, IPermissionManager permissionManager, CancellationToken ct) =>
         {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                return Results.BadRequest(
+                    new
+                    {
+                        type = "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                        title = "Bad Request",
+                        status = 400,
+                        detail = "A permission name is required",
+                    }
+                );
+            }
+
+            // An administrator picks the permission, so its name exists only at run time.
             await permissionManager.SetAsync(
-                request.Name,
+                Permission.FromRuntimeName(request.Name),
                 request.ProviderName,
                 request.ProviderKey,
                 isGranted: true,
@@ -137,6 +155,7 @@ app.MapPost(
         "Grants a permission to a specific provider (User, Role, etc.). Requires PermissionsManage policy."
     )
     .Produces(StatusCodes.Status204NoContent)
+    .Produces(StatusCodes.Status400BadRequest)
     .Produces(StatusCodes.Status401Unauthorized)
     .Produces(StatusCodes.Status403Forbidden);
 
@@ -168,7 +187,13 @@ app.MapDelete(
                 );
             }
 
-            await permissionManager.SetAsync(name, providerName, providerKey, isGranted: false, ct);
+            await permissionManager.SetAsync(
+                Permission.FromRuntimeName(name),
+                providerName,
+                providerKey,
+                isGranted: false,
+                ct
+            );
             return Results.NoContent();
         }
     )

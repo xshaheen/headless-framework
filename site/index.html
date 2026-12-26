@@ -868,68 +868,79 @@ app.MapPost("/webhooks/billing", HandleBillingWebhook).SkipTenantResolution().Al
 }
 
 // Platform admin path, explicit and traced:
-var all = await db.Invoices.IgnoreMultiTenancyFilter().CountAsync(ct);</code></pre></div><div class="gets"><ul><li>Ambient tenant flows across awaits via <code>AsyncLocal</code></li><li>EF tenant filter reads the active tenant on every query</li><li>Filter bypasses emit a [SECURITY AUDIT] trace with caller and file</li><li><code>AddTenantScopedCache&lt;T&gt;()</code> prefixes cache keys by tenant automatically</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/multi-tenancy.md#headlessmultitenancyabstractions">Read the guide: docs/llms/multi-tenancy.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-permissions" aria-labelledby="t-tour-tenancy-access-permissions" hidden><div class="window"><div class="win-bar"><span class="win-title">Permissions as policies, with no policy boilerplate</span><span class="win-meta">C# &middot; 21 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public sealed class OrderPermissions : IPermissionDefinitionProvider
+var all = await db.Invoices.IgnoreMultiTenancyFilter().CountAsync(ct);</code></pre></div><div class="gets"><ul><li>Ambient tenant flows across awaits via <code>AsyncLocal</code></li><li>EF tenant filter reads the active tenant on every query</li><li>Filter bypasses emit a [SECURITY AUDIT] trace with caller and file</li><li><code>AddTenantScopedCache&lt;T&gt;()</code> prefixes cache keys by tenant automatically</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/multi-tenancy.md#headlessmultitenancyabstractions">Read the guide: docs/llms/multi-tenancy.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-permissions" aria-labelledby="t-tour-tenancy-access-permissions" hidden><div class="window"><div class="win-bar"><span class="win-title">Permissions as policies, with no policy boilerplate</span><span class="win-meta">C# &middot; 27 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public static class OrderPermissions
+{
+    public static readonly Permission View = new("Orders.View");
+    public static readonly Permission Edit = new("Orders.Edit");
+    public static readonly Permission Refund = new("Orders.Refund");
+}
+
+public sealed class OrderPermissionDefinitions : IPermissionDefinitionProvider
 {
     public void Define(IPermissionDefinitionContext context)
     {
         var orders = context.AddGroup("Orders");
-        orders.AddChild("Orders.View");
-        orders.AddChild("Orders.Edit");
-        orders.AddChild("Orders.Billing").AddChild("Orders.Billing.Refund");
+        orders.AddChild(OrderPermissions.View);
+        orders.AddChild(OrderPermissions.Edit).AddChild(OrderPermissions.Refund);
     }
 }
 
-builder.Services.AddPermissionDefinitionProvider&lt;OrderPermissions&gt;();
+builder.Services.AddPermissionDefinitionProvider&lt;OrderPermissionDefinitions&gt;();
 builder.Services.AddHeadlessPermissions(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 
-app.MapPut("/orders/{id}", UpdateOrder).RequireAuthorization("Orders.Edit");
+app.MapPut("/orders/{id}", UpdateOrder).RequirePermission(OrderPermissions.Edit);
 
-var grants = await permissions.IsGrantedAsync(currentUser, ["Orders.View", "Orders.Edit"], ct);
+var grants = await permissions.IsGrantedAsync(currentUser, [OrderPermissions.View, OrderPermissions.Edit], ct);
 if (grants.AllGranted)
 {
     // render editor
-}</code></pre></div><div class="gets"><ul><li>Grants resolve per user, role, or custom provider, cached per tenant</li><li><code>PermissionsRequirement</code> composes AND/OR sets under one policy name</li><li>Storage: EF Core, <code>PostgreSQL</code>, or SQL Server</li><li>Startup refuses a host with no cache provider instead of failing on first check</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/permissions.md#headlesspermissionscore">Read the guide: docs/llms/permissions.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-feature-flags" aria-labelledby="t-tour-tenancy-access-feature-flags" hidden><div class="window"><div class="win-bar"><span class="win-title">Plans, editions, and kill switches per tenant</span><span class="win-meta">C# &middot; 17 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public sealed class PlanFeatures : IFeatureDefinitionProvider
+}</code></pre></div><div class="gets"><ul><li>Grants resolve per user, role, or custom provider, cached per tenant</li><li><code>PermissionsRequirement</code> composes AND/OR sets under one policy name</li><li>Storage: EF Core, <code>PostgreSQL</code>, or SQL Server</li><li>Startup refuses a host with no cache provider instead of failing on first check</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/permissions.md#headlesspermissionscore">Read the guide: docs/llms/permissions.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-feature-flags" aria-labelledby="t-tour-tenancy-access-feature-flags" hidden><div class="window"><div class="win-bar"><span class="win-title">Plans, editions, and kill switches per tenant</span><span class="win-meta">C# &middot; 23 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public static class PlanFeatures
+{
+    public static readonly Feature&lt;bool&gt; Reports = new("Reports");
+    public static readonly Feature&lt;int&gt; MaxSeats = new("MaxSeats");
+}
+
+public sealed class PlanFeatureDefinitions : IFeatureDefinitionProvider
 {
     public void Define(IFeatureDefinitionContext context)
     {
         var plan = context.AddGroup("Plan");
-        plan.AddChild(new FeatureDefinitionCreateOptions { Name = "Reports", DefaultValue = "false" });
-        plan.AddChild(new FeatureDefinitionCreateOptions { Name = "MaxSeats", DefaultValue = "5" });
+        plan.AddChild(PlanFeatures.Reports, false);
+        plan.AddChild(PlanFeatures.MaxSeats, 5);
     }
 }
 
-builder.Services.AddFeatureDefinitionProvider&lt;PlanFeatures&gt;();
+builder.Services.AddFeatureDefinitionProvider&lt;PlanFeatureDefinitions&gt;();
 builder.Services.AddHeadlessFeatures(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 
-await features.EnsureEnabledAsync("Reports", ct); // ConflictException when off
-var seats = await features.GetAsync&lt;int&gt;("MaxSeats", cancellationToken: ct);
+await features.EnsureEnabledAsync(PlanFeatures.Reports, ct); // ConflictException when off
+var seats = await features.GetAsync(PlanFeatures.MaxSeats, ct);
 
-await features.GrantToTenantAsync("Reports", tenantId); // upgrade one tenant</code></pre></div><div class="gets"><ul><li>Values resolve tenant -&gt; edition -&gt; default, cached and invalidated on change</li><li>Batch writes are atomic per provider and announce one change message</li><li>Storage: EF Core, <code>PostgreSQL</code>, or SQL Server</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/features.md#headlessfeaturesabstractions">Read the guide: docs/llms/features.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-settings" aria-labelledby="t-tour-tenancy-access-settings" hidden><div class="window"><div class="win-bar"><span class="win-title">Runtime settings with encryption and hot snapshots</span><span class="win-meta">C# &middot; 27 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public sealed class AppSettings : ISettingDefinitionProvider
+await features.GrantToTenantAsync(PlanFeatures.Reports, tenantId); // upgrade one tenant</code></pre></div><div class="gets"><ul><li>Values resolve tenant -&gt; edition -&gt; default, cached and invalidated on change</li><li>Batch writes are atomic per provider and announce one change message</li><li>Storage: EF Core, <code>PostgreSQL</code>, or SQL Server</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/features.md#headlessfeaturesabstractions">Read the guide: docs/llms/features.md</a></div></article><article class="sample" role="tabpanel" id="tour-tenancy-access-settings" aria-labelledby="t-tour-tenancy-access-settings" hidden><div class="window"><div class="win-bar"><span class="win-title">Runtime settings with encryption and hot snapshots</span><span class="win-meta">C# &middot; 26 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public static class MailSettings
+{
+    public static readonly Setting&lt;int&gt; DailyLimit = new("Mail.DailyLimit", SettingScope.Tenant);
+    public static readonly Setting&lt;string?&gt; Password = new("Smtp.Password", SettingScope.Global);
+}
+
+public sealed class MailSettingDefinitions : ISettingDefinitionProvider
 {
     public void Define(ISettingDefinitionContext context)
     {
-        context.Add(new SettingDefinitionCreateOptions { Name = "Mail.DailyLimit", DefaultValue = "500" });
-        context.Add(
-            new SettingDefinitionCreateOptions
-            {
-                Name = "Smtp.Password",
-                IsEncrypted = true,
-                IsVisibleToClients = false,
-            }
-        );
+        context.Add(MailSettings.DailyLimit, 500);
+        context.Add(MailSettings.Password, null, new() { IsEncrypted = true });
     }
 }
 
-builder.Services.AddSettingDefinitionProvider&lt;AppSettings&gt;();
+builder.Services.AddSettingDefinitionProvider&lt;MailSettingDefinitions&gt;();
 builder.Services.AddHeadlessSettings(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 builder.Services.AddSettingsSnapshot&lt;MailPolicy&gt;(snapshot =&gt;
     snapshot
-        .Names("Mail.DailyLimit")
-        .Bind(values =&gt; new MailPolicy(int.Parse(values["Mail.DailyLimit"] ?? "500", CultureInfo.InvariantCulture)))
+        .Settings(MailSettings.DailyLimit)
+        .Bind(values =&gt; new MailPolicy(int.Parse(values[MailSettings.DailyLimit.Name] ?? "500", CultureInfo.InvariantCulture)))
         .Backstop(TimeSpan.FromMinutes(1))
 );
 
-await settings.SetForTenantAsync("Mail.DailyLimit", "2000", tenantId, cancellationToken: ct);
+await settings.SetForTenantAsync(MailSettings.DailyLimit, 2000, tenantId, ct);
 var policy = await mailPolicy.GetAsync(ct); // ISettingsSnapshot&lt;MailPolicy&gt;, sync after first load</code></pre></div><div class="gets"><ul><li>Values resolve user -&gt; tenant -&gt; global -&gt; configuration -&gt; default</li><li>Encrypted settings are stored encrypted via <code>IStringEncryptionService</code></li><li>Snapshots reload on change announcements across processes, with a backstop re-read</li><li>Revision and <code>OnChange</code> let rate limiters and partitions react only to real changes</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/settings.md#settings-snapshot">Read the guide: docs/llms/settings.md</a></div></article><article class="sample" role="tabpanel" id="tour-integrations-email-sms-push" aria-labelledby="t-tour-integrations-email-sms-push" hidden><div class="window"><div class="win-bar"><span class="win-title">One grammar for every outbound channel</span><span class="win-meta">C# &middot; 23 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">var dev = builder.Environment.IsDevelopment();
 
 builder.Services.AddHeadlessEmails(setup =&gt;

@@ -41,7 +41,8 @@ internal sealed class SettingDefinitionSerializer(
                 providers: providers,
                 isVisibleToClients: setting.IsVisibleToClients,
                 isInherited: setting.IsInherited,
-                isEncrypted: setting.IsEncrypted
+                isEncrypted: setting.IsEncrypted,
+                scope: setting.Scope
             );
 
             // The record is compared with the stored one to decide whether the store is current, so its bag holds what
@@ -73,7 +74,8 @@ internal sealed class SettingDefinitionSerializer(
                 record.Description,
                 record.IsVisibleToClients,
                 record.IsInherited,
-                record.IsEncrypted
+                record.IsEncrypted,
+                record.Scope
             );
 
             if (!record.Providers.IsNullOrWhiteSpace())

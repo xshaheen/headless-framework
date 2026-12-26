@@ -7,24 +7,8 @@ using Microsoft.AspNetCore.Authorization;
 namespace Headless.Permissions;
 
 /// <summary>
-/// ASP.NET Core authorization requirement that demands a single named permission. Add it to an authorization
-/// policy; it is satisfied by <see cref="PermissionRequirementHandler"/>, which resolves the permission for the
-/// current user through <see cref="IPermissionManager"/>.
-/// </summary>
-public sealed class PermissionRequirement(string permissionName) : IAuthorizationRequirement
-{
-    /// <summary>The permission name that the current user must be granted.</summary>
-    public string PermissionName { get; } = Argument.IsNotNull(permissionName);
-
-    public override string ToString()
-    {
-        return $"PermissionRequirement: {PermissionName}";
-    }
-}
-
-/// <summary>
 /// Handles every <see cref="PermissionRequirement"/> and <see cref="PermissionsRequirement"/> in the evaluated policy
-/// with one <see cref="IPermissionManager.GetAllAsync(IReadOnlyCollection{string}, ICurrentUser, string?, CancellationToken)"/>
+/// with one <see cref="IPermissionManager.GetAllAsync(IReadOnlyCollection{Permission}, ICurrentUser, string?, CancellationToken)"/>
 /// read, then decides each requirement from that result.
 /// </summary>
 /// <remarks>
@@ -41,7 +25,7 @@ public sealed class PermissionRequirementHandler(IPermissionManager permissionMa
         Argument.IsNotNull(context);
 
         List<IAuthorizationRequirement>? requirements = null;
-        HashSet<string>? names = null;
+        Dictionary<string, Permission>? permissions = null;
 
         foreach (var requirement in context.Requirements)
         {
@@ -49,23 +33,27 @@ public sealed class PermissionRequirementHandler(IPermissionManager permissionMa
             {
                 case PermissionRequirement single:
                     (requirements ??= []).Add(single);
-                    (names ??= [with(StringComparer.Ordinal)]).Add(single.PermissionName);
+                    add(ref permissions, single.Permission);
                     break;
                 case PermissionsRequirement multiple:
                     (requirements ??= []).Add(multiple);
-                    (names ??= [with(StringComparer.Ordinal)]).UnionWith(multiple.PermissionNames);
+                    foreach (var permission in multiple.Permissions)
+                    {
+                        add(ref permissions, permission);
+                    }
+
                     break;
             }
         }
 
-        if (requirements is null || names is null)
+        if (requirements is null || permissions is null)
         {
             return;
         }
 
         // The handler contract carries no token; a grant read is a cache hit after the first request.
         var results = await _permissionManager
-            .GetAllAsync(names, new PrincipalCurrentUser(context.User))
+            .GetAllAsync(permissions.Values, new PrincipalCurrentUser(context.User))
             .ConfigureAwait(false);
 
         var granted = new HashSet<string>(StringComparer.Ordinal);
@@ -82,9 +70,9 @@ public sealed class PermissionRequirementHandler(IPermissionManager permissionMa
         {
             var isSatisfied = requirement switch
             {
-                PermissionRequirement single => granted.Contains(single.PermissionName),
-                PermissionsRequirement { RequiresAll: true } multiple => multiple.PermissionNames.All(granted.Contains),
-                PermissionsRequirement multiple => multiple.PermissionNames.Any(granted.Contains),
+                PermissionRequirement single => granted.Contains(single.Permission.Name),
+                PermissionsRequirement { RequiresAll: true } multiple => multiple.Permissions.All(isGranted),
+                PermissionsRequirement multiple => multiple.Permissions.Any(isGranted),
                 _ => false,
             };
 
@@ -93,5 +81,11 @@ public sealed class PermissionRequirementHandler(IPermissionManager permissionMa
                 context.Succeed(requirement);
             }
         }
+
+        bool isGranted(Permission permission) => granted.Contains(permission.Name);
+
+        // Two keys with one name are one permission, and the grant is read once for each.
+        static void add(ref Dictionary<string, Permission>? permissions, Permission permission) =>
+            (permissions ??= [with(StringComparer.Ordinal)]).TryAdd(permission.Name, permission);
     }
 }

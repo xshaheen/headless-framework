@@ -194,9 +194,9 @@ internal static class RequestHost
 
             using (currentTenant.Change(tenant))
             {
-                await permissions.GrantToRoleAsync([Names.ReadPermission, Names.EditPermission], Names.Role);
-                await features.GrantToTenantAsync(Names.Feature, tenant);
-                await settings.SetForTenantAsync(Names.Setting, "EUR", tenant);
+                await permissions.GrantToRoleAsync([OrderKeys.Read, OrderKeys.Edit], Names.Role);
+                await features.GrantToTenantAsync(OrderKeys.Discounts, tenant);
+                await settings.SetForTenantAsync(OrderKeys.Currency, "EUR", tenant);
             }
         }
     }
@@ -209,13 +209,13 @@ internal static class RequestHost
         app.MapPost("/permissions", (CreateOrder order) => TypedResults.Ok(_View(order)))
             .RequireAuthorization(Names.ReadPermission, Names.EditPermission);
         app.MapPost("/feature", (CreateOrder order) => TypedResults.Ok(_View(order)))
-            .RequireAuthorization(policy => policy.RequireAuthenticatedUser().RequireFeatures(Names.Feature));
+            .RequireAuthorization(policy => policy.RequireAuthenticatedUser().RequireFeatures(OrderKeys.Discounts));
 
         app.MapPost("/setting", async (CreateOrder order, ISettingManager settings, CancellationToken ct) =>
             {
-                var currency = await settings.GetAsync(Names.Setting, cancellationToken: ct);
+                var currency = await settings.GetAsync(OrderKeys.Currency, ct);
 
-                return TypedResults.Ok(_View(order, currency.Value));
+                return TypedResults.Ok(_View(order, currency));
             })
             .RequireAuthorization();
 
@@ -293,19 +293,14 @@ internal static class RequestHost
                     CancellationToken ct
                 ) =>
                 {
-                    var currency = await settings.GetAsync(Names.Setting, cancellationToken: ct);
+                    var currency = await settings.GetAsync(OrderKeys.Currency, ct);
                     await _ReadCatalogAsync(cache, tenant, ct);
 
-                    return TypedResults.Ok(
-                        await _SaveAsync(order, db, factory, ct) with
-                        {
-                            Currency = currency.Value!,
-                        }
-                    );
+                    return TypedResults.Ok(await _SaveAsync(order, db, factory, ct) with { Currency = currency });
                 }
             )
             .RequireAuthorization(Names.ReadPermission, Names.EditPermission)
-            .RequireAuthorization(policy => policy.RequireFeatures(Names.Feature));
+            .RequireAuthorization(policy => policy.RequireFeatures(OrderKeys.Discounts));
     }
 
     private static async Task _ReadCatalogAsync(

@@ -160,7 +160,7 @@ public static class SetupSettings
 
             var builder = new SettingsSnapshotBuilder<T>();
             configure(builder);
-            var (names, bind, backstop) = builder.Build();
+            var (settings, bind, backstop) = builder.Build();
 
             services.RequireRegisteredService<ISettingManager>(
                 requiredBy: "Headless settings snapshots",
@@ -169,7 +169,7 @@ public static class SetupSettings
 
             services.TryAddSingleton(TimeProvider.System);
             services.AddSingleton(provider => new SettingsSnapshot<T>(
-                names,
+                settings,
                 bind,
                 backstop,
                 provider.GetRequiredService<ISettingManager>(),

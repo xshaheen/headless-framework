@@ -19,6 +19,7 @@ namespace Tests.Setup;
 public sealed class SettingValueProviderChainTests : TestBase
 {
     private const string _Setting = "Theme";
+    private static readonly Setting<string?> _SettingKey = new(_Setting, SettingScope.User);
 
     [Theory]
     [InlineData(true)]
@@ -98,6 +99,25 @@ public sealed class SettingValueProviderChainTests : TestBase
     }
 
     [Fact]
+    public void should_refuse_a_provider_that_declares_no_level()
+    {
+        // given
+        using var services = new ServiceCollection().AddSingleton<NoLevelSettingValueProvider>().BuildServiceProvider();
+        var options = new SettingManagementProvidersOptions();
+        options.ValueProviders.Clear();
+        options.ValueProviders.Add<NoLevelSettingValueProvider>();
+        var manager = new SettingValueProviderManager(services, Options.Create(options));
+
+        // when
+        var act = () => manager.Providers;
+
+        // then
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*{nameof(NoLevelSettingValueProvider)}*{nameof(SettingScope)}*");
+    }
+
+    [Fact]
     public void should_throw_when_the_higher_provider_is_not_in_the_chain()
     {
         // given
@@ -152,14 +172,14 @@ public sealed class SettingValueProviderChainTests : TestBase
         var sut = _CreateManager(serviceProvider);
 
         // when
-        var accountWithValue = await sut.GetAsync(
-            _Setting,
+        var accountWithValue = await sut.GetValueAsync(
+            _SettingKey,
             AccountSettingValueProvider.ProviderName,
             "account-1",
             cancellationToken: AbortToken
         );
-        var accountWithoutValue = await sut.GetAsync(
-            _Setting,
+        var accountWithoutValue = await sut.GetValueAsync(
+            _SettingKey,
             AccountSettingValueProvider.ProviderName,
             "account-2",
             cancellationToken: AbortToken
@@ -205,6 +225,8 @@ public sealed class SettingValueProviderChainTests : TestBase
 
         public string Name => ProviderName;
 
+        public SettingScope Scope => SettingScope.Tenant;
+
         public void SetValue(string accountId, string value)
         {
             _values[accountId] = value;
@@ -236,9 +258,36 @@ public sealed class SettingValueProviderChainTests : TestBase
         }
     }
 
+    private sealed class NoLevelSettingValueProvider : ISettingValueReadProvider
+    {
+        public string Name => "NoLevel";
+
+        public SettingScope Scope => default;
+
+        public Task<string?> GetOrDefaultAsync(
+            SettingDefinition setting,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<List<SettingValue>> GetAllAsync(
+            SettingDefinition[] settings,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.FromResult<List<SettingValue>>([]);
+        }
+    }
+
     private sealed class UnregisteredSettingValueProvider : ISettingValueReadProvider
     {
         public string Name => "Unregistered";
+
+        public SettingScope Scope => SettingScope.Global;
 
         public Task<string?> GetOrDefaultAsync(
             SettingDefinition setting,

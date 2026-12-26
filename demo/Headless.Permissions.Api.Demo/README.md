@@ -407,7 +407,13 @@ app.MapPost("/api/permissions/grants", async (
     }
 
     // Business logic...
-    await permissionManager.SetAsync(request.Name, request.ProviderName, request.ProviderKey, isGranted: true, ct);
+    await permissionManager.SetAsync(
+        Permission.FromRuntimeName(request.Name),
+        request.ProviderName,
+        request.ProviderKey,
+        isGranted: true,
+        ct
+    );
     return Results.NoContent();
 }).RequireAuthorization("PermissionsManage")
   .RequireAntiforgery();

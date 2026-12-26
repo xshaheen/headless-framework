@@ -162,7 +162,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var settingManager = Substitute.For<ISettingManager>();
         settingManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Setting>>(),
                 SettingValueProviderNames.Global,
                 null,
                 true,
@@ -190,7 +190,9 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
                 if (registerSnapshot)
                 {
                     services.AddSettingsSnapshot<string>(snapshot =>
-                        snapshot.Names(_Theme).Bind(values => values[_Theme] ?? "default")
+                        snapshot
+                            .Settings(Setting.FromRuntimeName<string?>(_Theme))
+                            .Bind(values => values[_Theme] ?? "default")
                     );
                 }
 

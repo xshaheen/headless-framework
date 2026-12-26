@@ -30,11 +30,15 @@ public sealed class PermissionsRequirementTests : TestBase
     public void should_drop_duplicate_permission_names_keeping_first_order()
     {
         var requirement = new PermissionsRequirement(
-            ["Orders.Edit", "Orders.Create", "Orders.Edit"],
+            [
+                Permission.FromRuntimeName("Orders.Edit"),
+                Permission.FromRuntimeName("Orders.Create"),
+                Permission.FromRuntimeName("Orders.Edit"),
+            ],
             requiresAll: true
         );
 
-        requirement.PermissionNames.Should().Equal("Orders.Edit", "Orders.Create");
+        requirement.Permissions.Select(permission => permission.Name).Should().Equal("Orders.Edit", "Orders.Create");
         requirement.RequiresAll.Should().BeTrue();
     }
 }

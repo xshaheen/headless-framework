@@ -13,8 +13,9 @@ namespace Headless.Management.Benchmarks;
 /// <summary>One setting read down the provider chain, with every stored value in the cache.</summary>
 public class SettingReadBenchmarks
 {
-    private const string _SetForUser = "App.Theme";
-    private const string _SetNowhere = "App.Language";
+    private static readonly Setting<string> _SetForUser = new("App.Theme", SettingScope.User);
+    private static readonly Setting<string> _SetNowhere = new("App.Language", SettingScope.User);
+    private static readonly Setting<string> _SetForTenant = new("App.Currency", SettingScope.Tenant);
 
     private InMemoryCache _cache = null!;
     private SettingManager _manager = null!;
@@ -24,17 +25,19 @@ public class SettingReadBenchmarks
     {
         _cache = BenchmarkCache.Create();
 
-        foreach (var name in new[] { _SetForUser, _SetNowhere })
+        foreach (var name in new[] { _SetForUser.Name, _SetNowhere.Name, _SetForTenant.Name })
         {
-            var userValue = string.Equals(name, _SetForUser, StringComparison.Ordinal) ? "dark" : null;
+            var userValue = string.Equals(name, _SetForUser.Name, StringComparison.Ordinal) ? "dark" : null;
+            var tenantValue = string.Equals(name, _SetForTenant.Name, StringComparison.Ordinal) ? "EUR" : null;
             await _SetAsync(name, SettingValueProviderNames.User, BenchmarkUser.Id.ToString(), userValue);
-            await _SetAsync(name, SettingValueProviderNames.Tenant, BenchmarkTenant.TenantId, value: null);
+            await _SetAsync(name, SettingValueProviderNames.Tenant, BenchmarkTenant.TenantId, tenantValue);
             await _SetAsync(name, SettingValueProviderNames.Global, providerKey: null, value: null);
         }
 
         var definitions = new Definitions([
-            new SettingDefinition(_SetForUser, defaultValue: "light"),
-            new SettingDefinition(_SetNowhere, defaultValue: "en"),
+            new SettingDefinition(_SetForUser.Name, defaultValue: "light"),
+            new SettingDefinition(_SetNowhere.Name, defaultValue: "en"),
+            new SettingDefinition(_SetForTenant.Name, defaultValue: "USD", scope: SettingScope.Tenant),
         ]);
         var store = new SettingValueStore(
             Untouched.Create<ISettingValueRecordRepository>(),
@@ -63,6 +66,8 @@ public class SettingReadBenchmarks
             (await ReadFirst()).Value is not "dark"
             || (await ReadDefault()).Value is not "en"
             || (await ReadOwn()).Value is not "dark"
+            || (await ReadScoped()).Value is not "EUR"
+            || await ReadTyped() is not "dark"
         )
         {
             throw new InvalidOperationException("The cached values did not decide the read.");
@@ -73,14 +78,20 @@ public class SettingReadBenchmarks
     public void Cleanup() => _cache.Dispose();
 
     [Benchmark(Description = "Set at the first provider")]
-    public Task<SettingValue> ReadFirst() => _manager.GetAsync(_SetForUser);
+    public Task<SettingValue> ReadFirst() => _manager.GetValueAsync(_SetForUser);
 
     [Benchmark(Description = "Set at no provider, reads the default")]
-    public Task<SettingValue> ReadDefault() => _manager.GetAsync(_SetNowhere);
+    public Task<SettingValue> ReadDefault() => _manager.GetValueAsync(_SetNowhere);
 
     [Benchmark(Description = "One named provider, no fallback")]
     public Task<SettingValue> ReadOwn() =>
-        _manager.GetAsync(_SetForUser, SettingValueProviderNames.User, providerKey: null, fallback: false);
+        _manager.GetValueAsync(_SetForUser, SettingValueProviderNames.User, providerKey: null, fallback: false);
+
+    [Benchmark(Description = "Scope excludes the user, set for the tenant")]
+    public Task<SettingValue> ReadScoped() => _manager.GetValueAsync(_SetForTenant);
+
+    [Benchmark(Description = "Typed read, set at the first provider")]
+    public Task<string> ReadTyped() => _manager.GetAsync(_SetForUser);
 
     private async Task _SetAsync(string name, string providerName, string? providerKey, string? value) =>
         await _cache.UpsertAsync(

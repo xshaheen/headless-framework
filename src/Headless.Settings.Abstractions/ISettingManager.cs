@@ -5,8 +5,11 @@ namespace Headless.Settings;
 /// <summary>Reads and writes setting values across one or more value providers.</summary>
 public interface ISettingManager
 {
-    /// <summary>Returns the value of a named setting from the configured providers.</summary>
-    /// <param name="settingName">The unique name of the setting.</param>
+    /// <summary>
+    /// Returns the stored text of a setting and the provider that supplied it, for an administration screen. Application
+    /// code reads the value with <c>GetAsync(setting)</c>.
+    /// </summary>
+    /// <param name="setting">The setting to read.</param>
     /// <param name="providerName">
     /// The name of the provider to query. When <see langword="null"/>, the value is retrieved from
     /// the first provider (in registration order) that has a value for the setting.
@@ -26,27 +29,27 @@ public interface ISettingManager
     /// <see langword="null"/>; otherwise <see cref="SettingValue.Provider"/> identifies the
     /// resolving provider.
     /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
-    Task<SettingValue> GetAsync(
-        string settingName,
+    /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+    Task<SettingValue> GetValueAsync(
+        Setting setting,
         string? providerName = null,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Returns the current values for a set of named settings.</summary>
-    /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+    /// <summary>Returns the current values of a set of settings.</summary>
+    /// <param name="settings">The settings to resolve. Duplicate names resolve once.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>
     /// A dictionary keyed by setting name. Settings that have no value still appear in the
     /// dictionary with a <see cref="SettingValue"/> whose <see cref="SettingValue.Value"/> is
     /// <see langword="null"/>.
     /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> is <see langword="null"/>.</exception>
     Task<Dictionary<string, SettingValue>> GetAllAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         CancellationToken cancellationToken = default
     );
 
@@ -70,8 +73,8 @@ public interface ISettingManager
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Returns the values of a set of named settings from a specific provider.</summary>
-    /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
+    /// <summary>Returns the values of a set of settings from a specific provider.</summary>
+    /// <param name="settings">The settings to resolve. Duplicate names resolve once.</param>
     /// <param name="providerName">The name of the provider to query.</param>
     /// <param name="providerKey">
     /// A provider-specific discriminator (e.g. a tenant ID or user ID). When <see langword="null"/>,
@@ -84,44 +87,18 @@ public interface ISettingManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
     /// <remarks>
-    /// Prefer this over <see cref="GetAllAsync(IReadOnlyCollection{string}, CancellationToken)"/> when the values
-    /// belong to one scope rather than to the caller. The name-only overload walks the whole provider
+    /// Prefer this over <see cref="GetAllAsync(IReadOnlyCollection{Setting}, CancellationToken)"/> when the values
+    /// belong to one scope rather than to the caller. That overload walks the whole provider
     /// chain, so a per-user or per-tenant value can shadow an application-wide one, which is wrong for
     /// a value that is meant to be the same for everybody.
     /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
     Task<IReadOnlyList<SettingValue>> GetAllAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         string providerName,
         string? providerKey = null,
         bool fallback = true,
-        CancellationToken cancellationToken = default
-    );
-
-    /// <summary>Persists a setting value through a specific provider.</summary>
-    /// <param name="settingName">The unique name of the setting to update.</param>
-    /// <param name="value">
-    /// The new value to store, also when it equals the inherited value. <see langword="null"/> clears the stored value,
-    /// so the scope inherits again.
-    /// </param>
-    /// <param name="providerName">The name of the provider that will store the value.</param>
-    /// <param name="providerKey">
-    /// A provider-specific discriminator (e.g. a tenant ID or user ID).
-    /// Pass <see langword="null"/> to use the provider's default key.
-    /// </param>
-    /// <param name="cancellationToken">The abort token.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">
-    /// The setting is not defined, the provider named <paramref name="providerName"/> is not registered, or that
-    /// provider is read-only.
-    /// </exception>
-    Task SetAsync(
-        string settingName,
-        string? value,
-        string providerName,
-        string? providerKey,
         CancellationToken cancellationToken = default
     );
 
@@ -130,7 +107,7 @@ public interface ISettingManager
     /// <see cref="SettingChangedMessage"/>.
     /// </summary>
     /// <param name="values">
-    /// The new values keyed by setting name. Each value is stored as given, also when it equals the inherited value. A
+    /// The new values as stored text, keyed by setting name. Each value is stored as given, also when it equals the inherited value. A
     /// <see langword="null"/> value clears that setting, so the scope inherits again. An empty dictionary writes nothing
     /// and announces nothing.
     /// </param>
@@ -148,8 +125,9 @@ public interface ISettingManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">
-    /// A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/>
-    /// is not registered, or that provider is read-only.
+    /// A setting in <paramref name="values"/> is not defined, a new value is for a level narrower than the setting's
+    /// <see cref="Setting.Scope"/>, or the provider named <paramref name="providerName"/> is not registered or is read-only.
+    /// A <see langword="null"/> is accepted at every level, so a value stored before the scope was narrowed can be removed.
     /// </exception>
     Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
@@ -162,7 +140,7 @@ public interface ISettingManager
     /// Reads a group of settings in one provider scope together with the group's version, for an edit form that saves
     /// them back with <see cref="SetVersionedAsync"/>.
     /// </summary>
-    /// <param name="settingNames">The settings of the group. Save back exactly this set of names.</param>
+    /// <param name="settings">The settings of the group. Save back exactly this set.</param>
     /// <param name="providerName">The provider whose scope the form edits, for example <c>"Tenant"</c>.</param>
     /// <param name="providerKey">
     /// The provider-specific key (e.g. a tenant ID). When <see langword="null"/>, the provider resolves its default key,
@@ -183,16 +161,16 @@ public interface ISettingManager
     /// The version represents the current stored rows, not write history. An unchanged save preserves it. A return to
     /// the absent representation can reuse it. With fallback disabled, the default, it serves as a scope-local HTTP <c>ETag</c>.
     /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="settingNames"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="settings"/> is empty.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">
-    /// A setting is not defined or does not allow the provider, or the provider is not registered or is read-only.
+    /// A setting is not defined or does not allow the provider or its level, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.
     /// </exception>
     Task<VersionedSettingValues> GetVersionedAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         string providerName,
         string? providerKey = null,
         bool fallback = false,
@@ -225,7 +203,7 @@ public interface ISettingManager
     /// <c>If-Match</c> tag, and to 409 otherwise.
     /// </exception>
     /// <exception cref="Headless.Primitives.ConflictException">
-    /// A setting is not defined or does not allow the provider, or the provider is not registered or is read-only.
+    /// A setting is not defined or does not allow the provider or its level, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.

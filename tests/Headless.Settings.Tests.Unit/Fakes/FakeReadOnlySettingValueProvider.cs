@@ -15,6 +15,8 @@ public sealed class FakeReadOnlySettingValueProvider : ISettingValueReadProvider
 
     public string Name { get; init; } = "FakeReadOnly";
 
+    public SettingScope Scope { get; init; } = SettingScope.Global;
+
     public Task<string?> GetOrDefaultAsync(
         SettingDefinition setting,
         string? providerKey = null,
