@@ -1749,6 +1749,54 @@ public abstract class CacheConformanceTestsBase : TestBase
         }
     }
 
+    // A factory refreshes the entry the caller found. What another writer stored meanwhile is newer and stays, of
+    // whatever kind it is, and the caller still gets the factory's value.
+    [Fact]
+    public virtual async Task should_keep_a_counter_or_set_stored_while_a_factory_runs()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        var expiration = TimeSpan.FromMinutes(5);
+        var options = new CacheEntryOptions
+        {
+            Duration = expiration,
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(30),
+        };
+
+        var besideCounter = await refreshAsync(counterKey, async () =>
+            await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken)
+        );
+        var besideSet = await refreshAsync(setKey, async () =>
+            await cache.SetAddAsync(setKey, new[] { "member" }, expiration, AbortToken)
+        );
+
+        besideCounter.Should().Be("new");
+        besideSet.Should().Be("new");
+        (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1);
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("member");
+
+        async Task<string?> refreshAsync(string key, Func<Task> writeMeanwhileAsync)
+        {
+            await cache.UpsertEntryAsync(key, "old", options, AbortToken);
+            await cache.ExpireAsync(key, AbortToken);
+
+            var refreshed = await cache.GetOrAddAsync<string>(
+                key,
+                async _ =>
+                {
+                    await writeMeanwhileAsync();
+                    return "new";
+                },
+                options,
+                AbortToken
+            );
+            return refreshed.Value;
+        }
+    }
+
     [Fact]
     public virtual async Task should_add_only_new_set_members_and_compare_strings_case_sensitively()
     {

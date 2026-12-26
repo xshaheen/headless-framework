@@ -58,8 +58,8 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
         (await peer.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
     }
 
-    // The invalidation markers, the entry, and its generation decide together whether an entry is dead, and only the last
-    // two share a hash slot.
+    // The invalidation markers, the entry, and its generation decide together whether an entry is dead, and only the
+    // last two share a hash slot.
     [Theory]
     [InlineData("flush")]
     [InlineData("clear")]

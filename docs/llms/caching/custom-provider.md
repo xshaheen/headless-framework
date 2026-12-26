@@ -53,7 +53,7 @@ All timestamps the store receives and returns are UTC.
 
 `SetEntryAsync<T>(key, in CacheStoreEntryWrite<T> entry, cancellationToken)` stores a value with its expirations and metadata.
 
-- **Conditional write.** When `ExpectedConcurrencyStamp` is set, commit only while the live entry still has that stamp, and return `false` otherwise. A `null` stamp is an unconditional write. This compare stops a late factory from bringing back a key that was removed meanwhile or overwriting a newer write.
+- **Conditional write.** When `ExpectedConcurrencyStamp` is set, commit only while the live entry still has that stamp, and return `false` otherwise, also when the key holds a counter or a set by then. A `null` stamp is an unconditional write. This compare stops a late factory from bringing back a key that was removed meanwhile or overwriting a newer write.
 - **Persist every stamp** the write carries and return it on the next read: `CreatedAt`, `ThrottledUntil`, `EagerRefreshAt`, `ETag`, `LastModifiedAt`, `Tags`, and `SlidingExpiration`. Apply no throttle logic of your own: the coordinator reads `ThrottledUntil` and decides.
 - **Restamps.** `IsRestamp = true` marks a write that only restamps the current value (a conditional `NotModified`, a fail-safe throttle, an eager-refresh gate). `CreatedAt` then carries the original birth time. A multi-tier store skips cross-instance invalidation for it.
 - **Per-tier skips.** A single-tier store ignores `SkipMemoryCacheWrite` and `SkipDistributedCacheWrite`.
@@ -111,7 +111,7 @@ A logically dead entry (expired inside its reserve, or invalidated by a tag, cle
 - `TryReplaceIfEqualAsync` and `RemoveIfEqualAsync` compare atomically: the whole compare and write is one step, with no write landing between them.
 - `RemoveAllAsync` tries every key, then throws the first failure when it could not remove some. A lower count instead of an exception hides a stale value from the caller, and a retried Settings or Features delete then succeeds while the cache still serves it.
 - Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a logically dead or physically expired entry as absent and start over, whatever kind of value it held.
-- A dead entry must not fail a call for another kind of value. When your store rejects a command because of what the key holds, check whether that entry is dead. If it is, delete it only while it is unchanged, and run the command again.
+- A dead entry must not fail a call for another kind of value. When your store rejects a command because of what the key holds, check whether that entry is dead. If it is, delete it only while it is unchanged, and run the command again. Compare its birth time or generation for that: a new counter can have the same digits as the dead one.
 
 `SyncWithSourceAsync` relies on these rules. It reads the entries, reads the source, then swaps present entries with `TryReplaceIfEqualAsync` and inserts absent entries with `TryInsertAllAsync`, retrying when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` or `TryInsertAllAsync` overwrites a live entry, lets an older value win.
 

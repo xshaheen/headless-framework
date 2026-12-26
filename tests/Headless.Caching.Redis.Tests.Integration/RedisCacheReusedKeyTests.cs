@@ -282,4 +282,62 @@ public sealed class RedisCacheReusedKeyTests(RedisCacheFixture fixture) : RedisC
         clockReads.Should().BeGreaterThan(1, "the other write must have landed inside the call");
         (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("live");
     }
+
+    [Fact]
+    public async Task should_keep_a_new_counter_that_reads_like_the_one_a_clear_dropped()
+    {
+        // given - a counter is only its digits, so nothing in its value tells the new one from the dropped one
+        await FlushAsync();
+        using var writer = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await writer.IncrementAsync(key, 1L, _Expiration, AbortToken);
+
+        // The set call's first script fails on the counter, which the clear has dropped by then. The new counter lands
+        // before the script that runs next.
+        var interleaving = InterleavingDatabase.CreateBeforeScripts(
+            Database,
+            async () => await writer.ClearAsync(AbortToken),
+            async () => _ = await writer.IncrementAsync(key, 1L, _Expiration, AbortToken)
+        );
+        using var sets = CreateCache(interleaving);
+
+        // when
+        var add = async () => await sets.SetAddAsync(key, new[] { "member" }, _Expiration, AbortToken);
+
+        // then
+        await add.Should().ThrowAsync<RedisServerException>("the key holds a live counter by then");
+        (await writer.GetAsync<long>(key, AbortToken)).Value.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_insert_when_a_set_comes_and_goes_before_the_dead_value_is_overwritten()
+    {
+        // given
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var writer = CreateCache(timeProvider: clock);
+        var key = Faker.Random.AlphaNumeric(10);
+        await writer.UpsertAsync(key, "dead", TimeSpan.FromMinutes(1), AbortToken);
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        // The first script of an insert writes only a free key. The set lands before the second one, which overwrites
+        // the dead value that the insert has read by then.
+        var interleaving = InterleavingDatabase.CreateBeforeScripts(
+            Database,
+            () => Task.CompletedTask,
+            async () =>
+            {
+                await writer.SetAddAsync(key, new[] { "member" }, _Expiration, AbortToken);
+                await writer.ClearAsync(AbortToken);
+            }
+        );
+        using var cache = CreateCache(interleaving, clock);
+
+        // when
+        var inserted = await cache.TryInsertAsync(key, "new", _Expiration, AbortToken);
+
+        // then
+        inserted.Should().BeTrue();
+        (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("new");
+    }
 }

@@ -103,7 +103,8 @@ internal static class NativeGenerationScript
 
     // Deletes a set that every set read already reports as absent: one written before the newest clear or flush, or one
     // whose members have all expired. Answers 1 when a string can take the key, and 0 while it holds a live set or a
-    // type the cache never writes. The type is read here, because another writer can have replaced the set the caller saw.
+    // type the cache never writes. The type is read here, because another writer can have replaced the set the caller
+    // saw.
     public const string DeleteDeadSet = """
         local kind = redis.call('type', KEYS[1]).ok
         if kind ~= 'zset' then
@@ -125,8 +126,9 @@ internal static class NativeGenerationScript
         return 1
         """;
 
-    // Deletes a value only while the key still holds the exact bytes the caller judged dead, so a live value stored in
-    // between stays. pcall: a set stored in between answers with an error, which never equals those bytes.
+    // Deletes an ordinary value only while the key still holds the exact bytes the caller judged dead, so a live value
+    // stored in between stays. Never for a counter: its bytes carry no birth time, so a new one can hold the same.
+    // pcall: a set stored in between answers with an error, which never equals those bytes.
     public const string DeleteIfUnchanged = """
         if redis.pcall('get', KEYS[1]) == ARGV[1] then
           redis.call('del', KEYS[1], KEYS[2])

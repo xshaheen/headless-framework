@@ -4456,10 +4456,13 @@ public sealed class RedisCache(
         return (bool)isFree;
     }
 
-    /// <summary>Deletes whatever a key holds when every read already reports it as absent.</summary>
+    /// <summary>
+    /// Deletes the set or ordinary value under a key when every read already reports it as absent. A counter in that
+    /// state stays for the counter or set script, which drops it when it runs again.
+    /// </summary>
     /// <returns>
-    /// <see langword="true"/> when a counter or set can take the key; <see langword="false"/> while the key holds a live
-    /// entry or a type the cache never writes.
+    /// <see langword="true"/> when a counter or set can take the key; <see langword="false"/> while the key holds a
+    /// live entry or a type the cache never writes.
     /// </returns>
     private async ValueTask<bool> _TryDropDeadEntryAsync(RedisKey redisKey, CancellationToken cancellationToken)
     {
@@ -4479,26 +4482,29 @@ public sealed class RedisCache(
             return true;
         }
 
+        var raw = (ReadOnlyMemory<byte>)current;
+
         if (
-            await _IsLogicallyPresentAsync(
-                    redisKey,
-                    (ReadOnlyMemory<byte>)current,
-                    CommandFlags.DemandMaster,
-                    cancellationToken
-                )
+            await _IsLogicallyPresentAsync(redisKey, raw, CommandFlags.DemandMaster, cancellationToken)
                 .ConfigureAwait(false)
         )
         {
             return false;
         }
 
-        await _database
-            .ScriptEvaluateAsync(
-                NativeGenerationScript.DeleteIfUnchanged,
-                [redisKey, _NativeGenerationKey(redisKey)],
-                [current]
-            )
-            .ConfigureAwait(false);
+        // An ordinary value carries its birth time, so equal bytes are the same dead value. A counter is only its
+        // digits, and a live one written since can read the same. Only its generation tells them apart, which the
+        // counter and set scripts compare themselves.
+        if (RedisCacheEntryFrame.DecodeMemory(raw).IsFramed)
+        {
+            await _database
+                .ScriptEvaluateAsync(
+                    NativeGenerationScript.DeleteIfUnchanged,
+                    [redisKey, _NativeGenerationKey(redisKey)],
+                    [current]
+                )
+                .ConfigureAwait(false);
+        }
 
         return true;
     }

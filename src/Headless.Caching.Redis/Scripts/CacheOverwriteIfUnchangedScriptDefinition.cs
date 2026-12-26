@@ -16,7 +16,8 @@ internal sealed class CacheOverwriteIfUnchangedScriptDefinition : RedisScriptDef
     private CacheOverwriteIfUnchangedScriptDefinition()
         : base(
             """
-            if redis.call('get', @key) ~= @current then
+            -- pcall also treats a replacement of a different Redis type as a mismatch.
+            if redis.pcall('get', @key) ~= @current then
               return 0
             end
 
