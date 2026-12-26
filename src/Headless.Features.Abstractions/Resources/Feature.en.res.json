@@ -3,11 +3,13 @@
   "namespace": "Headless.Features",
   "prefix": "g",
   "errors": {
-    "feature_currently_not_available": "This feature is currently unavailable.",
-    "feature_not_defined": "The feature '{@featureName}' is undefined.",
-    "feature_provider_not_found": "No feature value provider named '{@providerName}' is registered.",
-    "feature_provider_readonly": "Feature provider is readonly for provider key: {@providerKey} and can't be modified.",
-    "feature_provider_not_allowed": "Feature {@featureName} does not allow the {@providerName} provider.",
-    "feature_version_mismatch": "The features changed after they were read. Read them again and retry."
+    "conflict": {
+      "feature_currently_not_available": "This feature is currently unavailable.",
+      "feature_not_defined": "The feature '{@featureName}' is undefined.",
+      "feature_provider_not_found": "No feature value provider named '{@providerName}' is registered.",
+      "feature_provider_readonly": "Feature provider is readonly for provider key: {@providerKey} and can't be modified.",
+      "feature_provider_not_allowed": "Feature {@featureName} does not allow the {@providerName} provider.",
+      "feature_version_mismatch": "The features changed after they were read. Read them again and retry."
+    }
   }
 }

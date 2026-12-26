@@ -17,4 +17,7 @@ HRESX012 | Headless.Generator.Resources | Warning | Inconsistent MSBuild metadat
 HRESX013 | Headless.Generator.Resources | Error | Errors or messages section requires a reference to Headless.Primitives
 HRESX014 | Headless.Generator.Resources | Error | Type marked with [GenerateErrorLocalizer] must be a non-static non-generic top-level partial class
 HRESX015 | Headless.Generator.Resources | Error | [GenerateErrorLocalizer] requires a reference to Headless.Api.Abstractions
+HRESX016 | Headless.Generator.Resources | Error | Error entry in the neutral catalog is not directly under a known kind
+HRESX017 | Headless.Generator.Resources | Error | Error kind contains a group or another kind
+HRESX018 | Headless.Generator.Resources | Error | Translation file repeats the kind level of the neutral catalog
 HRESX100 | Headless.Generator.Resources | Warning | Raw string literal passed as an error code instead of a catalog constant

@@ -96,7 +96,7 @@ public sealed class ParserAndPluralCoverageTests : TestBase
     [InlineData("Mixed {@x} and {x}", "mixed capture in same template")]
     public void should_report_HRESX006_for_additional_template_syntax_errors(string template, string because)
     {
-        var json = $$"""{ "errors": { "bad": "{{template}}" } }""";
+        var json = $$"""{ "errors": { "conflict": { "bad": "{{template}}" } } }""";
 
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
             additionalFiles: [("/proj/Bad.res.json", json)]
@@ -235,10 +235,12 @@ public sealed class ParserAndPluralCoverageTests : TestBase
               "namespace": "FilteredDemo",
               "errors": {
                 "nested": {
-                  "remaining": {
-                    "$plural": "@count",
-                    "one": "Only 1 left.",
-                    "other": "Only {@count} left."
+                  "conflict": {
+                    "remaining": {
+                      "$plural": "@count",
+                      "one": "Only 1 left.",
+                      "other": "Only {@count} left."
+                    }
                   }
                 }
               }
