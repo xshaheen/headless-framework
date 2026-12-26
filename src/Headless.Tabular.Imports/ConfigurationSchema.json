@@ -59,7 +59,7 @@
                 "MaxPreviewTtl": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Maximum allowed preview TTL a caller may request. Default: 7 days.",
+                  "description": "Maximum allowed preview TTL a caller may request (at most 3,650 days). Default: 7 days.",
                   "default": "7.00:00:00"
                 },
                 "Retention": {
@@ -114,7 +114,7 @@
                     "null"
                   ],
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Optional background sweep cadence for the in-process hosted service. Set to null when a recurring Jobs schedule or external caller drives ITabularImportSweeper. Default: 15 minutes.",
+                  "description": "Optional background sweep cadence for the in-process hosted service (at most uint.MaxValue - 1 ms, about 49.7 days). Set to null when a recurring Jobs schedule or external caller drives ITabularImportSweeper. Default: 15 minutes.",
                   "default": "00:15:00"
                 }
               },

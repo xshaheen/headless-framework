@@ -294,6 +294,205 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
     }
 
     [Fact]
+    public void should_reject_sweep_interval_and_preview_ttl_above_upper_bounds()
+    {
+        var maxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+        var validBoundary = new ServiceCollection();
+        validBoundary.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o =>
+            {
+                o.SweepInterval = maxTimerInterval;
+                o.MaxPreviewTtl = TimeSpan.FromDays(3650);
+                o.DefaultPreviewTtl = TimeSpan.FromDays(3650);
+            });
+        });
+        using (var sp = validBoundary.BuildServiceProvider())
+        {
+            var options = sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            options.SweepInterval.Should().Be(maxTimerInterval);
+            options.MaxPreviewTtl.Should().Be(TimeSpan.FromDays(3650));
+        }
+
+        var sweepTooLong = new ServiceCollection();
+        sweepTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.SweepInterval = TimeSpan.FromMilliseconds(uint.MaxValue));
+        });
+        using (var sp = sweepTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        var maxPreviewTooLong = new ServiceCollection();
+        maxPreviewTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.MaxPreviewTtl = TimeSpan.FromDays(3651));
+        });
+        using (var sp = maxPreviewTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        var defaultPreviewTooLong = new ServiceCollection();
+        defaultPreviewTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o =>
+            {
+                o.DefaultPreviewTtl = TimeSpan.FromDays(3651);
+                o.MaxPreviewTtl = TimeSpan.FromDays(3651);
+            });
+        });
+        using (var sp = defaultPreviewTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_switch_current_tenant_when_sweeping_expired_staged_blobs()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var innerBlobs = new InMemoryTestBlobStorage();
+        var deletesByPath = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IBlobStorage>(sp => new TenantRecordingBlobStorage(
+            innerBlobs,
+            sp.GetRequiredService<ICurrentTenant>(),
+            deletesByPath
+        ));
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.DefaultPreviewTtl = TimeSpan.FromHours(1);
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+
+        TabularImportRun runA;
+        using (currentTenant.Change("tenant-a"))
+        {
+            await using var msA = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+            runA = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "a.csv",
+                    Content = msA,
+                },
+                AbortToken
+            );
+        }
+
+        TabularImportRun runB;
+        using (currentTenant.Change("tenant-b"))
+        {
+            await using var msB = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nB-1,2\n"));
+            runB = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "b.csv",
+                    Content = msB,
+                },
+                AbortToken
+            );
+        }
+
+        clock.Advance(TimeSpan.FromHours(2));
+
+        using (currentTenant.Change("ambient-tenant"))
+        {
+            var result = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+            result.ExpiredRuns.Should().Be(2);
+            result.DeletedBlobs.Should().Be(2);
+            result.FailedBlobDeletes.Should().Be(0);
+            currentTenant.Id.Should().Be("ambient-tenant");
+        }
+
+        deletesByPath.Should().ContainKey(runA.StagedBlob.Path).WhoseValue.Should().Be("tenant-a");
+        deletesByPath.Should().ContainKey(runB.StagedBlob.Path).WhoseValue.Should().Be("tenant-b");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("||")]
+    [InlineData("\r")]
+    [InlineData("\n")]
+    [InlineData("\"")]
+    public async Task should_reject_invalid_csv_delimiter_before_uploading_in_stage(string delimiter)
+    {
+        var uploaded = false;
+        var blobs = Substitute.For<IBlobStorage>();
+        blobs
+            .UploadAsync(
+                Arg.Any<BlobLocation>(),
+                Arg.Any<Stream>(),
+                Arg.Any<string?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                uploaded = true;
+                return ValueTask.CompletedTask;
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        var act = () =>
+            pipeline
+                .StageAsync(
+                    new TabularImportStageRequest
+                    {
+                        ImportType = "items",
+                        Format = TabularFormat.Csv,
+                        FileName = "bad-delim.csv",
+                        Delimiter = delimiter,
+                        Content = ms,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        uploaded.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_store_only_sha256_in_staged_blob_metadata()
     {
         var blobs = new InMemoryTestBlobStorage();
@@ -1050,6 +1249,74 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             confirm.MessageId.Should().NotBeNull();
             confirm.MessageId!.Should().StartWith("tabular-confirm:").And.HaveLength(80);
         }
+    }
+
+    private sealed class TenantRecordingBlobStorage(
+        InMemoryTestBlobStorage inner,
+        ICurrentTenant currentTenant,
+        Dictionary<string, string?> deletesByPath
+    ) : IBlobStorage
+    {
+        public bool RequiresContainerProvisioning => inner.RequiresContainerProvisioning;
+
+        public ValueTask UploadAsync(
+            BlobLocation location,
+            Stream content,
+            string? contentType = null,
+            IReadOnlyDictionary<string, string>? metadata = null,
+            CancellationToken cancellationToken = default
+        ) => inner.UploadAsync(location, content, contentType, metadata, cancellationToken);
+
+        public ValueTask<IReadOnlyList<BlobBulkResult>> BulkUploadAsync(
+            string container,
+            IReadOnlyCollection<BlobUploadRequest> blobs,
+            CancellationToken cancellationToken = default
+        ) => inner.BulkUploadAsync(container, blobs, cancellationToken);
+
+        public ValueTask<bool> DeleteAsync(BlobLocation location, CancellationToken cancellationToken = default)
+        {
+            deletesByPath[location.Path] = currentTenant.Id;
+            return inner.DeleteAsync(location, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<BlobBulkResult>> BulkDeleteAsync(
+            string container,
+            IReadOnlyCollection<string> paths,
+            CancellationToken cancellationToken = default
+        ) => inner.BulkDeleteAsync(container, paths, cancellationToken);
+
+        public ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+            inner.DeleteAllAsync(query, cancellationToken);
+
+        public ValueTask<bool> MoveAsync(
+            BlobLocation source,
+            BlobLocation destination,
+            CancellationToken cancellationToken = default
+        ) => inner.MoveAsync(source, destination, cancellationToken);
+
+        public ValueTask<bool> CopyAsync(
+            BlobLocation source,
+            BlobLocation destination,
+            CancellationToken cancellationToken = default
+        ) => inner.CopyAsync(source, destination, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToken cancellationToken = default) =>
+            inner.ExistsAsync(location, cancellationToken);
+
+        public ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
+            BlobLocation location,
+            CancellationToken cancellationToken = default
+        ) => inner.OpenReadStreamAsync(location, cancellationToken);
+
+        public ValueTask<BlobInfo?> GetBlobInfoAsync(
+            BlobLocation location,
+            CancellationToken cancellationToken = default
+        ) => inner.GetBlobInfoAsync(location, cancellationToken);
+
+        public ValueTask<BlobPage> ListAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+            inner.ListAsync(query, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 
     private sealed class HolderCapturingTabularImportStore(ITabularImportStore inner) : ITabularImportStore

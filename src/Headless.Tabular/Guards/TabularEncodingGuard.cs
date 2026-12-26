@@ -55,14 +55,14 @@ internal static class TabularEncodingGuard
             }
 
             var (encoding, bomLength, isUtf8FastPath) = _ResolveEncoding(options, preamble.AsSpan(0, peeked));
-            PrefixedReadStream? replay = new(limited, preamble, bomLength, peeked - bomLength);
+            PrefixedReadStream? replay = new(limited, preamble, bomLength, peeked - bomLength, maxBytes);
             limited = null; // Ownership transferred to replay.
 
             try
             {
                 if (isUtf8FastPath)
                 {
-                    var validating = new StrictUtf8ReadStream(replay, maxBytes);
+                    var validating = new StrictUtf8ReadStream(replay);
                     replay = null; // Ownership transferred to validating.
                     return new PreparedCsvInput(validating, textReader: null, encoding);
                 }
@@ -169,7 +169,17 @@ internal static class TabularEncodingGuard
 
     private static int _MatchBomLength(Encoding encoding, ReadOnlySpan<byte> head)
     {
-        var preamble = encoding.GetPreamble();
+        // Match the canonical BOM for Unicode code pages even when the caller supplied a no-preamble Encoding instance.
+        ReadOnlySpan<byte> preamble = encoding.CodePage switch
+        {
+            65001 => [0xEF, 0xBB, 0xBF],
+            1200 => [0xFF, 0xFE],
+            1201 => [0xFE, 0xFF],
+            12000 => [0xFF, 0xFE, 0x00, 0x00],
+            12001 => [0x00, 0x00, 0xFE, 0xFF],
+            _ => encoding.GetPreamble(),
+        };
+
         if (preamble.Length > 0 && head.Length >= preamble.Length && head[..preamble.Length].SequenceEqual(preamble))
         {
             return preamble.Length;
@@ -200,9 +210,12 @@ internal sealed class PreparedCsvInput(Stream? stream, TextReader? textReader, E
     }
 }
 
-/// <summary>Replays already-peeked header bytes ahead of the remaining inner stream.</summary>
+/// <summary>
+/// Replays already-peeked header bytes ahead of the remaining inner stream and translates byte-limit violations into
+/// coded <see cref="TabularException" /> errors for both UTF-8 and non-UTF-8 readers.
+/// </summary>
 #pragma warning disable CA1065 // Stream requires unsupported Length/Position properties on a forward-only stream.
-internal sealed class PrefixedReadStream(Stream inner, byte[] prefix, int offset, int count) : Stream
+internal sealed class PrefixedReadStream(Stream inner, byte[] prefix, int offset, int count, long maxBytes) : Stream
 {
     private int _offset = offset;
     private int _remaining = count;
@@ -230,7 +243,14 @@ internal sealed class PrefixedReadStream(Stream inner, byte[] prefix, int offset
             return toCopy;
         }
 
-        return inner.Read(buffer);
+        try
+        {
+            return inner.Read(buffer);
+        }
+        catch (StreamSizeLimitExceededException ex)
+        {
+            throw new TabularException(TabularErrors.TabularByteLimitExceeded(maxBytes), ex);
+        }
     }
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
@@ -247,7 +267,19 @@ internal sealed class PrefixedReadStream(Stream inner, byte[] prefix, int offset
             return ValueTask.FromResult(toCopy);
         }
 
-        return inner.ReadAsync(buffer, cancellationToken);
+        return _ReadInnerAsync(buffer, cancellationToken);
+    }
+
+    private async ValueTask<int> _ReadInnerAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+        catch (StreamSizeLimitExceededException ex)
+        {
+            throw new TabularException(TabularErrors.TabularByteLimitExceeded(maxBytes), ex);
+        }
     }
 
     public override void Flush() => throw new NotSupportedException();
@@ -277,9 +309,9 @@ internal sealed class PrefixedReadStream(Stream inner, byte[] prefix, int offset
 
 /// <summary>
 /// Validates every UTF-8 byte sequence across chunk boundaries as CsvHelper streams raw bytes, translating invalid
-/// sequences and byte-limit violations into coded <see cref="TabularException" /> errors.
+/// sequences into coded <see cref="TabularException" /> errors.
 /// </summary>
-internal sealed class StrictUtf8ReadStream(Stream inner, long maxBytes) : Stream
+internal sealed class StrictUtf8ReadStream(Stream inner) : Stream
 {
     private readonly Decoder _decoder = new UTF8Encoding(
         encoderShouldEmitUTF8Identifier: false,
@@ -301,16 +333,12 @@ internal sealed class StrictUtf8ReadStream(Stream inner, long maxBytes) : Stream
 
     public override int Read(Span<byte> buffer)
     {
-        int read;
-        try
+        if (buffer.IsEmpty)
         {
-            read = inner.Read(buffer);
-        }
-        catch (StreamSizeLimitExceededException ex)
-        {
-            throw new TabularException(TabularErrors.TabularByteLimitExceeded(maxBytes), ex);
+            return 0;
         }
 
+        var read = inner.Read(buffer);
         _ValidateChunk(buffer[..read], isFinal: read == 0);
         return read;
     }
@@ -318,18 +346,19 @@ internal sealed class StrictUtf8ReadStream(Stream inner, long maxBytes) : Stream
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
-        int read;
-        try
+        if (buffer.IsEmpty)
         {
-            read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-        }
-        catch (StreamSizeLimitExceededException ex)
-        {
-            throw new TabularException(TabularErrors.TabularByteLimitExceeded(maxBytes), ex);
+            return ValueTask.FromResult(0);
         }
 
+        return _ReadAsyncCore(buffer, cancellationToken);
+    }
+
+    private async ValueTask<int> _ReadAsyncCore(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
         _ValidateChunk(buffer.Span[..read], isFinal: read == 0);
         return read;
     }

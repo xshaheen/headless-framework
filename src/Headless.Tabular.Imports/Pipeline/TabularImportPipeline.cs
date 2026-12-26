@@ -10,6 +10,7 @@ using Headless.Hosting;
 using Headless.IO;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Tabular.Csv;
 using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,6 +73,8 @@ internal sealed class TabularImportPipeline(
                 nameof(request.OwnerId)
             );
         }
+
+        _ = CsvDelimiter.ParseOptional(request.Delimiter, nameof(request.Delimiter));
 
         var previewTtl = resolver.ResolvePreviewTtl(request.PreviewTtl);
         var extension = request.Format switch

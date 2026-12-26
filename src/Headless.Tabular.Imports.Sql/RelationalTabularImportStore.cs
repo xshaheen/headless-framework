@@ -436,13 +436,23 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 _dialect.AddParameter(command, "OptionsJson", SqlColumnType.Text(-1), optionsJson);
                 _dialect.AddDuration(command, "PreviewTtl", insert.PreviewTtl);
 
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                try
                 {
-                    throw new InvalidOperationException("Failed to insert staged tabular import run.");
-                }
+                    await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException("Failed to insert staged tabular import run.");
+                    }
 
-                return _ReadStoredRun(reader).Run;
+                    return _ReadStoredRun(reader).Run;
+                }
+                catch (DbException ex) when (RelationalFaults.IsUniqueViolation(ex))
+                {
+                    throw new TabularException(
+                        TabularImportsErrors.TabularImportInvalidState(insert.Key.ImportId, "Duplicate"),
+                        ex
+                    );
+                }
             },
             cancellationToken
         );

@@ -33,26 +33,34 @@ public sealed class TabularReadOptions
     public bool HasHeaderRow { get; init; } = true;
 
     /// <summary>
-    /// One-based row number that contains the column headers when <see cref="HasHeaderRow" /> is <see langword="true" />
-    /// (for example, <c>2</c> when row 1 holds a grouped banner or title). Default: <c>1</c>.
+    /// One-based file or worksheet row number where column headers begin when <see cref="HasHeaderRow" /> is
+    /// <see langword="true" /> (for example, <c>2</c> when row 1 holds a grouped banner or title). Must be at least 1.
+    /// In CSV, the reader takes the first non-blank record at or after this row as the header. Default: <c>1</c>.
     /// </summary>
     public int HeaderRowIndex { get; init; } = 1;
 
     /// <summary>
-    /// Optional one-based first data row number. When <see langword="null" />, data starts at
-    /// <c>HeaderRowIndex + 1</c> when <see cref="HasHeaderRow" /> is <see langword="true" />, or at <c>1</c> otherwise.
+    /// Optional one-based first data row number in the file or worksheet. Must be at least 1, and greater than
+    /// <see cref="HeaderRowIndex" /> when <see cref="HasHeaderRow" /> is <see langword="true" />. When
+    /// <see langword="null" />, data starts at <c>HeaderRowIndex + 1</c> when <see cref="HasHeaderRow" /> is
+    /// <see langword="true" />, or at <c>1</c> otherwise. Rows between the header and <see cref="StartRow" /> are
+    /// skipped and numbered without appearing in <see cref="ITabularRowReader.Errors" /> or counting toward
+    /// <see cref="TabularLimitsOptions.MaxRows" />.
     /// </summary>
     public int? StartRow { get; init; }
 
     /// <summary>
-    /// Whether completely blank rows are skipped while preserving each yielded row's actual one-based row number.
+    /// Whether blank rows are skipped while preserving row numbers for subsequent rows. When <see langword="false" />,
+    /// blank rows are yielded as empty rows and count toward <see cref="TabularLimitsOptions.MaxRows" />.
     /// Default: <see langword="true" />.
     /// </summary>
     public bool SkipEmptyRows { get; init; } = true;
 
     /// <summary>
-    /// Explicit CSV field delimiter (for example, <c>","</c> or <c>";"</c>). When <see langword="null" />, the CSV
-    /// reader honors an Excel <c>sep=</c> directive line if present and otherwise sniffs among <c>,;\t|</c>.
+    /// Explicit single-character CSV field delimiter (for example, <c>","</c> or <c>";"</c>). When non-null, it must be
+    /// exactly one character and cannot be <c>\r</c>, <c>\n</c>, or <c>"</c> (otherwise <see cref="ArgumentException" />
+    /// is thrown). When <see langword="null" />, the CSV reader honors an Excel <c>sep=</c> directive line if present
+    /// and otherwise sniffs among <c>,;\t|</c>.
     /// </summary>
     public string? Delimiter { get; init; }
 

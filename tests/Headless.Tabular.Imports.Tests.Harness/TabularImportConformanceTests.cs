@@ -814,7 +814,8 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 )
                 .AsTask();
 
-        await actDuplicate.Should().ThrowAsync<Exception>();
+        var duplicateEx = await actDuplicate.Should().ThrowAsync<TabularException>();
+        duplicateEx.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportInvalidState);
 
         (await blobs.ExistsAsync(first.StagedBlob, AbortToken)).Should().BeTrue();
 

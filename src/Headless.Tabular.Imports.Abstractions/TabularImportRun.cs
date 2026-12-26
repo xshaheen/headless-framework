@@ -121,7 +121,7 @@ public sealed record TabularImportStageRequest
     /// <summary>Optional explicit code page for legacy CSV encodings (never guessed).</summary>
     public int? CodePage { get; init; }
 
-    /// <summary>Optional explicit CSV delimiter override.</summary>
+    /// <summary>Optional explicit single-character CSV delimiter override (cannot be <c>\r</c>, <c>\n</c>, or <c>"</c>).</summary>
     public string? Delimiter { get; init; }
 
     /// <summary>Optional <c>.xlsx</c> worksheet name.</summary>
