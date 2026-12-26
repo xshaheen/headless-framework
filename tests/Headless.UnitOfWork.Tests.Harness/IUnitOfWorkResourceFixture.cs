@@ -61,6 +61,24 @@ public interface IUnitOfWorkResourceFixture
         CancellationToken cancellationToken
     );
 
+    /// <summary>The provider's <c>RunAsync(connection, state, …)</c> on a connection the test already holds.</summary>
+    Task RunWithStateOnAsync<TState>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        TState state,
+        Func<IUnitOfWork, TState, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>The overload of <c>RunAsync(connection, state, …)</c> whose block returns a result.</summary>
+    Task<TResult> RunWithStateOnAsync<TState, TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        TState state,
+        Func<IUnitOfWork, TState, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Inserts one probe row inside <paramref name="unitOfWork" />'s live transaction.</summary>
     Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken);
 

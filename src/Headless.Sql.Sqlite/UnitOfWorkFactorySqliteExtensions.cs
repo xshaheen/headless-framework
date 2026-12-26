@@ -325,6 +325,77 @@ public static class UnitOfWorkFactorySqliteExtensions
         }
 
         /// <summary>
+        /// Runs <paramref name="operation" /> as the overload without a state does, at
+        /// <see cref="IsolationLevel.ReadCommitted" />, and hands it <paramref name="state" />. A <see langword="static" /> lambda
+        /// can then reach the values it needs, and the call allocates no closure. Use it on a path that allocation
+        /// measurements point at; the overloads that take an <see cref="IsolationLevel" />, a scope option, or a retry
+        /// policy have no such form.
+        /// </summary>
+        /// <typeparam name="TState">Type of <paramref name="state" />; a tuple carries several values.</typeparam>
+        /// <param name="connection">The connection to operate on; opened when closed.</param>
+        /// <param name="state">The value handed to the block.</param>
+        /// <param name="operation">The block receiving the unit, the state, and the caller's cancellation token.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync<TState>(
+            SqliteConnection connection,
+            TState state,
+            Func<IUnitOfWork, TState, CancellationToken, Task> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(factory);
+            Argument.IsNotNull(connection);
+            Argument.IsNotNull(operation);
+
+            return _Driver.RunAsync<StateVoidBlock<TState>, bool>(
+                factory,
+                connection,
+                new StateVoidBlock<TState>(state, operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> with <paramref name="state" /> and returns its result, with the same
+        /// semantics as the result-less <c>RunAsync</c> overload that takes a state.
+        /// </summary>
+        /// <typeparam name="TState">Type of <paramref name="state" />; a tuple carries several values.</typeparam>
+        /// <typeparam name="TResult">Type of the value returned by <paramref name="operation" />.</typeparam>
+        /// <param name="connection">The connection to operate on; opened when closed.</param>
+        /// <param name="state">The value handed to the block.</param>
+        /// <param name="operation">
+        /// The block receiving the unit, the state, and the caller's cancellation token, returning a result.
+        /// </param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
+        /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TState, TResult>(
+            SqliteConnection connection,
+            TState state,
+            Func<IUnitOfWork, TState, CancellationToken, Task<TResult>> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(factory);
+            Argument.IsNotNull(connection);
+            Argument.IsNotNull(operation);
+
+            return _Driver.RunAsync<StateResultBlock<TState, TResult>, TResult>(
+                factory,
+                connection,
+                new StateResultBlock<TState, TResult>(state, operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
         /// Runs <paramref name="operation" /> as an owned unit of work on a connection taken from
         /// <paramref name="connectionFactory" /> for this call: connect → begin → operation → <c>CompleteAsync</c> →
         /// dispose the connection. A fault before the commit starts that the replay policy classifies as transient

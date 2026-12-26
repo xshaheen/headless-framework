@@ -34,9 +34,11 @@ public sealed class RunProbeDb(DbContextOptions<RunProbeDb> options) : DbContext
 }
 
 /// <summary>
-/// Bytes per transaction of <c>RunAsync</c>, next to the same transaction written by hand. The empty block is the
-/// framework's own cost, and the one-row insert shows how much of a real command that is. The host has no environment,
-/// so nothing is rehearsed.
+/// Bytes per transaction of <c>RunAsync</c>, with a block that captures its values and with a static block that takes
+/// them as a state, next to the same transaction written by hand. The empty block is the framework's own cost, and the
+/// one-row insert shows how much of a real command that is. A block without a database and one that opens a connection
+/// of its own have no state form, so they show only what the runner costs. The host has no environment, so nothing is
+/// rehearsed.
 /// </summary>
 internal static class UnitOfWorkRunProbe
 {
@@ -118,11 +120,15 @@ internal static class UnitOfWorkRunProbe
             await _ReportAsync("EF Core", "by hand", insert, ef.ByHandAsync).ConfigureAwait(false);
             await _ReportAsync("EF Core", "capture", insert, ef.CaptureAsync).ConfigureAwait(false);
             await _ReportAsync("EF Core", "capture, result", insert, ef.CaptureResultAsync).ConfigureAwait(false);
+            await _ReportAsync("EF Core", "state", insert, ef.StateAsync).ConfigureAwait(false);
+            await _ReportAsync("EF Core", "state, result", insert, ef.StateResultAsync).ConfigureAwait(false);
 
             var raw = new ConnectionCalls(factory, connection, insert);
             await _ReportAsync("connection", "by hand", insert, raw.ByHandAsync).ConfigureAwait(false);
             await _ReportAsync("connection", "capture", insert, raw.CaptureAsync).ConfigureAwait(false);
             await _ReportAsync("connection", "capture, result", insert, raw.CaptureResultAsync).ConfigureAwait(false);
+            await _ReportAsync("connection", "state", insert, raw.StateAsync).ConfigureAwait(false);
+            await _ReportAsync("connection", "state, result", insert, raw.StateResultAsync).ConfigureAwait(false);
 
             var own = new OwnConnectionCalls(factory, dataSource, insert);
             await _ReportAsync("own conn", "by hand", insert, own.ByHandAsync).ConfigureAwait(false);
@@ -206,6 +212,16 @@ internal static class UnitOfWorkRunProbe
             return factory.RunAsync(context, (_, ct) => _WorkWithResultAsync(context, inserts, value, ct));
         }
 
+        public Task StateAsync(int value) =>
+            factory.RunAsync(db, (db, insert, value), static (_, state, ct) =>
+                _WorkAsync(state.db, state.insert, state.value, ct)
+            );
+
+        public Task<int> StateResultAsync(int value) =>
+            factory.RunAsync(db, (db, insert, value), static (_, state, ct) =>
+                _WorkWithResultAsync(state.db, state.insert, state.value, ct)
+            );
+
         private static async Task _WorkAsync(RunProbeDb db, bool insert, int value, CancellationToken ct)
         {
             if (insert)
@@ -252,6 +268,24 @@ internal static class UnitOfWorkRunProbe
                     _WorkWithResultAsync(unit, inserts, value, ct)
                 );
         }
+
+        public Task StateAsync(int value) =>
+            connection is NpgsqlConnection npgsql
+                ? factory.RunAsync(npgsql, (insert, value), static (unit, state, ct) =>
+                    _WorkAsync(unit, state.insert, state.value, ct)
+                )
+                : factory.RunAsync((SqliteConnection)connection, (insert, value), static (unit, state, ct) =>
+                    _WorkAsync(unit, state.insert, state.value, ct)
+                );
+
+        public Task<int> StateResultAsync(int value) =>
+            connection is NpgsqlConnection npgsql
+                ? factory.RunAsync(npgsql, (insert, value), static (unit, state, ct) =>
+                    _WorkWithResultAsync(unit, state.insert, state.value, ct)
+                )
+                : factory.RunAsync((SqliteConnection)connection, (insert, value), static (unit, state, ct) =>
+                    _WorkWithResultAsync(unit, state.insert, state.value, ct)
+                );
 
         private static Task _WorkAsync(IUnitOfWork unit, bool insert, int value, CancellationToken ct)
         {

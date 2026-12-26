@@ -267,6 +267,102 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
+    public virtual async Task should_commit_the_rows_of_a_static_block_that_takes_its_state()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var free = await _BeginAndCompleteAsync(session.Factory);
+
+        await fixture.RunWithStateOnAsync(
+            session.Factory,
+            free.Connection,
+            (Fixture: fixture, Name: "first"),
+            static (unit, state, ct) => state.Fixture.InsertProbeRowAsync(unit, state.Name, ct),
+            AbortToken
+        );
+        var length = await fixture.RunWithStateOnAsync(
+            session.Factory,
+            free.Connection,
+            (Fixture: fixture, Name: "second"),
+            static async (unit, state, ct) =>
+            {
+                await state.Fixture.InsertProbeRowAsync(unit, state.Name, ct);
+
+                return state.Name.Length;
+            },
+            AbortToken
+        );
+
+        length.Should().Be(6);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(2);
+    }
+
+    [Fact]
+    public virtual async Task should_roll_back_a_static_block_that_throws_or_returns_an_error()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var free = await _BeginAndCompleteAsync(session.Factory);
+
+        var act = () =>
+            fixture.RunWithStateOnAsync(
+                session.Factory,
+                free.Connection,
+                fixture,
+                static async (unit, fixture, ct) =>
+                {
+                    await fixture.InsertProbeRowAsync(unit, "thrown", ct);
+
+                    throw new InvalidOperationException("state block failed");
+                },
+                AbortToken
+            );
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("state block failed");
+
+        var refused = await fixture.RunWithStateOnAsync(
+            session.Factory,
+            free.Connection,
+            fixture,
+            static async (unit, fixture, ct) =>
+            {
+                await fixture.InsertProbeRowAsync(unit, "refused", ct);
+
+                return Result.Failure(_Refused);
+            },
+            AbortToken
+        );
+
+        refused.IsSuccess.Should().BeFalse("the block's own answer reaches the caller");
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public virtual async Task should_join_the_owners_unit_when_the_block_takes_its_state()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var owner = await fixture.BeginOwnedAsync(session.Factory, AbortToken);
+
+        var joined = await fixture.RunWithStateOnAsync(
+            session.Factory,
+            owner.Connection,
+            fixture,
+            static async (unit, fixture, ct) =>
+            {
+                await fixture.InsertProbeRowAsync(unit, "joined-row", ct);
+
+                return unit;
+            },
+            AbortToken
+        );
+
+        joined.Should().BeSameAs(owner.UnitOfWork);
+        owner.UnitOfWork.State.Should().Be(UnitOfWorkState.Active, "the commit stays with the owner");
+        await owner.UnitOfWork.CompleteAsync(AbortToken);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
     public virtual async Task should_refuse_a_second_begin_on_a_connection_that_already_carries_a_live_unit()
     {
         // Two owning units cannot share one transaction; the refusal names the join and the hand-over.
@@ -507,6 +603,15 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
         completions.Should().Be(0);
         failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
         (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    /// <summary>A handle whose connection carries no unit any more, so the next call on it begins its own.</summary>
+    private async Task<UnitOfWorkResourceHandle> _BeginAndCompleteAsync(IUnitOfWorkFactory factory)
+    {
+        var handle = await fixture.BeginOwnedAsync(factory, AbortToken);
+        await handle.UnitOfWork.CompleteAsync(AbortToken);
+
+        return handle;
     }
 
     private async Task _RunRefusedJoinAsync(IUnitOfWorkFactory factory, DbConnection connection)

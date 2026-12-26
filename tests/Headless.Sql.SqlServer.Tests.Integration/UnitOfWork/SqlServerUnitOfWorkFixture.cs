@@ -93,6 +93,28 @@ public sealed class SqlServerUnitOfWorkFixture
         return factory.RunAsync((SqlConnection)connection, operation, scopeOption, cancellationToken);
     }
 
+    public Task RunWithStateOnAsync<TState>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        TState state,
+        Func<IUnitOfWork, TState, CancellationToken, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, state, operation, cancellationToken);
+    }
+
+    public Task<TResult> RunWithStateOnAsync<TState, TResult>(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        TState state,
+        Func<IUnitOfWork, TState, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, state, operation, cancellationToken);
+    }
+
     public Task InsertProbeRowAsync(IUnitOfWork unitOfWork, string name, CancellationToken cancellationToken)
     {
         return RelationalUnitOfWorkFixtureSupport.InsertProbeRowAsync(unitOfWork, name, cancellationToken);

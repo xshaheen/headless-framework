@@ -24,6 +24,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.Data.Sqlite;
+using Polly.Retry;
 
 namespace Tests;
 
@@ -69,6 +70,8 @@ internal static class AnalyzerHarness
             typeof(Feature).Assembly,
             typeof(NSubstitute.Substitute).Assembly,
             typeof(IUnitOfWork).Assembly,
+            typeof(UnitOfWorkScopeOption).Assembly,
+            typeof(RetryStrategyOptions).Assembly,
             typeof(UnitOfWorkFactorySqliteExtensions).Assembly,
             typeof(SqliteConnection).Assembly,
             typeof(DbConnection).Assembly,

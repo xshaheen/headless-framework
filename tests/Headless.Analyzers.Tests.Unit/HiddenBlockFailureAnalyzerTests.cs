@@ -51,6 +51,13 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
     [InlineData(
         "Task M(bool ok) => factory.RunAsync(ct => new ValueTask<SqliteConnection>(connection), (unit, open, ct) => Task.FromResult(Answer(ok)));"
     )]
+    // The static block that takes a state.
+    [InlineData(
+        "Task M(bool ok) => factory.RunAsync(connection, ok, static (unit, ok, ct) => Task.FromResult(Answer(ok)));"
+    )]
+    [InlineData(
+        "Task M(bool ok) => factory.RunAsync(connection, ok, static async (unit, ok, ct) => { await Task.Yield(); return Answer(ok); }, CancellationToken.None);"
+    )]
     // An application's own wrapper takes the same block.
     [InlineData("Task M(bool ok) => InUnitAsync(unit => Task.FromResult(Answer(ok)));")]
     [InlineData("Task M(bool ok) => InUnitAsync(unit => new ValueTask<Results<Ok, ApiErrorHttpResult>>(Answer(ok)));")]
@@ -81,6 +88,13 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
 
     [Theory]
     [InlineData("Task M(Func<IUnitOfWork, CancellationToken, Task> block) => factory.RunAsync(connection, block);")]
+    [InlineData(
+        "Task<Result> M(bool ok) => factory.RunAsync(connection, ok, static (unit, ok, ct) => Task.FromResult(Result.Success));"
+    )]
+    // The state may hold the response type: only what the block returns counts.
+    [InlineData(
+        "Task M(bool ok) => factory.RunAsync(connection, Answer(ok), static (unit, answer, ct) => Task.CompletedTask);"
+    )]
     // No unit of work, so nothing commits.
     [InlineData("static Task M(bool ok) => Task.Run(() => Task.FromResult(Answer(ok)));")]
     // The response is built after the block.

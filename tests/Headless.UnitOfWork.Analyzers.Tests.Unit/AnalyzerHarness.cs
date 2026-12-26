@@ -28,6 +28,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.EntityFrameworkCore;
+using Polly.Retry;
 
 namespace Tests;
 
@@ -51,6 +52,8 @@ internal static class AnalyzerHarness
     private static readonly ImmutableArray<MetadataReference> _References =
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(IUnitOfWork).Assembly,
+            typeof(UnitOfWorkScopeOption).Assembly,
+            typeof(RetryStrategyOptions).Assembly,
             typeof(DbContext).Assembly,
             typeof(DbConnection).Assembly,
             typeof(System.Text.Json.Serialization.Metadata.JsonTypeInfo).Assembly,

@@ -32,3 +32,29 @@ internal readonly struct VoidBlock(Func<IUnitOfWork, CancellationToken, Task> op
         return true;
     }
 }
+
+/// <summary>A block that takes the caller's state and returns a result.</summary>
+internal readonly struct StateResultBlock<TState, TResult>(
+    TState state,
+    Func<IUnitOfWork, TState, CancellationToken, Task<TResult>> operation
+) : IUnitOfWorkBlock<TResult>
+{
+    public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+    {
+        return operation(unitOfWork, state, cancellationToken);
+    }
+}
+
+/// <summary>A block that takes the caller's state, without a result.</summary>
+internal readonly struct StateVoidBlock<TState>(
+    TState state,
+    Func<IUnitOfWork, TState, CancellationToken, Task> operation
+) : IUnitOfWorkBlock<bool>
+{
+    public async Task<bool> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+    {
+        await operation(unitOfWork, state, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+}

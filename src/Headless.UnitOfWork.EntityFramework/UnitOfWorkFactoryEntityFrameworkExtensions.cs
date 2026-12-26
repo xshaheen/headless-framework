@@ -501,6 +501,91 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                 cancellationToken
             );
         }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> as the overload without a state does, at
+        /// <see cref="IsolationLevel.ReadCommitted" />, and hands it <paramref name="state" />. A <see langword="static" /> lambda
+        /// can then reach the values it needs, and the call allocates no closure. Use it on a path that allocation
+        /// measurements point at; the overloads that take an <see cref="IsolationLevel" />, a scope option, or a retry
+        /// policy have no such form.
+        /// </summary>
+        /// <typeparam name="TState">Type of <paramref name="state" />; a tuple carries several values.</typeparam>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="state">
+        /// The value handed to the block. Every attempt receives the same value, so a block that changes an object in it
+        /// repeats that change on a replay. Never pass an entity: load it, or create the one the block adds, inside it.
+        /// </param>
+        /// <param name="operation">The block receiving the unit, the state, and the caller's cancellation token.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
+        /// completed, rolled back, or disposed the owner's unit.
+        /// </exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task RunAsync<TState>(
+            DbContext db,
+            TState state,
+            Func<IUnitOfWork, TState, CancellationToken, Task> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(operation);
+
+            return _RunCoreAsync<StateVoidBlock<TState>, bool>(
+                factory,
+                db,
+                new StateVoidBlock<TState>(state, operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.ReadCommitted,
+                retry: null,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> with <paramref name="state" /> and returns its result, with the same
+        /// semantics as the result-less <c>RunAsync</c> overload that takes a state.
+        /// </summary>
+        /// <typeparam name="TState">Type of <paramref name="state" />; a tuple carries several values.</typeparam>
+        /// <typeparam name="TResult">Type of the value returned by <paramref name="operation" />.</typeparam>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="state">
+        /// The value handed to the block. Every attempt receives the same value, so a block that changes an object in it
+        /// repeats that change on a replay. Never pass an entity: load it, or create the one the block adds, inside it.
+        /// </param>
+        /// <param name="operation">
+        /// The block receiving the unit, the state, and the caller's cancellation token, returning a result.
+        /// </param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// side), the context uses a transaction other than the unit's on that connection, or a joined block
+        /// completed, rolled back, or disposed the owner's unit.
+        /// </exception>
+        [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
+        public Task<TResult> RunAsync<TState, TResult>(
+            DbContext db,
+            TState state,
+            Func<IUnitOfWork, TState, CancellationToken, Task<TResult>> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(operation);
+
+            return _RunCoreAsync<StateResultBlock<TState, TResult>, TResult>(
+                factory,
+                db,
+                new StateResultBlock<TState, TResult>(state, operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.ReadCommitted,
+                retry: null,
+                cancellationToken
+            );
+        }
     }
 
     private static async ValueTask<IUnitOfWork> _BeginAsync(
