@@ -183,21 +183,40 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         // given — the second event's row cannot be inserted. Without middleware the rows are held and fail at the
         // dispatcher's flush; with tenant propagation each row is stored on its own and fails at its own publish.
         const string marker = "evt-store-failure";
-        await using var provider = await _BuildProviderAsync(tenantPropagation: tenantPropagation);
+        await using var provider = await _BuildProviderAsync(
+            services => services.AddSingleton<IOutboxStoreInterceptor>(new UnstorableRow("orders.invoiced")),
+            tenantPropagation: tenantPropagation
+        );
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
         var order = new OrderEntity { Name = "store-failure" };
         order.EmitIntegrationEvent(new OrderShipped($"{marker}-1"));
-        order.EmitIntegrationEvent(new OverlongNamedEvent($"{marker}-2"));
+        order.EmitIntegrationEvent(new OrderInvoiced($"{marker}-2"));
         db.Orders.Add(order);
 
         // when
         var act = async () => await db.SaveChangesAsync(AbortToken);
 
         // then — the same driver error either way, raised by the save before it commits, and nothing is kept
-        await act.Should().ThrowAsync<PostgresException>();
+        await act.Should()
+            .ThrowAsync<PostgresException>()
+            .Where(exception => exception.SqlState == PostgresErrorCodes.CharacterNotInRepertoire);
         (await _CountPublishedContainingAsync(marker)).Should().Be(0);
         (await _CountOrdersAsync()).Should().Be(0);
+    }
+
+    private sealed class UnstorableRow(string messageName) : IOutboxStoreInterceptor
+    {
+        public void BeforeStore(string name, MediumMessage message, DbTransaction? transaction)
+        {
+            if (string.Equals(name, messageName, StringComparison.Ordinal))
+            {
+                // PostgreSQL's text type holds no NUL character, so the database itself refuses this row.
+                message.Content = "\0";
+            }
+        }
+
+        public void AfterStore(string name, MediumMessage message, DbTransaction? transaction) { }
     }
 
     [Fact]
@@ -824,8 +843,6 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
             messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
             messaging.Message<TenantOrderCompleted>("orders.tenant-completed", MessageLanes.Bus, "1");
-            // Longer than the published table's name column, so its row fails at the insert.
-            messaging.Message<OverlongNamedEvent>(new string('n', 250), MessageLanes.Bus, "1");
             messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.MessagingModule>();
         });
 
@@ -1103,8 +1120,6 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     }
 
     internal sealed record OrderShipped(string UniqueId);
-
-    private sealed record OverlongNamedEvent(string UniqueId);
 
     private sealed record OrderInvoiced(string UniqueId);
 
