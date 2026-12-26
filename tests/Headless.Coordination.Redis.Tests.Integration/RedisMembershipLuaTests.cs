@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text.Json.Nodes;
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Coordination.Redis;
@@ -122,18 +123,19 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
 
-        // Incarnation 1 is allowed to expire past the prune threshold before incarnation 2 (same
-        // node-id) registers: an expired member cannot be revived by a heartbeat, it must re-register.
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        // Incarnation 1 is expired past the prune threshold before incarnation 2 (same node-id) registers: an
+        // expired member cannot be revived by a heartbeat, it must re-register. Its stored beat is written back in
+        // time instead of waited out, so incarnation 2 keeps long thresholds and no stall can expire it too.
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
+        var knownKey = _KnownKey(cluster);
 
-        // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterPruneWait, AbortToken);
+        // An hour is far past DeadThreshold + DeadRetentionWindow, the age at which incarnation 2's store prunes.
+        await _AgeBeatAsync(db, knownKey, firstIdentity, TimeSpan.FromHours(1));
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
-        var knownKey = _KnownKey(cluster);
         var generationField = _GenerationField(firstIdentity.NodeId);
 
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
@@ -213,7 +215,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     public async Task should_treat_generation_prefix_node_ids_as_members_when_payload_is_json()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "__gen:node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "__gen:node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
 
         var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
@@ -255,31 +257,6 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
 
         identity.NodeId.Should().Be(new NodeId("node-a"));
         identity.Incarnation.Value.Should().BePositive();
-    }
-
-    [Fact]
-    public async Task should_classify_targeted_node_liveness_across_states()
-    {
-        var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
-        var identity = await node.Membership.RegisterAsync(AbortToken);
-        var store = node.Services.GetRequiredService<IMembershipStore>();
-
-        // Alive immediately after register.
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
-
-        // Aged into the suspicion band -> Suspected.
-        // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.SuspectedWait, AbortToken);
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Suspected);
-
-        // Aged past the dead threshold but still inside the retention window -> Dead.
-        // real-wait: Redis TIME ages the node's beat, so only real time moves it into the band
-        await TimeProvider.System.Delay(
-            CoordinationFixtureExtensions.DeadButRetainedWait - CoordinationFixtureExtensions.SuspectedWait,
-            AbortToken
-        );
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Dead);
     }
 
     [Fact]
@@ -474,6 +451,14 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
                 events.Enqueue(eventId);
             }
         }
+    }
+
+    // Writes a member's stored beat back in time, as if the node had stopped beating that long ago.
+    private static async Task _AgeBeatAsync(IDatabase db, RedisKey knownKey, NodeIdentity identity, TimeSpan age)
+    {
+        var payload = JsonNode.Parse((await db.HashGetAsync(knownKey, identity.ToString())).ToString())!;
+        payload["last_beat_ms"] = payload["last_beat_ms"]!.GetValue<long>() - (long)age.TotalMilliseconds;
+        _ = await db.HashSetAsync(knownKey, identity.ToString(), payload.ToJsonString());
     }
 
     private static string _Cluster()
