@@ -6,6 +6,7 @@ using Headless.Modules.SourceGenerator;
 using Headless.Modules.SourceGenerator.Host;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Emit;
 
 namespace Tests;
 
@@ -103,15 +104,72 @@ public sealed class AppMapAgreementTests : TestBase
         FactReader.ModuleAdded.Should().Be(HostFactKinds.ModuleAdded);
     }
 
-    private static PortableExecutableReference _State(string name, string source, params MetadataReference[] references)
+    [Fact]
+    public void should_read_the_same_facts_from_the_reference_assembly_of_a_host()
     {
-        var image = new MemoryStream();
-        var emitted = HostTestProjects
-            .Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary)
-            .Emit(image);
+        // given a host whose own classes are internal
+        HostTestProjects.Drive(
+            HostTestProjects.Compile(
+                "Shop.Host",
+                $$"""
+                IServiceCollection services = new ServiceCollection();
+                services.AddModule<Shop.Host.AppModule>();
+                ISender sender = null!;
+                await sender.Send(new Refresh());
+
+                internal sealed record Place : IRequest;
+                internal sealed record Refresh : IRequest;
+                internal sealed record Placed(int Id);
+
+                {{HostTestProjects.Handler("Place", "PlaceHandler", "internal")}}
+
+                [BusConsumer("shop.on-placed")]
+                internal sealed class OnPlaced : IConsume<Placed>
+                {
+                    public ValueTask ConsumeAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
+                }
+                """,
+                [MetadataReference.CreateFromFile(typeof(Headless.Reliability.FailurePolicy).Assembly.Location)],
+                OutputKind.ConsoleApplication
+            ),
+            out var host
+        );
+
+        // when
+        var compiled = _Emit(host);
+        var reference = _Emit(host, new EmitOptions(metadataOnly: true, includePrivateMembers: false));
+
+        // then the tool reads one as the other, and as the host checks of a project that references the host
+        var expected = _Describe(_ReadFile(compiled)!);
+        _Describe(_ReadFile(reference)!).Should().Be(expected);
+        HostProjectReader
+            .Read(
+                HostTestProjects.Compile("Other", "return;", [reference], OutputKind.ConsoleApplication),
+                _Kinds,
+                AbortToken
+            )
+            .Select(_Describe)
+            .Should()
+            .Equal(expected);
+        _ReadFile(reference)!
+            .Facts.Select(fact => fact.Kind)
+            .Should()
+            .BeEquivalentTo("bus-consumer", "module-added", "request-handler", "request-sent");
+    }
+
+    private static PortableExecutableReference _State(
+        string name,
+        string source,
+        params MetadataReference[] references
+    ) => _Emit(HostTestProjects.Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary));
+
+    private static PortableExecutableReference _Emit(Compilation project, EmitOptions? options = null)
+    {
+        using var image = new MemoryStream();
+        var emitted = project.Emit(image, options: options);
         emitted.Success.Should().BeTrue(string.Join(Environment.NewLine, emitted.Diagnostics));
 
-        return MetadataReference.CreateFromImage(image.ToArray(), filePath: name + ".dll");
+        return MetadataReference.CreateFromImage(image.ToArray(), filePath: project.AssemblyName + ".dll");
     }
 
     private static DeclaringProject? _ReadFile(MetadataReference reference)

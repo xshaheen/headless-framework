@@ -6,7 +6,7 @@ namespace Headless.AppMap.Generator;
 /// <remarks>A path may hold every character but a line break, so nothing in it needs quotes.</remarks>
 internal sealed record AppMapOptions
 {
-    /// <summary>The compiled assembly of the project.</summary>
+    /// <summary>The reference assembly of the project, or the compiled one when the project has none.</summary>
     public required string Assembly { get; init; }
 
     /// <summary>What the project compiles against, without the assemblies of .NET.</summary>

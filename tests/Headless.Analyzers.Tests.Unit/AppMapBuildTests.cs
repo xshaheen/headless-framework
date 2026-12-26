@@ -23,6 +23,9 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         services.AddModule<Orders.AppModule>();
         """;
 
+    private static readonly string _HostWithJobSource =
+        _HostSource + "\nservices.AddModule<Shop.Host.AppModule>();\n" + _Job("Open", "shop.open");
+
     [Fact]
     public async Task should_fail_the_build_until_the_committed_map_says_what_the_projects_declare()
     {
@@ -85,6 +88,55 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         updated.Except(committed, StringComparer.Ordinal).Should().Equal("  job \"orders.clean\": Orders.Clean");
         updated.Should().HaveCount(committed.Length + 1);
         await _PassAsync(host);
+    }
+
+    [Fact]
+    public async Task should_run_the_tool_for_an_edit_of_the_host_only_when_the_host_declares_something_else()
+    {
+        // given a host with a job of its own
+        var host = await _WriteHostWithJobAsync();
+        var stamp = _InFolderOf(host, "obj/Debug/net11.0/Shop.Host.AppMap.stamp");
+        var assembly = _InFolderOf(host, "obj/Debug/net11.0/Shop.Host.dll");
+        await _PassAsync(host, _Update);
+        await _PassAsync(host);
+        var checkedAt = File.GetLastWriteTimeUtc(stamp);
+
+        // when a comment changes, and then the body of a method, then the host compiles and the tool does not run
+        foreach (
+            var source in new[]
+            {
+                _HostWithJobSource + "\n// A comment.",
+                _HostWithJobSource.Replace("=> default", "=> new()", StringComparison.Ordinal),
+            }
+        )
+        {
+            var compiledAt = File.GetLastWriteTimeUtc(assembly);
+            await _WriteSourceAsync(host, source);
+            await _PassAsync(host);
+            File.GetLastWriteTimeUtc(assembly).Should().BeAfter(compiledAt);
+            File.GetLastWriteTimeUtc(stamp).Should().Be(checkedAt);
+        }
+
+        // when the host declares one more job
+        await _WriteSourceAsync(host, _HostWithJobSource + _Job("Close", "shop.close"));
+
+        // then
+        (await _FailAsync(host)).Should().Contain("+ Shop.Host: job \"shop.close\": Close");
+    }
+
+    [Theory]
+    [InlineData("<ProduceReferenceAssembly>false</ProduceReferenceAssembly>")]
+    [InlineData("<CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory>")]
+    public async Task should_check_a_host_for_which_the_build_writes_no_reference_assembly(string properties)
+    {
+        var host = await _WriteHostWithJobAsync(properties);
+        await _PassAsync(host, _Update);
+        await _PassAsync(host);
+        await _WriteSourceAsync(host, _HostWithJobSource + _Job("Close", "shop.close"));
+
+        var output = await _FailAsync(host);
+
+        output.Should().Contain("+ Shop.Host: job \"shop.close\": Close");
     }
 
     // A trimmed or native publish needs packs that this feed without a network does not have. Both run the same step.
@@ -196,6 +248,14 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         var output = await _FailAsync(project);
 
         output.Should().Contain("Shop Tests.csproj is no host").And.Contain("Delete the file.");
+    }
+
+    private async Task<string> _WriteHostWithJobAsync(string properties = "")
+    {
+        var host = await _WriteHostAsync("Shop.Host", await _WriteOrdersAsync(), properties);
+        await _WriteSourceAsync(host, _HostWithJobSource);
+
+        return host;
     }
 
     private Task<string> _WriteOrdersAsync() =>

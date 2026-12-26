@@ -190,7 +190,7 @@ dotnet build src/Shop.Api/Shop.Api.csproj -p:UpdateAppMap=true
 ```
 
 - **Every later build compares the file with the code** and fails when they differ. The error lists the lines and the command that updates the file. Commit the file with the change that caused it.
-- **A project without the file is not checked**, and its build does no extra work. A build that changed nothing does not run the check again.
+- **A project without the file is not checked**, and its build does no extra work. An edit of a comment or inside a method does not run the check again.
 - **Never edit the file by hand.** It holds no path, time, or line number, and the order of its lines is fixed, so it changes only when a declaration does. Line endings do not count.
 - **Only a host has a map**: an executable that puts modules together, by the rule of the [host checks](#host-checks). In a library, a test project, or a tool, the file fails the build, because nothing would keep it up to date.
 - **It lists what the code declares, not what runs.** A module that is added inside an `if` is in the map. What the host registers after its configuration is read is in the [host manifest](utilities.md#host-manifest).

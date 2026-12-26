@@ -25,15 +25,22 @@
       <_HeadlessAppMapFramework Condition="'$(TargetFrameworks)' != ''">$(TargetFramework)</_HeadlessAppMapFramework>
     </PropertyGroup>
     <!--
-      The assemblies the compiler reads, so the map and the host checks see the same declarations. They change only when
-      something public or a declaration does. None of the assemblies of .NET declares anything.
+      Reference assemblies, of the host as of the projects it references. They hold every declaration, and the SDK
+      replaces one only when something public or a declaration changed, so an edit inside a method does not run the tool.
+      The first condition is the one of CopyRefAssembly in the SDK, which writes the file of the host. None of the
+      assemblies of .NET declares anything.
     -->
     <ItemGroup>
+      <_HeadlessAppMapAssembly
+        Include="$([MSBuild]::Escape('$(TargetRefPath)'))"
+        Condition="'$(ProduceReferenceAssembly)' == 'true' and '$(CopyBuildOutputToOutputDirectory)' == 'true' and '$(SkipCopyBuildProduct)' != 'true'"
+      />
+      <_HeadlessAppMapAssembly Include="@(IntermediateAssembly)" Condition="'@(_HeadlessAppMapAssembly)' == ''" />
       <_HeadlessAppMapReference
         Include="@(ReferencePathWithRefAssemblies)"
         Condition="'%(ReferencePathWithRefAssemblies.FrameworkReferenceName)' == ''"
       />
-      <_HeadlessAppMapArgument Include="@(IntermediateAssembly->'assembly=%(FullPath)')" />
+      <_HeadlessAppMapArgument Include="@(_HeadlessAppMapAssembly->'assembly=%(FullPath)')" />
       <_HeadlessAppMapArgument Include="map=$([MSBuild]::Escape('$(_HeadlessAppMapFile)'))" />
       <_HeadlessAppMapArgument Include="output=$([MSBuild]::Escape('$(_HeadlessAppMapFolder)'))AppMap.txt" />
       <_HeadlessAppMapArgument Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
@@ -56,7 +63,7 @@
     AfterTargets="CopyFilesToOutputDirectory"
     DependsOnTargets="$(HeadlessAppMapDependsOn);_PrepareHeadlessAppMap"
     Condition="Exists('$(HeadlessAppMapPath)') or '$(UpdateAppMap)' == 'true'"
-    Inputs="@(IntermediateAssembly);@(_HeadlessAppMapReference);$(_HeadlessAppMapFile);$(_HeadlessAppMapArguments);$(HeadlessAppMapTool)"
+    Inputs="@(_HeadlessAppMapAssembly);@(_HeadlessAppMapReference);$(_HeadlessAppMapFile);$(_HeadlessAppMapArguments);$(HeadlessAppMapTool)"
     Outputs="$(_HeadlessAppMapStamp)"
   >
     <PropertyGroup>
