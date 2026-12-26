@@ -1095,8 +1095,7 @@ internal sealed class SubscribeExecutor(
         );
 
         message.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
-        message.Origin.AddOrUpdateException(fault);
-        message.HasUnpersistedOriginChanges = true;
+        message.RecordReceiveFailure(fault);
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
         // The transactional branch stamped the success expiry before the attempt; a rescheduled row keeps a failure's.

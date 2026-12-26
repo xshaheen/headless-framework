@@ -69,7 +69,9 @@ internal sealed class ConsumeMiddlewarePipeline(
                     + $"'{descriptor.MessageName}' declares no message type."
             );
 
-        var consumeHeaders = new MessageHeader(originHeaders);
+        // Shared, not copied: nothing changes a received envelope's headers while an attempt runs, and a failure is recorded
+        // on a new envelope (MediumMessage.RecordReceiveFailure).
+        var consumeHeaders = MessageHeader.View(originHeaders);
         var consumeContext = binding.CreateContext(
             messageInstance,
             context.MediumMessage,
