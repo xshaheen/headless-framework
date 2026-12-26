@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Data.Common;
+using AwesomeAssertions.Execution;
 using Headless.Jobs;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -94,15 +97,20 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
 
         var unmatchedPlan = await explainAsync(
             """
-            SELECT ctid
-            FROM headless.job_signal_keys
-            WHERE state = 'Unmatched'
-              AND owner_job_id IS NULL
-              AND early_reply_expires_at IS NOT NULL
-              AND early_reply_expires_at <= statement_timestamp()
-            ORDER BY early_reply_expires_at
-            LIMIT 50
-            FOR UPDATE SKIP LOCKED
+            WITH doomed AS (
+                SELECT ctid
+                FROM headless.job_signal_keys
+                WHERE state = 'Unmatched'
+                  AND owner_job_id IS NULL
+                  AND early_reply_expires_at IS NOT NULL
+                  AND early_reply_expires_at <= statement_timestamp()
+                ORDER BY early_reply_expires_at
+                LIMIT 50
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM headless.job_signal_keys AS target
+            USING doomed
+            WHERE target.ctid = doomed.ctid
             """
         );
         unmatchedPlan.Should().Contain("ix_job_signal_keys_early_reply_expires_at");
@@ -110,19 +118,114 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
 
         var tombstonePlan = await explainAsync(
             """
-            SELECT ctid
-            FROM headless.job_signal_keys
-            WHERE owner_job_id IS NULL
-              AND state IN ('Consumed', 'Closed')
-              AND tombstone_expires_at IS NOT NULL
-              AND tombstone_expires_at <= statement_timestamp()
-            ORDER BY tombstone_expires_at
-            LIMIT 50
-            FOR UPDATE SKIP LOCKED
+            WITH doomed AS (
+                SELECT ctid
+                FROM headless.job_signal_keys
+                WHERE owner_job_id IS NULL
+                  AND state IN ('Consumed', 'Closed')
+                  AND tombstone_expires_at IS NOT NULL
+                  AND tombstone_expires_at <= statement_timestamp()
+                ORDER BY tombstone_expires_at
+                LIMIT 50
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM headless.job_signal_keys AS target
+            USING doomed
+            WHERE target.ctid = doomed.ctid
             """
         );
         tombstonePlan.Should().Contain("ix_job_signal_keys_tombstone_expires_at");
         tombstonePlan.Should().Contain("Index Cond:");
+    }
+
+    [Fact]
+    public async Task postgres_expiry_sweeps_stay_within_the_batch_size_under_a_rescanning_plan()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "pg-sweep-batch",
+            configureJobs: static jobs => jobs.AddModule<SignalTestModule>(),
+            interceptor: new RescanningPlanInterceptor(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+
+        var expiredAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(-1);
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+
+        // One save per pair, so the rows lie on disk in expiry order. The rescanning plan deletes past the limit only
+        // while the outer scan meets the rows in the order the subquery returns them.
+        for (var i = 0; i < 3; i++)
+        {
+            db.Set<JobSignalKeyEntity>()
+                .Add(
+                    new JobSignalKeyEntity
+                    {
+                        ScopeKey = "S",
+                        SignalName = "pg.batch.unmatched",
+                        Occurrence = $"u-{i}",
+                        State = JobSignalKeyState.Unmatched,
+                        PayloadVersion = "v1",
+                        PayloadDigest = new string('a', 64),
+                        ReceivedAt = expiredAt,
+                        EarlyReplyExpiresAt = expiredAt.AddSeconds(i),
+                    }
+                );
+            db.Set<JobSignalKeyEntity>()
+                .Add(
+                    new JobSignalKeyEntity
+                    {
+                        ScopeKey = "S",
+                        SignalName = "pg.batch.tombstone",
+                        Occurrence = $"t-{i}",
+                        State = JobSignalKeyState.Closed,
+                        ClosedAt = expiredAt,
+                        WorkflowDeletedAt = expiredAt,
+                        TombstoneExpiresAt = expiredAt.AddSeconds(i),
+                    }
+                );
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        await db.Database.ExecuteSqlRawAsync("ANALYZE headless.job_signal_keys;", ct);
+
+        // Guard against a vacuous pass: under these planner settings an IN subquery that locks its rows runs again for
+        // every outer row and skips what the statement already deleted, so LIMIT 1 removes all three.
+        await db
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(async () =>
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                var overDeleted = await db.Database.ExecuteSqlRawAsync(
+                    """
+                    DELETE FROM headless.job_signal_keys
+                    WHERE ctid IN (
+                        SELECT ctid
+                        FROM headless.job_signal_keys
+                        WHERE state = 'Unmatched'
+                          AND owner_job_id IS NULL
+                          AND early_reply_expires_at IS NOT NULL
+                          AND early_reply_expires_at <= statement_timestamp()
+                        ORDER BY early_reply_expires_at
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                    );
+                    """,
+                    ct
+                );
+                overDeleted.Should().Be(3, "the sweep must be tested against the plan that reruns its subquery");
+                await transaction.RollbackAsync(ct);
+            });
+
+        var swept = await host.Persistence.SweepExpiredSignalKeysAsync(maxBatchSize: 1, ct);
+
+        using var scope = new AssertionScope();
+        swept.ExpiredUnmatchedReplies.Should().ContainSingle();
+        swept.DeletedTombstones.Should().Be(1);
+        (await db.Set<JobSignalKeyEntity>().CountAsync(ct)).Should().Be(4);
     }
 
     [Fact]
@@ -192,5 +295,29 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Leaves the planner only a nested loop that rescans an IN subquery, on every connection EF opens. Table
+    /// statistics pick this plan on their own only now and then.
+    /// </summary>
+    private sealed class RescanningPlanInterceptor : DbConnectionInterceptor
+    {
+        public override async Task ConnectionOpenedAsync(
+            DbConnection connection,
+            ConnectionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SET enable_hashagg = off;
+                SET enable_hashjoin = off;
+                SET enable_mergejoin = off;
+                SET enable_material = off;
+                SET enable_sort = off;
+                """;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 }
