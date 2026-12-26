@@ -128,7 +128,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Keep credential paths out of HTTP logging and spans, classify HTTP logging fields | [Logging](logging.md#headlessloggingredactionaspnetcore) |
 | Use hosting helpers, validators, health checks, the on-demand health check monitor and its probe history, the host manifest (`describe` command), the pre-start health check (`check` command), background warm-up behind readiness, source-generated primitives, Redis scripts, geospatial helpers, sitemaps, or slugs | [Utilities](utilities.md) |
 | Write unit/integration tests or use Testcontainers and the messaging harness | [Testing](testing.md) |
-| Fix a build error or warning whose ID starts with `HE`, `HF`, `HM`, or `HRESX` | [Diagnostics](diagnostics.md): search for the ID; read that section only |
+| Fix a build error or warning whose ID starts with `HA`, `HE`, `HF`, `HM`, or `HRESX` | [Diagnostics](diagnostics.md): search for the ID; read that section only |
 | Create a project, set its MSBuild SDK, or resolve a build, analyzer, or packing error that the SDK reports | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) |
 
 ### Front end

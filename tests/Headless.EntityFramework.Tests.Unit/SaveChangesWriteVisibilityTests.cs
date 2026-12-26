@@ -61,7 +61,7 @@ public sealed class SaveChangesWriteVisibilityTests : TestBase
     {
         // given
         await using var harness = await Harness.CreateAsync(services =>
-            services.AddScoped<IDomainEventHandler<TicketClosed>, TicketClosedHandler>()
+            services.AddDomainEventHandler<TicketClosed, TicketClosedHandler>()
         );
         var db = harness.CreateContext();
         var other = new Ticket { Id = Guid.CreateVersion7(), Title = "other" };

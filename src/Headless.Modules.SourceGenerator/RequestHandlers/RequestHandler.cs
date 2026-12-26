@@ -25,12 +25,6 @@ internal sealed record RequestHandler(
     LocationInfo? Location
 ) : RoleModel
 {
-    // A tuple's element names are no part of its type, so two responses that differ only in them are the same response.
-    private static readonly SymbolDisplayFormat _NameFormat =
-        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
-            SymbolDisplayMiscellaneousOptions.ExpandValueTuple
-        );
-
     /// <summary>Reads one handler interface of a class. An abstract class or an interface is only a base, so it is left out.</summary>
     public static RequestHandler? Parse(RoleCandidate candidate, CancellationToken _)
     {
@@ -46,12 +40,12 @@ internal sealed record RequestHandler(
         var (kind, culprit) = _KindOf(type, request, response);
 
         return new RequestHandler(
-            _NameOf(type),
-            _NameOf(request),
-            response is null ? null : _NameOf(response),
+            RoleTypeNames.Of(type),
+            RoleTypeNames.Of(request),
+            response is null ? null : RoleTypeNames.Of(response),
             kind,
-            _NameOf(culprit),
-            _GenericBasesOf(type).ToEquatableArray(),
+            RoleTypeNames.Of(culprit),
+            RoleTypeNames.GenericBasesOf(type).ToEquatableArray(),
             LocationInfo.From(candidate.Location)
         );
     }
@@ -82,46 +76,10 @@ internal sealed record RequestHandler(
                 && !UnresolvedDependency.HasErrorType(named)
             )
             {
-                return (RequestHandlerKind.Inaccessible, _InaccessiblePartOf(named));
+                return (RequestHandlerKind.Inaccessible, RoleTypeNames.InaccessiblePartOf(named));
             }
         }
 
         return (RequestHandlerKind.Registrable, type);
     }
-
-    // The type to change: for List<Hidden> and Outer<Hidden>.Inner that is Hidden, because changing the rest does not help.
-    private static ITypeSymbol _InaccessiblePartOf(ITypeSymbol type)
-    {
-        if (type is IArrayTypeSymbol array)
-        {
-            return _InaccessiblePartOf(array.ElementType);
-        }
-
-        for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
-        {
-            var argument = current.TypeArguments.FirstOrDefault(argument =>
-                !GeneratedCodeAccessibility.IsAccessible(argument)
-            );
-
-            if (argument is not null)
-            {
-                return _InaccessiblePartOf(argument);
-            }
-        }
-
-        return type;
-    }
-
-    private static IEnumerable<string> _GenericBasesOf(INamedTypeSymbol type)
-    {
-        for (var current = type.BaseType; current is not null; current = current.BaseType)
-        {
-            if (current.IsGenericType)
-            {
-                yield return _NameOf(current.OriginalDefinition);
-            }
-        }
-    }
-
-    private static string _NameOf(ITypeSymbol type) => type.ToDisplayString(_NameFormat);
 }

@@ -12,7 +12,7 @@ packages: Checks, Domain
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
 - **Generated module.** The build writes one `AppModule` per project from the classes that declare its features, and `services.AddModule<AppModule>()` registers them all. See [Generated module](#generated-module).
 - **Build rules.** `Headless.Checks` also carries the framework's own analyzers. A project that references any package that depends on it, directly or not, gets them with no setup. See [Build rules](#build-rules).
-- **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To run in-process handlers, register the DI-backed `IDomainEventDispatcher` with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
+- **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To handle one in process, implement `IDomainEventHandler<TPayload>`; the project's [generated module](#generated-module) registers the class and the `IDomainEventDispatcher` that runs it.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
 - Strongly typed IDs (`UserId`, `AccountId`) and the result type (`Result<T>` with `Error`) ship in `Headless.Primitives`; see [extensions.md](extensions.md#headlessprimitives). The ambient-context contracts (`ICurrentUser`, `ICurrentLocale`, host identity) ship in `Headless.Context.Abstractions`; see [context.md](context.md).
 
@@ -24,6 +24,7 @@ packages: Checks, Domain
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
 - Treat an event payload as immutable after you raise it. The framework does not copy it.
+- Do not register a domain event handler with `AddScoped<IDomainEventHandler<TPayload>, THandler>()`. The project's `AppModule` registers it. A project without a module calls `AddDomainEventHandler<TPayload, THandler>()`.
 - To dispatch a domain event yourself, capture it first: `dispatcher.DispatchAsync(EventContext.Capture(payload), ct)`. `IDomainEventDispatcher` has no synchronous `Publish` and no overload that takes a bare payload.
 - Inherit an audited base (`AuditedEntity`, `AuditedAggregateRoot`, `SoftDeletableEntity`, `SoftDeletableAggregateRoot`) instead of re-declaring the audit properties. When you implement the audit interfaces by hand, give each property a `private` setter on the entity class itself, or a `protected` setter on a base class you write: the save pipeline cannot see a `private` setter declared on a base class.
 - Soft delete is the only lifecycle state the framework audits and filters. Model other states, such as suspension or blocking, as your own properties and filter them with explicit query predicates.
@@ -106,6 +107,7 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | `IRequestHandler<TRequest>`, `IRequestHandler<TRequest, TResponse>` | [Mediator](mediator.md#headlessmediator) |
 | `IJob` or `IJob<TArgs>`, with `[Job]` | [Jobs](jobs/declaring.md#register-jobs) |
 | `IConsume<T>`, `IConsumeBatch<T>`, or `IRespond<TRequest, TResponse>`, with `[BusConsumer]` or `[QueueConsumer]` | [Message consumers](messaging/consumers.md#modules-and-registration) |
+| `IDomainEventHandler<TPayload>` | [Dispatching domain events](#dispatching-domain-events) |
 
 Add the module of each such project once, before the application is built:
 
@@ -286,16 +288,15 @@ public sealed class Account : IIntegrationEventEmitter
 
 ### Dispatching domain events
 
-`AddHeadlessDomainEventDispatcher()` registers the DI-backed `IDomainEventDispatcher` for in-process handlers. `HeadlessDbContext`'s `.AddDomainEvents()` calls it for you.
+Write a class that implements `IDomainEventHandler<TPayload>`, and add the [generated module](#generated-module) of its project. The module registers every handler of the project and the `IDomainEventDispatcher` that runs them. A `HeadlessDbContext` save then dispatches the events its entities raised. An app whose entities raise domain events and that has no handler calls `.AddDomainEvents()`, because such a save throws without a dispatcher.
 
 ```csharp
 using Headless.Domain;
+using Headless.Hosting;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddHeadlessDomainEventDispatcher();
-builder.Services.AddScoped<IDomainEventHandler<OrderCreatedEvent>, OrderCreatedHandler>();
-builder.Services.AddScoped<IDomainEventHandler<OrderCreatedEvent>, AuditHandler>();
+builder.Services.AddModule<Orders.AppModule>();
 
 public sealed record OrderCreatedEvent(Guid OrderId);
 
@@ -333,17 +334,54 @@ public sealed class OrderNotifier(IDomainEventDispatcher dispatcher)
 
 **Verify:** resolve `IDomainEventDispatcher` from a scope and dispatch a captured event in a test; assert the handler ran. With `HeadlessDbContext` and `.AddDomainEvents()`, assert the handler ran after `SaveChangesAsync`.
 
-- **Scoped.** `AddHeadlessDomainEventDispatcher()` registers `IDomainEventDispatcher` as scoped, and only when none is registered. Handlers resolve from the caller's scope on every dispatch, so inside a unit of work they share its scoped services, the `DbContext` included.
-- **Exact payload type.** Dispatch resolves `IDomainEventHandler<T>` for the exact runtime payload type. A handler for a base class or interface of the payload does not run. A value-type payload throws `ArgumentException`.
-- **Order.** Handlers run one at a time, in ascending `DomainEventHandlerOrder` (default `0`). Handlers with equal order run in registration order.
+- **Scoped.** Handlers and `IDomainEventDispatcher` are scoped, and an `IDomainEventDispatcher` that you registered first stays. Handlers resolve from the caller's scope on every dispatch, so inside a unit of work they share its scoped services, the `DbContext` included.
+- **Exact payload type.** Dispatch resolves `IDomainEventHandler<T>` for the exact runtime payload type. A handler for a base class or interface of the payload does not run, and one for an abstract class, an interface, or `object` is the build error [HA017](diagnostics.md#ha017). A value-type payload throws `ArgumentException`.
+- **Order.** Handlers run one at a time, in ascending `DomainEventHandlerOrder` (default `0`). Equal orders run in the order their projects' modules were added, and then by type name. A project without a module comes last. The order of registrations inside a project changes nothing.
+- **Once per event.** A class that the module or `AddDomainEventHandler` registered runs once for each event, however often it is registered. The last registration of it wins, so a test can add its own instance after the module, and two instances of the class count as one handler. The container still creates each registered handler. Any other class, such as a decorator or a mock, runs once for each of its registrations.
+- **Every event.** A class `EventLog<T> : IDomainEventHandler<T> where T : class` handles every domain event. Every saved entity that emits domain events then raises its lifecycle events, and every save that raises an event opens a transaction. A stricter constraint on `T` skips the events that do not satisfy it.
+- **Decorators.** The module leaves out a class whose constructor takes the `IDomainEventHandler<T>` that the class itself implements, and the build warns with [HA008](diagnostics.md#ha008), which shows how to register it. The `DomainEventHandlerOrder` of the decorator then counts, not that of the handlers it wraps.
+- **Base classes.** Make a class that other handlers derive from `abstract`. A concrete one is a handler too, and it runs beside them.
 - **Lineage.** Each handler receives the same immutable `EventContext<TPayload>`. Events a handler raises take that event as their `CausationId` and keep its `CorrelationId` and `TenantId`.
 - **Exceptions.** A failing handler does not stop the others. After all handlers run, one failure is rethrown as the original exception, and two or more are thrown as one `AggregateException`.
 - **Cancellation.** The dispatcher checks the token before each handler. When it is cancelled, the exceptions collected so far are thrown in place of `OperationCanceledException`; with none, it throws `OperationCanceledException`.
 - **Async only.** There is no synchronous dispatch, because blocking on async handlers can deadlock under a synchronization context.
 
+#### Registering a handler by hand
+
+A project that sets `GenerateHeadlessAppModule` to `false`, and a test that needs a handler of its own, registers each one with one call. The module makes the same calls, and each of them also registers the dispatcher.
+
+```csharp
+services.AddDomainEventHandler<OrderCreatedEvent, OrderCreatedHandler>();
+services.AddDomainEventHandler(typeof(EventLog<>)); // a handler of every event
+```
+
+A handler that is registered as a plain `IDomainEventHandler<OrderCreatedEvent>` service, with no such call and no module that handles the same event, throws `InvalidOperationException` when the event is dispatched. A `HeadlessDbContext` save throws before it writes. The message names the call to add.
+
+To create a handler of a module yourself, register it with a factory that names the class, before the module. The module then keeps that registration:
+
+```csharp
+services.AddScoped<IDomainEventHandler<OrderCreatedEvent>, WebhookHandler>(_ => new WebhookHandler(webhookUrl));
+services.AddModule<Orders.AppModule>();
+```
+
+`AddHeadlessDomainEventDispatcher()` registers the dispatcher alone, for a library that dispatches events and has no handler. `.AddDomainEvents()` calls it.
+
+#### Handler build rules
+
+A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha014) explains each rule:
+
+- [HA014](diagnostics.md#ha014): a generic handler that is neither a base class nor a handler of every event.
+- [HA015](diagnostics.md#ha015): a handler or an event that generated code cannot see.
+- [HA016](diagnostics.md#ha016): a struct event or handler.
+- [HA017](diagnostics.md#ha017): a handler of an abstract class, an interface, or `object`, which would never run.
+
+A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002). A handler whose constructor takes the handler it implements reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
+
+One source generator cannot see what another one writes. When a generator writes the event type itself, the build can fail with CS0246 in `AppModule.DomainEventHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
+
 ### Configuration
 
-None. The package has no options and registers nothing until you call `AddHeadlessDomainEventDispatcher()`.
+None. The package has no options and registers nothing until a module or one of the calls above does.
 
 ### Design and runtime behavior
 

@@ -26,17 +26,20 @@ public static class SetupModules
         Argument.IsNotNull(services);
 
         // The collection itself records what was added: a static record would leak between hosts in one process.
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(AddedModule<TModule>)))
+        if (
+            services.Any(static descriptor =>
+                descriptor.ServiceType == typeof(AddedModule)
+                && descriptor.ImplementationInstance is AddedModule added
+                && added.Module == typeof(TModule)
+            )
+        )
         {
             return services;
         }
 
-        services.AddSingleton(new AddedModule<TModule>());
+        services.AddSingleton(new AddedModule(typeof(TModule)));
         TModule.Register(services);
 
         return services;
     }
-
-    /// <summary>Marks a module as added to one service collection.</summary>
-    private sealed class AddedModule<TModule>;
 }

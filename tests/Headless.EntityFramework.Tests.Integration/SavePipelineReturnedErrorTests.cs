@@ -109,7 +109,7 @@ public abstract class SavePipelineReturnedErrorTests<TFixture>(TFixture fixture)
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<HandlerEvidence>();
-        services.AddScoped<IDomainEventHandler<RefusedRowSaved>, RefusingHandler>();
+        services.AddDomainEventHandler<RefusedRowSaved, RefusingHandler>();
         services
             .AddHeadlessDbContext<RefusedSaveDbContext>(options =>
             {

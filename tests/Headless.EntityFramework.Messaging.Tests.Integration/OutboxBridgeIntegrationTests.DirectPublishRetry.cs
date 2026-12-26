@@ -25,7 +25,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 services.RemoveAll<IDomainEventHandler<OrderShipping>>();
                 services.AddSingleton(evidence);
-                services.AddScoped<IDomainEventHandler<OrderShipping>, PublishBeforeTransientFailure>();
+                services.AddDomainEventHandler<OrderShipping, PublishBeforeTransientFailure>();
             },
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>()
         );
@@ -121,7 +121,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 services.RemoveAll<IDomainEventHandler<OrderShipping>>();
                 services.AddSingleton(evidence);
-                services.AddScoped<IDomainEventHandler<OrderShipping>, PublishBeforeTransientFailure>();
+                services.AddDomainEventHandler<OrderShipping, PublishBeforeTransientFailure>();
             },
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>()
         );
@@ -164,8 +164,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         public int Writes { get; set; }
     }
 
+#pragma warning disable HA015 // Registered by hand: the module would add it to the hosts of the other tests.
     private sealed class PublishBeforeTransientFailure(BridgeTestDbContext db, DirectPublishRetryEvidence evidence)
         : IDomainEventHandler<OrderShipping>
+#pragma warning restore HA015
     {
         public async ValueTask HandleAsync(
             EventContext<OrderShipping> context,
