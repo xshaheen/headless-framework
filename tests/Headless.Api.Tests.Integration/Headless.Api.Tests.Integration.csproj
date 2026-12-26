@@ -29,6 +29,7 @@
     <ProjectReference Include="..\..\src\Headless.Logging.Redaction\Headless.Logging.Redaction.csproj" />
     <ProjectReference Include="..\..\src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
     <ProjectReference Include="..\..\src\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
 </Project>

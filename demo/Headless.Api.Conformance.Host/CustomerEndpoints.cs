@@ -26,17 +26,24 @@ public sealed class CustomerEndpoints : IEndpointGroup
 
         customers.MapGetRequest<ListCustomers, CustomerPage>("");
         customers.MapGetLocaleValues<CustomerStatus>("/statuses");
-        customers.MapGetRequest<GetCustomer, CustomerView>("/{id:guid}").WithOperationId(_GetCustomerOperationId);
+        customers
+            .MapGetRequest<GetCustomer, CustomerView>("/{id:guid}")
+            .WithOperationId(_GetCustomerOperationId)
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         customers.MapPostRequest<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
 
         customers
             .MapPutRequestFromParameters<UpdateCustomer, CustomerView>("/{id:guid}")
             .RequireIfMatch()
-            .WithEntityTagSource(_GetCustomerOperationId);
+            .WithEntityTagSource(_GetCustomerOperationId)
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The archive must not stop halfway when the client goes away.
-        customers.MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive").RunToCompletion();
+        customers
+            .MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive")
+            .RunToCompletion()
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The client sends a bearer token, never a cookie, so the form needs no antiforgery token.
         customers
@@ -55,15 +62,18 @@ public sealed class CustomerEndpoints : IEndpointGroup
                 );
             })
             .TreatBlankFormValuesAsMissing()
-            .DisableAntiforgery();
+            .DisableAntiforgery()
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
-        customers.MapGet("/{id:guid}/export", (Guid id, CustomerStore store) =>
-        {
-            var customer = store.Get(id);
-            var content = JsonSerializer.SerializeToUtf8Bytes(customer, JsonSerializerOptions.Web);
+        customers
+            .MapGet("/{id:guid}/export", (Guid id, CustomerStore store) =>
+            {
+                var customer = store.Get(id);
+                var content = JsonSerializer.SerializeToUtf8Bytes(customer, JsonSerializerOptions.Web);
 
-            return TypedResults.File(content, "application/json", $"customer-{customer.Id:N}.json");
-        });
+                return TypedResults.File(content, "application/json", $"customer-{customer.Id:N}.json");
+            })
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
     }
 }
 

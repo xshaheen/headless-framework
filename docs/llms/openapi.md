@@ -461,7 +461,7 @@ public IActionResult Create(CreateOrderRequest request) => Ok();
 
 `ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentOutOfRangeException` when `statusCode` is outside 400 to 599 and `ArgumentException` when `code` is empty or whitespace.
 
-The declarations are endpoint metadata, so a test can check that a handler answers only codes its operation declares without generating a document: read `endpoint.Metadata.GetOrderedMetadata<ProducesErrorCodeAttribute>()` from `EndpointDataSource.Endpoints`, and compare each attribute's `StatusCode` and `Code` with the responses the handler can return.
+To fail a test when an endpoint answers a code it does not declare, call `EndpointAssertions.ShouldBeValid` with `RequireErrorCodes`. See [Undeclared error codes](testing.md#undeclared-error-codes).
 
 A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
 

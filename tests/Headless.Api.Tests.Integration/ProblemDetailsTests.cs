@@ -8,6 +8,7 @@ using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
 using Headless.Testing;
+using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -644,6 +645,23 @@ public sealed class ProblemDetailsTests : TestBase
         var failure = await act.Should().ThrowAsync<Exception>();
 
         return failure.Which.Message;
+    }
+
+    #endregion
+
+    #region Declared codes
+
+    [Fact]
+    public async Task should_declare_every_error_code_the_mvc_and_minimal_endpoints_answer()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+
+        var act = () =>
+            EndpointAssertions.ShouldBeValid(factory.Services, static options =>
+                options.RequireErrorCodes(typeof(Program).Assembly)
+            );
+
+        act.Should().NotThrow();
     }
 
     #endregion

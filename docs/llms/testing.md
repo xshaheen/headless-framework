@@ -396,7 +396,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
-| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator. See [Endpoint checks](#endpoint-checks). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator and every error code an endpoint answers but does not declare. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -546,7 +546,11 @@ public void should_map_only_valid_endpoints()
 {
     EndpointAssertions.ShouldBeValid(
         App.Services,
-        options => options.RequireValidators(typeof(CreateOrder).Assembly).AllowWithoutValidator(typeof(GetOrder))
+        options =>
+            options
+                .RequireValidators(typeof(CreateOrder).Assembly)
+                .AllowWithoutValidator(typeof(GetOrder))
+                .RequireErrorCodes(typeof(Program).Assembly, typeof(CreateOrder).Assembly)
     );
 }
 ```
@@ -556,6 +560,7 @@ public void should_map_only_valid_endpoints()
 | [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
 | [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
 | [A mediator request has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [An endpoint answers an error code it does not declare, or declares one it cannot answer](#undeclared-error-codes) | An answer the OpenAPI document and the generated clients do not know | With `RequireErrorCodes`, MVC actions included |
 
 **Verify:** map one route twice, and expect the test to fail naming both endpoints.
 
@@ -579,6 +584,51 @@ public void should_map_only_valid_endpoints()
 - An allowed type that has a validator now, has no properties, or is no request of the named assemblies fails the test. Remove it.
 - An open generic validator, registered as `typeof(IValidator<>)`, counts for every request, also for one that its type constraints exclude.
 - The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
+
+### Undeclared error codes
+
+`RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCode(...)` or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
+
+```text
+POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.Closed).
+```
+
+From an endpoint or an MVC action it follows calls, lambdas, async methods, and iterators. It also follows an interface to the type the host registers, a sent request to its handler and to the application's `IRequestBehavior` types, and a created domain event to its handlers.
+
+- **The application declares what its own code creates.** A code counts when an assembly you passed calls a catalog method, an `Error` factory, or an error constructor, also with a code of a Headless package.
+- **Codes the framework answers itself are never reported:** authorization, `If-Match`, idempotency, rate limits, and any other Headless package. Common codes such as `g:not_found` and validation codes are left out too. Statuses are not compared.
+- **A declared code that no code creates is reported,** except a common code or one from a Headless package's catalog.
+
+| Failure | Do this |
+| --- | --- |
+| Can answer but does not declare | Add the declaration the line ends with. When no client ever gets the code, such as one a caller catches, use `AllowUndeclared("POST /orders", OrderErrors.Codes.Closed, "<why>")` |
+| Declares but no code creates | Remove the declaration. When a middleware or filter answers the code, use `AllowUnreachable(endpoint, code, "<what answers it>")` |
+| A call the check cannot follow | Declare the codes behind the call, and pass the method or endpoint the line starts with to `AllowUnseenCalls("OrderImport.Run", "<which codes>")`. An endpoint that reaches the call gets no "declares but no code creates" report |
+| An assembly that was not passed | Pass it to `RequireErrorCodes`. The check names one that followed code calls directly and that references `Headless.Primitives`, itself or through another assembly |
+| An allowance that excuses nothing | Remove it, or write the endpoint and the method exactly as the failure does |
+
+An allowance without a reason throws `ArgumentException`.
+
+The check fails on a call it cannot follow: a member invoked through reflection, `dynamic`, a function pointer, an interface without an implementation, a request without a handler, a request known only as `IRequest`, a code that is no constant, and a delegate that an endpoint takes from the services, from the code that maps it, or from a field no followed code fills with such a type.
+
+It passes in silence over these, so declare their codes yourself and cover them with a request:
+
+- Middleware, Minimal API endpoint filters, MVC filters, MVC model binders, authorization handlers, and what the host maps with `MapException` or `MapError`.
+- Razor Pages, SignalR hubs, and gRPC services.
+- A message or job that is enqueued, because its errors do not reach this response.
+- A registered type that only the framework calls, such as a `DelegatingHandler` or an EF Core interceptor, and an application object that a method passes to the framework without creating it.
+- A stored delegate when followed code creates another delegate of the same type.
+- A domain event the framework raises itself, such as `EntityCreatedEventData<T>`.
+- The constructor of a service that code asks for by a `Type` value, such as `GetRequiredService(type)`.
+- A service that the tests replace with a double. Run the assertion on a host with the application's own registrations.
+
+It reports more than a client gets where only running the code would tell:
+
+- A code that a caller catches, replaces, or only compares still counts.
+- Each keyed registration of a service counts, whichever key the code asks for. So does each type of the application that implements a service the host cannot create outside a request.
+- A type that followed code creates counts wherever an interface it implements is called. Inside a decorator, each implementation of the decorated interface counts.
+
+**Verify:** remove one `.ProducesErrorCode(...)`, and expect the test to fail naming the endpoint, the code, and the path to it.
 
 ### Request binding
 

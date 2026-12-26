@@ -37,9 +37,10 @@ public sealed class ProblemsController : ApiControllerBase
 
     [HttpPost("entity-not-found")]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesErrorCode(StatusCodes.Status404NotFound, DemoErrorCodes.EntityNotFound)]
     public ActionResult GetEntityNotFound()
     {
-        throw Error.NotFound("demo:entity_not_found", "The entity does not exist.");
+        throw Error.NotFound(DemoErrorCodes.EntityNotFound, "The entity does not exist.");
     }
 
     [HttpPost("internal-error")]
@@ -51,9 +52,10 @@ public sealed class ProblemsController : ApiControllerBase
 
     [HttpPost("conflict")]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesErrorCode(StatusCodes.Status409Conflict, DemoErrorCodes.Conflict)]
     public ActionResult GetConflict()
     {
-        throw Error.Conflict("error-code", "Error message");
+        throw Error.Conflict(DemoErrorCodes.Conflict, "Error message");
     }
 
     [HttpPost("unprocessable-entity")]

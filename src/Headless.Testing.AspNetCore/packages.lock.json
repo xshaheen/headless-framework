@@ -312,6 +312,13 @@
           "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
         }
       },
+      "headless.api.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.MultiTenancy.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.checks": {
         "type": "Project",
         "dependencies": {

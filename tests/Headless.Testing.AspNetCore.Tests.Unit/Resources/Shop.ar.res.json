@@ -1,0 +1,11 @@
+{
+  "errors": {
+    "closed": "المتجر مغلق.",
+    "sold_out": "لم يتبق سوى {count}.",
+    "unknown_order": "الطلب غير موجود.",
+    "payment": {
+      "too_many_attempts": "محاولات كثيرة. حاول مرة أخرى بعد {wait}."
+    },
+    "name_taken": "الاسم مستخدم."
+  }
+}
