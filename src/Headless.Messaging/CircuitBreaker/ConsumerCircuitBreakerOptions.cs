@@ -28,7 +28,8 @@ public sealed class ConsumerCircuitBreakerOptions
 
     /// <summary>
     /// Gets or sets the initial duration the circuit stays open before transitioning to half-open
-    /// for this consumer. When <see langword="null"/>, the global
+    /// for this consumer. Must be greater than zero and at most the global
+    /// <see cref="CircuitBreakerOptions.MaxOpenDuration"/>. When <see langword="null"/>, the global
     /// <see cref="CircuitBreakerOptions.OpenDuration"/> is used.
     /// </summary>
     public TimeSpan? OpenDuration { get; set; }

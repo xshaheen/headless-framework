@@ -785,11 +785,11 @@ public sealed class CircuitBreakerIntegrationTests : TestBase
             "_ReopenAfterResumeFailureAsync",
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
             null,
-            [typeof(string), typeof(long)],
+            [typeof(string), typeof(long), typeof(CircuitBreakerState)],
             null
         )!;
 
-        await (Task)reopenMethod.Invoke(stateManager, [circuitGroup, currentEpoch])!;
+        await (Task)reopenMethod.Invoke(stateManager, [circuitGroup, currentEpoch, CircuitBreakerState.HalfOpen])!;
 
         stateManager.GetState(circuitGroup).Should().Be(CircuitBreakerState.Open);
         await replacementClient.Received(1).PauseAsync(Arg.Any<CancellationToken>());

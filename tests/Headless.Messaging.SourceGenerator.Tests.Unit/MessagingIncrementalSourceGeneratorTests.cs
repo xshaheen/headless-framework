@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -9,7 +10,7 @@ namespace Tests;
 /// The declaration rules of the Messaging generator: what one consumer class registers, and every rule that fails or
 /// warns at build time instead of at startup.
 /// </summary>
-public sealed class MessagingIncrementalSourceGeneratorTests
+public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 {
     private const string _Usings = """
         using System.Threading;
@@ -840,6 +841,66 @@ public sealed class MessagingIncrementalSourceGeneratorTests
     }
 
     [Fact]
+    public void should_fail_a_cross_assembly_protected_internal_message_type_that_generated_code_cannot_access()
+    {
+        // given — a base class in another assembly implements IConsume<ProtectedInternalEvent>; a derived consumer
+        // compiles cleanly without InternalsVisibleTo, but top-level generated code cannot reference the message type
+        const string baseSource =
+            _Usings
+            + """
+                namespace SharedContracts;
+
+                public abstract class BaseEventHost : IConsume<BaseEventHost.SecretEvent>
+                {
+                    protected internal sealed record SecretEvent(string Id);
+
+                    ValueTask IConsume<SecretEvent>.ConsumeAsync(
+                        ConsumeContext<SecretEvent> context,
+                        CancellationToken cancellationToken
+                    ) => default;
+                }
+                """;
+        var baseCompilation = GeneratorTestHelper.CreateCompilation(
+            "SharedContracts",
+            [("BaseEventHost.cs", baseSource)]
+        );
+        using var baseAssemblyStream = new MemoryStream();
+        baseCompilation.Emit(baseAssemblyStream, cancellationToken: AbortToken).Success.Should().BeTrue();
+        var baseReference = MetadataReference.CreateFromImage(baseAssemblyStream.ToArray());
+
+        const string consumerSource =
+            _Usings
+            + """
+                using SharedContracts;
+
+                namespace Billing;
+
+                [BusConsumer("billing.secret")]
+                public sealed class SecretConsumer : BaseEventHost;
+                """;
+
+        // Verify the consumer code itself compiles cleanly against the referenced assembly before generation.
+        var inputCompilation = GeneratorTestHelper
+            .CreateCompilation("Billing.Consumers", [("Billing.Consumers.cs", consumerSource)])
+            .AddReferences(baseReference);
+        inputCompilation
+            .GetDiagnostics(AbortToken)
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Should()
+            .BeEmpty();
+
+        // when
+        var driver = GeneratorTestHelper.Run("Billing.Consumers", consumerSource, [baseReference], out _, out _);
+
+        // then
+        _Single(driver, "HM007")
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("BaseEventHost.SecretEvent");
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_register_one_batch_entry_per_implemented_batch_message_with_one_batch_dispatcher()
     {
         // given
@@ -913,6 +974,77 @@ public sealed class MessagingIncrementalSourceGeneratorTests
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("OrderProjection");
         _Text(diagnostic).Should().Be("BusConsumer(\"sales.order-projection\")");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle();
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_fail_a_class_that_implements_both_a_responder_and_a_batch_consume_interface()
+    {
+        // given
+        const string source =
+            _Usings
+            + """
+                namespace Pricing;
+
+                public sealed record LineAdded(string Sku);
+                public sealed record GetQuote(string Sku);
+                public sealed record Quote(decimal Price);
+
+                [QueueConsumer("pricing.mixed-responder")]
+                public sealed class MixedResponder : IConsumeBatch<LineAdded>, IRespond<GetQuote, Quote>
+                {
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                        new(new Quote(1m));
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source);
+
+        // then
+        var diagnostic = _Single(driver, "HM015");
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("MixedResponder");
+        _Text(diagnostic).Should().Be("QueueConsumer(\"pricing.mixed-responder\")");
+        GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle();
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_fail_a_class_that_batch_consumes_and_responds_to_the_same_message()
+    {
+        // given
+        const string source =
+            _Usings
+            + """
+                namespace Pricing;
+
+                public sealed record GetQuote(string Sku);
+                public sealed record Quote(decimal Price);
+
+                [QueueConsumer("pricing.get-quote")]
+                public sealed class GetQuoteBatchResponder : IConsumeBatch<GetQuote>, IRespond<GetQuote, Quote>
+                {
+                    public ValueTask ConsumeAsync(ConsumeBatchContext<GetQuote> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                        new(new Quote(1m));
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source);
+
+        // then
+        var mixed = _Single(driver, "HM015");
+        mixed.Severity.Should().Be(DiagnosticSeverity.Error);
+        var collision = _Single(driver, "HM012");
+        collision.Severity.Should().Be(DiagnosticSeverity.Error);
+        collision
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("GetQuoteBatchResponder")
+            .And.Contain("Pricing.GetQuote");
         driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
     }
 

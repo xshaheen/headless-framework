@@ -139,7 +139,9 @@ public interface ICircuitBreakerMonitor
     /// <summary>
     /// Force-resets the circuit for the specified consumer to <see cref="CircuitBreakerState.Closed"/>,
     /// cancelling any open timer and resetting the escalation level to zero. Invokes the resume callback
-    /// if the circuit was previously Open or HalfOpen. This is the operator/agent manual recovery path.
+    /// if the circuit was previously Open or HalfOpen. If resuming the transport fails, the circuit
+    /// reopens with a fresh recovery timer and best-effort pause before rethrowing. This is the operator/agent
+    /// manual recovery path.
     /// </summary>
     /// <param name="consumerKey">
     /// The lane-qualified circuit key, as listed by <see cref="KnownConsumers"/> and <see cref="GetAllStates"/>.

@@ -115,4 +115,38 @@ public sealed class TransportMessageEqualityTests : TestBase
         none.GetHashCode().Should().Be(empty.GetHashCode());
         (none == message).Should().BeFalse();
     }
+
+    [Fact]
+    public void should_compare_header_keys_ordinally_and_symmetrically_regardless_of_dictionary_comparer()
+    {
+        // given
+        var body = "payload"u8.ToArray();
+        var ordinal = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["a"] = "1" },
+            body
+        );
+        var ignoreCaseDifferentCase = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["A"] = "1" },
+            body
+        );
+        var ignoreCaseSameCase = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["a"] = "1" },
+            body
+        );
+        var ignoreCaseLower = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["a"] = "1" },
+            body
+        );
+
+        // then — case mismatch is unequal in both directions, even when both sides ignore case
+        ordinal.Equals(ignoreCaseDifferentCase).Should().BeFalse();
+        ignoreCaseDifferentCase.Equals(ordinal).Should().BeFalse();
+        ignoreCaseLower.Equals(ignoreCaseDifferentCase).Should().BeFalse();
+        ignoreCaseDifferentCase.Equals(ignoreCaseLower).Should().BeFalse();
+
+        // exact-case match is equal in both directions with matching hash codes
+        ordinal.Equals(ignoreCaseSameCase).Should().BeTrue();
+        ignoreCaseSameCase.Equals(ordinal).Should().BeTrue();
+        ordinal.GetHashCode().Should().Be(ignoreCaseSameCase.GetHashCode());
+    }
 }

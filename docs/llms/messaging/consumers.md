@@ -113,8 +113,8 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
 - **Migrating from `Message<T>(name, version)`.** Pass the message's actual lane (`MessageLanes.Bus` for broadcast events, `MessageLanes.Queue` for commands, work items, and request/reply, or `MessageLanes.Both` for shared dual-lane contracts). Remove host `RestrictTo<T>` calls that only existed to exclude the unused lane of a single-lane contract. Keep `RestrictTo<T>` only when narrowing a shared `MessageLanes.Both` contract on a specific host.
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
 - `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
-- Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
-- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. Consumer identities are never prefixed.
+- Explicit names (contract names and `PublishOptions.MessageName`) go through one validator: at most 200 characters, ASCII letters, digits, dots, hyphens, and underscores, with no leading, trailing, or consecutive dots. Invalid names are rejected before publish.
+- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. The 200 characters include the prefix. Consumer identities are never prefixed.
 
 ### Restricting a contract to one lane
 
@@ -266,7 +266,7 @@ A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The hos
 
 ### Write a batch consumer
 
-1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` beside them ([HM015](../messaging.md#hm015)).
+1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` or `IRespond<TRequest, TResponse>` beside them ([HM015](../messaging.md#hm015)).
 2. Read each message from `context.Messages`. Write everything once, after the loop.
 3. Call `context.Fail(message, exception)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
 4. Tune the limits by identity on the host.
@@ -414,7 +414,7 @@ Startup collects every refusal and throws one `InvalidOperationException` that s
 | `Batch(...)`, `UseBatchMiddleware<T>()`, or `Batch:*` configuration on a consumer that does not implement `IConsumeBatch<T>` | `... gives consumer '{identity}' batch settings, but it handles one message at a time` |
 | `Batch:MaxSize` outside 1 to 1000, a `Batch:MaxWait` that is not a positive duration, or another key under `Batch` | `Configuration '{path}' must be ...` or `... is not a batch setting` |
 
-Within one class, the build already fails for `IConsume<T>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
+Within one class, the build already fails for `IConsume<T>` or `IRespond<TRequest, TResponse>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
 
 ### What cannot batch
 

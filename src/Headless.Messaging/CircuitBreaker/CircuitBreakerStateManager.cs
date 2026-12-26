@@ -40,8 +40,6 @@ internal sealed class CircuitBreakerStateManager(
 
     private readonly ConcurrentDictionary<string, ConsumerCircuitState> _circuits = new(StringComparer.Ordinal);
 
-    private readonly CancellationTokenSource _disposalCts = new();
-
     private long _epochCounter;
 
     private int _disposed;
@@ -792,7 +790,17 @@ internal sealed class CircuitBreakerStateManager(
 
         if (resumeCallback is not null)
         {
-            await resumeCallback(resumeEpoch).ConfigureAwait(false);
+            try
+            {
+                await resumeCallback(resumeEpoch).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.ResumeCallbackFailed(ex, LogSanitizer.Sanitize(consumerKey));
+                await _ReopenAfterResumeFailureAsync(consumerKey, resumeEpoch, CircuitBreakerState.Closed)
+                    .ConfigureAwait(false);
+                throw;
+            }
         }
 
         return true;
@@ -897,8 +905,8 @@ internal sealed class CircuitBreakerStateManager(
     }
 
     /// <summary>
-    /// Asynchronously disposes all per-consumer <see cref="Timer"/> instances and cancels
-    /// any in-flight resume callbacks. Preferred over <see cref="Dispose"/> because it
+    /// Asynchronously disposes all per-consumer <see cref="Timer"/> instances and waits for
+    /// any in-flight resume callbacks to complete. Preferred over <see cref="Dispose"/> because it
     /// can await timer disposal, ensuring no callbacks fire after this method returns.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -907,8 +915,6 @@ internal sealed class CircuitBreakerStateManager(
         {
             return;
         }
-
-        await _disposalCts.CancelAsync().ConfigureAwait(false);
 
         foreach (var state in _circuits.Values)
         {
@@ -932,8 +938,7 @@ internal sealed class CircuitBreakerStateManager(
                 await timerToDispose.DisposeAsync().ConfigureAwait(false);
             }
 
-            // Await every pending resume. The TCS makes queued-but-not-started work observable
-            // even when cancellation causes Task.Run to skip its body.
+            // Await every pending resume so no callback continues running after disposal completes.
             foreach (var resumeTask in resumeTasks)
             {
                 try
@@ -942,18 +947,15 @@ internal sealed class CircuitBreakerStateManager(
                 }
                 catch (OperationCanceledException)
                 {
-                    // Expected — disposal canceled the token
+                    // Expected when a resume callback observes shutdown cancellation
                 }
             }
         }
-
-        _disposalCts.Dispose();
     }
 
     /// <summary>
     /// Synchronously disposes all per-consumer <see cref="Timer"/> instances and blocks on any
-    /// in-flight resume tasks to ensure <see cref="_disposalCts"/>
-    /// is not disposed while a background task still holds a reference to its token.
+    /// in-flight resume tasks so no callback continues running after disposal completes.
     /// Prefer <see cref="DisposeAsync"/> when an async context is available.
     /// </summary>
     public void Dispose()
@@ -962,8 +964,6 @@ internal sealed class CircuitBreakerStateManager(
         {
             return;
         }
-
-        _disposalCts.Cancel();
 
         foreach (var state in _circuits.Values)
         {
@@ -984,9 +984,7 @@ internal sealed class CircuitBreakerStateManager(
 
             timerToDispose?.Dispose();
 
-            // Block on every in-flight resume so _disposalCts isn't disposed while
-            // the task still holds a reference to its token, which would cause
-            // ObjectDisposedException inside the background task.
+            // Block on every in-flight resume so no callback continues running after disposal completes.
             foreach (var resumeTask in resumeTasks)
             {
                 try
@@ -994,7 +992,7 @@ internal sealed class CircuitBreakerStateManager(
                     resumeTask.GetAwaiter().GetResult();
                 }
                 catch (OperationCanceledException)
-                { /* expected — disposal canceled the token */
+                { /* expected when a resume callback observes shutdown cancellation */
                 }
                 catch (Exception ex)
                 {
@@ -1002,13 +1000,16 @@ internal sealed class CircuitBreakerStateManager(
                 }
             }
         }
-
-        _disposalCts.Dispose();
     }
 
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
+
+    private bool _IsDisposed()
+    {
+        return Volatile.Read(ref _disposed) != 0;
+    }
 
     private long _NextEpoch()
     {
@@ -1047,7 +1048,9 @@ internal sealed class CircuitBreakerStateManager(
         // get reclaimed and deferred in a loop; a backward jump over-defers the consumer).
         // Every Reopened call site assigns OpenedAt first, so the remaining duration equals the
         // full open duration at reopen time.
-        return timeProvider.GetUtcNow().Add(_GetRemainingOpenDuration(state));
+        var now = timeProvider.GetUtcNow();
+        var remaining = _GetRemainingOpenDuration(state);
+        return remaining >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(remaining);
     }
 
     private static void _CompleteRetryProbeOutcome(
@@ -1169,7 +1172,7 @@ internal sealed class CircuitBreakerStateManager(
         {
             // If the epoch has moved on (another thread transitioned the state while we
             // were outside the lock), this timer is already stale — dispose it immediately.
-            if (state.CurrentEpoch != epoch || Volatile.Read(ref _disposed) != 0)
+            if (state.CurrentEpoch != epoch || _IsDisposed())
             {
                 stale = true;
             }
@@ -1231,7 +1234,7 @@ internal sealed class CircuitBreakerStateManager(
 
     private void _OnOpenTimerElapsed(object? timerState)
     {
-        if (_disposalCts.IsCancellationRequested)
+        if (_IsDisposed())
         {
             return;
         }
@@ -1289,68 +1292,67 @@ internal sealed class CircuitBreakerStateManager(
         TaskCompletionSource? resumeTcs
     )
     {
-        if (resumeCallback is not null)
+        if (resumeCallback is null)
         {
-            // Run on a thread-pool thread to avoid blocking the timer callback thread.
-            // Use _disposalCts.Token for race-free cancellation — the Volatile.Read(_disposed) check
-            // can race with Dispose (callback captures resumeCallback before Dispose nulls it).
-            var ct = _disposalCts.Token;
-
-            // Fire-and-forget: the work is tracked through resumeTcs.Task in the consumer's
-            // in-flight set. The discard suppresses VSTHRD110/MA0134.
-            _ = Task.Run(
-                    async () =>
-                    {
-                        try
-                        {
-                            if (ct.IsCancellationRequested)
-                            {
-                                return;
-                            }
-
-                            try
-                            {
-                                await resumeCallback(epoch).ConfigureAwait(false);
-                            }
-                            catch (Exception ex)
-                            {
-                                if (ct.IsCancellationRequested)
-                                {
-                                    return;
-                                }
-
-                                logger.ResumeCallbackFailed(ex, LogSanitizer.Sanitize(consumerKey));
-                                await _ReopenAfterResumeFailureAsync(consumerKey, epoch).ConfigureAwait(false);
-                            }
-                        }
-                        finally
-                        {
-                            resumeTcs!.TrySetResult();
-                            state.InFlightResumes.TryRemove(resumeTcs.Task, out _);
-                        }
-                    },
-                    ct
-                )
-                .ContinueWith(
-                    // If Task.Run itself is canceled before the body runs (ct already canceled),
-                    // the TCS would never complete — complete it here as a fallback.
-                    static (_, s) =>
-                    {
-                        var (source, currentState) = ((TaskCompletionSource, ConsumerCircuitState))s!;
-                        source.TrySetResult();
-                        currentState.InFlightResumes.TryRemove(source.Task, out byte _);
-                    },
-                    (resumeTcs, state),
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnCanceled,
-                    TaskScheduler.Default
-                );
+            return;
         }
+
+        // Run on a thread-pool thread to avoid blocking the timer callback thread. Fire-and-forget: the work is tracked
+        // through resumeTcs.Task in the consumer's in-flight set, and the discard suppresses VSTHRD110/MA0134. No
+        // cancellation token, because a cancelled start would skip the finally block that completes resumeTcs, and
+        // whoever awaits the in-flight set would wait forever.
+        _ = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    if (_IsDisposed())
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        await resumeCallback(epoch).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (_IsDisposed())
+                        {
+                            return;
+                        }
+
+                        logger.ResumeCallbackFailed(ex, LogSanitizer.Sanitize(consumerKey));
+                        await _ReopenAfterResumeFailureAsync(consumerKey, epoch, CircuitBreakerState.HalfOpen)
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    resumeTcs!.TrySetResult();
+                    state.InFlightResumes.TryRemove(resumeTcs.Task, out _);
+                }
+            },
+            CancellationToken.None
+        );
     }
 
-    private async Task _ReopenAfterResumeFailureAsync(string consumerKey, long failedEpoch)
+    /// <summary>
+    /// Reopens the circuit after its transport could not resume, so a fresh open timer retries the resume.
+    /// </summary>
+    /// <param name="consumerKey">The consumer whose resume callback failed.</param>
+    /// <param name="failedEpoch">The epoch the resume ran in. A circuit that has moved on since is left alone.</param>
+    /// <param name="resumedState">
+    /// The state the resume ran in: <see cref="CircuitBreakerState.HalfOpen"/> after the open timer,
+    /// <see cref="CircuitBreakerState.Closed"/> after a manual reset.
+    /// </param>
+    private async Task _ReopenAfterResumeFailureAsync(
+        string consumerKey,
+        long failedEpoch,
+        CircuitBreakerState resumedState
+    )
     {
-        if (_disposalCts.IsCancellationRequested)
+        if (_IsDisposed())
         {
             return;
         }
@@ -1373,7 +1375,7 @@ internal sealed class CircuitBreakerStateManager(
 
         lock (stateLock)
         {
-            if (state.State is not CircuitBreakerState.HalfOpen || state.CurrentEpoch != failedEpoch)
+            if (state.State != resumedState || state.CurrentEpoch != failedEpoch)
             {
                 return;
             }
@@ -1404,7 +1406,7 @@ internal sealed class CircuitBreakerStateManager(
 
         if (pauseCallback is not null)
         {
-            if (_disposalCts.IsCancellationRequested)
+            if (_IsDisposed())
             {
                 return;
             }

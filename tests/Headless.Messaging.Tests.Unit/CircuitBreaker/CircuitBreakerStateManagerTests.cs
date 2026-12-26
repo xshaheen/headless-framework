@@ -275,6 +275,11 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
             serviceType == typeof(IEnumerable<ICircuitStateObserver>) ? new[] { observer } : null;
     }
 
+    private sealed class DelegateCircuitObserver(Action<string> onChanged) : ICircuitStateObserver
+    {
+        public void OnCircuitChanged(string circuitKey) => onChanged(circuitKey);
+    }
+
     // -------------------------------------------------------------------------
     // Observer & Container Lifecycle Tests
     // -------------------------------------------------------------------------
@@ -962,6 +967,116 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
     }
 
     [Fact]
+    public async Task reset_reopens_circuit_arms_timer_and_rethrows_when_resume_callback_fails()
+    {
+        var attempts = 0;
+        var openDuration = TimeSpan.FromMinutes(1);
+        await using var h = _CreateHarness(failureThreshold: 1, openDuration: openDuration, onResume: _ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new InvalidOperationException("broker unreachable");
+            }
+
+            return ValueTask.CompletedTask;
+        });
+
+        await h.TripAsync();
+        await h.WaitForPauseAsync();
+
+        // when — manual reset fails while resuming the transport
+        var act = async () => await h.Manager.ResetAsync(_Group, AbortToken);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("broker unreachable");
+
+        // then — circuit is reopened (not wedged Closed), paused again, and re-armed to recover
+        h.Manager.GetState(_Group).Should().Be(CircuitBreakerState.Open);
+        h.PauseCount.Should().Be(2);
+        h.LastPauseEpoch.Should().BeGreaterThan(h.LastResumeEpoch);
+
+        // Operator retry succeeds once the broker recovers, and the timer is also armed.
+        var recovered = await h.Manager.ResetAsync(_Group, AbortToken);
+        recovered.Should().BeTrue();
+        h.Manager.GetState(_Group).Should().Be(CircuitBreakerState.Closed);
+    }
+
+    [Fact]
+    public async Task reset_failure_arms_open_timer_for_automatic_halfopen_recovery()
+    {
+        var attempts = 0;
+        var openDuration = TimeSpan.FromMinutes(1);
+        await using var h = _CreateHarness(failureThreshold: 1, openDuration: openDuration, onResume: _ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new InvalidOperationException("broker unreachable");
+            }
+
+            return ValueTask.CompletedTask;
+        });
+
+        await h.TripAsync();
+        await h.WaitForPauseAsync();
+
+        var act = async () => await h.Manager.ResetAsync(_Group, AbortToken);
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        await h.WaitForResumeAsync(); // drain the failed reset's resume event
+
+        // when — the re-armed open timer elapses
+        await h.AdvanceToHalfOpenAsync(openDuration);
+
+        // then — automatic recovery transitions to HalfOpen and invokes resume again
+        h.Manager.GetState(_Group).Should().Be(CircuitBreakerState.HalfOpen);
+        h.ResumeCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task remove_consumer_and_dispose_during_halfopen_transition_do_not_throw_or_deadlock()
+    {
+        var laneGroup = CircuitBreakerKeys.For(MessageLane.Queue, _Group);
+        CircuitBreakerStateManager? manager = null;
+        Task? removalTask = null;
+        var triggered = false;
+
+        // Interleave RemoveConsumerAsync + Dispose between InFlightResumes registration and _StartResumeCallback.
+        var observer = new DelegateCircuitObserver(key =>
+        {
+            if (
+                !triggered
+                && string.Equals(key, laneGroup, StringComparison.Ordinal)
+                && manager!.GetState(laneGroup) == CircuitBreakerState.HalfOpen
+            )
+            {
+                triggered = true;
+                removalTask = manager.RemoveConsumerAsync(laneGroup).AsTask();
+                manager.Dispose();
+            }
+        });
+
+        await using var h = _CreateHarness(
+            failureThreshold: 1,
+            openDuration: TimeSpan.FromMinutes(1),
+            group: laneGroup,
+            observer: observer
+        );
+        manager = h.Manager;
+
+        await h.TripAsync();
+
+        // when — advancing past openDuration triggers HalfOpen, invokes observer (which removes + disposes),
+        // and enters _StartResumeCallback after disposal has completed.
+        var act = () =>
+        {
+            h.TimeProvider.Advance(TimeSpan.FromMinutes(1));
+            _ = h.Manager.GetRetryDecision(MessageLane.Queue, _Group);
+        };
+
+        // then — no ObjectDisposedException and RemoveConsumerAsync completes instead of deadlocking
+        act.Should().NotThrow();
+        triggered.Should().BeTrue();
+        await removalTask!.Bounded();
+    }
+
+    [Fact]
     public async Task dispose_waits_for_every_blocked_resume()
     {
         var laneGroup = CircuitBreakerKeys.For(MessageLane.Queue, _Group);
@@ -1592,5 +1707,35 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
         h.Manager.GetState(_Group).Should().Be(CircuitBreakerState.Open);
         await h.Manager.AbortHalfOpenProbeAsync(_Group);
         h.Manager.GetState(_Group).Should().Be(CircuitBreakerState.Open);
+    }
+
+    [Fact]
+    public async Task should_clamp_next_probe_at_and_complete_transitions_near_date_time_offset_max_value()
+    {
+        var laneGroup = CircuitBreakerKeys.For(MessageLane.Queue, _Group);
+        await using var h = _CreateHarness(
+            failureThreshold: 1,
+            openDuration: TimeSpan.FromSeconds(30),
+            group: laneGroup,
+            startTime: DateTimeOffset.MaxValue - TimeSpan.FromSeconds(5)
+        );
+
+        // when — trip near DateTimeOffset.MaxValue
+        await h.TripAsync();
+
+        // then — transition completes with pause and clamped NextProbeAt instead of overflowing inside the lock
+        h.Manager.GetState(laneGroup).Should().Be(CircuitBreakerState.Open);
+        h.PauseCount.Should().Be(1);
+        var deferred = h.Manager.GetRetryDecision(MessageLane.Queue, _Group);
+        deferred.Kind.Should().Be(CircuitRetryDecisionKind.Defer);
+        deferred.NextProbeAt.Should().Be(DateTimeOffset.MaxValue);
+
+        // Reset and force-open at exact DateTimeOffset.MaxValue
+        await h.Manager.ResetAsync(laneGroup, AbortToken);
+        h.TimeProvider.Advance(TimeSpan.FromSeconds(5));
+        (await h.Manager.ForceOpenAsync(laneGroup, AbortToken)).Should().BeTrue();
+        h.Manager.GetState(laneGroup).Should().Be(CircuitBreakerState.Open);
+        h.PauseCount.Should().Be(2);
+        h.Manager.GetRetryDecision(MessageLane.Queue, _Group).NextProbeAt.Should().Be(DateTimeOffset.MaxValue);
     }
 }

@@ -50,8 +50,16 @@ public interface IProviderMissingPayloadValidation
 public readonly record struct ProviderHeaderContribution(string HeaderName, Func<object, string?> Selector)
 {
     /// <summary>Gets the header to set.</summary>
-    public string HeaderName { get; init; } = Argument.IsNotNullOrWhiteSpace(HeaderName);
+    public string HeaderName
+    {
+        get;
+        init => field = Argument.IsNotNullOrWhiteSpace(value);
+    } = Argument.IsNotNullOrWhiteSpace(HeaderName);
 
     /// <summary>Gets the selector that reads the header value from the payload.</summary>
-    public Func<object, string?> Selector { get; init; } = Argument.IsNotNull(Selector);
+    public Func<object, string?> Selector
+    {
+        get;
+        init => field = Argument.IsNotNull(value);
+    } = Argument.IsNotNull(Selector);
 }

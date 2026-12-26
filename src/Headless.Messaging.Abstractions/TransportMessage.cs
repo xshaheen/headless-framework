@@ -105,28 +105,8 @@ public readonly struct TransportMessage(IDictionary<string, string?> headers, Re
     {
         // default(TransportMessage) skips the constructor and has no headers. Mock argument matchers compare against
         // it, so equality treats missing headers as empty instead of throwing.
-        var ownHeaders = Headers ?? _NoHeaders;
-        var otherHeaders = other.Headers ?? _NoHeaders;
-
-        if (ownHeaders.Count != otherHeaders.Count)
-        {
-            return false;
-        }
-
-        foreach (var pair in ownHeaders)
-        {
-            if (!otherHeaders.TryGetValue(pair.Key, out var otherValue))
-            {
-                return false;
-            }
-
-            if (!string.Equals(pair.Value, otherValue, StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-
-        return Body.Span.SequenceEqual(other.Body.Span);
+        return MessageOptions.HeadersEqual(Headers ?? _NoHeaders, other.Headers ?? _NoHeaders)
+            && Body.Span.SequenceEqual(other.Body.Span);
     }
 
     /// <inheritdoc />
@@ -138,7 +118,7 @@ public readonly struct TransportMessage(IDictionary<string, string?> headers, Re
     /// <inheritdoc />
     public override int GetHashCode()
     {
-        // Equals is order-independent (TryGetValue per key); GetHashCode must also be
+        // Equals is order-independent with ordinal key/value comparison; GetHashCode must also be
         // order-independent so the equality contract holds for dictionaries with the same
         // content but different insertion order. XOR is commutative, so pair hashes can be
         // accumulated in any traversal order without affecting the final value.

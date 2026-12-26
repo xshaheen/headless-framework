@@ -159,6 +159,21 @@ public sealed class ProviderHeaderContributionTests
         prepared.Message.Headers.Should().NotContainKey(_ProviderHeader);
     }
 
+    [Fact]
+    public void should_validate_provider_header_contribution_init_setters()
+    {
+        // given
+        var contribution = new ProviderHeaderContribution(_ProviderHeader, static _ => "value");
+
+        // when
+        var blankHeader = () => contribution with { HeaderName = " " };
+        var nullSelector = () => contribution with { Selector = null! };
+
+        // then
+        blankHeader.Should().Throw<ArgumentException>();
+        nullSelector.Should().Throw<ArgumentNullException>();
+    }
+
     private static MessagePublishRequestFactory _CreateFactory(params object[] providerConfigs)
     {
         return _CreateFactory(

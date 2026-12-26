@@ -67,4 +67,28 @@ public sealed class StartupValidationTests : TestBase
             .Contain(nameof(MessagingOptions.MessageNamePrefix));
         broker.SubscriptionsFor(MessageLane.Queue, $"prod..{PipelineOrder.Name}").Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task should_fail_startup_before_any_consumer_subscribes_when_the_prefix_makes_a_message_name_too_long()
+    {
+        // given: the prefix and the name each fit in 200 characters, but joined by the dot they have 201
+        var broker = new SimulatedBroker(new SimulationClock());
+        var prefix = new string('p', 200 - PipelineOrder.Name.Length);
+
+        // when
+        var start = () =>
+            PipelineHosts.StartAsync(
+                new PipelineProbe(),
+                AbortToken,
+                setup => setup.Options.MessageNamePrefix = prefix,
+                broker
+            );
+
+        // then
+        (await start.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .Contain("maximum length of 200")
+            .And.Contain(nameof(MessagingOptions.MessageNamePrefix));
+        broker.SubscriptionsFor(MessageLane.Queue, $"{prefix}.{PipelineOrder.Name}").Should().BeEmpty();
+    }
 }
