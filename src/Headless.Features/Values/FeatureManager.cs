@@ -895,23 +895,11 @@ internal sealed class FeatureManager(
     )
     {
         var name = definition.Name;
-        IEnumerable<IFeatureValueReadProvider> providers = valueProviderManager.ValueProviders;
-
-        if (providerName is not null)
-        {
-            providers = providers.SkipWhile(c => !string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        if (!fallback)
-        {
-            providers = providers.TakeWhile(c => string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        var chain = providers.Where(provider => _AllowsProvider(definition, provider.Name)).ToArray();
+        var chain = _GetChain(definition, valueProviderManager.ValueProviders, providerName, fallback);
         var cached = await _ReadCachedChainAsync(chain, [definition], providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             var provider = chain[i];
             var pk = string.Equals(provider.Name, providerName, StringComparison.Ordinal) ? providerKey : null;
@@ -932,6 +920,58 @@ internal sealed class FeatureManager(
     }
 
     /// <summary>
+    /// The providers a read of <paramref name="definition"/> asks, in order: from the one the caller names, or from the
+    /// first, leaving out those the definition does not accept.
+    /// </summary>
+    /// <remarks>
+    /// Returns <paramref name="providers"/> itself when the read uses all of them, which is the usual read and so the one
+    /// that must not copy. The result is not kept per definition, because a definition's rules can change in place.
+    /// </remarks>
+    private static IReadOnlyList<IFeatureValueReadProvider> _GetChain(
+        FeatureDefinition definition,
+        IReadOnlyList<IFeatureValueReadProvider> providers,
+        string? providerName,
+        bool fallback
+    )
+    {
+        var start = 0;
+
+        if (providerName is not null)
+        {
+            while (
+                start < providers.Count && !string.Equals(providers[start].Name, providerName, StringComparison.Ordinal)
+            )
+            {
+                start++;
+            }
+        }
+
+        if (start == 0 && fallback && definition.Providers.Count == 0)
+        {
+            return providers;
+        }
+
+        var chain = new List<IFeatureValueReadProvider>(providers.Count - start);
+
+        for (var i = start; i < providers.Count; i++)
+        {
+            var name = providers[i].Name;
+
+            if (!fallback && !string.Equals(name, providerName, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (_AllowsProvider(definition, name))
+            {
+                chain.Add(providers[i]);
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>
     /// Reads the cached entries of every built-in store provider in <paramref name="chain"/> for
     /// <paramref name="features"/> in one cache call, indexed like the chain and keyed by feature name;
     /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
@@ -944,7 +984,7 @@ internal sealed class FeatureManager(
     /// order and results and calls a provider only for a miss.
     /// </remarks>
     private static async Task<PrefetchedProvider?[]?> _ReadCachedChainAsync(
-        IFeatureValueReadProvider[] chain,
+        IReadOnlyList<IFeatureValueReadProvider> chain,
         List<FeatureDefinition> features,
         string? providerName,
         string? providerKey,
@@ -961,7 +1001,7 @@ internal sealed class FeatureManager(
         bool[]? prefetched = null;
         var count = 0;
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (
                 chain[i] is not (TenantFeatureValueProvider or EditionFeatureValueProvider)
@@ -1001,8 +1041,8 @@ internal sealed class FeatureManager(
             }
 
             sharedStore = store;
-            providerKeys ??= new string?[chain.Length];
-            prefetched ??= new bool[chain.Length];
+            providerKeys ??= new string?[chain.Count];
+            prefetched ??= new bool[chain.Count];
             providerKeys[i] = resolvedKey;
             prefetched[i] = true;
             count++;
@@ -1014,10 +1054,10 @@ internal sealed class FeatureManager(
         }
 
         // Flat, indexed (provider index * feature count + feature index).
-        var cacheKeys = new string[chain.Length * features.Count];
+        var cacheKeys = new string[chain.Count * features.Count];
         var allKeys = new List<string>(count * features.Count);
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (!prefetched[i])
             {
@@ -1037,9 +1077,9 @@ internal sealed class FeatureManager(
         }
 
         var entries = await sharedStore.GetCachedAsync(allKeys, cancellationToken).ConfigureAwait(false);
-        var result = new PrefetchedProvider?[chain.Length];
+        var result = new PrefetchedProvider?[chain.Count];
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (!prefetched[i])
             {
