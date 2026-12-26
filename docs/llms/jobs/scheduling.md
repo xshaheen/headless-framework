@@ -178,7 +178,7 @@ var jobId = await scheduler.EnqueueAsync(
 
 - **Identity.** The reservation is (tenant or system scope, function, contract version, key). The payload is not part of it. A repeat with different arguments inside the window returns the first call's job id.
 - **Window, not exactly-once.** This deduplicates enqueues. It does not make execution exactly-once.
-- **Lifetime.** The key survives the job's completion, failure, cancellation, and retention deletion. Only expiry releases it. A background sweep deletes expired reservations once per `FallbackIntervalChecker`, in batches of 1,000 judged by the store's clock.
+- **Lifetime.** The key survives the job's completion, failure, cancellation, and retention deletion. Only expiry releases it. A background sweep deletes expired reservations once per `FallbackIntervalChecker`, in up to 100 batches of 1,000 judged by the store's clock.
 - **Contention.** Same-key callers serialize on a transaction-owned key lock with a bounded wait. A creator that holds a long-open transaction makes same-key callers time out rather than see its result.
 - **Rejected on** keyed, recurring, and chain scheduling, and in startup policies. The window is never inherited from host or function policy.
 

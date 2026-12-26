@@ -4304,9 +4304,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             async (dbContext, ct) =>
             {
                 // An owner is active while it holds an unfinished row's lease. A lease the run already ended no longer
-                // names a claim, whatever the holder column still says.
-                var timeJobOwners = await dbContext
-                    .Set<TTimeJob>()
+                // names a claim, whatever the holder column still says. A row another transaction has locked is left out:
+                // a completion locks the row and then its lease index entry, which a read that waits for the row holds. The
+                // orphan sweep acts only on owners listed here, so one left out waits for the next sweep.
+                var timeJobOwners = await JobsSqlDialects
+                    .SkippingLocked<TTimeJob>(dbContext)
                     .Where(x =>
                         x.Lease.State == RowLeaseState.Active
                         && x.Lease.Holder != null
@@ -4321,8 +4323,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     .ToArrayAsync(ct)
                     .ConfigureAwait(false);
 
-                var occurrenceOwners = await dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                var occurrenceOwners = await JobsSqlDialects
+                    .SkippingLocked<CronJobOccurrenceEntity<TCronJob>>(dbContext)
                     .Where(x =>
                         x.Lease.State == RowLeaseState.Active
                         && x.Lease.Holder != null

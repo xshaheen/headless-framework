@@ -107,6 +107,85 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         purged.PurgedCronJobOccurrences.Should().Be(1);
         (await host.Persistence.PurgeFinishedJobsAsync(FinishedRuns, ct)).PurgedCronJobOccurrences.Should().Be(1);
     }
+
+    [Fact]
+    public async Task active_owner_read_skips_a_run_another_transaction_has_locked()
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("sweep-owners", ct);
+        var jobId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        const int running = (int)JobStatus.InProgress;
+        await Fixture.SeedTimeJobAsync(jobId, "sweep", running, "job-owner", ct, lockedUntil: Future);
+        await Fixture.SeedCronJobAsync(definitionId, "sweep", "0 0 * * * *", NodeDeathPolicy.Retry, ct);
+        await Fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            definitionId,
+            running,
+            "occurrence-owner",
+            NodeDeathPolicy.Retry,
+            Future,
+            Past,
+            ct
+        );
+
+        (await readWhileLockedAsync(Fixture.QualifiedTimeJobsTable, jobId)).Should().Equal("occurrence-owner");
+        (await readWhileLockedAsync(Fixture.QualifiedCronJobOccurrencesTable, occurrenceId))
+            .Should()
+            .Equal("job-owner");
+        (await host.Persistence.GetActiveOwnerIdsAsync(ct)).Should().BeEquivalentTo("job-owner", "occurrence-owner");
+
+        Task<string[]> readWhileLockedAsync(string table, Guid id) =>
+            SweepWhileLockedAsync(
+                table,
+                id,
+                lockRow: "[RetryCount] = [RetryCount]",
+                moveIndexEntry: "[Status] = 'Succeeded'",
+                () => host.Persistence.GetActiveOwnerIdsAsync(ct),
+                ct
+            );
+    }
+
+    [Fact]
+    public async Task a_pooled_connection_left_at_snapshot_still_skips_a_locked_row()
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("sweep-snapshot", ct);
+        await AllowSnapshotIsolationAsync(ct);
+        var jobId = Guid.NewGuid();
+        await Fixture.SeedTimeJobAsync(jobId, "sweep", (int)JobStatus.InProgress, "job-owner", ct, lockedUntil: Future);
+        var reservationId = await SeedExpiredReservationAsync(host, ct);
+
+        var owners = await SweepWhileLockedAsync(
+            Fixture.QualifiedTimeJobsTable,
+            jobId,
+            lockRow: "[RetryCount] = [RetryCount]",
+            moveIndexEntry: "[Status] = 'Succeeded'",
+            async () =>
+            {
+                await LeavePooledConnectionAtAsync(host, IsolationLevel.Snapshot, ct);
+                return await host.Persistence.GetActiveOwnerIdsAsync(ct);
+            },
+            ct
+        );
+        var deleted = await SweepWhileLockedAsync(
+            await TableAsync<JobIdempotencyReservationEntity>(host, ct),
+            reservationId,
+            lockRow: "[UpdatedAt] = [UpdatedAt]",
+            moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
+            async () =>
+            {
+                await LeavePooledConnectionAtAsync(host, IsolationLevel.Snapshot, ct);
+                return await host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct);
+            },
+            ct,
+            key: "JobId"
+        );
+
+        owners.Should().BeEmpty("the read uses locks, not the snapshot, so it sees the lock and skips the row");
+        deleted.Should().Be(0);
+    }
 }
 
 /// <summary>
@@ -116,6 +195,8 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
     where TFixture : SqlServerJobsCoordinationFixture
 {
     protected static readonly DateTimeOffset Past = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    protected static readonly DateTimeOffset Future = new(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     protected static readonly FinishedJobPurgeRequest FinishedRuns = new()
     {
@@ -131,11 +212,11 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
     {
         var ct = AbortToken;
         await using var host = await StartHostAsync("sweep-reservation", ct);
-        var lockedId = await _SeedExpiredReservationAsync(host, ct);
-        await _SeedExpiredReservationAsync(host, ct);
+        var lockedId = await SeedExpiredReservationAsync(host, ct);
+        await SeedExpiredReservationAsync(host, ct);
 
         var deleted = await SweepWhileLockedAsync(
-            await _TableAsync<JobIdempotencyReservationEntity>(host, ct),
+            await TableAsync<JobIdempotencyReservationEntity>(host, ct),
             lockedId,
             lockRow: "[UpdatedAt] = [UpdatedAt]",
             moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
@@ -157,7 +238,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         await _SeedExpiredReplyAsync(host, ct);
 
         var swept = await SweepWhileLockedAsync(
-            await _TableAsync<JobSignalKeyEntity>(host, ct),
+            await TableAsync<JobSignalKeyEntity>(host, ct),
             lockedId,
             lockRow: "[PayloadVersion] = [PayloadVersion]",
             moveIndexEntry: "[EarlyReplyExpiresAt] = DATEADD(year, 90, [EarlyReplyExpiresAt])",
@@ -170,30 +251,157 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
     }
 
     [Fact]
-    public async Task sweeps_run_on_a_pooled_connection_an_earlier_transaction_left_serializable()
+    public async Task idempotency_sweep_deletes_every_batch_around_a_locked_reservation()
     {
         var ct = AbortToken;
-        await using var host = await StartHostAsync("sweep-serializable", ct);
-        await SeedExpiredWorkflowAsync(host, Past, ct);
-        await SeedFinishedJobAsync(Past, ct);
-        await SeedFinishedOccurrencesAsync(ct);
-        await _SeedExpiredReservationAsync(host, ct);
-        await _SeedExpiredReplyAsync(host, ct);
-        var store = host.Persistence;
+        await using var host = await StartHostAsync("sweep-batches", ct);
+        const int unlocked = 1_500;
+        var first = _ExpiredReservation(Past.AddDays(-1));
+        await _AddAsync(
+            host,
+            [first, .. Enumerable.Range(0, unlocked).Select(static _ => _ExpiredReservation(Past))],
+            ct
+        );
 
-        await _LeavePooledConnectionSerializableAsync(host, ct);
+        var deleted = await SweepWhileLockedAsync(
+            await TableAsync<JobIdempotencyReservationEntity>(host, ct),
+            first.JobId,
+            lockRow: "[UpdatedAt] = [UpdatedAt]",
+            moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
+            () => host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct),
+            ct,
+            key: "JobId"
+        );
+
+        deleted.Should().Be(unlocked, "a batch the locked row leaves short is not the last one");
+        (await host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct)).Should().Be(1);
+    }
+
+    // SQL Server refuses READPAST (error 650) at these levels unless the statement's hints lift the refusal.
+    [Theory]
+    [InlineData(IsolationLevel.Serializable)]
+    [InlineData(IsolationLevel.Snapshot)]
+    public async Task sweeps_run_on_a_pooled_connection_an_earlier_transaction_left_at(IsolationLevel level)
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("sweep-pooled", ct);
+        var store = host.Persistence;
+        await AllowSnapshotIsolationAsync(ct);
+
+        await SeedExpiredWorkflowAsync(host, Past, ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
         (await store.PurgeExpiredWorkflowsAsync(50, ct)).PurgedCount.Should().Be(1);
 
-        await _LeavePooledConnectionSerializableAsync(host, ct);
-        (await store.PurgeFinishedJobsAsync(FinishedRuns, ct))
-            .Should()
-            .Be(new FinishedJobPurgeResult { PurgedTimeJobs = 1, PurgedCronJobOccurrences = 1 });
+        // One kind of run at a time: deleting the first kind ends a transaction, which changes the connection's level.
+        await SeedFinishedJobAsync(Past, ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.PurgeFinishedJobsAsync(FinishedRuns, ct)).PurgedTimeJobs.Should().Be(1);
 
-        await _LeavePooledConnectionSerializableAsync(host, ct);
+        await SeedFinishedOccurrencesAsync(ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.PurgeFinishedJobsAsync(FinishedRuns, ct)).PurgedCronJobOccurrences.Should().Be(1);
+
+        await SeedExpiredReservationAsync(host, ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
         (await store.DeleteExpiredIdempotencyReservationsAsync(ct)).Should().Be(1);
 
-        await _LeavePooledConnectionSerializableAsync(host, ct);
-        (await store.SweepExpiredSignalKeysAsync(10, ct)).ExpiredUnmatchedReplies.Should().ContainSingle();
+        await _SeedExpiredReplyAsync(host, ct);
+        await _SeedExpiredTombstoneAsync(host, ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        var swept = await store.SweepExpiredSignalKeysAsync(10, ct);
+        swept.ExpiredUnmatchedReplies.Should().ContainSingle();
+        swept.DeletedTombstones.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.Serializable)]
+    [InlineData(IsolationLevel.Snapshot)]
+    public async Task scheduler_reads_run_on_a_pooled_connection_an_earlier_transaction_left_at(IsolationLevel level)
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("read-pooled", ct);
+        var store = host.Persistence;
+        await AllowSnapshotIsolationAsync(ct);
+        var jobId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(jobId, "sweep", (int)JobStatus.Idle, null, ct, scheduledAt: Future);
+        await fixture.SeedCronJobAsync(definitionId, "sweep", "0 0 * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            definitionId,
+            (int)JobStatus.Idle,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            Future,
+            ct
+        );
+        await fixture.SeedTimeJobAsync(
+            Guid.NewGuid(),
+            "sweep",
+            (int)JobStatus.InProgress,
+            "job-owner",
+            ct,
+            lockedUntil: Future
+        );
+
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.GetEarliestTimeJobsAsync(ct)).Jobs.Select(x => x.Id).Should().Equal(jobId);
+
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.GetEarliestAvailableCronOccurrenceAsync([definitionId], ct))!.Id.Should().Be(occurrenceId);
+
+        await _EnqueueWorkflowAsync(host, Future, ct);
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.GetNextWorkflowDeadlineAsync(ct)).NextWakeAt.Should().Be(Future);
+
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.GetActiveOwnerIdsAsync(ct)).Should().Equal("job-owner");
+    }
+
+    [Theory]
+    [InlineData(IsolationLevel.Serializable)]
+    [InlineData(IsolationLevel.Snapshot)]
+    public async Task claims_run_on_a_pooled_connection_an_earlier_transaction_left_at(IsolationLevel level)
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("claim-pooled", ct);
+        var store = host.Persistence;
+        await AllowSnapshotIsolationAsync(ct);
+        var jobId = Guid.NewGuid();
+        var definitionId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(jobId, "sweep", (int)JobStatus.Idle, null, ct, scheduledAt: Past);
+        await fixture.SeedCronJobAsync(definitionId, "sweep", "0 0 * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            definitionId,
+            (int)JobStatus.Idle,
+            null,
+            NodeDeathPolicy.Retry,
+            null,
+            Past,
+            ct
+        );
+
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.QueueTimedOutTimeJobsAsync(ct).Select(x => x.Id).ToArrayAsync(ct)).Should().Equal(jobId);
+
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.QueueTimedOutCronJobOccurrencesAsync(ct).Select(x => x.Id).ToArrayAsync(ct))
+            .Should()
+            .Equal(occurrenceId);
+
+        var workflowId = await _EnqueueWorkflowAsync(host, Future, ct);
+        await fixture.ExecuteSqlAsync(
+            "UPDATE [headless].[WorkflowInstances] SET [DeadlineAt] = @past WHERE [Id] = @id;",
+            ct,
+            ("@past", Past),
+            ("@id", workflowId)
+        );
+        await LeavePooledConnectionAtAsync(host, level, ct);
+        (await store.ClaimExpiredWorkflowCompletionsAsync(10, ct).ToArrayAsync(ct)).Should().ContainSingle();
     }
 
     protected Task<StartedJobsHost> StartHostAsync(string nodeId, CancellationToken ct) =>
@@ -213,18 +421,20 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         var id = Guid.NewGuid();
         await _AddAsync(
             host,
-            new JobWorkflowInstanceEntity
-            {
-                Id = id,
-                Name = "sweep",
-                RootFunction = "sweep",
-                Status = JobWorkflowStatus.Failed,
-                RetentionSeconds = 60,
-                CreatedAt = Past,
-                CompletedAt = Past,
-                PurgeAfter = purgeAfter,
-                ChangedAt = Past,
-            },
+            [
+                new JobWorkflowInstanceEntity
+                {
+                    Id = id,
+                    Name = "sweep",
+                    RootFunction = "sweep",
+                    Status = JobWorkflowStatus.Failed,
+                    RetentionSeconds = 60,
+                    CreatedAt = Past,
+                    CompletedAt = Past,
+                    PurgeAfter = purgeAfter,
+                    ChangedAt = Past,
+                },
+            ],
             ct
         );
 
@@ -322,26 +532,29 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         }
     }
 
-    private static async Task<Guid> _SeedExpiredReservationAsync(StartedJobsHost host, CancellationToken ct)
+    protected static async Task<Guid> SeedExpiredReservationAsync(StartedJobsHost host, CancellationToken ct)
+    {
+        var reservation = _ExpiredReservation(Past);
+        await _AddAsync(host, [reservation], ct);
+
+        return reservation.JobId;
+    }
+
+    private static JobIdempotencyReservationEntity _ExpiredReservation(DateTimeOffset expiresAt)
     {
         var jobId = Guid.NewGuid();
-        await _AddAsync(
-            host,
-            new JobIdempotencyReservationEntity
-            {
-                ScopeKey = "sweep",
-                Function = "sweep",
-                ContractVersion = "1",
-                IdempotencyKey = jobId.ToString("N"),
-                JobId = jobId,
-                ExpiresAt = Past,
-                CreatedAt = Past,
-                UpdatedAt = Past,
-            },
-            ct
-        );
 
-        return jobId;
+        return new JobIdempotencyReservationEntity
+        {
+            ScopeKey = "sweep",
+            Function = "sweep",
+            ContractVersion = "1",
+            IdempotencyKey = jobId.ToString("N"),
+            JobId = jobId,
+            ExpiresAt = expiresAt,
+            CreatedAt = Past,
+            UpdatedAt = Past,
+        };
     }
 
     private static async Task<Guid> _SeedExpiredReplyAsync(StartedJobsHost host, CancellationToken ct)
@@ -349,30 +562,63 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         var id = Guid.NewGuid();
         await _AddAsync(
             host,
-            new JobSignalKeyEntity
-            {
-                Id = id,
-                ScopeKey = "sweep",
-                SignalName = "sweep",
-                Occurrence = id.ToString("N"),
-                State = JobSignalKeyState.Unmatched,
-                ReceivedAt = Past,
-                EarlyReplyExpiresAt = Past,
-            },
+            [
+                new JobSignalKeyEntity
+                {
+                    Id = id,
+                    ScopeKey = "sweep",
+                    SignalName = "sweep",
+                    Occurrence = id.ToString("N"),
+                    State = JobSignalKeyState.Unmatched,
+                    ReceivedAt = Past,
+                    EarlyReplyExpiresAt = Past,
+                },
+            ],
             ct
         );
 
         return id;
     }
 
-    private static async Task _AddAsync(StartedJobsHost host, object row, CancellationToken ct)
+    private static Task _SeedExpiredTombstoneAsync(StartedJobsHost host, CancellationToken ct)
+    {
+        var id = Guid.NewGuid();
+
+        return _AddAsync(
+            host,
+            [
+                new JobSignalKeyEntity
+                {
+                    Id = id,
+                    ScopeKey = "sweep",
+                    SignalName = "sweep",
+                    Occurrence = id.ToString("N"),
+                    State = JobSignalKeyState.Closed,
+                    TombstoneExpiresAt = Past,
+                },
+            ],
+            ct
+        );
+    }
+
+    private static Task<Guid> _EnqueueWorkflowAsync(StartedJobsHost host, DateTimeOffset deadline, CancellationToken ct)
+    {
+        var workflow = JobWorkflow
+            .Named("sweep")
+            .Deadline(deadline)
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+
+        return host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
+    }
+
+    private static async Task _AddAsync(StartedJobsHost host, IEnumerable<object> rows, CancellationToken ct)
     {
         await using var db = await _CreateDbContextAsync(host, ct);
-        db.Add(row);
+        db.AddRange(rows);
         await db.SaveChangesAsync(ct);
     }
 
-    private static async Task<string> _TableAsync<TEntity>(StartedJobsHost host, CancellationToken ct)
+    protected static async Task<string> TableAsync<TEntity>(StartedJobsHost host, CancellationToken ct)
     {
         await using var db = await _CreateDbContextAsync(host, ct);
         var entity = db.Model.FindEntityType(typeof(TEntity))!;
@@ -380,13 +626,30 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         return $"[{entity.GetSchema()}].[{entity.GetTableName()}]";
     }
 
+    protected Task AllowSnapshotIsolationAsync(CancellationToken ct) =>
+        fixture.ExecuteSqlAsync("ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON;", ct);
+
     // The pool hands the connection it got back last to the next statement, and keeps the session's isolation level. The
     // transaction runs through the store's context, because EF Core's connections have a pool of their own.
-    private static async Task _LeavePooledConnectionSerializableAsync(StartedJobsHost host, CancellationToken ct)
+    protected static async Task LeavePooledConnectionAtAsync(
+        StartedJobsHost host,
+        IsolationLevel level,
+        CancellationToken ct
+    )
     {
-        await using var db = await _CreateDbContextAsync(host, ct);
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        await transaction.CommitAsync(ct);
+        await using (var db = await _CreateDbContextAsync(host, ct))
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(level, ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        await using var next = await _CreateDbContextAsync(host, ct);
+        var left = await next
+            .Database.SqlQueryRaw<short>(
+                "SELECT transaction_isolation_level AS [Value] FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+            )
+            .SingleAsync(ct);
+        left.Should().Be((short)(level is IsolationLevel.Snapshot ? 5 : 4), "the next statement must meet this level");
     }
 
     private static Task<JobsDbContext> _CreateDbContextAsync(StartedJobsHost host, CancellationToken ct) =>

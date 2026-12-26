@@ -78,7 +78,8 @@ internal static class JobsSqlDialects
 
     /// <summary>
     /// The untracked rows of <typeparamref name="TEntity"/> for a search that runs again: the scheduler's look at what is due
-    /// next, and the retention cleanups. On SQL Server the read skips a row another transaction has locked.
+    /// next, the retention cleanups, and the list of lease owners. On SQL Server the read skips a row another transaction has
+    /// locked.
     /// </summary>
     /// <remarks>
     /// The scheduler looks again while the job it has just claimed starts. That start locks the job's row and then its index

@@ -1050,6 +1050,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <remarks>
     /// Default implementation returns an empty set, which safely disables the orphaned-owner sweep for a
     /// provider that has not opted in; durable providers should override with a storage-side distinct query.
+    /// A provider may leave out a row another transaction has locked: the sweep acts only on returned owners, so a
+    /// missing one waits for the next sweep.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<string[]> GetActiveOwnerIdsAsync(CancellationToken cancellationToken = default)

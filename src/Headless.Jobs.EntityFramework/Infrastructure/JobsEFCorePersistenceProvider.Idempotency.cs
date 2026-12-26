@@ -22,6 +22,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // statement's locks and log volume stay short.
     private const int _IdempotencySweepBatchSize = 1000;
 
+    // Bounds one pass, so a backlog cannot hold back the sweeps that run after it. The next pass goes on from there.
+    private const int _IdempotencySweepMaxBatches = 100;
+
     public async Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
         TTimeJob job,
         string idempotencyKey,
@@ -72,9 +75,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     public async Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
     {
         var total = 0;
-        int deleted;
 
-        do
+        for (var batch = 0; batch < _IdempotencySweepMaxBatches; batch++)
         {
             // Each batch is its own autocommit statement, so DateTime.UtcNow translates to the store's clock at that
             // statement and no batch holds its row locks past its own delete. An enqueue that holds the key's lock
@@ -89,11 +91,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 return 0;
             }
 
-            deleted = await dbContext
+            var deleted = await dbContext
                 .RunStatementAsync(ct => _DeleteExpiredReservationBatchAsync(dbContext, ct), cancellationToken)
                 .ConfigureAwait(false);
+
+            // A short batch is not the last one: a locked row counts toward the batch and is then skipped.
+            if (deleted == 0)
+            {
+                break;
+            }
+
             total += deleted;
-        } while (deleted == _IdempotencySweepBatchSize);
+        }
 
         return total;
     }
