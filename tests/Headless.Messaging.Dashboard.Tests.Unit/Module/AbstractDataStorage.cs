@@ -34,6 +34,16 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
+    public abstract ValueTask<InboxAdmissionResult> AdmitReceivedMessageAsync(
+        string name,
+        string consumerIdentity,
+        string contractVersion,
+        MediumMessage message,
+        long generation = 0,
+        TimeSpan? inboxRetention = null,
+        CancellationToken cancellationToken = default
+    );
+
     public abstract ValueTask<bool> IsInboxMessageAdmittedAsync(
         string? tenantId,
         string messageId,

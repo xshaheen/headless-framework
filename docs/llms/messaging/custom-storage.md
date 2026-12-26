@@ -44,11 +44,23 @@ services.AddMessagingProviderCapabilities(
 - **`RenewPublishLeaseAsync` and `RenewReceiveLeaseAsync` renew a running attempt's lease.** Their default implementations throw `NotSupportedException`. Implement each as a renewal of the held generation by the duration the caller passes, and return `false` when the caller no longer holds the lease. A renewal judges the lease alone: the state write that ends the attempt carries the terminal and inbox guards. Without them, a row reached after its claim ran out is released for the next pickup instead of renewed.
 - **`ReclaimDeadPublishedOwnersAsync` and `ReclaimDeadReceivedOwnersAsync` return once the owners hold no live lease in the table.** Core does not pass an owner again after a normal return. A store that skips a row another transaction holds must wait for it before it returns, or throw, so that the next reconcile repeats the call.
 - **Inbox fence.** Releasing an inbox lease and deferring an inbox retry require the complete stored attempt fence: generation, incarnation, and attempt ID. A missing or mismatched fence leaves the row unchanged. An inline inbox reservation verifies the full active fence before it advances the counter and keeps the attempt ID within the lease. A fresh lease or a claimed due retry gets a new attempt ID.
-- **Admission field limits.** Validate inbox admission like the built-in storages:
+
+## Inbox admission
+
+`AdmitReceivedMessageAsync(name, consumerIdentity, contractVersion, message, generation, inboxRetention, cancellationToken)` is a required member with no default implementation. It is the duplicate suppression of the store: Core calls it for each delivery to a durable consumer, runs the handler only for `InboxAdmissionDisposition.Winner`, and settles the delivery with the broker when the call returns. `StoreReceivedMessageAsync` followed by `Winner` does not satisfy it, because every redelivery would run the handler again.
+
+- **Key.** One row per tenant (the `Headers.TenantId` header of `message.Origin`), message ID (`message.Origin.Id`), `message.Lane`, `name`, `contractVersion`, `consumerIdentity`, and `generation`. Compare every component byte-exactly.
+- **One winner.** Decide and insert in one atomic step, such as a unique constraint over the key, so concurrent admissions of one key yield exactly one `Winner`. A read followed by an insert does not.
+- **Winner.** Commit the row before you return. Store `Content` (serialize `Origin` when it is empty) and `SequenceKey`, set the status to `Scheduled`, and make the row due `RetryPolicy.InitialDispatchGrace` after the store's clock. Return the stored row, with its `StorageId`, `InboxKey`, and `InboxGeneration`, as a new `MediumMessage`, and take no lease. Never return the `message` argument: it can carry internal lease state that only the built-in storages honor, and Core would then time the attempt's lease renewal from it.
+- **Duplicate.** Write nothing and return the stored row, with `SucceededDuplicate` when it is `Succeeded` with no `NextRetryAt`, `TerminalFailedDuplicate` when it is `Failed` with no `NextRetryAt`, and `InFlightDuplicate` otherwise.
+- **Retention.** Keep `inboxRetention` (30 days when `null`) with the row, and start it when the row ends. The key holds until the expired row is deleted. Throw `ArgumentOutOfRangeException` for a retention that is not a positive whole number of seconds up to `int.MaxValue`.
+- **Field limits.** Validate like the built-in storages:
   - Contract names, consumer identities, and message IDs must be nonblank and at most 200 characters.
-  - Contract versions are at most 100 characters.
+  - Contract versions must be nonblank and at most 100 characters.
   - Generations are not negative.
-  - Tenant IDs are nonblank and at most 200 characters. A blank tenant header normalizes to no tenant.
+  - Tenant IDs are at most 200 characters. A blank tenant header normalizes to no tenant.
+
+**Verify:** two concurrent admissions of one key return one `Winner` and one `InFlightDuplicate` with the same `StorageId`.
 
 ## State writes
 

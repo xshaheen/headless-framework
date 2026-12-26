@@ -52,8 +52,20 @@ public interface IDataStorage
     /// Atomically converges a complete received envelope on its logical inbox key before transport settlement.
     /// Only <see cref="InboxAdmissionDisposition.Winner"/> may be dispatched by the caller.
     /// </summary>
-    /// <remarks>A non-empty <see cref="MediumMessage.Content"/> is the envelope the caller already serialized for <see cref="MediumMessage.Origin"/> and is stored as it is; an empty one is serialized from the origin.</remarks>
-    async ValueTask<InboxAdmissionResult> AdmitReceivedMessageAsync(
+    /// <remarks>
+    /// <para>
+    /// The key is the tenant, message id, lane, <paramref name="name"/>, <paramref name="contractVersion"/>,
+    /// <paramref name="consumerIdentity"/>, and <paramref name="generation"/>. Exactly one call for a key, concurrent
+    /// calls included, stores a row and returns <see cref="InboxAdmissionDisposition.Winner"/>. Every other call writes
+    /// nothing and returns the stored row with a duplicate disposition. The caller settles the delivery when this method
+    /// returns, so the row must be durable by then.
+    /// </para>
+    /// <para>
+    /// A non-empty <see cref="MediumMessage.Content"/> is the envelope the caller already serialized for
+    /// <see cref="MediumMessage.Origin"/> and is stored as it is; an empty one is serialized from the origin.
+    /// </para>
+    /// </remarks>
+    ValueTask<InboxAdmissionResult> AdmitReceivedMessageAsync(
         string name,
         string consumerIdentity,
         string contractVersion,
@@ -61,12 +73,7 @@ public interface IDataStorage
         long generation = 0,
         TimeSpan? inboxRetention = null,
         CancellationToken cancellationToken = default
-    )
-    {
-        var stored = await StoreReceivedMessageAsync(name, consumerIdentity, message, cancellationToken)
-            .ConfigureAwait(false);
-        return new InboxAdmissionResult(InboxAdmissionDisposition.Winner, stored);
-    }
+    );
 
     /// <summary>
     /// Reports whether an inbox generation of this message was already admitted for the consumer, whatever its contract
