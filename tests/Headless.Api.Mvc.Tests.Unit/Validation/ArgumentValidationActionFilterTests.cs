@@ -7,6 +7,7 @@ using System.Text.Json;
 using FluentValidation;
 using Headless.Api;
 using Headless.Context;
+using Headless.Mediator;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -119,6 +120,47 @@ public sealed class ArgumentValidationActionFilterTests : TestBase
         _Filters(first).Single().Should().NotBeSameAs(_Filters(second).Single());
     }
 
+    [Fact]
+    public async Task should_name_the_request_when_the_host_has_no_handler_at_all()
+    {
+        // given a host that forgot the module of its handlers
+        var services = new ServiceCollection();
+        services.ConfigureHeadlessMvc();
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+
+        // when
+        var send = async () => await sender.Send(new RenameOrder("Lamp"), AbortToken);
+
+        // then
+        await send.Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage($"*'{typeof(RenameOrder)}'*AddModule<AppModule>()*");
+    }
+
+    [Theory]
+    [InlineData("", HttpStatusCode.UnprocessableEntity)]
+    [InlineData("Lamp", HttpStatusCode.OK)]
+    public async Task should_run_the_validators_of_a_mediator_request_once(string name, HttpStatusCode expected)
+    {
+        // given an action that takes a mediator request and sends it, under argument validation
+        var validator = new RenameOrderValidator();
+        await using var app = await _StartAsync(configure: services =>
+        {
+            services.AddRequestHandler<RenameOrder, string, RenameOrderHandler>();
+            services.AddSingleton<IValidator<RenameOrder>>(validator);
+        });
+
+        // when
+        using var response = await app.GetTestClient()
+            .PostAsJsonAsync("/orders/rename", new RenameOrder(name), AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(expected);
+        validator.Calls.Should().Be(1);
+    }
+
     private static List<object> _Filters(WebApplication app)
     {
         return
@@ -161,6 +203,7 @@ public sealed class ArgumentValidationActionFilterTests : TestBase
         configure?.Invoke(builder.Services);
 
         var app = builder.Build();
+        app.UseExceptionHandler();
         app.MapControllers();
         await app.StartAsync(AbortToken);
 
@@ -198,6 +241,32 @@ public sealed class OrdersController : ControllerBase
 
     [HttpGet("echo")]
     public string Echo([FromQuery] string text) => text;
+
+    [HttpPost("rename")]
+    public async Task<string> Rename(
+        RenameOrder request,
+        [FromServices] ISender sender,
+        CancellationToken cancellationToken
+    ) => await sender.Send(request, cancellationToken);
+}
+
+public sealed record RenameOrder(string Name) : IRequest<string>;
+
+public sealed class RenameOrderHandler : IRequestHandler<RenameOrder, string>
+{
+    public ValueTask<string> Handle(RenameOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(request.Name);
+}
+
+public sealed class RenameOrderValidator : AbstractValidator<RenameOrder>
+{
+    public RenameOrderValidator()
+    {
+        RuleFor(x => x.Name).NotEmpty();
+        RuleFor(x => x.Name).Must(_ => ++Calls > 0);
+    }
+
+    public int Calls { get; private set; }
 }
 
 #pragma warning disable AV0014 // The fix would defeat the test: this controller has no [ApiController] on purpose.

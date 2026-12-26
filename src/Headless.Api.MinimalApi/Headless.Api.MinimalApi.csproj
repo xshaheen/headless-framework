@@ -8,10 +8,8 @@
     <InternalsVisibleTo Include="Headless.Api.MinimalApi.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Mediator.Abstractions" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\Headless.Mediator\Headless.Mediator.csproj" />
     <ProjectReference Include="..\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
   </ItemGroup>
 </Project>

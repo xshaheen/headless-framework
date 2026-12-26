@@ -395,7 +395,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
-| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every Mediator message without a validator. See [Endpoint checks](#endpoint-checks). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -554,7 +554,7 @@ public void should_map_only_valid_endpoints()
 | --- | --- | --- |
 | [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
 | [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
-| [A Mediator message has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [A mediator request has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
 
 **Verify:** map one route twice, and expect the test to fail naming both endpoints.
 
@@ -572,11 +572,11 @@ public void should_map_only_valid_endpoints()
 
 ### Messages without a validator
 
-`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, messages without such a property, and abstract, open generic, private nested, or file-local types are left out.
+`RequireValidators(assemblies)` names each mediator request (`IRequest` or `IRequest<TResponse>`) of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the requests. Requests without such a property, and abstract, open generic, private nested, or file-local types are left out.
 
 - Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
-- An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
-- An open generic validator, registered as `typeof(IValidator<>)`, counts for every message, also for one that its type constraints exclude.
+- An allowed type that has a validator now, has no properties, or is no request of the named assemblies fails the test. Remove it.
+- An open generic validator, registered as `typeof(IValidator<>)`, counts for every request, also for one that its type constraints exclude.
 - The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
 
 ### Request binding

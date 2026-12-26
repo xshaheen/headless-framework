@@ -97,9 +97,10 @@ public sealed class RequestContractDocumentTests : TestBase
         }
     }
 
-    public sealed record CreateDispatchedItem(string Name) : Mediator.IRequest<Headless.Primitives.Result<string>>;
+    public sealed record CreateDispatchedItem(string Name)
+        : Headless.Mediator.IRequest<Headless.Primitives.Result<string>>;
 
-    public sealed record FindDispatchedItem(string Id) : Mediator.IRequest<Headless.Primitives.Result<string>>;
+    public sealed record FindDispatchedItem(string Id) : Headless.Mediator.IRequest<Headless.Primitives.Result<string>>;
 
     [Fact]
     public async Task should_document_a_413_on_operations_with_a_body_unless_the_endpoint_lifts_the_limit()

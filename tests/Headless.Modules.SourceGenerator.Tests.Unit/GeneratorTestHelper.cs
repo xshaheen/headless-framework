@@ -3,6 +3,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Headless.Api;
 using Headless.Hosting;
+using Headless.Mediator;
 using Headless.Modules.SourceGenerator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
@@ -20,6 +21,7 @@ internal static class GeneratorTestHelper
             typeof(IModule).Assembly,
             typeof(IServiceCollection).Assembly,
             typeof(IEndpointGroup).Assembly,
+            typeof(IRequest).Assembly,
             typeof(IEndpointRouteBuilder).Assembly,
             typeof(IEndpointConventionBuilder).Assembly,
             typeof(EndpointRouteBuilderExtensions).Assembly,

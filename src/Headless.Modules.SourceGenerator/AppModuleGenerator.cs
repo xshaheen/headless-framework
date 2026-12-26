@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Headless.Modules.SourceGenerator.Endpoints;
+using Headless.Modules.SourceGenerator.RequestHandlers;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -23,7 +24,8 @@ namespace Headless.Modules.SourceGenerator;
 public sealed class AppModuleGenerator : IIncrementalGenerator
 {
     /// <summary>The sections, in the order the module registers them. A new section is one entry here.</summary>
-    internal static ImmutableArray<ModuleSection> Sections { get; } = [new EndpointSection()];
+    internal static ImmutableArray<ModuleSection> Sections { get; } =
+    [new EndpointSection(), new RequestHandlerSection()];
 
     private readonly ImmutableArray<ModuleSection> _sections;
 

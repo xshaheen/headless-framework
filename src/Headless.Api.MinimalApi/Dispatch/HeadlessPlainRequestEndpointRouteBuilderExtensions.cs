@@ -2,8 +2,8 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -36,7 +36,7 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// The two-type-parameter overloads return 200 OK with the handler's value; the one-type-parameter overloads, for a
-/// request whose handler returns <see cref="Unit"/>, return 204 No Content. Every route publishes its success type to
+/// request that returns nothing, an <see cref="IRequest"/>, return 204 No Content. Every route publishes its success type to
 /// OpenAPI. A handler signals a failure by throwing, and the Headless exception handler writes the problem response.
 /// </para>
 /// </remarks>
@@ -74,7 +74,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -113,7 +113,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -256,7 +256,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -274,7 +274,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -334,7 +334,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -352,7 +352,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -412,7 +412,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -430,7 +430,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
@@ -480,7 +480,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         [FromServices] ISender sender,
         CancellationToken cancellationToken
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
@@ -511,7 +511,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         [FromServices] ISender sender,
         CancellationToken cancellationToken
     )
-        where TRequest : IRequest<Unit>
+        where TRequest : IRequest
     {
         if (request is null)
         {

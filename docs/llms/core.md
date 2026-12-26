@@ -103,6 +103,7 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | A class that implements | Guide |
 | --- | --- |
 | `IEndpointGroup` | [Endpoint groups](api/minimal-api.md#endpoint-groups) |
+| `IRequestHandler<TRequest>`, `IRequestHandler<TRequest, TResponse>` | [Mediator](mediator.md#headlessmediator) |
 
 Add the module of each such project once, before the application is built:
 

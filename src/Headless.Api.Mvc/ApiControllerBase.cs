@@ -2,8 +2,8 @@
 
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,13 +29,18 @@ public abstract class ApiControllerBase : ControllerBase
             ?? throw new InvalidOperationException($"{nameof(IConfiguration)} service not registered");
 
     /// <summary>
-    /// Gets the Mediator sender, resolved lazily from the request services on first access.
+    /// Gets the mediator sender, resolved lazily from the request services on first access.
+    /// <see cref="SetupMvc.ConfigureHeadlessMvc(IServiceCollection)"/> and the module of a project with a request handler
+    /// register it.
     /// </summary>
     /// <exception cref="InvalidOperationException"><c>ISender</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     protected ISender Sender =>
         field ??= HttpContext.RequestServices.GetService<ISender>()
-            ?? throw new InvalidOperationException($"{nameof(ISender)} service not registered");
+            ?? throw new InvalidOperationException(
+                $"{nameof(ISender)} service not registered: add the module of a project that has request handlers with "
+                    + "services.AddModule<AppModule>()"
+            );
 
     /// <summary>Gets the problem-details creator, resolved lazily from the request services on first access.</summary>
     /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
@@ -155,18 +160,6 @@ public abstract class ApiControllerBase : ControllerBase
 
         await Sender.Send(req, token).ConfigureAwait(false);
 
-        return Ok();
-    }
-
-    /// <summary>
-    /// Returns 200 OK. Convenience overload so that <c>Unit</c>-returning mediator results can be
-    /// passed directly without discarding the value explicitly.
-    /// </summary>
-    /// <param name="_">The <c>Unit</c> result (ignored).</param>
-    /// <returns>200 OK.</returns>
-    [NonAction]
-    protected OkResult Ok(Unit _)
-    {
         return Ok();
     }
 

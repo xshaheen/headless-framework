@@ -547,15 +547,15 @@
         "type": "Project",
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
-          "Headless.Permissions.Abstractions": "[1.0.0, )",
-          "Mediator.Abstractions": "[3.0.2, )"
+          "Headless.Mediator": "[1.0.0, )",
+          "Headless.Permissions.Abstractions": "[1.0.0, )"
         }
       },
       "headless.api.mvc": {
         "type": "Project",
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
-          "Mediator.Abstractions": "[3.0.2, )"
+          "Headless.Mediator": "[1.0.0, )"
         }
       },
       "headless.auditlog.abstractions": {
@@ -677,6 +677,13 @@
           "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
+      "headless.mediator": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.multitenancy": {
         "type": "Project",
         "dependencies": {
@@ -778,12 +785,6 @@
         "requested": "[9.0.46, )",
         "resolved": "9.0.46",
         "contentHash": "H2iTSg4edWLoO1r2Uu6HwE0fiP6mmyfayjDlFOLTZCE2XVGioY7J3Z6nbq6SgmrnlXs+IA1erQELpBQJR6CmDg=="
-      },
-      "Mediator.Abstractions": {
-        "type": "CentralTransitive",
-        "requested": "[3.0.2, )",
-        "resolved": "3.0.2",
-        "contentHash": "TytjnyN8gLObZBxkM7HHPFJF3LHtk6Y8mHW56ONuXRuVEK6Fmed3f0z79H9TpmoZQP2zQAIS4/0O9R2w0v02qw=="
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",

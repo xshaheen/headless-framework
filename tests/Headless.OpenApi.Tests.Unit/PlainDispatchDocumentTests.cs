@@ -119,14 +119,14 @@ public sealed class PlainDispatchDocumentTests : TestBase
 
 public sealed record PlainItemView(string Id, string Name);
 
-public sealed record FindPlainItem(string Id) : Mediator.IRequest<PlainItemView>;
+public sealed record FindPlainItem(string Id) : Headless.Mediator.IRequest<PlainItemView>;
 
-public sealed record CreatePlainItem(string Name) : Mediator.IRequest<PlainItemView>;
+public sealed record CreatePlainItem(string Name) : Headless.Mediator.IRequest<PlainItemView>;
 
-public sealed record DeletePlainItem(string Id) : Mediator.IRequest;
+public sealed record DeletePlainItem(string Id) : Headless.Mediator.IRequest;
 
 public sealed record PlainItemName(string Name);
 
-public sealed record RenamePlainItem(string Id, PlainItemName Body) : Mediator.IRequest<PlainItemView>;
+public sealed record RenamePlainItem(string Id, PlainItemName Body) : Headless.Mediator.IRequest<PlainItemView>;
 
-public sealed record ClosePlainItem(string Id) : Mediator.IRequest;
+public sealed record ClosePlainItem(string Id) : Headless.Mediator.IRequest;

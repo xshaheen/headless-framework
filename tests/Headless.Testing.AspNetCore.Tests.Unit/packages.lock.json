@@ -558,8 +558,8 @@
         "type": "Project",
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
-          "Headless.Permissions.Abstractions": "[1.0.0, )",
-          "Mediator.Abstractions": "[3.0.2, )"
+          "Headless.Mediator": "[1.0.0, )",
+          "Headless.Permissions.Abstractions": "[1.0.0, )"
         }
       },
       "headless.auditlog.abstractions": {
@@ -653,6 +653,13 @@
           "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
+      "headless.mediator": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.multitenancy": {
         "type": "Project",
         "dependencies": {
@@ -743,9 +750,9 @@
           "FluentValidation": "[12.2.0, )",
           "Headless.Context": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
+          "Headless.Mediator": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
           "Headless.Testing.Database": "[1.0.0, )",
-          "Mediator.Abstractions": "[3.0.2, )",
           "Microsoft.AspNetCore.Mvc.Testing": "[11.0.1, )"
         }
       },
@@ -781,12 +788,6 @@
         "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "DR3lFbdnKucaaj1/8zMNOACMz/64igzox1yVZSFVsLxYB5mxAB+wFP1WZ8fjwrZnbU1KA1DoMzHKYKxUfuZ4wQ=="
-      },
-      "Mediator.Abstractions": {
-        "type": "CentralTransitive",
-        "requested": "[3.0.2, )",
-        "resolved": "3.0.2",
-        "contentHash": "TytjnyN8gLObZBxkM7HHPFJF3LHtk6Y8mHW56ONuXRuVEK6Fmed3f0z79H9TpmoZQP2zQAIS4/0O9R2w0v02qw=="
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",

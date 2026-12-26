@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api.Options;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -62,7 +63,8 @@ public static class SetupMinimalApi
     /// </summary>
     /// <remarks>
     /// Enums outside the body bind by the host's <c>EnumNaming</c> when it has one, and a request is refused for its
-    /// content type only after CORS, authentication, rate limiting, and authorization ran.
+    /// content type only after CORS, authentication, rate limiting, and authorization ran. The mediator's
+    /// <see cref="ISender"/> is registered too, so a send in a host with no handler names the request.
     /// </remarks>
     /// <param name="services">The service collection to configure.</param>
     /// <returns><paramref name="services"/> for chaining.</returns>
@@ -71,6 +73,7 @@ public static class SetupMinimalApi
     {
         services.ConfigureOptions<ConfigureMinimalApiJsonOptions>();
         services.AddRequestBinding();
+        services.AddRequestSender();
 
         return services;
     }

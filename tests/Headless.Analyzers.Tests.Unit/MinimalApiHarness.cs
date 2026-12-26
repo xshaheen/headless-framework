@@ -3,8 +3,8 @@
 using System.Collections.Immutable;
 using Headless.Api;
 using Headless.Hosting;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;

@@ -92,7 +92,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Acquire distributed locks, reader/writer locks, or semaphores, or fence stale writes with fencing tokens | [Distributed Locks](distributed-locks.md) |
 | Cap attempts per phone, email, IP, or card across replicas (OTP delivery, password reset, PIN verification) | [Rate Limiting](rate-limiting.md) |
 | Track node identity, liveness, and membership, or show a node's membership history and cluster settings | [Coordination](coordination.md) |
-| Dispatch in-process requests and notifications | [Mediator](mediator.md) |
+| Send a request to its one handler in the same process, with validation and behaviors | [Mediator](mediator.md) |
 
 ### Integration services
 

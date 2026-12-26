@@ -7,7 +7,6 @@ using Headless.Api.ServiceDefaults;
 using Headless.Hosting;
 using Headless.Http;
 using Headless.Idempotency;
-using Mediator;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -40,7 +39,6 @@ builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<NoteStore>();
 builder.Services.AddSingleton<CustomerStore>();
-builder.Services.AddScoped<ISender, CustomerSender>();
 builder.Services.AddSingleton<FluentValidation.IValidator<ValidatedRequest>, ValidatedRequestValidator>();
 
 builder

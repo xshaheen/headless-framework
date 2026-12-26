@@ -17,6 +17,7 @@ internal static class DiagnosticDescriptors
 
     private const string _Guides = "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/";
     private const string _ModuleGuide = _Guides + "core.md#";
+    private const string _MediatorGuide = _Guides + "mediator.md#";
     private const string _EndpointGuide = _Guides + "api/minimal-api.md#";
 
     private static readonly ResourceManager _Resources = new(
@@ -47,6 +48,54 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: _Resource("UnresolvedDependencyMessage"),
         helpLinkUri: _ModuleGuide + "ha002",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor DuplicateRequestHandler = new(
+        "HA003",
+        _Resource("DuplicateRequestHandlerTitle"),
+        _Resource("DuplicateRequestHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("DuplicateRequestHandlerMessage"),
+        helpLinkUri: _MediatorGuide + "ha003",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor GenericRequestHandler = new(
+        "HA004",
+        _Resource("GenericRequestHandlerTitle"),
+        _Resource("GenericRequestHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("GenericRequestHandlerMessage"),
+        helpLinkUri: _MediatorGuide + "ha004",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor InaccessibleRequestHandler = new(
+        "HA005",
+        _Resource("InaccessibleRequestHandlerTitle"),
+        _Resource("InaccessibleRequestHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InaccessibleRequestHandlerMessage"),
+        helpLinkUri: _MediatorGuide + "ha005",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor StructRequest = new(
+        "HA006",
+        _Resource("StructRequestTitle"),
+        _Resource("StructRequestMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("StructRequestMessage"),
+        helpLinkUri: _MediatorGuide + "ha006",
         customTags: _CustomTags
     );
 
