@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Headless.Api.MinimalApi.SourceGenerator.Validation;
+namespace Headless.Analyzers;
 
 /// <summary>
 /// Reports an endpoint handler that returns a <c>Result</c> or a <c>Result&lt;T&gt;</c>, awaited or not, at the ASP.NET
@@ -15,11 +15,18 @@ namespace Headless.Api.MinimalApi.SourceGenerator.Validation;
 /// </summary>
 /// <remarks>
 /// The return type is read from the lambda, the method group, or the delegate type in the call. A handler held in a
-/// variable of type <see cref="Delegate"/> has none, so it is not checked.
+/// variable of type <see cref="Delegate"/> has none, so it is not checked. A project without ASP.NET Core or without
+/// <c>Headless.Primitives</c> registers no action.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
 {
+    private const string _MapExtensionsTypeName = "Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions";
+
+    // The MapFallback overloads that take a RequestDelegate live in a class of their own.
+    private const string _FallbackMapExtensionsTypeName =
+        "Microsoft.AspNetCore.Builder.FallbackEndpointRouteBuilderExtensions";
+
     /// <inheritdoc/>
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [DiagnosticDescriptors.RawResultEndpoint];
@@ -162,36 +169,41 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
     private static bool _Is(ITypeSymbol? type, INamedTypeSymbol? known) =>
         known is not null && SymbolEqualityComparer.Default.Equals(type?.OriginalDefinition, known);
 
-    private sealed record KnownTypes(
-        INamedTypeSymbol MapExtensions,
-        INamedTypeSymbol? FallbackMapExtensions,
-        INamedTypeSymbol Delegate,
-        INamedTypeSymbol? RequestDelegate,
-        INamedTypeSymbol? Result,
-        INamedTypeSymbol? ResultOfT,
-        INamedTypeSymbol? TaskOfT,
-        INamedTypeSymbol? ValueTaskOfT
+    private sealed class KnownTypes(
+        INamedTypeSymbol mapExtensions,
+        INamedTypeSymbol? fallbackMapExtensions,
+        INamedTypeSymbol @delegate,
+        INamedTypeSymbol? requestDelegate,
+        OutcomeTypes outcomes,
+        INamedTypeSymbol? taskOfT,
+        INamedTypeSymbol? valueTaskOfT
     )
     {
+        public INamedTypeSymbol MapExtensions { get; } = mapExtensions;
+
+        public INamedTypeSymbol? FallbackMapExtensions { get; } = fallbackMapExtensions;
+
+        public INamedTypeSymbol Delegate { get; } = @delegate;
+
+        public INamedTypeSymbol? RequestDelegate { get; } = requestDelegate;
+
         public static KnownTypes? Create(Compilation compilation)
         {
-            var mapExtensions = compilation.GetTypeByMetadataName(SourceGeneratorConstants.MapExtensionsTypeName);
+            var mapExtensions = compilation.GetTypeByMetadataName(_MapExtensionsTypeName);
             var @delegate = compilation.GetTypeByMetadataName("System.Delegate");
-            var result = compilation.GetTypeByMetadataName(SourceGeneratorConstants.ResultTypeName);
-            var resultOfT = compilation.GetTypeByMetadataName(SourceGeneratorConstants.ResultOfTTypeName);
 
-            if (mapExtensions is null || @delegate is null || (result is null && resultOfT is null))
+            // ASP.NET Core first, so a project without it does not look up the outcome types.
+            if (mapExtensions is null || @delegate is null || OutcomeTypes.Find(compilation) is not { } outcomes)
             {
                 return null;
             }
 
             return new KnownTypes(
                 mapExtensions,
-                compilation.GetTypeByMetadataName(SourceGeneratorConstants.FallbackMapExtensionsTypeName),
+                compilation.GetTypeByMetadataName(_FallbackMapExtensionsTypeName),
                 @delegate,
                 compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Http.RequestDelegate"),
-                result,
-                resultOfT,
+                outcomes,
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1"),
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1")
             );
@@ -203,8 +215,8 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
             while (
                 type is INamedTypeSymbol named
                 && (
-                    _Is(named, TaskOfT)
-                    || _Is(named, ValueTaskOfT)
+                    _Is(named, taskOfT)
+                    || _Is(named, valueTaskOfT)
                     || named.OriginalDefinition.SpecialType is SpecialType.System_Nullable_T
                 )
             )
@@ -212,7 +224,7 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
                 type = named.TypeArguments[0];
             }
 
-            return _Is(type, Result) || _Is(type, ResultOfT) ? type : null;
+            return type is INamedTypeSymbol candidate && outcomes.IsResult(candidate) ? candidate : null;
         }
     }
 }
