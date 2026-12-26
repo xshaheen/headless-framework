@@ -57,15 +57,16 @@ internal sealed class ResiliencePipelineUnitOfWorkExecutionStrategy(
         return HandlesAsync(retry, exception, cancellationToken);
     }
 
-    public Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    public Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
         return pipeline
             .ExecuteAsync(
-                static async (attempt, ct) => await attempt(ct).ConfigureAwait(false),
-                attempt,
+                static async (call, ct) => await call.Attempt(call.State, ct).ConfigureAwait(false),
+                (Attempt: attempt, State: state),
                 cancellationToken
             )
             .AsTask();

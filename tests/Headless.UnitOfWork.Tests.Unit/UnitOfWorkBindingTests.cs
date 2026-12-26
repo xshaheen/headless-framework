@@ -65,10 +65,10 @@ public sealed class UnitOfWorkBindingTests : TestBase
             var read = () => connection.UnitOfWork();
             var begin = () => driver.BeginAsync(factory, connection, IsolationLevel.Unspecified, AbortToken).AsTask();
             var run = async () =>
-                await driver.RunAsync(
+                await driver.RunAsync<ResultBlock<bool>, bool>(
                     factory,
                     connection,
-                    (_, _) => Task.FromResult(true),
+                    new ResultBlock<bool>((_, _) => Task.FromResult(true)),
                     UnitOfWorkScopeOption.JoinIfActive,
                     IsolationLevel.Unspecified,
                     AbortToken

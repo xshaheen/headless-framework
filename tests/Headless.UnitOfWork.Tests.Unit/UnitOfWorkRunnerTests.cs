@@ -13,7 +13,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Tests;
 
 /// <summary>
-/// The replay and refusal policy of <see cref="UnitOfWorkRunner.RunAsync{TResult}" /> over fake resources and a
+/// The replay and refusal policy of <see cref="UnitOfWorkRunner.RunAsync{TSource, TBlock, TResult}" /> over fake resources and a
 /// fake replay loop, so the rules every provider shares are pinned without a database: the Docker suites prove
 /// the same outcomes per provider.
 /// </summary>
@@ -42,10 +42,10 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         await transaction.CommitAsync(AbortToken);
 
         var act = async () =>
-            await driver.RunAsync(
+            await driver.RunAsync<ResultBlock<int>, int>(
                 factory,
                 connection,
-                (_, _) => Task.FromResult(++blockRuns),
+                new ResultBlock<int>((_, _) => Task.FromResult(++blockRuns)),
                 UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.Unspecified,
                 AbortToken
@@ -88,10 +88,10 @@ public sealed class UnitOfWorkRunnerTests : TestBase
             });
 
         var act = async () =>
-            await driver.RunAsync(
+            await driver.RunAsync<ResultBlock<bool>, bool>(
                 factory,
                 connection,
-                (_, _) => Task.FromResult(true),
+                new ResultBlock<bool>((_, _) => Task.FromResult(true)),
                 UnitOfWorkScopeOption.JoinIfActive,
                 IsolationLevel.Unspecified,
                 AbortToken
@@ -479,7 +479,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         var blockRuns = 0;
 
         var act = () =>
-            UnitOfWorkRunner.RunAsync(
+            DelegateRunner.RunAsync(
                 _ => ValueTask.FromResult<IUnitOfWork?>(owner),
                 _ => throw new InvalidOperationException("A joined call must not begin a unit."),
                 (_, _) => Task.FromResult(++blockRuns),
@@ -524,20 +524,21 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     /// <summary>Replays the attempt once, on any fault: the runner's refusal rules must hold against it.</summary>
     private sealed class ReplayOnceStrategy : IUnitOfWorkExecutionStrategy
     {
-        public async Task<TResult> ExecuteAsync<TResult>(
-            Func<CancellationToken, Task<TResult>> attempt,
+        public async Task<TResult> ExecuteAsync<TState, TResult>(
+            TState state,
+            Func<TState, CancellationToken, Task<TResult>> attempt,
             CancellationToken cancellationToken
         )
         {
 #pragma warning disable ERP022 // Observing the first fault would make the double worse: an execution strategy discards it and replays.
             try
             {
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
             }
             catch (Exception)
             {
 #pragma warning disable ERP022 // The fake retry strategy discards the first failure on purpose: replaying after it is what the test observes.
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
 #pragma warning restore ERP022
             }
 #pragma warning restore ERP022
@@ -570,7 +571,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         {
             var beginFaults = BeginFaults;
 
-            return UnitOfWorkRunner.RunAsync(
+            return DelegateRunner.RunAsync(
                 static _ => ValueTask.FromResult<IUnitOfWork?>(null),
                 ct =>
                 {

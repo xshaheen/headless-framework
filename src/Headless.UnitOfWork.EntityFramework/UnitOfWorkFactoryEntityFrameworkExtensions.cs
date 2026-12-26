@@ -317,15 +317,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         {
             Argument.IsNotNull(operation);
 
-            return _RunCoreAsync(
+            return _RunCoreAsync<VoidBlock, bool>(
                 factory,
                 db,
-                async (unitOfWork, ct) =>
-                {
-                    await operation(unitOfWork, ct).ConfigureAwait(false);
-
-                    return true;
-                },
+                new VoidBlock(operation),
                 scopeOption,
                 isolation,
                 retry,
@@ -495,7 +490,15 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         {
             Argument.IsNotNull(operation);
 
-            return _RunCoreAsync(factory, db, operation, scopeOption, isolation, retry, cancellationToken);
+            return _RunCoreAsync<ResultBlock<TResult>, TResult>(
+                factory,
+                db,
+                new ResultBlock<TResult>(operation),
+                scopeOption,
+                isolation,
+                retry,
+                cancellationToken
+            );
         }
     }
 
@@ -558,15 +561,16 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         }
     }
 
-    private static async Task<TResult> _RunCoreAsync<TResult>(
+    private static async Task<TResult> _RunCoreAsync<TBlock, TResult>(
         IUnitOfWorkFactory factory,
         DbContext db,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        TBlock block,
         UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         RetryStrategyOptions? retry,
         CancellationToken cancellationToken
     )
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
         Argument.IsNotNull(factory);
         Argument.IsNotNull(db);
@@ -591,38 +595,9 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         try
         {
             return await UnitOfWorkRunner
-                .RunAsync(
-                    async scope =>
-                    {
-                        var joined = await DbContextUnitOfWorkBinding
-                            .TryGetForRunAsync(db, scope)
-                            .ConfigureAwait(false);
-
-                        // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
-                        // owner tracks. An open transaction is named first: enlisting it lets the block join with its
-                        // tracked entities, while an empty tracker alone would still meet this refusal at the begin.
-                        // The lookup already abandoned a stale unit, so its transaction is not reported here.
-                        if (joined is null)
-                        {
-                            _ThrowIfInTransaction(db);
-                            RawInboxAttempt.ThrowIfRunning();
-                            replayGuard.ThrowIfTracksEntities();
-                        }
-
-                        return joined;
-                    },
-                    // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed
-                    // and a transient failure replays with a fresh unit and transaction.
-                    async ct =>
-                    {
-                        replayGuard.BeforeAttempt();
-
-                        return replayGuard.Began(
-                            await _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct)
-                                .ConfigureAwait(false)
-                        );
-                    },
-                    (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
+                .RunAsync<DbContextSource, GuardedBlock<TBlock, TResult>, TResult>(
+                    new DbContextSource(factory, db, isolation, replayGuard),
+                    new GuardedBlock<TBlock, TResult>(replayGuard, block),
                     scopeOption,
                     isolation,
                     hasReplayPolicy: retry is not null,
@@ -636,6 +611,55 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         finally
         {
             replayGuard.AfterRun();
+        }
+    }
+
+    private readonly struct DbContextSource(
+        IUnitOfWorkFactory factory,
+        DbContext db,
+        IsolationLevel isolation,
+        DbContextReplayGuard replayGuard
+    ) : IUnitOfWorkSource
+    {
+        public async ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
+        {
+            var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scopeOption).ConfigureAwait(false);
+
+            // Only a call that begins its own unit needs an empty tracker. A joined block works on what its owner
+            // tracks. An open transaction is named first: enlisting it lets the block join with its tracked entities,
+            // while an empty tracker alone would still meet this refusal at the begin. The lookup already abandoned a
+            // stale unit, so its transaction is not reported here.
+            if (joined is null)
+            {
+                _ThrowIfInTransaction(db);
+                RawInboxAttempt.ThrowIfRunning();
+                replayGuard.ThrowIfTracksEntities();
+            }
+
+            return joined;
+        }
+
+        public async ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken)
+        {
+            replayGuard.BeforeAttempt();
+
+            // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and a
+            // transient failure replays with a fresh unit and transaction.
+            return replayGuard.Began(
+                await _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
+    }
+
+    /// <summary>The caller's block under the context's replay guard.</summary>
+    private readonly struct GuardedBlock<TBlock, TResult>(DbContextReplayGuard replayGuard, TBlock block)
+        : IUnitOfWorkBlock<TResult>
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
+    {
+        public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+        {
+            return replayGuard.RunAsync<TBlock, TResult>(unitOfWork, block, cancellationToken);
         }
     }
 }

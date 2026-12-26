@@ -47,7 +47,8 @@ internal static partial class UnitOfWorkRunner
         {
             outcome = await strategy
                 .ExecuteAsync(
-                    async ct =>
+                    attempt,
+                    async (attempt, ct) =>
                     {
                         if (!rehearsed)
                         {
@@ -143,6 +144,17 @@ internal static partial class UnitOfWorkRunner
     /// <summary>How the pass after a rehearsal failed, when the block is to blame.</summary>
     private sealed record BrokenRepeat(Exception? Fault, string Ending);
 
+    /// <summary>The block of one pass of a rehearsed call.</summary>
+    private readonly struct RehearsedBlock<TBlock, TResult>(RehearsalPass<TResult> pass, TBlock block)
+        : IUnitOfWorkBlock<TResult>
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
+    {
+        public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+        {
+            return pass.RunAsync(unitOfWork, block, cancellationToken);
+        }
+    }
+
     /// <summary>One run of the block inside a rehearsed call, and the unit it ran on.</summary>
     private sealed class RehearsalPass<TResult>(ILogger logger, bool rollsBack)
     {
@@ -152,15 +164,16 @@ internal static partial class UnitOfWorkRunner
         /// <summary>Whether the block succeeded and this pass rolled it back, so it runs again.</summary>
         public bool RolledBack { get; private set; }
 
-        public async Task<TResult> RunAsync(
+        public async Task<TResult> RunAsync<TBlock>(
             IUnitOfWork unitOfWork,
-            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            TBlock block,
             CancellationToken cancellationToken
         )
+            where TBlock : struct, IUnitOfWorkBlock<TResult>
         {
             Unit = unitOfWork;
 
-            var result = await operation(unitOfWork, cancellationToken).ConfigureAwait(false);
+            var result = await block.InvokeAsync(unitOfWork, cancellationToken).ConfigureAwait(false);
 
             if (rollsBack && _CanRepeat(unitOfWork, result))
             {

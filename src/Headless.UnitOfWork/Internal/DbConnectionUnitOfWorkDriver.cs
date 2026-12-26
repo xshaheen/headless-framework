@@ -79,47 +79,22 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
     }
 
     /// <summary>
-    /// Runs <paramref name="operation" /> on the caller's <paramref name="connection" />, joining the unit already
+    /// Runs <paramref name="block" /> on the caller's <paramref name="connection" />, joining the unit already
     /// bound there or beginning one. Never replays: the caller owns the connection.
     /// </summary>
-    public Task RunAsync(
+    public Task<TResult> RunAsync<TBlock, TResult>(
         IUnitOfWorkFactory factory,
         TConnection connection,
-        Func<IUnitOfWork, CancellationToken, Task> operation,
+        TBlock block,
         UnitOfWorkScopeOption scopeOption,
         IsolationLevel isolation,
         CancellationToken cancellationToken
     )
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
-        return RunAsync(
-            factory,
-            connection,
-            async (unitOfWork, ct) =>
-            {
-                await operation(unitOfWork, ct).ConfigureAwait(false);
-
-                return true;
-            },
-            scopeOption,
-            isolation,
-            cancellationToken
-        );
-    }
-
-    /// <inheritdoc cref="RunAsync(IUnitOfWorkFactory, TConnection, Func{IUnitOfWork, CancellationToken, Task}, UnitOfWorkScopeOption, IsolationLevel, CancellationToken)" />
-    public Task<TResult> RunAsync<TResult>(
-        IUnitOfWorkFactory factory,
-        TConnection connection,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
-        UnitOfWorkScopeOption scopeOption,
-        IsolationLevel isolation,
-        CancellationToken cancellationToken
-    )
-    {
-        return UnitOfWorkRunner.RunAsync(
-            _ => DbConnectionUnitOfWorkBinding.TryGetAsync(connection),
-            ct => BeginAsync(factory, connection, isolation, ct),
-            operation,
+        return UnitOfWorkRunner.RunAsync<CallerConnectionSource, TBlock, TResult>(
+            new CallerConnectionSource(this, factory, connection, isolation),
+            block,
             scopeOption,
             isolation,
             hasReplayPolicy: false,
@@ -249,6 +224,24 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
             }
 
             throw;
+        }
+    }
+
+    private readonly struct CallerConnectionSource(
+        DbConnectionUnitOfWorkDriver<TConnection> driver,
+        IUnitOfWorkFactory factory,
+        TConnection connection,
+        IsolationLevel isolation
+    ) : IUnitOfWorkSource
+    {
+        public ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
+        {
+            return DbConnectionUnitOfWorkBinding.TryGetAsync(connection);
+        }
+
+        public ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken)
+        {
+            return driver.BeginAsync(factory, connection, isolation, cancellationToken);
         }
     }
 }

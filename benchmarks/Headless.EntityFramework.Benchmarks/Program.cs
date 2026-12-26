@@ -3,6 +3,7 @@
 using BenchmarkDotNet.Running;
 using Headless.EntityFramework.Benchmarks;
 using Headless.EntityFramework.Benchmarks.ContextCost;
+using Headless.EntityFramework.Benchmarks.RunCost;
 using Headless.EntityFramework.Benchmarks.SaveCost;
 
 if (args.Contains("--save-pipeline-probe", StringComparer.Ordinal))
@@ -32,6 +33,12 @@ if (args.Contains("--audit-row-cost", StringComparer.Ordinal))
 if (args.Contains("--transaction-probe", StringComparer.Ordinal))
 {
     await TransactionProbe.RunAsync().ConfigureAwait(false);
+    return;
+}
+
+if (args.Contains("--run-probe", StringComparer.Ordinal))
+{
+    await UnitOfWorkRunProbe.RunAsync().ConfigureAwait(false);
     return;
 }
 
