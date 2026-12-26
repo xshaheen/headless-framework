@@ -13,8 +13,8 @@ namespace Tests;
 
 /// <summary>
 /// Forces real SQL Server error 1205 deadlocks with two transactions and <c>SET DEADLOCK_PRIORITY HIGH</c> on the
-/// competitor, proving lease renewals (including the waiting-descendant lease slide), operator writes, reclaim passes, and
-/// EF store reads retry and preserve fencing.
+/// competitor, proving lease renewals (including the waiting-descendant lease slide), operator writes, reclaim passes, the
+/// releases of a join and a workflow completion, and EF store reads retry and preserve fencing.
 /// </summary>
 [Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture fixture) : TestBase
@@ -376,6 +376,67 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
+    public async Task join_release_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-join-release", ct);
+        var (fanOutId, joinId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedTimeJobAsync(fanOutId, "deadlock-fan-out", (int)JobStatus.Succeeded, ownerId: null, ct);
+        await fixture.SeedTimeJobAsync(
+            joinId,
+            "deadlock-join",
+            (int)JobStatus.Idle,
+            ownerId: null,
+            ct,
+            scheduledAt: FixedInstants.LongPast
+        );
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ParentId] = @fanOutId, [RunCondition] = 'OnSuccess', [JoinPolicy] = 'AllSucceeded' WHERE [Id] = @id;",
+            ct,
+            ("@fanOutId", fanOutId),
+            ("@id", joinId)
+        );
+
+        var dueAt = await _LoseDeadlockOverReleaseAsync(
+            joinId,
+            () => host.Persistence.ReleaseCompletedJoinAsync(fanOutId, ct),
+            ct
+        );
+
+        dueAt.Should().BeAfter(FixedInstants.LongPast);
+    }
+
+    [Fact]
+    public async Task workflow_completion_release_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-completion-release", ct);
+        var (workflowId, completionId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedTimeJobAsync(
+            completionId,
+            JobContract.WorkflowCompletionFunction,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            ct,
+            scheduledAt: FixedInstants.FarFuture
+        );
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [WorkflowId] = @workflowId WHERE [Id] = @id;",
+            ct,
+            ("@workflowId", workflowId),
+            ("@id", completionId)
+        );
+
+        var dueAt = await _LoseDeadlockOverReleaseAsync(
+            completionId,
+            () => host.Persistence.ReleaseWorkflowCompletionAsync(workflowId, ct),
+            ct
+        );
+
+        dueAt.Should().BeBefore(FixedInstants.FarFuture);
+    }
+
+    [Fact]
     public async Task child_lease_slide_retries_real_sql_server_deadlock_and_extends_parent_and_children()
     {
         var ct = AbortToken;
@@ -682,6 +743,21 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         _LoseDeadlockAsync(
             write,
             $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ScheduledAt])) WHERE [Status] = '{status}';",
+            $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            id,
+            ct
+        );
+
+    // The competitor holds the change marker's index key. A release never finds its row through that index but always
+    // moves the key, so it blocks here only once it holds the row itself.
+    private Task<DateTimeOffset?> _LoseDeadlockOverReleaseAsync(
+        Guid id,
+        Func<Task<DateTimeOffset?>> release,
+        CancellationToken ct
+    ) =>
+        _LoseDeadlockAsync(
+            release,
+            $"SELECT [ChangedAt] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_ChangedAt_Id])) WHERE [ChangedAt] IS NOT NULL;",
             $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
             id,
             ct
