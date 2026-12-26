@@ -48,6 +48,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor HiddenBlockFailure = new(
+        "HF3003",
+        _Resource("HiddenBlockFailureTitle"),
+        _Resource("HiddenBlockFailureMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("HiddenBlockFailureDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3003",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawResultEndpoint = new(
         "HE004",
         _Resource("RawResultEndpointTitle"),

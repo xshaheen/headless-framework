@@ -27,6 +27,15 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     }
 
     [Fact]
+    public void should_report_a_hidden_block_failure_as_an_error()
+    {
+        var descriptor = new HiddenBlockFailureAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
+
+        descriptor.Id.Should().Be("HF3003");
+        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void should_report_a_raw_result_endpoint_as_an_error()
     {
         var descriptor = new RawResultEndpointAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
