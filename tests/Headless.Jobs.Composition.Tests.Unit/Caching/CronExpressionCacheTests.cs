@@ -110,15 +110,7 @@ public sealed class CronExpressionCacheTests : TestBase
         var cache = new CacheHarness(CacheBehavior.InvokeFactory);
         // The factory (DB load) itself throwing is a real load failure, not a cache-layer failure: factoryFailed
         // suppresses the fail-open path so the error surfaces rather than being masked as an empty cron set.
-        var coordinatedWriteOptions = new DbContextOptionsBuilder<JobsDbContext>()
-            .UseSqlite("DataSource=:memory:")
-            .Options;
-        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
-        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
-        dbContextFactory
-            .CreateDbContextAsync(AbortToken)
-            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
-        var sut = _CreateProvider(dbContextFactory, coordinatedWriteOptions, cache.Cache);
+        var sut = _CreateProviderWithoutDatabase(cache.Cache);
 
         var act = () => sut.GetAllCronJobExpressionsAsync(AbortToken);
 
@@ -145,14 +137,14 @@ public sealed class CronExpressionCacheTests : TestBase
     }
 
     [Fact]
-    public async Task get_all_cron_job_expressions_cache_failure_after_caller_cancellation_is_not_reported_to_the_caller()
+    public async Task get_all_cron_job_expressions_cache_failure_after_caller_cancellation_leaves_the_database_alone()
     {
-        await using var fixture = await CronCacheFixture.CreateAsync();
         var cache = new CacheHarness(CacheBehavior.ThrowBeforeFactory);
-        var sut = fixture.CreateProvider(cache.Cache);
+        var sut = _CreateProviderWithoutDatabase(cache.Cache);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
+        // Neither the cache failure nor the database failure behind it is news to a caller that has left.
         var act = () => sut.GetAllCronJobExpressionsAsync(cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
@@ -240,6 +232,22 @@ public sealed class CronExpressionCacheTests : TestBase
             Expression = expression,
             Request = [],
         };
+
+    private static JobsEfCorePersistenceProvider<
+        JobsDbContext,
+        TimeJobEntity,
+        CronJobEntity
+    > _CreateProviderWithoutDatabase(ICache cache)
+    {
+        var options = new DbContextOptionsBuilder<JobsDbContext>().UseSqlite("DataSource=:memory:").Options;
+        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
+        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
+        dbContextFactory
+            .CreateDbContextAsync(AbortToken)
+            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
+
+        return _CreateProvider(dbContextFactory, options, cache);
+    }
 
     private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _CreateProvider(
         IDbContextFactory<JobsDbContext> dbContextFactory,

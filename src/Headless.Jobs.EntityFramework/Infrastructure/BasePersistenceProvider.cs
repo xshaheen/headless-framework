@@ -5099,7 +5099,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // A cache-layer OperationCanceledException bound to a foreign/internal token (e.g. a Redis command
             // timeout) is an infrastructure failure and falls open to the DB; only genuine caller cancellation
             // propagates (see _IsCallerCancellation), matching FactoryCacheCoordinator's token-identity semantics.
-            return loaded ?? await _LoadCronJobExpressionsAsync(cancellationToken).ConfigureAwait(false);
+            if (loaded is not null)
+            {
+                return loaded;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return await _LoadCronJobExpressionsAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -48,6 +48,7 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     [InlineData("remove-by-prefix", 0, null, null)]
     [InlineData("expire", 1, null, _Key)]
     [InlineData("expire", 0, null, null)]
+    [InlineData("refresh", 0, "old", null)]
     public async Task should_finish_the_write_when_the_caller_cancels_as_l2_answers(
         string operation,
         int changed,
@@ -263,7 +264,6 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     [InlineData("get", true)]
     [InlineData("get-or-add", false)]
     [InlineData("get-or-add", true)]
-    [InlineData("refresh", false)]
     public async Task should_cancel_the_caller_and_open_the_circuit_when_l2_fails_a_read_after_its_caller_cancelled(
         string operation,
         bool hasReadTimeout
@@ -280,20 +280,9 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
 
         // when
         var act = async () =>
-        {
-            switch (operation)
-            {
-                case "get":
-                    await cache.GetAsync<string>(_Key, caller.Token);
-                    break;
-                case "get-or-add":
-                    await cache.GetOrAddAsync(_Key, runFactory, _Ttl, caller.Token);
-                    break;
-                default:
-                    await cache.RefreshAsync(_Key, caller.Token);
-                    break;
-            }
-        };
+            operation is "get"
+                ? await cache.GetAsync<string>(_Key, caller.Token)
+                : await cache.GetOrAddAsync(_Key, runFactory, _Ttl, caller.Token);
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
@@ -310,26 +299,35 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         }
     }
 
-    [Fact]
-    public async Task should_replay_a_removal_that_l2_failed_after_its_caller_cancelled()
+    [Theory]
+    [InlineData("upsert", "new")]
+    [InlineData("remove", null)]
+    [InlineData("expire", null)]
+    [InlineData("remove-by-tag", null)]
+    [InlineData("clear", null)]
+    [InlineData("flush", null)]
+    public async Task should_replay_a_write_that_l2_failed_after_its_caller_cancelled(string operation, string? stored)
     {
         // given
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var (cache, _, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
-        await cache.UpsertAsync(_Key, "old", _Ttl, AbortToken);
+        await cache.UpsertEntryAsync(_Key, "old", new CacheEntryOptions { Duration = _Ttl, Tags = [_Tag] }, AbortToken);
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
         l2.FailWrites = true;
+        l2.FailMarkerBumps = true;
         l2.BeforeFailure = caller.Cancel;
 
         // when
-        await cache.RemoveAsync(_Key, caller.Token);
+        await _WriteAsync(cache, operation, caller.Token);
 
         l2.FailWrites = false;
+        l2.FailMarkerBumps = false;
         FakeTime.Advance(TimeSpan.FromSeconds(5));
         await cache.RecoveryQueue!.ProcessAsync(AbortToken);
 
         // then
         caller.IsCancellationRequested.Should().BeTrue();
-        (await l2.ExistsAsync(_Key, AbortToken)).Should().BeFalse("no node may read the removed value back from L2");
+        (await l2.GetAsync<string>(_Key, AbortToken)).Value.Should().Be(stored, "the other nodes read it from L2");
     }
 
     [Theory]
@@ -450,6 +448,7 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
             "remove-by-prefix" => await cache.RemoveByPrefixAsync(_Prefix, token),
             "remove-by-tag" => await none(cache.RemoveByTagAsync(_Tag, token)),
             "expire" => count(await cache.ExpireAsync(_Key, token)),
+            "refresh" => await none(cache.RefreshAsync(_Key, token)),
             "clear" => await none(cache.ClearAsync(token)),
             "flush" => await none(cache.FlushAsync(token)),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),

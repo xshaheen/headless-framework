@@ -340,10 +340,13 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         }
     }
 
-    [Fact]
-    public async Task should_rearm_l1_and_open_circuit_when_l2_refresh_throws()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_rearm_l1_and_open_circuit_when_l2_refresh_throws(bool callerCancelled)
     {
         // given — sliding entry in both tiers; L1 ceiling is wide enough to re-arm within
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var slidingExpiration = TimeSpan.FromMilliseconds(400);
         var (cache, l1, l2, _) = CreateTogglableCache(
             new HybridCacheOptions
@@ -365,7 +368,8 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
 
         // when — L2 sliding re-arm throws
         l2.FailRefresh = true;
-        var act = async () => await cache.RefreshAsync(key, AbortToken);
+        l2.BeforeFailure = callerCancelled ? caller.Cancel : null;
+        var act = async () => await cache.RefreshAsync(key, caller.Token);
 
         // then — best-effort refresh does not throw, L1 re-arms, and the circuit trips
         await act.Should().NotThrowAsync();
