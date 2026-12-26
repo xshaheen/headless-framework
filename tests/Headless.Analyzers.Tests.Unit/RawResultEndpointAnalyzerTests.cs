@@ -1,7 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
+using Headless.Analyzers;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tests;
 
@@ -45,15 +49,17 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
         var end = source.IndexOf("|}", StringComparison.Ordinal) - 2;
 
         // when
-        var diagnostics = await GeneratorTestHelper.AnalyzeAsync(_Unmark(source), AbortToken);
+        var diagnostics = await _AnalyzeAsync(_Unmark(source));
 
         // then
         var diagnostic = diagnostics.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HE004");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain($"'{resultType}'");
-        diagnostic.Location.SourceSpan.Start.Should().Be(start);
-        diagnostic.Location.SourceSpan.End.Should().Be(end);
+        // The harness puts its own usings before the source.
+        var offset = diagnostic.Location.SourceTree!.Length - _Unmark(source).Length;
+        (diagnostic.Location.SourceSpan.Start - offset).Should().Be(start);
+        (diagnostic.Location.SourceSpan.End - offset).Should().Be(end);
     }
 
     [Theory]
@@ -84,7 +90,7 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
     [InlineData("Mapper.MapGet(\"/\", () => Plain());")]
     public async Task should_accept_every_other_handler(string statement)
     {
-        var diagnostics = await GeneratorTestHelper.AnalyzeAsync(_Source(statement), AbortToken);
+        var diagnostics = await _AnalyzeAsync(_Source(statement));
 
         diagnostics.Should().BeEmpty();
     }
@@ -103,20 +109,63 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
             """;
 
         // when
-        var diagnostics = await GeneratorTestHelper.AnalyzeAsync(_Source(statement), AbortToken);
+        var diagnostics = await _AnalyzeAsync(_Source(statement));
 
         // then
         diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HE004", "HE004");
     }
 
+    [Fact]
+    public async Task should_stay_silent_without_aspnet_core()
+    {
+        // given - the same handler, mapped by a method of the project itself
+        var compilation = CSharpCompilation.Create(
+            "NoAspNetCore",
+            [
+                CSharpSyntaxTree.ParseText(
+                    """
+                    using System;
+                    using Headless.Primitives;
+
+                    Mapper.MapGet("/", () => Result.Success);
+
+                    static class Mapper { public static void MapGet(string pattern, Delegate handler) { } }
+                    """,
+                    cancellationToken: AbortToken
+                ),
+            ],
+            AnalyzerHarness.References.Where(reference =>
+                !reference.Display!.Contains("Microsoft.AspNetCore", StringComparison.Ordinal)
+            )
+        );
+        compilation
+            .GetDiagnostics(AbortToken)
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Should()
+            .BeEmpty();
+
+        // when
+        var diagnostics = await compilation
+            .WithAnalyzers([new RawResultEndpointAnalyzer()])
+            .GetAllDiagnosticsAsync(AbortToken);
+
+        // then - AD0001 would report a rule that threw
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().NotContain(["HE004", "AD0001"]);
+    }
+
+    // The ignored-result rule also reports a handler that becomes a RequestDelegate, so these tests read one rule.
+    private async Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(string source) =>
+        [
+            .. (await AnalyzerHarness.AnalyzeAsync(source, AbortToken)).Where(diagnostic =>
+                string.Equals(diagnostic.Id, "HE004", StringComparison.Ordinal)
+            ),
+        ];
+
     private static string _Unmark(string source) =>
         source.Replace("{|", "", StringComparison.Ordinal).Replace("|}", "", StringComparison.Ordinal);
 
     private static string _Source(string statement) => $$"""
-        using System;
-        using System.Threading.Tasks;
         using Headless.Api;
-        using Headless.Primitives;
         using Mediator;
         using Microsoft.AspNetCore.Builder;
         using Microsoft.AspNetCore.Http;

@@ -2,15 +2,10 @@
 
 using Headless.Api;
 using Headless.Api.MinimalApi.SourceGenerator;
-using Headless.Api.MinimalApi.SourceGenerator.Validation;
-using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tests;
 
@@ -20,12 +15,7 @@ internal static class GeneratorTestHelper
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(IEndpointGroup).Assembly,
             typeof(IEndpointRouteBuilder).Assembly,
-            typeof(IEndpointConventionBuilder).Assembly,
-            typeof(EndpointRouteBuilderExtensions).Assembly,
-            typeof(RouteData).Assembly,
-            typeof(TypedResults).Assembly,
-            typeof(Result).Assembly,
-            typeof(ISender).Assembly
+            typeof(IEndpointConventionBuilder).Assembly
         )
     );
 
@@ -55,24 +45,6 @@ internal static class GeneratorTestHelper
     /// <summary>Runs the generator and returns the compilation that includes the generated source.</summary>
     public static GeneratorDriver Run(CSharpCompilation compilation, out Compilation outputCompilation) =>
         _CreateDriver().RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out _);
-
-    /// <summary>Runs the endpoint handler analyzer over a source that must compile.</summary>
-    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
-        string source,
-        CancellationToken cancellationToken
-    )
-    {
-        var compilation = CreateCompilation("Orders.Api", [("Orders.cs", source)]);
-        compilation
-            .GetDiagnostics(cancellationToken)
-            .Where(diagnostic => diagnostic.Severity is DiagnosticSeverity.Error)
-            .Should()
-            .BeEmpty();
-
-        return await compilation
-            .WithAnalyzers([new RawResultEndpointAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync(cancellationToken);
-    }
 
     public static CSharpCompilation CreateCompilation(
         string assemblyName,

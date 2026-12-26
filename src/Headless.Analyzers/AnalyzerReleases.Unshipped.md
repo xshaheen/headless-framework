@@ -2,5 +2,6 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------
+HE004   | Headless.Analyzers | Error | Endpoint handler returns a raw Result or Result<T>
 HF3001  | Headless.Analyzers | Error | Result ignored
 HF3002  | Headless.Analyzers | Error | Email, SMS, or push send outcome ignored
