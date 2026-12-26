@@ -218,7 +218,15 @@ public sealed class ClientRestartTests : TestBase
     {
         // given: the ledger's circuit opened and half-opened, so both of its subscriptions take deliveries again
         var probe = new PipelineProbe { Behavior = _FailFirstOrder };
-        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, _OpenOnFirstFailure);
+        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, static setup =>
+        {
+            _OpenOnFirstFailure(setup);
+
+            // An immediate retry would still be on its way when the pauses below are seen. Moving the clock past that
+            // attempt's lease hands the order to retry pickup, which runs it as the half-open circuit's trial, and its
+            // success closes the circuit before this test sees it half-open. So the order's only retry comes later.
+            setup.DefaultFailurePolicy(static policy => policy.Delayed(1, _OpenDuration * 5, _OpenDuration * 5));
+        });
         var order = host.OrderSubscription();
         var refund = host.RefundSubscription();
         await host.EnqueueAsync("order-1", AbortToken);
