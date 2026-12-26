@@ -16,6 +16,8 @@
   </ItemGroup>
   <ItemGroup Label="Packages the documented examples call">
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api.ServiceDefaults\Headless.Api.ServiceDefaults.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.Redis\Headless.Caching.Redis.csproj" />
     <ProjectReference Include="..\..\src\Headless.Cluster.Dashboard\Headless.Cluster.Dashboard.csproj" />
@@ -33,6 +35,7 @@
     <ProjectReference Include="..\..\src\Headless.Jobs.EntityFramework.SqlServer\Headless.Jobs.EntityFramework.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Testing\Headless.Jobs.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Leases.Dashboard\Headless.Leases.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Mediator\Headless.Mediator.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Aws\Headless.Messaging.Aws.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.AzureServiceBus\Headless.Messaging.AzureServiceBus.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging\Headless.Messaging.csproj" />
@@ -62,6 +65,8 @@
     <ProjectReference Include="..\..\src\Headless.RateLimiting.Dashboard\Headless.RateLimiting.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Dashboard\Headless.Sequences.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
   <ItemGroup Label="Generators the examples rely on, run in-process by the test">
@@ -79,6 +84,17 @@
     <None Include="..\..\docs\llms\jobs.md" Link="Docs\jobs.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\docs\llms\dashboards.md" Link="Docs\dashboards.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\docs\llms\encryption.md" Link="Docs\encryption.md" CopyToOutputDirectory="PreserveNewest" />
+    <None
+      Include="..\..\docs\llms\unit-of-work.md"
+      Link="Docs\unit-of-work.md"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None Include="..\..\docs\llms\mediator.md" Link="Docs\mediator.md" CopyToOutputDirectory="PreserveNewest" />
+    <None
+      Include="..\..\docs\llms\api\errors-and-localization.md"
+      Link="Docs\api\errors-and-localization.md"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <!-- Topic files of a split guide compile against the same prelude as its entry file. -->
     <None
       Include="..\..\docs\llms\messaging\*.md"
