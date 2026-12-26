@@ -129,10 +129,13 @@ public abstract class SqlServerPeekTestsBase<TFixture>(TFixture fixture, bool re
         var laterId = await _SeedDueAsync("peek-between", _Due.AddSeconds(2), ct);
 
         await using var writer = (SqlConnection)_fixture.CreateConnection();
-        beforeLoad.Arm(async token => await _LockAsync(writer, _TouchTimeJobSql, lockedId, token));
+        SqlTransaction? transaction = null;
+        beforeLoad.Arm(async token => transaction = await _LockAsync(writer, _TouchTimeJobSql, lockedId, token));
+
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
         beforeLoad.Fired.Should().BeTrue();
+        await transaction!.RollbackAsync(ct);
         peek.Jobs.Select(x => x.Id).Should().Equal(readsLastCommittedRow ? lockedId : laterId);
     }
 
@@ -281,22 +284,34 @@ public abstract class SqlServerPeekTestsBase<TFixture>(TFixture fixture, bool re
         // The pool hands the connection it got back last to the next peek. The transaction runs through the store's
         // context, because EF Core's connections have a pool of their own.
         var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        await using (var db = await factory.CreateDbContextAsync(ct))
-        {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            await transaction.CommitAsync(ct);
-        }
+        await using var db = await factory.CreateDbContextAsync(ct);
 
-        isolation.Start();
-        Task read = peek switch
+        try
         {
-            nameof(host.Persistence.GetEarliestTimeJobsAsync) => host.Persistence.GetEarliestTimeJobsAsync(ct),
-            nameof(host.Persistence.GetEarliestAvailableCronOccurrenceAsync) =>
-                host.Persistence.GetEarliestAvailableCronOccurrenceAsync([], ct),
-            nameof(host.Persistence.GetNextWorkflowDeadlineAsync) => host.Persistence.GetNextWorkflowDeadlineAsync(ct),
-            _ => throw new ArgumentOutOfRangeException(nameof(peek), peek, null),
-        };
-        await read;
+            await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+            {
+                await transaction.CommitAsync(ct);
+            }
+
+            isolation.Start();
+            Task read = peek switch
+            {
+                nameof(host.Persistence.GetEarliestTimeJobsAsync) => host.Persistence.GetEarliestTimeJobsAsync(ct),
+                nameof(host.Persistence.GetEarliestAvailableCronOccurrenceAsync) =>
+                    host.Persistence.GetEarliestAvailableCronOccurrenceAsync([], ct),
+                nameof(host.Persistence.GetNextWorkflowDeadlineAsync) => host.Persistence.GetNextWorkflowDeadlineAsync(
+                    ct
+                ),
+                _ => throw new ArgumentOutOfRangeException(nameof(peek), peek, null),
+            };
+            await read;
+        }
+        finally
+        {
+            // Every host of this class shares the pool, and a test that got the serializable connection would wait for a
+            // lock where read committed snapshot isolation reads past it.
+            SqlConnection.ClearPool((SqlConnection)db.Database.GetDbConnection());
+        }
 
         isolation.Levels.Should().NotBeEmpty().And.OnlyContain(level => level == IsolationLevel.Serializable);
     }
