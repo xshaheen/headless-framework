@@ -196,7 +196,7 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 
 ### Import job retries
 
-`UseJobsConfirm()` adds two jobs, `tabular.import-confirm` and `tabular.import-sweep`. The host must also call `AddHeadlessJobs`, or it does not start. Both declare `NoRetryFailurePolicy`, so neither retries, and `DefaultFailurePolicy` does not change that. The next sweep, 15 minutes later, repeats a failed one.
+`UseJobsConfirm()` adds two jobs, `tabular.import-confirm` and `tabular.import-sweep`. The host must also install `Headless.Jobs`, which this package does not bring, and call `AddHeadlessJobs`, or it does not start. Both declare `NoRetryFailurePolicy`, so neither retries, and `DefaultFailurePolicy` does not change that. The next sweep, 15 minutes later, repeats a failed one.
 
 ### Error catalogs
 
