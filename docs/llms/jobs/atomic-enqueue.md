@@ -46,7 +46,7 @@ await factory.RunAsync(
 
 **Wiring.** `UsePostgreSql<TContext>` and `UseSqlServer<TContext>` register the EF Core unit-of-work provider for you. On the advanced `UseEntityFramework` path, register it with `services.AddEntityFrameworkUnitOfWork()`. Cluster membership (`Headless.Coordination`) and enlistment (`Headless.UnitOfWork`) stay separate subsystems.
 
-**Analyzer.** With `Headless.UnitOfWork.Analyzers` referenced, [HF2002](../unit-of-work.md#hf2002) reports an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` call made while a unit is in scope, and its code fix moves the call onto `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`.
+**Analyzer.** With `Headless.UnitOfWork.Analyzers` referenced, [HF2002](../diagnostics.md#hf2002) reports an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` call made while a unit is in scope, and its code fix moves the call onto `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`.
 
 **Verify:** in an integration test, schedule through `unit.Jobs`, throw before the unit commits, and assert the job row is absent. Commit the same block and assert the row exists.
 

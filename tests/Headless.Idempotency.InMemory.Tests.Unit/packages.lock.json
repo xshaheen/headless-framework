@@ -368,7 +368,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context.abstractions": {
         "type": "Project",
@@ -383,6 +386,9 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

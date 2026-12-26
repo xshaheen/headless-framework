@@ -189,8 +189,12 @@
         <Project Path="tests/Headless.DevInbox.Dashboard.Tests.Unit/Headless.DevInbox.Dashboard.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Leases.Dashboard.Tests.Unit/Headless.Leases.Dashboard.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/Docs/">
+        <Project Path="src/Headless.Docs/Headless.Docs.csproj" />
+    </Folder>
     <Folder Name="/Docs/Tests/">
         <Project Path="tests/Headless.Docs.Examples.Tests.Unit/Headless.Docs.Examples.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Docs.Tests.Unit/Headless.Docs.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Database/">
         <Project Path="src\Headless.Redis\Headless.Redis.csproj" />

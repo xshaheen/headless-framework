@@ -10,6 +10,8 @@ It also writes one `AppModule` per project at build time, so `services.AddModule
 
 The package carries the framework's build rules too. Every project that reaches this package, directly or through another package, gets them; for example, a send result that nothing reads fails the build.
 
+It depends on [`Headless.Docs`](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/utilities.md#headlessdocs), so the guides of the installed version, with every rule explained, are on disk.
+
 ## Install
 
 ```bash

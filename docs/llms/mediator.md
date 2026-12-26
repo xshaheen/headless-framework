@@ -27,7 +27,7 @@ This domain has one package and no provider choice.
 - Never register a handler by hand in a project that generates a module. Write the class, and keep the one `services.AddModule<...AppModule>()` call.
 - Inject `ISender`, not a handler. A handler resolved directly skips validation and every behavior.
 - Return nothing with `IRequest` and `IRequestHandler<TRequest>`. Do not invent an empty response type.
-- Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](#ha006).
+- Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](diagnostics.md#ha006).
 - Give a derived request a handler of its own. A handler serves the exact type of its request, never a type that derives from it.
 - Register your `IValidator<T>` implementations yourself. Do not register anything that runs them, and do not add `ValidateArguments()` or `Validate<T>()` to an endpoint for the sake of a request it sends: endpoint validation skips every mediator request.
 - Do not take a mediator request as an endpoint argument without sending it. Nothing validates it then.
@@ -248,14 +248,14 @@ Adding the same class twice changes nothing. Adding a second class for one reque
 
 ### Build rules
 
-| Rule | Reported when | Fix |
-| --- | --- | --- |
-| <a id="ha003"></a>HA003 | Two classes of one project handle the same request with the same response type. An error. | Delete one, make it abstract if it is only a base class, or give it a request of its own. |
-| <a id="ha004"></a>HA004 | A handler is generic or nested in a generic type, and no class of the project derives from it. An error. | Make it non-generic, or make it abstract and derive one non-generic handler for each request. |
-| <a id="ha005"></a>HA005 | A handler, its request, or its response is private, protected, or file-local, or nested in such a type. An error. | Make each of them public or internal. |
-| <a id="ha006"></a>HA006 | A request or a handler is a struct. An error. | Declare it as a class or a record class. |
+A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha003) explains each rule:
 
-A handler whose constructor takes a type that does not exist reports the warning [HA002](core.md#ha002).
+- [HA003](diagnostics.md#ha003): two handlers of one request in one project.
+- [HA004](diagnostics.md#ha004): a generic handler that nothing derives from.
+- [HA005](diagnostics.md#ha005): a handler, request, or response that generated code cannot see.
+- [HA006](diagnostics.md#ha006): a struct request or handler.
+
+A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002).
 
 One source generator cannot see what another one writes. When a generator writes the request or response type itself, the build can fail with CS0246 in `AppModule.RequestHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 

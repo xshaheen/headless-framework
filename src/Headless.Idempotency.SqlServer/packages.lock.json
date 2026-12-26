@@ -217,13 +217,19 @@
         "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.coordination.abstractions": {
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

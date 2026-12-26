@@ -217,7 +217,10 @@
         "contentHash": "AG49oTxB0R4YQJzeIIHRgqyaI3SOT8Q8vEfGUcju2WxOvsBkDJU4FKTQ8gYQAYCxmHOHqyJL0UDGcCf8nzRoiw=="
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.distributedlocks": {
         "type": "Project",
@@ -244,6 +247,9 @@
           "Headless.DistributedLocks.Abstractions": "[1.0.0, )",
           "Nito.AsyncEx": "[5.1.2, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

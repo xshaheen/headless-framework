@@ -138,7 +138,10 @@
         "contentHash": "CU0/Iuv5VDynK8I8pDLwkgF0rZhbQoZahtodfL0M3x2gFkpBRApKs8RyMyNlAi1mwExE4gsmqQXk4aFVvW9a4Q=="
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context": {
         "type": "Project",
@@ -183,6 +186,9 @@
           "Headless.Primitives": "[1.0.0, )",
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

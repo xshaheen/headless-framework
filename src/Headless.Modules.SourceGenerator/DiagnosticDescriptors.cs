@@ -9,16 +9,14 @@ namespace Headless.Modules.SourceGenerator;
 /// <remarks>
 /// Every descriptor is declared with a literal ID, category, and severity so the release-tracking analyzer can check it
 /// against <c>AnalyzerReleases.Shipped.md</c> and <c>AnalyzerReleases.Unshipped.md</c>. Text comes from
-/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's row in the guide of the feature it belongs to.
+/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
 /// </remarks>
 internal static class DiagnosticDescriptors
 {
     private const string _Category = "Headless.Modules.SourceGenerator";
 
-    private const string _Guides = "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/";
-    private const string _ModuleGuide = _Guides + "core.md#";
-    private const string _MediatorGuide = _Guides + "mediator.md#";
-    private const string _EndpointGuide = _Guides + "api/minimal-api.md#";
+    private const string _HelpLinkBase =
+        "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#";
 
     private static readonly ResourceManager _Resources = new(
         "Headless.Modules.SourceGenerator.Resources.DiagnosticMessages",
@@ -35,7 +33,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("ModuleNameTakenMessage"),
-        helpLinkUri: _ModuleGuide + "ha001",
+        helpLinkUri: _HelpLinkBase + "ha001",
         customTags: _CustomTags
     );
 
@@ -47,7 +45,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("UnresolvedDependencyMessage"),
-        helpLinkUri: _ModuleGuide + "ha002",
+        helpLinkUri: _HelpLinkBase + "ha002",
         customTags: _CustomTags
     );
 
@@ -59,7 +57,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("DuplicateRequestHandlerMessage"),
-        helpLinkUri: _MediatorGuide + "ha003",
+        helpLinkUri: _HelpLinkBase + "ha003",
         customTags: _CustomTags
     );
 
@@ -71,7 +69,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("GenericRequestHandlerMessage"),
-        helpLinkUri: _MediatorGuide + "ha004",
+        helpLinkUri: _HelpLinkBase + "ha004",
         customTags: _CustomTags
     );
 
@@ -83,7 +81,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("InaccessibleRequestHandlerMessage"),
-        helpLinkUri: _MediatorGuide + "ha005",
+        helpLinkUri: _HelpLinkBase + "ha005",
         customTags: _CustomTags
     );
 
@@ -95,7 +93,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("StructRequestMessage"),
-        helpLinkUri: _MediatorGuide + "ha006",
+        helpLinkUri: _HelpLinkBase + "ha006",
         customTags: _CustomTags
     );
 
@@ -107,7 +105,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("AbstractEndpointGroupMessage"),
-        helpLinkUri: _EndpointGuide + "he001",
+        helpLinkUri: _HelpLinkBase + "he001",
         customTags: _CustomTags
     );
 
@@ -119,7 +117,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("GenericEndpointGroupMessage"),
-        helpLinkUri: _EndpointGuide + "he002",
+        helpLinkUri: _HelpLinkBase + "he002",
         customTags: _CustomTags
     );
 
@@ -131,7 +129,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("InaccessibleEndpointGroupMessage"),
-        helpLinkUri: _EndpointGuide + "he003",
+        helpLinkUri: _HelpLinkBase + "he003",
         customTags: _CustomTags
     );
 
@@ -143,7 +141,7 @@ internal static class DiagnosticDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: _Resource("BorrowedEndpointGroupMapMessage"),
-        helpLinkUri: _EndpointGuide + "he005",
+        helpLinkUri: _HelpLinkBase + "he005",
         customTags: _CustomTags
     );
 

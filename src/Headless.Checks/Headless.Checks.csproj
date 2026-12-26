@@ -28,4 +28,8 @@
     <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />
   </ItemGroup>
   <Import Project="PackAnalyzers.targets" />
+  <!-- The guides travel with the same package. NuGet records no dependency for a ReferenceOutputAssembly="false" reference. -->
+  <ItemGroup Label="The guides, on disk in every application that reaches this package">
+    <ProjectReference Include="..\Headless.Docs\Headless.Docs.csproj" TreatAsUsed="true" />
+  </ItemGroup>
 </Project>

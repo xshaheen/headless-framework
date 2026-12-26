@@ -54,7 +54,7 @@ An `IBus.PublishAsync` inside the same block still writes a standalone row that 
 
 ### Guard against autonomous publishes
 
-No host-wide setting forbids an un-enlisted publish. Reading `unit.Outbox.PublishAsync(...)` at the call site proves enlistment. For a build-time guard, reference `Headless.UnitOfWork.Analyzers`: [HF2001](../unit-of-work.md#hf2001) reports an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope, and its code fix rewrites the call to `unit.Outbox`. It is a suggestion by default; set `dotnet_diagnostic.HF2001.severity = error` in `.editorconfig` to fail the build (see [Severity and suppression](../unit-of-work.md#severity-and-suppression)).
+No host-wide setting forbids an un-enlisted publish. Reading `unit.Outbox.PublishAsync(...)` at the call site proves enlistment. For a build-time guard, reference `Headless.UnitOfWork.Analyzers`: [HF2001](../diagnostics.md#hf2001) reports an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope, and its code fix rewrites the call to `unit.Outbox`. It is a suggestion by default; set `dotnet_diagnostic.HF2001.severity = error` in `.editorconfig` to fail the build (see [Severity and suppression](../unit-of-work.md#severity-and-suppression)).
 
 HF2001 reports nothing where no unit is in scope. To forbid autonomous publishes in a whole assembly, ban the `IBus` and `IQueue` types with `Microsoft.CodeAnalysis.BannedApiAnalyzers` and a `BannedSymbols.txt` `AdditionalFiles` item that holds exactly:
 

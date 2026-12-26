@@ -12,11 +12,11 @@ packages:
 A consumer is a class that implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to receive the messages in batches (see [Batch consumers](#batch-consumers)), and carries exactly one lane attribute: `[BusConsumer(identity)]` or `[QueueConsumer(identity)]`. One class may handle several messages. No fluent call declares a consumer, and nothing scans assemblies at runtime.
 
 - **Lanes.** Bus is broadcast. Every consumer identity gets one copy, shared by the processes that register it. Queue is point-to-point. A message has at most one Queue consumer and one destination keyed by the message name. The publisher verb selects the lane (`IBus.PublishAsync` or `IQueue.EnqueueAsync`), and the attribute selects the consumer's lane. For fan-out, use `[BusConsumer]`.
-- **Identity.** The identity is the consumer's durable name, in `owner.name` form, at most 200 characters (`ConsumerMetadata.ConsumerIdentityMaxLength`), with the first segment naming the owning module. The generator checks it at build time ([HM001](../messaging.md#hm001)).
+- **Identity.** The identity is the consumer's durable name, in `owner.name` form, at most 200 characters (`ConsumerMetadata.ConsumerIdentityMaxLength`), with the first segment naming the owning module. The generator checks it at build time ([HM001](../diagnostics.md#hm001)).
 - **What the identity keys.** On the Bus lane it is the broker subscription name (see [Bus subscription names](transports.md#bus-subscription-names)), so processes that register one identity compete for each message wherever the module runs. It also keys the consumer's inbox rows, circuit breaker, metrics, `Tune`, configuration, and `ConsumeOnly`. A consumer is keyed by lane, identity, message name, and contract version, so one identity covers every message its class handles.
 - **Renaming.** The identity is independent of the CLR type name, so you can rename or move the class freely. Renaming the identity starts a new consumer with empty inbox history. Changing a contract version is not a way to reset deduplication.
 - **Both lanes for one message.** A Bus consumer and a Queue consumer of the same message have independent subscriptions, inbox rows, middleware, circuits, and retry state. Every built-in dual-lane transport keeps the two lanes' topology apart. Kafka is Queue-only: a Bus consumer on Kafka fails startup, and a Bus publish fails when attempted.
-- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../messaging.md#hm004)) within an assembly and fails startup across assemblies. A batch consumer counts as the message's Queue consumer.
+- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../diagnostics.md#hm004)) within an assembly and fails startup across assemblies. A batch consumer counts as the message's Queue consumer.
 
 ```csharp
 [BusConsumer("orders.projection")]
@@ -266,7 +266,7 @@ A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The hos
 
 ### Write a batch consumer
 
-1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` or `IRespond<TRequest, TResponse>` beside them ([HM015](../messaging.md#hm015)).
+1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` or `IRespond<TRequest, TResponse>` beside them ([HM015](../diagnostics.md#hm015)).
 2. Read each message from `context.Messages`. Write everything once, after the loop.
 3. Call `context.Fail(message, exception)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
 4. Tune the limits by identity on the host.
@@ -414,7 +414,7 @@ Startup collects every refusal and throws one `InvalidOperationException` that s
 | `Batch(...)`, `UseBatchMiddleware<T>()`, or `Batch:*` configuration on a consumer that does not implement `IConsumeBatch<T>` | `... gives consumer '{identity}' batch settings, but it handles one message at a time` |
 | `Batch:MaxSize` outside 1 to 1000, a `Batch:MaxWait` that is not a positive duration, or another key under `Batch` | `Configuration '{path}' must be ...` or `... is not a batch setting` |
 
-Within one class, the build already fails for `IConsume<T>` or `IRespond<TRequest, TResponse>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
+Within one class, the build already fails for `IConsume<T>` or `IRespond<TRequest, TResponse>` beside `IConsumeBatch<T>` ([HM015](../diagnostics.md#hm015)).
 
 ### What cannot batch
 
@@ -449,7 +449,7 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 - **Outcomes.** `headless.messaging.every_instance.deliveries` carries `headless.messaging.every_instance.outcome`: `succeeded`, `failed` (`error.type` is the exception's full type name), `dropped` (the message never reached the consumer or faulted outside it; `error.type` is the exception type, or `overflow` for a NATS subscription channel that discarded it), or `skipped` (receive middleware skipped it).
 - **Reconnect signal.** A consumer that implements `IOnSubscriptionEstablished` is called once its subscription receives: at host start (`IsReconnect = false`, `Generation = 1`), after every rebuild of its subscription's clients, and after the transport re-establishes the subscription on its own. `IsReconnect = true` means messages may have been missed, so flush or reload derived state. Attaching or detaching a runtime subscription rebuilds only the groups it changes, so an unrelated every-instance hook does not run.
 - **Hook execution.** The hook runs in its own scope, on an instance built the way a delivery builds it. A failing hook is logged and the subscription continues. Hooks of one subscription run one at a time, in establishment order. Host startup waits for the first hooks. A rebuild does not wait and holds no lock, so a hook may attach or detach a runtime subscription. Each call is bounded by `MessagingOptions.SubscriptionEstablishedTimeout` (default 30 seconds, `> 0`, `<= 5m`), on the [back-off clock](test-harness.md#headlessmessagingtesting). On expiry the hook's token is canceled, a warning is logged, and startup goes on. Runtime subscriptions have no hook.
-- **Startup rules.** An every-instance consumer on a transport without support fails startup with a `MessagingConfigurationException` naming the consumer and provider, before any client or broker object is created. A runtime subscription is checked the same way before it attaches. A `FailurePolicy` on an every-instance consumer is [HM010](../messaging.md#hm010). `EveryInstance` exists only on `[BusConsumer]`. A host whose only consumers are every-instance needs no inbox guarantee from storage.
+- **Startup rules.** An every-instance consumer on a transport without support fails startup with a `MessagingConfigurationException` naming the consumer and provider, before any client or broker object is created. A runtime subscription is checked the same way before it attaches. A `FailurePolicy` on an every-instance consumer is [HM010](../diagnostics.md#hm010). `EveryInstance` exists only on `[BusConsumer]`. A host whose only consumers are every-instance needs no inbox guarantee from storage.
 - **`ConsumeOnly` does not apply.** Every-instance consumers always start, because each process keeps its own state current.
 
 | Provider | Every-instance subscription | Left behind after a crash |

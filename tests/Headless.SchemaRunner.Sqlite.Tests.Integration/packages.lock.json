@@ -539,7 +539,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context": {
         "type": "Project",
@@ -595,6 +598,9 @@
           "Headless.Sql.Sqlite": "[1.0.0, )",
           "Microsoft.Data.Sqlite": "[11.0.1, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

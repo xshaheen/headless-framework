@@ -60,7 +60,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 - Without that, the framework default applies: 2 immediate retries, then 5 delayed retries from 30 seconds capped at 15 minutes, with no fail rules.
 - `Headless:Messaging:Consumers:{identity}:FailurePolicy` then overrides `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, or `DelayedMaxDelay` of the winner and keeps its fail rules.
 - A publisher cannot choose a consumer's policy. One identity has one policy, applied to every message its class handles. Two modules that declare one identity with different policy types fail startup naming both.
-- A competing runtime subscription uses the host default. An every-instance consumer has no policy: declaring one is [HM010](../messaging.md#hm010), and tuning or configuring one fails startup.
+- A competing runtime subscription uses the host default. An every-instance consumer has no policy: declaring one is [HM010](../diagnostics.md#hm010), and tuning or configuring one fails startup.
 
 ### Attempts
 

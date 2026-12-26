@@ -34,7 +34,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a M
 ## Agent Rules
 
 - Inject `IPermissionManager` to read or write grants. Do not write your own permission checks.
-- Declare a permission as `public static readonly Permission Edit = new("Orders.Edit");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](core.md#hf3006). For a name that exists only at run time, such as one an administrator grants from a list, call `Permission.FromRuntimeName(name)`. See [Permission keys](#permission-keys).
+- Declare a permission as `public static readonly Permission Edit = new("Orders.Edit");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, such as one an administrator grants from a list, call `Permission.FromRuntimeName(name)`. See [Permission keys](#permission-keys).
 - Check one permission with `GetAsync(key, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, key)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild(OrderPermissions.Edit)`. The method is `AddChild`. There is no `AddPermission`.
 - Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAsync`.

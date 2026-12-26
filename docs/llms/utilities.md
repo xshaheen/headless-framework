@@ -1,6 +1,6 @@
 ---
 domain: Utilities
-packages: FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Generator.Resources, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
+packages: Docs, FluentValidation, Generator.Primitives, Generator.Primitives.Abstractions, Generator.Resources, Hosting, Http.Resilience, NetTopologySuite, PhoneNumbers, Redis, Sitemaps, Slugs
 ---
 
 # Utilities
@@ -50,6 +50,38 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - Use `HeadlessRedisScriptsLoader` only for Lua scripts, not for general Redis calls. Reuse each script definition's single `Instance`.
 - Use `GeoConstants.GoogleMapsSrid` (4326) as the SRID for geography data. Call `SanitizeForSqlGeography()` before you save a polygon to a SQL Server `geography` column.
 - For a sitemap of more than 50,000 URLs or 50 MB, call `WriteAsync(onShard)` and write each shard inside the callback, not `WriteToAsync`, which throws `ArgumentException` for input past either limit. A shard is invalid after the callback returns.
+
+---
+
+## Headless.Docs
+
+These guides as files on disk, for a coding agent to read offline. The copy matches the installed version, which the copy on GitHub may be ahead of.
+
+### Setup
+
+`Headless.Checks` depends on this package, so a project that references most Headless packages already has it. Install it directly when the property below is empty:
+
+```bash
+dotnet add package Headless.Docs
+```
+
+Restore, then ask the project where the guides are:
+
+```bash
+dotnet msbuild <project> -getProperty:HeadlessDocsPath
+```
+
+Start at `index.md` in that folder. For a build error or warning from Headless, search `diagnostics.md` for its ID. Tell your agent once, in your application's `AGENTS.md`:
+
+```text
+Headless guides: run `dotnet msbuild <project> -getProperty:HeadlessDocsPath` and start at `index.md` in that folder.
+```
+
+**Verify:** the command prints a folder that contains `index.md`.
+
+### Design and runtime behavior
+
+The package holds files and one MSBuild property. It has no assembly and no target, adds nothing to your output, and writes nothing into your project.
 
 ---
 
@@ -286,22 +318,7 @@ Set these MSBuild properties in the project that declares the primitives.
 
 ### Diagnostics
 
-Each rule is reported on the primitive's type name, or on the offending attribute for `HF1006`, `HF1007`, `HF1008`, `HF1012`, and `HF1013`. `#pragma warning disable` and `.editorconfig` severity settings apply to them.
-
-| ID | Severity | Meaning | Fix |
-| --- | --- | --- | --- |
-| <a id="hf1000"></a>`HF1000` | Error | The generator threw an exception. The message carries it. | Report it as a generator bug with the message. |
-| <a id="hf1001"></a>`HF1001` | Error | The primitive wraps a type the generator does not support, such as a custom class or a nullable value type. Nothing is generated for it. | Wrap a string, `Guid`, `bool`, `char`, numeric, or date and time type, or another primitive. |
-| <a id="hf1002"></a>`HF1002` | Error | The primitive is not declared `partial`. | Add `partial` to the declaration. |
-| <a id="hf1004"></a>`HF1004` | Error | The primitive is declared inside another type. Nothing is generated for it. | Move the declaration directly into a namespace. |
-| <a id="hf1005"></a>`HF1005` | Error | The primitive declares type parameters. Nothing is generated for it. | Remove the type parameters, or declare one primitive per closed type. |
-| <a id="hf1006"></a>`HF1006` | Error | `[IdPrefix]` is on a primitive that does not wrap `string` directly. The prefix is ignored. | Remove the attribute, or wrap `string`. |
-| <a id="hf1007"></a>`HF1007` | Error | The ID prefix is empty or contains whitespace. The prefix is ignored. | Use a short prefix with its separator, such as `ord-`. |
-| <a id="hf1008"></a>`HF1008` | Error | An ID prefix equals or starts with the prefix of another ID in the assembly, so the other ID would accept its values. | Give each ID a prefix that no other prefix starts with. |
-| <a id="hf1012"></a>`HF1012` | Error | `[SerializationFormat]` is on a primitive that does not wrap `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, or `TimeSpan`. The format is ignored. | Remove the attribute, or wrap a date or time type. |
-| <a id="hf1013"></a>`HF1013` | Error | `[SupportedOperations]` is on a primitive that does not wrap a numeric type. The attribute is ignored. | Remove the attribute. |
-| <a id="hf1015"></a>`HF1015` | Warning | A class primitive wraps a value type. | Declare the primitive as a `struct`. |
-| <a id="hf1016"></a>`HF1016` | Warning | A struct primitive wraps a reference type. | Declare the primitive as a `class`. |
+The primitives generator reports `HF1000`–`HF1016`, on the primitive's type name or on the offending attribute. `#pragma warning disable` and `.editorconfig` severity settings apply to them. [Headless diagnostics](diagnostics.md#hf1000) explains each one.
 
 ---
 
@@ -437,27 +454,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 
 ### Diagnostics
 
-| ID | Severity | Meaning | Fix |
-| --- | --- | --- | --- |
-| <a id="hresx001"></a>`HRESX001` | Error | The JSON file has syntax errors, duplicate keys, or an invalid section/property shape. | Fix the JSON at the reported line and column. |
-| <a id="hresx002"></a>`HRESX002` | Error | A localized `.res.json` file has no neutral sibling (bare file or `HeadlessResourcesNeutralCulture`). | Add the neutral catalog file or set `HeadlessResourcesNeutralCulture`. |
-| <a id="hresx003"></a>`HRESX003` | Error | A base sibling locale is missing a key present in the neutral catalog. | Add the missing translation key to the locale file. |
-| <a id="hresx004"></a>`HRESX004` | Warning | A sibling locale defines a key not present in the neutral catalog. | Remove the orphan key or add it to the neutral catalog. |
-| <a id="hresx005"></a>`HRESX005` | Error | A localized template's placeholders, `{@param}` captures, or `$plural` variable disagree with neutral. | Match placeholder names and `@` markers across locales. |
-| <a id="hresx006"></a>`HRESX006` | Error | Unmatched braces, positional `{0}` placeholder, invalid identifier, alignment, or empty format specifier. | Use valid named placeholders (`{name}`, `{name:format}`) and escape literal braces as `{{`/`}}`. |
-| <a id="hresx007"></a>`HRESX007` | Warning | A translation value is empty or whitespace-only. | Provide a non-empty translation string. |
-| <a id="hresx008"></a>`HRESX008` | Error | `{@name}` parameter capture used in `messages` or `text`. | Remove `@` or move the entry to `errors`. |
-| <a id="hresx009"></a>`HRESX009` | Error | A CLDR plural object is missing `"other"`, uses an unknown category, or has an invalid `"$plural"` name. | Define `"other"` and use only `zero`, `one`, `two`, `few`, `many`, `other`. |
-| <a id="hresx010"></a>`HRESX010` | Error | Two entries across generated catalogs or `*ErrorCodes` classes declare the same wire code. | Rename one key or adjust its `"prefix"` so every wire code is unique. |
-| <a id="hresx011"></a>`HRESX011` | Error | Two keys normalize to the same C# member name (also when they are under different error kinds), collide with `Codes`, or match the enclosing class name. | Rename one JSON key. |
-| <a id="hresx012"></a>`HRESX012` | Warning | Sibling locale files specify conflicting MSBuild metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, `CodeSeparator`). | Set metadata consistently or only on the neutral file. |
-| <a id="hresx013"></a>`HRESX013` | Error | The catalog defines `errors` or `messages` without referencing `Headless.Primitives`. | Reference `Headless.Primitives` or use only the `text` section. |
-| <a id="hresx014"></a>`HRESX014` | Error | A type marked `[GenerateErrorLocalizer]` is not a non-static, non-generic, top-level `partial class`. | Make the target a top-level non-generic `partial class`. |
-| <a id="hresx015"></a>`HRESX015` | Error | `[GenerateErrorLocalizer]` is used without referencing `Headless.Api.Abstractions`. | Reference `Headless.Api.Abstractions`. |
-| <a id="hresx016"></a>`HRESX016` | Error | An `errors` entry in the neutral file is not directly under a kind, or the kind is unknown or misspelled. | Move the entry into one of the kinds the message lists. |
-| <a id="hresx017"></a>`HRESX017` | Error | An error kind contains a group, another kind, or a plural entry without `"$plural"`. | Put the kind inside the group (`errors.<group>.<kind>.<name>`), or add `"$plural"`. |
-| <a id="hresx018"></a>`HRESX018` | Error | A translation file repeats the kind level. | Move the kind's entries up one level; only the neutral file states kinds. |
-| <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, or an `Error` factory such as `Error.Conflict`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
+The catalog generator reports `HRESX001`–`HRESX018`, and its analyzer reports `HRESX100` for a string literal used as an error code. [Headless diagnostics](diagnostics.md#hresx001) explains each one.
 
 ---
 

@@ -20,6 +20,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     private const string _AnalyzerFileName = "Headless.Analyzers.dll";
     private const string _GeneratorFileName = "Headless.Modules.SourceGenerator.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
+    private const string _DocsProject = "src/Headless.Docs/Headless.Docs.csproj";
     private const string _EmailProject = "src/Headless.Emails.Abstractions/Headless.Emails.Abstractions.csproj";
     private const string _PrimitivesProject = "src/Headless.Primitives/Headless.Primitives.csproj";
     private const string _PrimitivesAbstractionsProject =
@@ -299,6 +300,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             string[] projects =
             [
                 _CarrierProject,
+                _DocsProject,
                 _EmailProject,
                 _PrimitivesAbstractionsProject,
                 _PrimitivesProject,
