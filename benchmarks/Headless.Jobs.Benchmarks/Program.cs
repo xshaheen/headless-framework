@@ -17,6 +17,7 @@ if (args.Contains("--worker-pool-probe", StringComparer.Ordinal))
 
 await BenchmarkSwitcher
     .FromTypes([
+        typeof(JobRunBenchmarks),
         typeof(JobsRequestSerializationBenchmarks),
         typeof(JobsExecutionFanoutBenchmarks),
         typeof(JobsTaskSchedulerBenchmarks),

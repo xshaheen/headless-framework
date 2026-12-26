@@ -94,6 +94,14 @@ public class ConsumeDispatchBenchmarks
             {
                 [Headers.MessageId] = "msg-1",
                 [Headers.MessageName] = "benchmark.payload",
+                [Headers.Type] = nameof(BenchmarkPayload),
+                [Headers.Intent] = nameof(MessageLane.Bus),
+                [Headers.CorrelationId] = "correlation-1",
+                [Headers.CorrelationSequence] = "0",
+                [Headers.SentTime] = "2026-01-01T00:00:00.0000000+00:00",
+                [Headers.TenantId] = "tenant-1",
+                [Headers.ConsumerIdentity] = NoOpBenchmarkConsumer.Identity,
+                [Headers.ExecutionInstanceId] = "host-1",
             },
             payload
         );

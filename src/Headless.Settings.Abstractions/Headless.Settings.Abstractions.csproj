@@ -10,6 +10,7 @@
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Settings" />
     <!-- Unit tests construct SettingDefinition (internal ctor) directly to exercise value/definition paths. -->
     <InternalsVisibleTo Include="Headless.Settings.Tests.Unit" />
