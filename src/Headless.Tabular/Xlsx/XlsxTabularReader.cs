@@ -184,6 +184,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     private readonly ExcelDataReader _reader;
     private readonly TabularLimitsOptions _defaultLimits;
     private readonly TabularReadOptions _defaultOptions;
+    private readonly string[] _rawWorksheetNames;
     private readonly string[] _worksheetNames;
     private bool _disposed;
 
@@ -191,12 +192,14 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         ExcelDataReader reader,
         TabularLimitsOptions defaultLimits,
         TabularReadOptions defaultOptions,
+        string[] rawWorksheetNames,
         string[] worksheetNames
     )
     {
         _reader = reader;
         _defaultLimits = defaultLimits;
         _defaultOptions = defaultOptions;
+        _rawWorksheetNames = rawWorksheetNames;
         _worksheetNames = worksheetNames;
     }
 
@@ -230,8 +233,14 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 .CreateAsync(seekable, ExcelWorkbookType.ExcelXml, excelOptions, cancellationToken)
                 .ConfigureAwait(false);
 
-            var names = reader.WorksheetNames.ToArray();
-            return new XlsxTabularWorkbookSession(reader, limits, options, names);
+            var rawNames = reader.WorksheetNames.ToArray();
+            var decodedNames = new string[rawNames.Length];
+            for (var i = 0; i < rawNames.Length; i++)
+            {
+                decodedNames[i] = XlsxTabularWriter.DecodeXstring(rawNames[i]);
+            }
+
+            return new XlsxTabularWorkbookSession(reader, limits, options, rawNames, decodedNames);
         }
         catch (Exception ex)
         {
@@ -280,7 +289,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         Ensure.NotDisposed(_disposed, this);
         Argument.IsNotNullOrEmpty(sheetName);
 
-        if (!_TryOpenWorksheet(sheetName))
+        if (!TryGetWorksheetIndex(sheetName, out var sheetIndex) || !_TryOpenWorksheet(_rawWorksheetNames[sheetIndex]))
         {
             throw new TabularException(TabularErrors.TabularSheetNotFound(sheetName));
         }
@@ -296,7 +305,11 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     {
         Ensure.NotDisposed(_disposed, this);
 
-        if (sheetIndex < 0 || sheetIndex >= _worksheetNames.Length || !_TryOpenWorksheet(_worksheetNames[sheetIndex]))
+        if (
+            sheetIndex < 0
+            || sheetIndex >= _rawWorksheetNames.Length
+            || !_TryOpenWorksheet(_rawWorksheetNames[sheetIndex])
+        )
         {
             throw new TabularException(
                 TabularErrors.TabularSheetNotFound(sheetIndex.ToString(CultureInfo.InvariantCulture))
@@ -313,15 +326,18 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     {
         if (!string.IsNullOrEmpty(options.SheetName))
         {
-            if (!_TryOpenWorksheet(options.SheetName))
+            if (
+                !TryGetWorksheetIndex(options.SheetName, out var sheetIndex)
+                || !_TryOpenWorksheet(_rawWorksheetNames[sheetIndex])
+            )
             {
                 throw new TabularException(TabularErrors.TabularSheetNotFound(options.SheetName));
             }
         }
         else if (
             options.SheetIndex < 0
-            || options.SheetIndex >= _worksheetNames.Length
-            || !_TryOpenWorksheet(_worksheetNames[options.SheetIndex])
+            || options.SheetIndex >= _rawWorksheetNames.Length
+            || !_TryOpenWorksheet(_rawWorksheetNames[options.SheetIndex])
         )
         {
             throw new TabularException(

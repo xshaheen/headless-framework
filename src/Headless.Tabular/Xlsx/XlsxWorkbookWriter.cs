@@ -25,7 +25,6 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
     private const string _ContentTypesNs = "http://schemas.openxmlformats.org/package/2006/content-types";
     private const int _FirstCustomNumFmtId = 164;
 
-    private static readonly SearchValues<char> _InvalidSheetNameChars = SearchValues.Create(":\\/?*[]");
     private static readonly UTF8Encoding _Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     public async ValueTask WriteAsync(
@@ -43,16 +42,18 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             throw new ArgumentException("Workbook must contain at least one worksheet.", nameof(workbook));
         }
 
-        var validatedNames = _ValidateWorksheets(workbook.Worksheets);
-        var firstVisibleIndex = _FindFirstVisibleWorksheetIndex(workbook.Worksheets);
         var styles = new StyleRegistry();
+        var (validatedNames, firstVisibleIndex) = _ValidateWorkbook(workbook, styles);
 
-        using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
+#pragma warning disable CA2000 // Disposed below, but only after a complete write: disposing writes the central directory, which would make a cut-off file look complete and could hide the first exception.
+        var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
+#pragma warning restore CA2000
 
         await _WriteContentTypesAsync(archive, workbook.Worksheets.Count, cancellationToken).ConfigureAwait(false);
         await _WriteRootRelsAsync(archive, cancellationToken).ConfigureAwait(false);
         await _WriteWorkbookRelsAsync(archive, workbook.Worksheets.Count, cancellationToken).ConfigureAwait(false);
-        await _WriteWorkbookXmlAsync(archive, workbook, validatedNames, cancellationToken).ConfigureAwait(false);
+        await _WriteWorkbookXmlAsync(archive, workbook, validatedNames, firstVisibleIndex, cancellationToken)
+            .ConfigureAwait(false);
 
         for (var i = 0; i < workbook.Worksheets.Count; i++)
         {
@@ -67,12 +68,18 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
         // Write xl/styles.xml last so styles discovered dynamically during AsyncRows streaming are included.
         await _WriteStylesXmlAsync(archive, styles, cancellationToken).ConfigureAwait(false);
+        await archive.DisposeAsync().ConfigureAwait(false);
     }
 
-    private static string[] _ValidateWorksheets(IReadOnlyList<XlsxWorksheetDefinition> worksheets)
+    private static (string[] ValidatedNames, int FirstVisibleIndex) _ValidateWorkbook(
+        XlsxWorkbookDocument workbook,
+        StyleRegistry styles
+    )
     {
+        var worksheets = workbook.Worksheets;
         var names = new string[worksheets.Count];
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var firstVisibleIndex = -1;
 
         for (var i = 0; i < worksheets.Count; i++)
         {
@@ -83,41 +90,371 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             {
                 throw new ArgumentException(
                     $"Worksheet '{sheet.Name}' cannot specify both Rows and AsyncRows.",
-                    nameof(worksheets)
+                    nameof(workbook)
                 );
             }
 
-            if (sheet.FreezeRows < 0 || sheet.FreezeColumns < 0)
+            if (
+                sheet.FreezeRows < 0
+                || sheet.FreezeRows >= XlsxTabularWriter.MaxExcelRows
+                || sheet.FreezeColumns < 0
+                || sheet.FreezeColumns >= XlsxTabularWriter.MaxExcelColumns
+            )
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(worksheets),
-                    "FreezeRows and FreezeColumns must be non-negative."
+                    nameof(workbook),
+                    $"FreezeRows must be in [0, {(XlsxTabularWriter.MaxExcelRows - 1).ToString(CultureInfo.InvariantCulture)}] and FreezeColumns must be in [0, {(XlsxTabularWriter.MaxExcelColumns - 1).ToString(CultureInfo.InvariantCulture)}]."
                 );
             }
 
-            var name = _ValidateSheetName(sheet.Name);
+            var name = XlsxTabularWriter.ValidateSheetName(sheet.Name, nameof(workbook));
             if (!seen.Add(name))
             {
-                throw new ArgumentException($"Duplicate worksheet name '{name}'.", nameof(worksheets));
+                throw new ArgumentException($"Duplicate worksheet name '{name}'.", nameof(workbook));
+            }
+
+            if (firstVisibleIndex < 0 && sheet.Visibility == XlsxWorksheetVisibility.Visible)
+            {
+                firstVisibleIndex = i;
+            }
+
+            Argument.IsNotNull(sheet.Columns);
+            if (sheet.Columns.Count > XlsxTabularWriter.MaxExcelColumns)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(workbook),
+                    $"Worksheet '{name}' exceeds Excel's maximum of {XlsxTabularWriter.MaxExcelColumns.ToString(CultureInfo.InvariantCulture)} columns."
+                );
+            }
+
+            foreach (var column in sheet.Columns)
+            {
+                Argument.IsNotNull(column);
+                Argument.IsPositive(column.Width, "Width must be a positive finite number.", nameof(workbook));
+                Argument.IsPositive(column.MinWidth, "MinWidth must be a positive finite number.", nameof(workbook));
+                Argument.IsPositive(column.MaxWidth, "MaxWidth must be a positive finite number.", nameof(workbook));
+                Argument.IsLessThanOrEqualTo(
+                    column.MinWidth,
+                    column.MaxWidth,
+                    "MinWidth must not be greater than MaxWidth.",
+                    nameof(workbook)
+                );
+            }
+
+            Argument.IsNotNull(sheet.MergedCells);
+            _ValidateMergedCells(sheet.MergedCells);
+
+            Argument.IsNotNull(sheet.DataValidations);
+            _ValidateDataValidations(sheet.DataValidations);
+
+            if (sheet.Rows is not null)
+            {
+                if (sheet.Rows.Count > XlsxTabularWriter.MaxExcelRows)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(workbook),
+                        $"Worksheet '{name}' exceeds Excel's maximum of {XlsxTabularWriter.MaxExcelRows.ToString(CultureInfo.InvariantCulture)} rows."
+                    );
+                }
+
+                for (var r = 0; r < sheet.Rows.Count; r++)
+                {
+                    _ValidateRow(sheet.Rows[r], r + 1, name, styles);
+                }
             }
 
             names[i] = name;
         }
 
-        return names;
+        if (firstVisibleIndex < 0)
+        {
+            throw new ArgumentException("Workbook must contain at least one visible worksheet.", nameof(workbook));
+        }
+
+        Argument.IsNotNull(workbook.DefinedNames);
+        var seenDefinedNames = new HashSet<(string Name, int? LocalSheetId)>();
+        foreach (var definedName in workbook.DefinedNames)
+        {
+            Argument.IsNotNull(definedName);
+            var identifier = _ValidateDefinedNameIdentifier(definedName.Name);
+
+            if (definedName.LocalSheetId is { } localSheetId && (localSheetId < 0 || localSheetId >= worksheets.Count))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(workbook),
+                    $"DefinedName '{identifier}' LocalSheetId {localSheetId.ToString(CultureInfo.InvariantCulture)} is out of range."
+                );
+            }
+
+            if (!seenDefinedNames.Add((identifier.ToUpperInvariant(), definedName.LocalSheetId)))
+            {
+                throw new ArgumentException($"Duplicate defined name '{identifier}'.", nameof(workbook));
+            }
+
+            _ValidateFormula(definedName.Formula, $"DefinedName '{identifier}' formula");
+        }
+
+        return (names, firstVisibleIndex);
     }
 
-    private static int _FindFirstVisibleWorksheetIndex(IReadOnlyList<XlsxWorksheetDefinition> worksheets)
+    /// <summary>Checks one row: before the first byte for <c>Rows</c>, and as each row arrives for <c>AsyncRows</c>.</summary>
+    private static void _ValidateRow(XlsxRowDefinition row, int rowNumber, string sheetName, StyleRegistry styles)
     {
-        for (var i = 0; i < worksheets.Count; i++)
+        Argument.IsNotNull(row);
+        Argument.IsNotNull(row.Cells);
+        if (row.Cells.Count > XlsxTabularWriter.MaxExcelColumns)
         {
-            if (worksheets[i].Visibility == XlsxWorksheetVisibility.Visible)
+            throw new ArgumentOutOfRangeException(
+                nameof(row),
+                $"Row {rowNumber.ToString(CultureInfo.InvariantCulture)} in worksheet '{sheetName}' exceeds Excel's maximum of {XlsxTabularWriter.MaxExcelColumns.ToString(CultureInfo.InvariantCulture)} columns."
+            );
+        }
+
+        Argument.IsPositive(row.Height, "Row height must be a positive finite number.", nameof(row));
+        styles.EnsureValid(row.RowStyle);
+        foreach (var cell in row.Cells)
+        {
+            Argument.IsNotNull(cell);
+            styles.EnsureValid(cell.Style);
+        }
+    }
+
+    private static void _ValidateMergedCells(IReadOnlyList<XlsxMergedRange> mergedCells)
+    {
+        for (var i = 0; i < mergedCells.Count; i++)
+        {
+            var range = mergedCells[i];
+            if (
+                range.StartRow < 1
+                || range.EndRow > XlsxTabularWriter.MaxExcelRows
+                || range.EndRow < range.StartRow
+                || range.StartColumn < 1
+                || range.EndColumn > XlsxTabularWriter.MaxExcelColumns
+                || range.EndColumn < range.StartColumn
+            )
             {
-                return i;
+                throw new ArgumentOutOfRangeException(
+                    nameof(mergedCells),
+                    "Merged cell range is invalid or exceeds Excel grid bounds."
+                );
             }
         }
 
-        return 0;
+        if (mergedCells.Count < 2)
+        {
+            return;
+        }
+
+        var sorted = mergedCells.ToArray();
+        Array.Sort(sorted, static (a, b) =>
+        {
+            var rowCmp = a.StartRow.CompareTo(b.StartRow);
+            return rowCmp != 0 ? rowCmp : a.StartColumn.CompareTo(b.StartColumn);
+        });
+
+        for (var i = 0; i < sorted.Length; i++)
+        {
+            var a = sorted[i];
+            for (var j = i + 1; j < sorted.Length && sorted[j].StartRow <= a.EndRow; j++)
+            {
+                var b = sorted[j];
+                if (a.StartColumn <= b.EndColumn && b.StartColumn <= a.EndColumn)
+                {
+                    throw new ArgumentException(
+                        $"Merged cell ranges {_RangeRef(a.StartRow, a.StartColumn, a.EndRow, a.EndColumn)} and {_RangeRef(b.StartRow, b.StartColumn, b.EndRow, b.EndColumn)} overlap.",
+                        nameof(mergedCells)
+                    );
+                }
+            }
+        }
+    }
+
+    private static void _ValidateDataValidations(IReadOnlyList<XlsxDataValidation> validations)
+    {
+        foreach (var validation in validations)
+        {
+            Argument.IsNotNull(validation);
+            _ = _NormalizeSqref(validation.Sqref);
+            _ = _ValidateFormula(validation.Formula1, "Data validation Formula1");
+        }
+    }
+
+    /// <summary>Returns the ranges in the plain A1 form a data validation stores, and refuses one outside Excel's grid.</summary>
+    private static string _NormalizeSqref(string sqref)
+    {
+        Argument.IsNotNullOrWhiteSpace(sqref);
+
+        var ranges = sqref.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < ranges.Length; i++)
+        {
+            ranges[i] = _NormalizeRange(ranges[i]);
+        }
+
+        return string.Join(' ', ranges);
+    }
+
+    private static string _NormalizeRange(string range)
+    {
+        var corners = range.Replace("$", "", StringComparison.Ordinal).Split(':');
+        if (corners is [var first, var last])
+        {
+            // A data validation stores cells only, so a whole column (A:C) or row (1:3) becomes the cells it spans.
+            if (first.All(char.IsAsciiLetter) && last.All(char.IsAsciiLetter))
+            {
+                corners = [first + "1", last + XlsxTabularWriter.MaxExcelRows.ToString(CultureInfo.InvariantCulture)];
+            }
+            else if (first.All(char.IsAsciiDigit) && last.All(char.IsAsciiDigit))
+            {
+                corners = ["A" + first, "XFD" + last];
+            }
+        }
+
+        if (
+            corners.Length > 2
+            || !_TryParseCellRef(corners[0], out var startColumn, out var startRow)
+            || !_TryParseCellRef(corners[^1], out var endColumn, out var endRow)
+            || endColumn < startColumn
+            || endRow < startRow
+        )
+        {
+            throw new ArgumentException($"'{range}' is not a cell range inside Excel's grid.", nameof(range));
+        }
+
+        return corners.Length == 1
+            ? XlsxTabularWriter.CellRef(startColumn - 1, startRow)
+            : _RangeRef(startRow, startColumn, endRow, endColumn);
+    }
+
+    private static string _RangeRef(int startRow, int startColumn, int endRow, int endColumn) =>
+        $"{XlsxTabularWriter.CellRef(startColumn - 1, startRow)}:{XlsxTabularWriter.CellRef(endColumn - 1, endRow)}";
+
+    private static string _ValidateDefinedNameIdentifier(string name)
+    {
+        Argument.IsNotNullOrWhiteSpace(name);
+
+        var trimmed = name.Trim();
+        if (trimmed.Length > 255 || XlsxTabularWriter.HasIllegalXmlOrControlChars(trimmed))
+        {
+            throw new ArgumentException(
+                "Defined name must be at most 255 characters, without control characters or illegal XML characters.",
+                nameof(name)
+            );
+        }
+
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            // Excel takes the letters of every script, with their combining marks, so only ASCII is checked one by one.
+            var c = trimmed[i];
+            var isAllowed = char.IsAscii(c)
+                ? char.IsAsciiLetter(c) || c is '_' or '\\' || (i > 0 && (char.IsAsciiDigit(c) || c is '.' or '?'))
+                : !char.IsWhiteSpace(c);
+
+            if (!isAllowed)
+            {
+                throw new ArgumentException(
+                    $"Defined name '{trimmed}' must start with a letter, underscore, or backslash, and cannot contain '{c}' at position {(i + 1).ToString(CultureInfo.InvariantCulture)}.",
+                    nameof(name)
+                );
+            }
+        }
+
+        if (_TryParseCellRef(trimmed, out _, out _) || _IsR1C1Reference(trimmed))
+        {
+            throw new ArgumentException($"Defined name '{trimmed}' reads as a cell reference.", nameof(name));
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>Tells whether a name reads as a cell in R1C1 notation: <c>R1C1</c>, <c>R1C</c>, <c>RC</c>, <c>R</c>, or <c>C</c>.</summary>
+    private static bool _IsR1C1Reference(ReadOnlySpan<char> name)
+    {
+        if (name is ['R' or 'r', .. var afterRow])
+        {
+            name = skipNumber(afterRow, XlsxTabularWriter.MaxExcelRows);
+        }
+
+        if (name is ['C' or 'c', .. var afterColumn])
+        {
+            name = skipNumber(afterColumn, XlsxTabularWriter.MaxExcelColumns);
+        }
+
+        return name.IsEmpty;
+
+        static ReadOnlySpan<char> skipNumber(ReadOnlySpan<char> text, int max)
+        {
+            var rest = text.TrimStart("0123456789");
+            var digits = text[..^rest.Length];
+
+            return
+                int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number <= max
+                ? rest
+                : text;
+        }
+    }
+
+    private static string _ValidateFormula(string formula, string label)
+    {
+        Argument.IsNotNullOrWhiteSpace(formula);
+        var sanitized = XlsxTabularWriter.SanitizeXmlString(_StripLeadingEquals(formula)).Trim();
+        if (sanitized.Length == 0)
+        {
+            throw new ArgumentException($"{label} must not be empty.", nameof(formula));
+        }
+
+        return sanitized;
+    }
+
+    private static bool _TryParseCellRef(ReadOnlySpan<char> token, out int col, out int row)
+    {
+        col = 0;
+        row = 0;
+        if (token.IsEmpty)
+        {
+            return false;
+        }
+
+        var i = 0;
+        while (i < token.Length && char.IsAsciiLetter(token[i]))
+        {
+            if (i == 3)
+            {
+                return false;
+            }
+
+            var upper = char.ToUpperInvariant(token[i]);
+            col = (col * 26) + upper - 'A' + 1;
+            i++;
+        }
+
+        if (i == 0 || col > XlsxTabularWriter.MaxExcelColumns || i >= token.Length)
+        {
+            return false;
+        }
+
+        if (token[i] is < '1' or > '9')
+        {
+            return false;
+        }
+
+        var rowDigits = token[i..];
+        if (rowDigits.Length > 7)
+        {
+            return false;
+        }
+
+        for (var d = 0; d < rowDigits.Length; d++)
+        {
+            var c = rowDigits[d];
+            if (c is < '0' or > '9')
+            {
+                return false;
+            }
+
+            row = (row * 10) + (c - '0');
+        }
+
+        return row is >= 1 and <= XlsxTabularWriter.MaxExcelRows;
     }
 
     private static XmlWriter _CreateXmlWriter(Stream stream)
@@ -294,6 +631,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         ZipArchive archive,
         XlsxWorkbookDocument workbook,
         string[] validatedNames,
+        int firstVisibleIndex,
         CancellationToken cancellationToken
     )
     {
@@ -306,6 +644,16 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                 await _Start(xml, "workbook", _SpreadsheetNs).ConfigureAwait(false);
                 await xml.WriteAttributeStringAsync("xmlns", "r", ns: null, _RelNs).ConfigureAwait(false);
 
+                if (firstVisibleIndex > 0)
+                {
+                    await _Start(xml, "bookViews", _SpreadsheetNs).ConfigureAwait(false);
+                    await _Start(xml, "workbookView", _SpreadsheetNs).ConfigureAwait(false);
+                    await _Attr(xml, "activeTab", firstVisibleIndex.ToString(CultureInfo.InvariantCulture))
+                        .ConfigureAwait(false);
+                    await xml.WriteEndElementAsync().ConfigureAwait(false); // workbookView
+                    await xml.WriteEndElementAsync().ConfigureAwait(false); // bookViews
+                }
+
                 await _Start(xml, "sheets", _SpreadsheetNs).ConfigureAwait(false);
                 for (var i = 0; i < workbook.Worksheets.Count; i++)
                 {
@@ -313,7 +661,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     var id = (i + 1).ToString(CultureInfo.InvariantCulture);
 
                     await _Start(xml, "sheet", _SpreadsheetNs).ConfigureAwait(false);
-                    await _Attr(xml, "name", validatedNames[i]).ConfigureAwait(false);
+                    await _Attr(xml, "name", XlsxTabularWriter.EncodeXstring(validatedNames[i])).ConfigureAwait(false);
                     await _Attr(xml, "sheetId", id).ConfigureAwait(false);
 
                     if (sheet.Visibility == XlsxWorksheetVisibility.Hidden)
@@ -336,24 +684,12 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     await _Start(xml, "definedNames", _SpreadsheetNs).ConfigureAwait(false);
                     foreach (var definedName in workbook.DefinedNames)
                     {
-                        Argument.IsNotNull(definedName);
-                        Argument.IsNotNullOrWhiteSpace(definedName.Name);
-                        Argument.IsNotNullOrWhiteSpace(definedName.Formula);
-
                         await _Start(xml, "definedName", _SpreadsheetNs).ConfigureAwait(false);
                         await _Attr(xml, "name", XlsxTabularWriter.EncodeXstring(definedName.Name.Trim()))
                             .ConfigureAwait(false);
 
                         if (definedName.LocalSheetId is { } localSheetId)
                         {
-                            if (localSheetId < 0 || localSheetId >= workbook.Worksheets.Count)
-                            {
-                                throw new ArgumentOutOfRangeException(
-                                    nameof(workbook),
-                                    $"DefinedName '{definedName.Name}' LocalSheetId {localSheetId.ToString(CultureInfo.InvariantCulture)} is out of range."
-                                );
-                            }
-
                             await _Attr(xml, "localSheetId", localSheetId.ToString(CultureInfo.InvariantCulture))
                                 .ConfigureAwait(false);
                         }
@@ -363,8 +699,11 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                             await _Attr(xml, "hidden", "1").ConfigureAwait(false);
                         }
 
-                        var formula = _StripLeadingEquals(definedName.Formula);
-                        await xml.WriteStringAsync(XlsxTabularWriter.SanitizeXmlString(formula)).ConfigureAwait(false);
+                        var formula = _ValidateFormula(
+                            definedName.Formula,
+                            $"DefinedName '{definedName.Name}' formula"
+                        );
+                        await xml.WriteStringAsync(formula).ConfigureAwait(false);
                         await xml.WriteEndElementAsync().ConfigureAwait(false);
                     }
 
@@ -419,6 +758,15 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         {
             await foreach (var row in sheet.AsyncRows.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
+                if (rowNumber > XlsxTabularWriter.MaxExcelRows)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(sheet),
+                        $"Worksheet '{sheet.Name}' exceeds Excel's maximum of {XlsxTabularWriter.MaxExcelRows.ToString(CultureInfo.InvariantCulture)} rows."
+                    );
+                }
+
+                _ValidateRow(row, rowNumber, sheet.Name, styles);
                 await _WriteRowAsync(xml, row, rowNumber, sheet, effectiveColumnWidths, styles).ConfigureAwait(false);
                 rowNumber++;
             }
@@ -480,7 +828,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     .ConfigureAwait(false);
             }
 
-            var topLeftCell = _CellRef(sheet.FreezeColumns, sheet.FreezeRows + 1);
+            var topLeftCell = XlsxTabularWriter.CellRef(sheet.FreezeColumns, sheet.FreezeRows + 1);
             await _Attr(xml, "topLeftCell", topLeftCell).ConfigureAwait(false);
 
             var activePane =
@@ -559,8 +907,6 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         StyleRegistry styles
     )
     {
-        Argument.IsNotNull(row);
-
         var effectiveHeight = row.Height;
         if (effectiveHeight is null && sheet.AutoEstimateWrappedRowHeights)
         {
@@ -587,9 +933,12 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             var cellDef = cells[colIndex];
             var colDef = colIndex < sheet.Columns.Count ? sheet.Columns[colIndex] : null;
             var baseStyle = cellDef.Style ?? row.RowStyle;
-            var numberFormat = cellDef.NumberFormat ?? baseStyle?.NumberFormat ?? colDef?.NumberFormat;
+            var numberFormat = XlsxTabularWriter.SanitizeOrNull(cellDef.NumberFormat)
+                ?? XlsxTabularWriter.SanitizeOrNull(baseStyle?.NumberFormat)
+                ?? XlsxTabularWriter.SanitizeOrNull(colDef?.NumberFormat);
 
-            var styleIndex = styles.GetStyleIndex(baseStyle, numberFormat, cellDef.Value.Kind);
+            var effectiveKind = _IsPre1900Date(cellDef.Value) ? TabularCellKind.Text : cellDef.Value.Kind;
+            var styleIndex = styles.GetStyleIndex(baseStyle, numberFormat, effectiveKind);
 
             await _WriteCellAsync(xml, colIndex, rowIndex, cellDef.Value, styleIndex).ConfigureAwait(false);
         }
@@ -611,7 +960,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                 if (styleIndex != 0)
                 {
                     await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-                    await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
+                    await _Attr(xml, "r", XlsxTabularWriter.CellRef(colIndex, rowIndex)).ConfigureAwait(false);
                     await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
                     await xml.WriteEndElementAsync().ConfigureAwait(false);
                 }
@@ -673,7 +1022,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
             case TabularCellKind.Boolean:
                 await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-                await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
+                await _Attr(xml, "r", XlsxTabularWriter.CellRef(colIndex, rowIndex)).ConfigureAwait(false);
                 if (styleIndex != 0)
                 {
                     await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -688,49 +1037,96 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
             case TabularCellKind.DateOnly:
             {
-                var serial = _ToExcelSerialDate(value.DateOnlyValue.ToDateTime(TimeOnly.MinValue));
-                await _WriteNumericCellAsync(
-                        xml,
-                        colIndex,
-                        rowIndex,
-                        serial.ToString("G17", CultureInfo.InvariantCulture),
-                        styleIndex
+                if (
+                    XlsxTabularWriter.TryToExcelSerialDate(
+                        value.DateOnlyValue.ToDateTime(TimeOnly.MinValue),
+                        out var serial
                     )
-                    .ConfigureAwait(false);
+                )
+                {
+                    await _WriteNumericCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            serial.ToString("G17", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await _WriteInlineStringCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            value.DateOnlyValue.ToString("O", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 break;
             }
 
             case TabularCellKind.DateTime:
             {
-                var serial = _ToExcelSerialDate(value.DateTimeValue);
-                await _WriteNumericCellAsync(
-                        xml,
-                        colIndex,
-                        rowIndex,
-                        serial.ToString("G17", CultureInfo.InvariantCulture),
-                        styleIndex
-                    )
-                    .ConfigureAwait(false);
+                if (XlsxTabularWriter.TryToExcelSerialDate(value.DateTimeValue, out var serial))
+                {
+                    await _WriteNumericCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            serial.ToString("G17", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await _WriteInlineStringCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            value.DateTimeValue.ToString("O", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 break;
             }
 
             case TabularCellKind.DateTimeOffset:
             {
-                var serial = _ToExcelSerialDate(value.DateTimeOffsetValue.UtcDateTime);
-                await _WriteNumericCellAsync(
-                        xml,
-                        colIndex,
-                        rowIndex,
-                        serial.ToString("G17", CultureInfo.InvariantCulture),
-                        styleIndex
-                    )
-                    .ConfigureAwait(false);
+                if (XlsxTabularWriter.TryToExcelSerialDate(value.DateTimeOffsetValue.UtcDateTime, out var serial))
+                {
+                    await _WriteNumericCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            serial.ToString("G17", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await _WriteInlineStringCellAsync(
+                            xml,
+                            colIndex,
+                            rowIndex,
+                            value.DateTimeOffsetValue.ToString("O", CultureInfo.InvariantCulture),
+                            styleIndex
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 break;
             }
 
             case TabularCellKind.Formula:
                 await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-                await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
+                await _Attr(xml, "r", XlsxTabularWriter.CellRef(colIndex, rowIndex)).ConfigureAwait(false);
                 if (styleIndex != 0)
                 {
                     await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -756,7 +1152,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         var sanitized = XlsxTabularWriter.EncodeXstring(text);
 
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", XlsxTabularWriter.CellRef(colIndex, rowIndex)).ConfigureAwait(false);
         if (styleIndex != 0)
         {
             await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -786,7 +1182,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
     )
     {
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", XlsxTabularWriter.CellRef(colIndex, rowIndex)).ConfigureAwait(false);
         if (styleIndex != 0)
         {
             await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -805,18 +1201,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
         foreach (var range in mergedCells)
         {
-            if (
-                range.StartRow < 1
-                || range.StartColumn < 1
-                || range.EndRow < range.StartRow
-                || range.EndColumn < range.StartColumn
-            )
-            {
-                throw new ArgumentOutOfRangeException(nameof(mergedCells), "Invalid merged cell range.");
-            }
-
-            var refStr =
-                $"{_CellRef(range.StartColumn - 1, range.StartRow)}:{_CellRef(range.EndColumn - 1, range.EndRow)}";
+            var refStr = _RangeRef(range.StartRow, range.StartColumn, range.EndRow, range.EndColumn);
             await _Start(xml, "mergeCell", _SpreadsheetNs).ConfigureAwait(false);
             await _Attr(xml, "ref", refStr).ConfigureAwait(false);
             await xml.WriteEndElementAsync().ConfigureAwait(false);
@@ -835,10 +1220,6 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
         foreach (var validation in validations)
         {
-            Argument.IsNotNull(validation);
-            Argument.IsNotNullOrWhiteSpace(validation.Sqref);
-            Argument.IsNotNullOrWhiteSpace(validation.Formula1);
-
             await _Start(xml, "dataValidation", _SpreadsheetNs).ConfigureAwait(false);
             await _Attr(xml, "type", "list").ConfigureAwait(false);
             await _Attr(xml, "allowBlank", validation.AllowBlank ? "1" : "0").ConfigureAwait(false);
@@ -877,10 +1258,10 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     .ConfigureAwait(false);
             }
 
-            await _Attr(xml, "sqref", validation.Sqref.Trim()).ConfigureAwait(false);
+            await _Attr(xml, "sqref", _NormalizeSqref(validation.Sqref)).ConfigureAwait(false);
 
             await _Start(xml, "formula1", _SpreadsheetNs).ConfigureAwait(false);
-            await xml.WriteStringAsync(XlsxTabularWriter.SanitizeXmlString(_StripLeadingEquals(validation.Formula1)))
+            await xml.WriteStringAsync(_ValidateFormula(validation.Formula1, "Data validation Formula1"))
                 .ConfigureAwait(false);
             await xml.WriteEndElementAsync().ConfigureAwait(false); // formula1
 
@@ -915,7 +1296,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     {
                         await _Start(xml, "numFmt", _SpreadsheetNs).ConfigureAwait(false);
                         await _Attr(xml, "numFmtId", id.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
-                        await _Attr(xml, "formatCode", code).ConfigureAwait(false);
+                        await _Attr(xml, "formatCode", XlsxTabularWriter.EncodeXstring(code)).ConfigureAwait(false);
                         await xml.WriteEndElementAsync().ConfigureAwait(false);
                     }
 
@@ -955,7 +1336,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     }
 
                     await _Start(xml, "name", _SpreadsheetNs).ConfigureAwait(false);
-                    await _Attr(xml, "val", font.Name).ConfigureAwait(false);
+                    await _Attr(xml, "val", XlsxTabularWriter.EncodeXstring(font.Name)).ConfigureAwait(false);
                     await xml.WriteEndElementAsync().ConfigureAwait(false);
 
                     await xml.WriteEndElementAsync().ConfigureAwait(false); // font
@@ -1158,29 +1539,50 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             return widths;
         }
 
-        // Track cells that span multiple columns via merged ranges so wide banner titles don't bloat column A.
-        HashSet<(int Row, int Col)>? multiColMergeStarts = null;
-        if (sheet.MergedCells.Count > 0)
+        // Track multi-column merged ranges intersecting actual rows without materializing a per-cell set.
+        List<XlsxMergedRange>? multiColMerges = null;
+        if (sheet.MergedCells.Count > 0 && sheet.Rows.Count > 0)
         {
-            multiColMergeStarts = [];
             foreach (var merge in sheet.MergedCells)
             {
-                if (merge.EndColumn > merge.StartColumn)
+                if (
+                    merge.EndColumn > merge.StartColumn
+                    && merge.StartRow <= sheet.Rows.Count
+                    && merge.StartColumn <= maxCols
+                )
                 {
-                    for (var r = merge.StartRow; r <= merge.EndRow; r++)
-                    {
-                        for (var c = merge.StartColumn; c <= merge.EndColumn; c++)
-                        {
-                            multiColMergeStarts.Add((r, c));
-                        }
-                    }
+                    multiColMerges ??= [];
+                    multiColMerges.Add(merge);
                 }
             }
+
+            multiColMerges?.Sort(static (a, b) => a.StartRow.CompareTo(b.StartRow));
         }
+
+        List<XlsxMergedRange>? activeMerges = multiColMerges is not null ? [] : null;
+        var nextMergeIndex = 0;
 
         var measured = new double[maxCols];
         for (var r = 0; r < sheet.Rows.Count; r++)
         {
+            var excelRow = r + 1;
+            if (multiColMerges is not null && activeMerges is not null)
+            {
+                while (nextMergeIndex < multiColMerges.Count && multiColMerges[nextMergeIndex].StartRow <= excelRow)
+                {
+                    activeMerges.Add(multiColMerges[nextMergeIndex]);
+                    nextMergeIndex++;
+                }
+
+                for (var i = activeMerges.Count - 1; i >= 0; i--)
+                {
+                    if (activeMerges[i].EndRow < excelRow)
+                    {
+                        activeMerges.RemoveAt(i);
+                    }
+                }
+            }
+
             var row = sheet.Rows[r];
             for (var c = 0; c < row.Cells.Count; c++)
             {
@@ -1189,7 +1591,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     continue;
                 }
 
-                if (multiColMergeStarts is not null && multiColMergeStarts.Contains((r + 1, c + 1)))
+                if (activeMerges is { Count: > 0 } && _IsColumnInRanges(activeMerges, c + 1))
                 {
                     continue;
                 }
@@ -1376,41 +1778,33 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                 or (>= 0xFFE0 and <= 0xFFE6);
     }
 
-    private static double _ToExcelSerialDate(DateTime value)
-    {
-        var oa = value.ToOADate();
-        return oa < 61.0 ? oa - 1.0 : oa;
-    }
-
-    private static string _CellRef(int zeroBasedCol, int oneBasedRow)
-    {
-        Span<char> colBuf = stackalloc char[4];
-        var pos = colBuf.Length;
-        var col = zeroBasedCol + 1;
-        while (col > 0)
+    private static bool _IsPre1900Date(TabularCellValue value) =>
+        value.Kind switch
         {
-            col--;
-            colBuf[--pos] = (char)('A' + (col % 26));
-            col /= 26;
+            TabularCellKind.DateOnly => !XlsxTabularWriter.TryToExcelSerialDate(
+                value.DateOnlyValue.ToDateTime(TimeOnly.MinValue),
+                out _
+            ),
+            TabularCellKind.DateTime => !XlsxTabularWriter.TryToExcelSerialDate(value.DateTimeValue, out _),
+            TabularCellKind.DateTimeOffset => !XlsxTabularWriter.TryToExcelSerialDate(
+                value.DateTimeOffsetValue.UtcDateTime,
+                out _
+            ),
+            _ => false,
+        };
+
+    private static bool _IsColumnInRanges(List<XlsxMergedRange> ranges, int oneBasedCol)
+    {
+        for (var i = 0; i < ranges.Count; i++)
+        {
+            var range = ranges[i];
+            if (oneBasedCol >= range.StartColumn && oneBasedCol <= range.EndColumn)
+            {
+                return true;
+            }
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"{colBuf[pos..]}{oneBasedRow}");
-    }
-
-    private static string _ValidateSheetName(string sheetName)
-    {
-        var trimmed = string.IsNullOrWhiteSpace(sheetName) ? "Sheet1" : sheetName.Trim();
-        if (trimmed.Length > 31)
-        {
-            throw new ArgumentException("Worksheet name must be at most 31 characters.", nameof(sheetName));
-        }
-
-        if (trimmed.AsSpan().ContainsAny(_InvalidSheetNameChars))
-        {
-            throw new ArgumentException("Worksheet name must not contain any of: : \\ / ? * [ ]", nameof(sheetName));
-        }
-
-        return trimmed;
+        return false;
     }
 
     private static string _StripLeadingEquals(string formula)
@@ -1479,6 +1873,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         private readonly Dictionary<FillKey, int> _fillLookup = [];
         private readonly Dictionary<BorderKey, int> _borderLookup = [];
         private readonly Dictionary<CellXfKey, int> _xfLookup = [];
+        private readonly HashSet<XlsxCellStyle> _validStyles = [];
 
         private int _nextNumFmtId = _FirstCustomNumFmtId;
 
@@ -1522,6 +1917,23 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         public List<BorderKey> Borders { get; } = [];
         public List<CellXfKey> CellXfs { get; } = [];
 
+        /// <summary>Refuses a style Excel cannot read. Each distinct style is checked once, however many cells share it.</summary>
+        public void EnsureValid(XlsxCellStyle? style)
+        {
+            if (style is null || !_validStyles.Add(style))
+            {
+                return;
+            }
+
+            Argument.IsPositive(style.FontSize, "Font size must be a positive finite number.", nameof(style));
+            _ = _NormalizeArgb(style.FontColorHex);
+            _ = _NormalizeArgb(style.FillColorHex);
+            if (style.ThinBorder)
+            {
+                _ = _NormalizeArgb(style.BorderColorHex);
+            }
+        }
+
         public int GetStyleIndex(XlsxCellStyle? style, string? explicitNumberFormat, TabularCellKind cellKind)
         {
             var effectiveFormat = explicitNumberFormat
@@ -1549,7 +1961,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                     style.Bold,
                     style.Italic,
                     style.FontSize ?? 11.0,
-                    string.IsNullOrWhiteSpace(style.FontName) ? "Calibri" : style.FontName.Trim(),
+                    XlsxTabularWriter.SanitizeOrNull(style.FontName)?.Trim() ?? "Calibri",
                     _NormalizeArgb(style.FontColorHex)
                 );
                 fontId = _RegisterFont(fontKey);

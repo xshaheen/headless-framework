@@ -27,6 +27,12 @@ internal static class XlsxTabularWriter
     private const string _PackageRelNs = "http://schemas.openxmlformats.org/package/2006/relationships";
     private const string _ContentTypesNs = "http://schemas.openxmlformats.org/package/2006/content-types";
 
+    internal const int MaxExcelRows = 1_048_576;
+    internal const int MaxExcelColumns = 16_384;
+
+    private const string _TooManyRowsMessage = "Worksheet exceeds Excel's maximum of 1,048,576 rows.";
+    private const string _TooManyColumnsMessage = "Worksheet exceeds Excel's maximum of 16,384 columns.";
+
     private const int _StyleGeneral = 0;
     private const int _StyleHeaderBold = 1;
     private const int _StyleDate = 2;
@@ -35,6 +41,7 @@ internal static class XlsxTabularWriter
     private const int _StyleInteger = 5;
     private const int _FirstCustomNumFmtId = 164;
 
+    private static readonly DateTime _ExcelEpoch = new(1900, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
     private static readonly SearchValues<char> _InvalidSheetNameChars = SearchValues.Create(":\\/?*[]");
     private static readonly UTF8Encoding _Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -51,15 +58,54 @@ internal static class XlsxTabularWriter
         Argument.IsNotNull(rows);
         Argument.IsNotNull(options);
 
-        var sheetName = _ValidateSheetName(options.Sheet.SheetName);
+        _ValidateColumns(columns);
+
+        var sheetName = ValidateSheetName(options.Sheet.SheetName, nameof(options));
         var styleMap = _BuildStyleMap(columns, options.Sheet);
 
-        using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
-        await _WriteStaticPartsAsync(archive, sheetName, styleMap, cancellationToken).ConfigureAwait(false);
+#pragma warning disable CA2000 // Disposed below, but only after a complete write: disposing writes the central directory, which would make a cut-off file look complete and could hide the first exception.
+        var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
+#pragma warning restore CA2000
 
-        var sheetEntry = XlsxArchive.CreateEntry(archive, "xl/worksheets/sheet1.xml");
-        await using var sheetStream = await sheetEntry.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var xml = _CreateXmlWriter(sheetStream);
+        await _WriteStaticPartsAsync(archive, sheetName, styleMap, cancellationToken).ConfigureAwait(false);
+        await _WriteWorksheetAsync(archive, columns, rows, options, styleMap, cancellationToken).ConfigureAwait(false);
+        await archive.DisposeAsync().ConfigureAwait(false);
+    }
+
+    public static ValueTask WriteAsync(
+        Stream destination,
+        IReadOnlyList<TabularColumn> columns,
+        IEnumerable<IReadOnlyList<TabularCellValue>> rows,
+        TabularWriteOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(columns);
+        Argument.IsNotNull(rows);
+        Argument.IsNotNull(options);
+
+        // A count known up front refuses the export before the first byte is written.
+        if (rows.TryGetNonEnumeratedCount(out var rowCount))
+        {
+            var headerRowCount = options.IncludeHeader && columns.Count > 0 ? 1 : 0;
+            Argument.IsLessThanOrEqualTo(rowCount, MaxExcelRows - headerRowCount, _TooManyRowsMessage, nameof(rows));
+        }
+
+        return WriteAsync(destination, columns, rows.ToAsyncEnumerable(), options, cancellationToken);
+    }
+
+    private static async ValueTask _WriteWorksheetAsync(
+        ZipArchive archive,
+        IReadOnlyList<TabularColumn> columns,
+        IAsyncEnumerable<IReadOnlyList<TabularCellValue>> rows,
+        TabularWriteOptions options,
+        StyleMap styleMap,
+        CancellationToken cancellationToken
+    )
+    {
+        var entry = XlsxArchive.CreateEntry(archive, "xl/worksheets/sheet1.xml");
+        await using var stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var xml = _CreateXmlWriter(stream);
 
         await _WriteWorksheetStartAsync(xml, columns, options, cancellationToken).ConfigureAwait(false);
 
@@ -72,49 +118,9 @@ internal static class XlsxTabularWriter
 
         await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            await _WriteDataRowAsync(xml, row, columns, styleMap, excelRowIndex).ConfigureAwait(false);
-            excelRowIndex++;
-        }
-
-        await _WriteWorksheetEndAsync(xml).ConfigureAwait(false);
-        await xml.FlushAsync().ConfigureAwait(false);
-    }
-
-    public static async ValueTask WriteAsync(
-        Stream destination,
-        IReadOnlyList<TabularColumn> columns,
-        IEnumerable<IReadOnlyList<TabularCellValue>> rows,
-        TabularWriteOptions options,
-        CancellationToken cancellationToken
-    )
-    {
-        Argument.IsNotNull(destination);
-        Argument.IsNotNull(columns);
-        Argument.IsNotNull(rows);
-        Argument.IsNotNull(options);
-
-        var sheetName = _ValidateSheetName(options.Sheet.SheetName);
-        var styleMap = _BuildStyleMap(columns, options.Sheet);
-
-        using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
-        await _WriteStaticPartsAsync(archive, sheetName, styleMap, cancellationToken).ConfigureAwait(false);
-
-        var sheetEntry = XlsxArchive.CreateEntry(archive, "xl/worksheets/sheet1.xml");
-        await using var sheetStream = await sheetEntry.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var xml = _CreateXmlWriter(sheetStream);
-
-        await _WriteWorksheetStartAsync(xml, columns, options, cancellationToken).ConfigureAwait(false);
-
-        var excelRowIndex = 1;
-        if (options.IncludeHeader && columns.Count > 0)
-        {
-            await _WriteHeaderRowAsync(xml, columns, excelRowIndex).ConfigureAwait(false);
-            excelRowIndex++;
-        }
-
-        foreach (var row in rows)
-        {
             cancellationToken.ThrowIfCancellationRequested();
+            Argument.IsLessThanOrEqualTo(excelRowIndex, MaxExcelRows, _TooManyRowsMessage, nameof(rows));
+
             await _WriteDataRowAsync(xml, row, columns, styleMap, excelRowIndex).ConfigureAwait(false);
             excelRowIndex++;
         }
@@ -226,7 +232,7 @@ internal static class XlsxTabularWriter
                         .ConfigureAwait(false);
                     await _Start(xml, "sheets", _SpreadsheetNs).ConfigureAwait(false);
                     await _Start(xml, "sheet", _SpreadsheetNs).ConfigureAwait(false);
-                    await _Attr(xml, "name", sheetName).ConfigureAwait(false);
+                    await _Attr(xml, "name", EncodeXstring(sheetName)).ConfigureAwait(false);
                     await _Attr(xml, "sheetId", "1").ConfigureAwait(false);
                     await xml.WriteAttributeStringAsync(prefix: "r", localName: "id", ns: _RelNs, value: "rId1")
                         .ConfigureAwait(false);
@@ -472,7 +478,7 @@ internal static class XlsxTabularWriter
         var hasColumnWidths = false;
         for (var i = 0; i < columns.Count; i++)
         {
-            if (columns[i].Width is > 0)
+            if (columns[i].Width is not null)
             {
                 hasColumnWidths = true;
                 break;
@@ -484,7 +490,7 @@ internal static class XlsxTabularWriter
             await _Start(xml, "cols", _SpreadsheetNs).ConfigureAwait(false);
             for (var i = 0; i < columns.Count; i++)
             {
-                if (columns[i].Width is not { } width || width <= 0)
+                if (columns[i].Width is not { } width)
                 {
                     continue;
                 }
@@ -530,7 +536,9 @@ internal static class XlsxTabularWriter
         int rowIndex
     )
     {
+        Argument.IsNotNull(row);
         var count = columns.Count > 0 ? columns.Count : row.Count;
+        Argument.IsLessThanOrEqualTo(count, MaxExcelColumns, _TooManyColumnsMessage, nameof(row));
 
         await _Start(xml, "row", _SpreadsheetNs).ConfigureAwait(false);
         await _Attr(xml, "r", rowIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -613,43 +621,85 @@ internal static class XlsxTabularWriter
 
                 case TabularCellKind.DateOnly:
                 {
-                    var serial = _ToExcelSerialDate(cell.DateOnlyValue.ToDateTime(TimeOnly.MinValue));
-                    await _WriteNumericCellAsync(
-                            xml,
-                            i,
-                            rowIndex,
-                            serial.ToString("G17", CultureInfo.InvariantCulture),
-                            customStyle >= 0 ? customStyle : _StyleDate
-                        )
-                        .ConfigureAwait(false);
+                    if (TryToExcelSerialDate(cell.DateOnlyValue.ToDateTime(TimeOnly.MinValue), out var serial))
+                    {
+                        await _WriteNumericCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                serial.ToString("G17", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleDate
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _WriteInlineStringCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                cell.DateOnlyValue.ToString("O", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleGeneral
+                            )
+                            .ConfigureAwait(false);
+                    }
+
                     break;
                 }
 
                 case TabularCellKind.DateTime:
                 {
-                    var serial = _ToExcelSerialDate(cell.DateTimeValue);
-                    await _WriteNumericCellAsync(
-                            xml,
-                            i,
-                            rowIndex,
-                            serial.ToString("G17", CultureInfo.InvariantCulture),
-                            customStyle >= 0 ? customStyle : _StyleDateTime
-                        )
-                        .ConfigureAwait(false);
+                    if (TryToExcelSerialDate(cell.DateTimeValue, out var serial))
+                    {
+                        await _WriteNumericCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                serial.ToString("G17", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleDateTime
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _WriteInlineStringCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                cell.DateTimeValue.ToString("O", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleGeneral
+                            )
+                            .ConfigureAwait(false);
+                    }
+
                     break;
                 }
 
                 case TabularCellKind.DateTimeOffset:
                 {
-                    var serial = _ToExcelSerialDate(cell.DateTimeOffsetValue.UtcDateTime);
-                    await _WriteNumericCellAsync(
-                            xml,
-                            i,
-                            rowIndex,
-                            serial.ToString("G17", CultureInfo.InvariantCulture),
-                            customStyle >= 0 ? customStyle : _StyleDateTime
-                        )
-                        .ConfigureAwait(false);
+                    if (TryToExcelSerialDate(cell.DateTimeOffsetValue.UtcDateTime, out var serial))
+                    {
+                        await _WriteNumericCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                serial.ToString("G17", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleDateTime
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _WriteInlineStringCellAsync(
+                                xml,
+                                i,
+                                rowIndex,
+                                cell.DateTimeOffsetValue.ToString("O", CultureInfo.InvariantCulture),
+                                customStyle >= 0 ? customStyle : _StyleGeneral
+                            )
+                            .ConfigureAwait(false);
+                    }
+
                     break;
                 }
 
@@ -680,7 +730,7 @@ internal static class XlsxTabularWriter
         var sanitized = EncodeXstring(value);
 
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
         if (styleIndex != _StyleGeneral)
         {
             await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -710,7 +760,7 @@ internal static class XlsxTabularWriter
     )
     {
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
         if (styleIndex != _StyleGeneral)
         {
             await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -731,7 +781,7 @@ internal static class XlsxTabularWriter
     )
     {
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
         if (styleIndex != _StyleGeneral)
         {
             await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
@@ -746,7 +796,7 @@ internal static class XlsxTabularWriter
     private static async ValueTask _WriteBooleanCellAsync(XmlWriter xml, int columnIndex, int rowIndex, bool value)
     {
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
+        await _Attr(xml, "r", CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
         await _Attr(xml, "t", "b").ConfigureAwait(false);
         await _Start(xml, "v", _SpreadsheetNs).ConfigureAwait(false);
         await xml.WriteStringAsync(value ? "1" : "0").ConfigureAwait(false);
@@ -761,15 +811,37 @@ internal static class XlsxTabularWriter
         await xml.WriteEndDocumentAsync().ConfigureAwait(false);
     }
 
-    private static double _ToExcelSerialDate(DateTime value)
+    internal static bool TryToExcelSerialDate(DateTime value, out double serial)
     {
+        if (value < _ExcelEpoch)
+        {
+            serial = 0;
+            return false;
+        }
+
         var oa = value.ToOADate();
-        // Excel's 1900 date system treats 1900-02-29 as valid (serial 60), so dates before 1900-03-01 are offset by 1.
-        return oa < 61.0 ? oa - 1.0 : oa;
+        // Excel's 1900 date system treats 1900-02-29 as valid (serial 60), so dates in [1900-01-01, 1900-03-01) are offset by 1.
+        serial = oa < 61.0 ? oa - 1.0 : oa;
+        return true;
     }
 
-    private static string _CellRef(int zeroBasedCol, int oneBasedRow)
+    private static void _ValidateColumns(IReadOnlyList<TabularColumn> columns)
     {
+        Argument.IsLessThanOrEqualTo(columns.Count, MaxExcelColumns, _TooManyColumnsMessage, nameof(columns));
+
+        foreach (var column in columns)
+        {
+            Argument.IsNotNull(column);
+            Argument.IsPositive(column.Width, "Column width must be a positive finite number.", nameof(columns));
+        }
+    }
+
+    internal static string CellRef(int zeroBasedCol, int oneBasedRow)
+    {
+        Argument.IsInRangeFor(zeroBasedCol, MaxExcelColumns);
+        Argument.IsGreaterThanOrEqualTo(oneBasedRow, 1);
+        Argument.IsLessThanOrEqualTo(oneBasedRow, MaxExcelRows);
+
         Span<char> colBuf = stackalloc char[4];
         var pos = colBuf.Length;
         var col = zeroBasedCol + 1;
@@ -783,20 +855,63 @@ internal static class XlsxTabularWriter
         return string.Create(CultureInfo.InvariantCulture, $"{colBuf[pos..]}{oneBasedRow}");
     }
 
-    private static string _ValidateSheetName(string sheetName)
+    internal static string ValidateSheetName(string sheetName, string paramName)
     {
+        if (sheetName is not null && HasIllegalXmlOrControlChars(sheetName))
+        {
+            throw new ArgumentException(
+                "Worksheet name must not contain control characters or illegal XML characters.",
+                paramName
+            );
+        }
+
         var trimmed = string.IsNullOrWhiteSpace(sheetName) ? "Sheet1" : sheetName.Trim();
         if (trimmed.Length > 31)
         {
-            throw new ArgumentException("Worksheet name must be at most 31 characters.", nameof(sheetName));
+            throw new ArgumentException("Worksheet name must be at most 31 characters.", paramName);
         }
 
         if (trimmed.AsSpan().ContainsAny(_InvalidSheetNameChars))
         {
-            throw new ArgumentException("Worksheet name must not contain any of: : \\ / ? * [ ]", nameof(sheetName));
+            throw new ArgumentException("Worksheet name must not contain any of: : \\ / ? * [ ]", paramName);
+        }
+
+        if (trimmed[0] == '\'' || trimmed[^1] == '\'')
+        {
+            throw new ArgumentException("Worksheet name must not start or end with an apostrophe (').", paramName);
+        }
+
+        if (string.Equals(trimmed, "History", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Worksheet name 'History' is reserved by Excel.", paramName);
         }
 
         return trimmed;
+    }
+
+    internal static bool HasIllegalXmlOrControlChars(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    i++;
+                    continue;
+                }
+
+                return true;
+            }
+
+            if (char.IsLowSurrogate(c) || char.IsControl(c) || !XmlConvert.IsXmlChar(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Strips characters illegal in XML 1.0 (control chars other than HT/LF/CR and unpaired surrogates).</summary>
@@ -904,6 +1019,66 @@ internal static class XlsxTabularWriter
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Decodes OOXML <c>ST_Xstring</c> escape sequences (<c>_xHHHH_</c>) back into their UTF-16 code units, matching
+    /// Excel's decoding for attributes such as worksheet names that Sylvan.Data.Excel returns raw.
+    /// </summary>
+    internal static string DecodeXstring(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length < 7)
+        {
+            return value;
+        }
+
+        var firstEscape = -1;
+        for (var i = 0; i <= value.Length - 7; i++)
+        {
+            if (_IsXstringEscapeAt(value, i))
+            {
+                firstEscape = i;
+                break;
+            }
+        }
+
+        if (firstEscape < 0)
+        {
+            return value;
+        }
+
+        var sb = new StringBuilder(value.Length);
+        sb.Append(value, 0, firstEscape);
+
+        for (var i = firstEscape; i < value.Length; i++)
+        {
+            if (i <= value.Length - 7 && _IsXstringEscapeAt(value, i))
+            {
+                var codeUnit = (char)(
+                    (_HexValue(value[i + 2]) << 12)
+                    | (_HexValue(value[i + 3]) << 8)
+                    | (_HexValue(value[i + 4]) << 4)
+                    | _HexValue(value[i + 5])
+                );
+                sb.Append(codeUnit);
+                i += 6;
+            }
+            else
+            {
+                sb.Append(value[i]);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static int _HexValue(char c) =>
+        c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => 0,
+        };
+
     private static bool _IsXstringEscapeAt(string value, int index)
     {
         return value[index] == '_'
@@ -913,6 +1088,18 @@ internal static class XlsxTabularWriter
             && char.IsAsciiHexDigit(value[index + 3])
             && char.IsAsciiHexDigit(value[index + 4])
             && char.IsAsciiHexDigit(value[index + 5]);
+    }
+
+    /// <summary>Strips characters illegal in XML 1.0 and returns <see langword="null" /> when nothing readable is left.</summary>
+    internal static string? SanitizeOrNull(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var sanitized = SanitizeXmlString(value);
+        return string.IsNullOrWhiteSpace(sanitized) ? null : sanitized;
     }
 
     private static StyleMap _BuildStyleMap(IReadOnlyList<TabularColumn> columns, TabularSheetOptions sheet)
@@ -934,13 +1121,9 @@ internal static class XlsxTabularWriter
             return id;
         }
 
-        var dateFmtId = registerNumFmt(string.IsNullOrWhiteSpace(sheet.DateFormat) ? "yyyy-mm-dd" : sheet.DateFormat);
-        var dateTimeFmtId = registerNumFmt(
-            string.IsNullOrWhiteSpace(sheet.DateTimeFormat) ? "yyyy-mm-dd hh:mm:ss" : sheet.DateTimeFormat
-        );
-        var decimalFmtId = registerNumFmt(
-            string.IsNullOrWhiteSpace(sheet.DecimalFormat) ? "0.00" : sheet.DecimalFormat
-        );
+        var dateFmtId = registerNumFmt(SanitizeOrNull(sheet.DateFormat) ?? "yyyy-mm-dd");
+        var dateTimeFmtId = registerNumFmt(SanitizeOrNull(sheet.DateTimeFormat) ?? "yyyy-mm-dd hh:mm:ss");
+        var decimalFmtId = registerNumFmt(SanitizeOrNull(sheet.DecimalFormat) ?? "0.00");
         var integerFmtId = registerNumFmt("0");
 
         var cellXfs = new List<(int NumFmtId, int FontId, bool ApplyNumberFormat, bool ApplyFont)>
@@ -964,8 +1147,8 @@ internal static class XlsxTabularWriter
         var columnStyleIndices = new int[columns.Count];
         for (var i = 0; i < columns.Count; i++)
         {
-            var customCode = columns[i].NumberFormat;
-            if (string.IsNullOrWhiteSpace(customCode))
+            var customCode = SanitizeOrNull(columns[i].NumberFormat);
+            if (customCode is null)
             {
                 columnStyleIndices[i] = -1;
                 continue;
