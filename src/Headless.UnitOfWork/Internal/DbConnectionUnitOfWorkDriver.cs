@@ -47,11 +47,22 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         await DbConnectionUnitOfWorkBinding.ThrowIfBoundAsync(connection).ConfigureAwait(false);
 
         var resource = await _BeginOwnedAsync(connection, isolation, cancellationToken).ConfigureAwait(false);
-        var unit = factory.Enlist(resource);
 
-        DbConnectionUnitOfWorkBinding.Bind(connection, unit);
+        try
+        {
+            var unit = factory.Enlist(resource);
+            DbConnectionUnitOfWorkBinding.Bind(connection, unit);
 
-        return unit;
+            return unit;
+        }
+        catch
+        {
+            // No unit owns the transaction yet, so an app's own factory that throws would leave it, and a connection
+            // opened here, open.
+            await resource.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+
+            throw;
+        }
     }
 
     /// <summary>Enlists the caller's open <paramref name="transaction" /> in observed mode and records the binding.</summary>
