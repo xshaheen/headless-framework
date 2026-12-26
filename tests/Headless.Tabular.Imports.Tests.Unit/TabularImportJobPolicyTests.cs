@@ -39,27 +39,45 @@ public sealed class TabularImportJobPolicyTests : TestBase
     }
 
     [Fact]
-    public async Task should_register_its_jobs_once_when_the_host_also_adds_the_package_module()
+    public void should_record_the_jobs_of_its_module_and_nothing_else_the_module_holds()
     {
-        // given
-        using var host = new HostBuilder()
-            .UseEnvironment(Headless.EnvironmentNames.Test)
-            .ConfigureServices(services =>
-            {
-                services.AddModule<Headless.Tabular.Imports.AppModule>();
-                services.AddHeadlessTabularImports(tabular => tabular.UseInMemory().UseJobsConfirm().UseJobsConfirm());
-                services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
-            })
-            .Build();
+        // given what each call records for the package's module
+        var jobs = _ServiceTypes(
+            new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>())
+        );
+        var everythingElse = _ServiceTypes(new ServiceCollection().AddModule<Headless.Tabular.Imports.AppModule>())
+            .Except(jobs)
+            .ToArray();
 
         // when
-        await host.StartAsync(AbortToken);
+        var services = new ServiceCollection();
+        services.AddHeadlessTabularImports(tabular => tabular.UseInMemory().UseJobsConfirm().UseJobsConfirm());
 
-        // then a second registration of an identity would have failed the start
-        var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var sweep = await scheduler.EnqueueAsync<TabularImportSweepJob>(AbortToken);
-        (await store.GetTimeJobByIdAsync(sweep, AbortToken)).Should().NotBeNull();
-        await host.StopAsync(AbortToken);
+        // then
+        everythingElse.Should().NotBeEmpty("adding the whole module leaves a mark of its own");
+        _ServiceTypes(services).Should().Contain(jobs).And.NotIntersectWith(everythingElse);
     }
+
+    [Fact]
+    public void should_record_no_jobs_when_the_host_does_not_confirm_through_jobs()
+    {
+        // given
+        var jobs = _ServiceTypes(
+            new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>())
+        );
+
+        // when
+        var services = new ServiceCollection();
+        services.AddHeadlessTabularImports(tabular => tabular.UseInMemory());
+
+        // then
+        services.Select(static descriptor => descriptor.ServiceType).Should().NotContain(jobs.Where(_IsOfJobs));
+    }
+
+    /// <summary>What a setup registers, without how often.</summary>
+    private static Type[] _ServiceTypes(IServiceCollection services) =>
+        [.. services.Select(static descriptor => descriptor.ServiceType).Distinct()];
+
+    // The record of the start check also brings the shared options services, which every setup adds.
+    private static bool _IsOfJobs(Type type) => type.ToString().Contains("Headless.Jobs", StringComparison.Ordinal);
 }

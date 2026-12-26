@@ -19,17 +19,37 @@ internal static class ModuleSource
     private const string _GeneratorName = "Headless.Modules.SourceGenerator";
 
     /// <summary>The part that declares the module and calls each section that has something to register.</summary>
-    public static string WriteModule(string assemblyName, EquatableArray<string> sections)
+    /// <param name="assemblyName">The project's assembly name.</param>
+    /// <param name="sections">The sections that have something to register, in order.</param>
+    /// <param name="isInternal">
+    /// Whether only the project itself can name the module. A shared library asks for that, so <c>AppModule</c> in an
+    /// application that imports the library's namespace never binds to the library's module.
+    /// </param>
+    public static string WriteModule(string assemblyName, EquatableArray<string> sections, bool isInternal)
     {
         var writer = _Open(assemblyName);
 
         writer.AppendLine("/// <summary>");
-        writer.AppendLine("/// Everything this project declares, as one registration. The host adds it once, with");
-        writer.AppendLine(
-            $"/// <c>services.AddModule&lt;{ClassName}&gt;()</c>, and never again when the project gains a feature."
-        );
+
+        if (isInternal)
+        {
+            writer.AppendLine(
+                "/// Everything this project declares, as one registration. Only this project can name it, so a setup"
+            );
+            writer.AppendLine("/// method of the project adds it for the host.");
+        }
+        else
+        {
+            writer.AppendLine("/// Everything this project declares, as one registration. The host adds it once, with");
+            writer.AppendLine(
+                $"/// <c>services.AddModule&lt;{ClassName}&gt;()</c>, and never again when the project gains a feature."
+            );
+        }
+
         writer.AppendLine("/// </summary>");
-        writer.AppendLine($"public sealed partial class {ClassName} : global::Headless.Hosting.IModule");
+        writer.AppendLine(
+            $"{(isInternal ? "internal" : "public")} sealed partial class {ClassName} : global::Headless.Hosting.IModule"
+        );
         writer.OpenBracket();
         writer.AppendLine($"private {ClassName}() {{ }}");
         writer.NewLine();

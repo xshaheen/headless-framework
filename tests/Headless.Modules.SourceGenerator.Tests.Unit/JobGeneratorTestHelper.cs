@@ -53,14 +53,15 @@ internal static class JobGeneratorTestHelper
     public static GeneratorDriver Run(
         CSharpCompilation compilation,
         out Compilation outputCompilation,
-        out ImmutableArray<Diagnostic> compilationDiagnostics
+        out ImmutableArray<Diagnostic> compilationDiagnostics,
+        string property = "true"
     )
     {
         var driver = CSharpGeneratorDriver
             .Create(
                 [new AppModuleGenerator().AsSourceGenerator()],
                 parseOptions: GeneratorCompilation.ParseOptions,
-                optionsProvider: GeneratorTestHelper.Options("true")
+                optionsProvider: GeneratorTestHelper.Options(property)
             )
             .RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out var generatorDiagnostics);
         compilationDiagnostics = outputCompilation.GetDiagnostics().AddRange(generatorDiagnostics);
@@ -72,13 +73,15 @@ internal static class JobGeneratorTestHelper
     public static MetadataReference EmitReference(
         string assemblyName,
         string source,
-        out ImmutableArray<Diagnostic> compilationDiagnostics
+        out ImmutableArray<Diagnostic> compilationDiagnostics,
+        string property = "true"
     )
     {
         Run(
             CreateCompilation(assemblyName, [($"{assemblyName}.cs", source)], []),
             out var outputCompilation,
-            out compilationDiagnostics
+            out compilationDiagnostics,
+            property
         );
 
         using var stream = new MemoryStream();

@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Hosting;
+using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Tabular.Pipeline;
 using Headless.Tabular.Storage;
@@ -127,7 +128,9 @@ public sealed class HeadlessTabularImportsSetupBuilder
         if (!JobsConfirmEnabled)
         {
             JobsConfirmEnabled = true;
-            Services.AddModule<Headless.Tabular.Imports.AppModule>();
+            // Only the jobs of the package's module. AddModule would record everything else the module holds too, and a
+            // host that never chose that feature would not start.
+            Services.ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>());
         }
 
         return this;

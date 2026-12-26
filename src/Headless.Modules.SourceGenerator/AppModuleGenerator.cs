@@ -18,8 +18,8 @@ namespace Headless.Modules.SourceGenerator;
 /// <remarks>
 /// The generator holds no knowledge of a feature: each <see cref="ModuleSection"/> finds its own declarations and writes
 /// its own file, so an edit that changes one section re-emits that file only. It runs in every project that reaches
-/// <c>Headless.Checks</c>, and emits nothing where <c>GenerateHeadlessAppModule</c> is not <see langword="true"/> or where no class
-/// has a role.
+/// <c>Headless.Checks</c>, and emits nothing where <c>GenerateHeadlessAppModule</c> is absent or <see langword="false"/> or where no
+/// class has a role.
 /// </remarks>
 [Generator]
 public sealed class AppModuleGenerator : IIncrementalGenerator
@@ -57,11 +57,10 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
     /// <summary>Registers the incremental pipeline.</summary>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var isEnabled = context.AnalyzerConfigOptionsProvider.Select(
-            static (options, _) =>
-                options.GlobalOptions.TryGetValue("build_property.GenerateHeadlessAppModule", out var value)
-                && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+        var request = context.AnalyzerConfigOptionsProvider.Select(
+            static (options, _) => ModuleRequest.Read(options.GlobalOptions)
         );
+        var isEnabled = request.Select(static (request, _) => request.IsEnabled);
         var assemblyName = context.CompilationProvider.SelectAssemblyName();
         var nameClash = context.CompilationProvider.Select(static (compilation, _) => NameClash.Find(compilation));
         var isNameFree = nameClash.Select(static (clash, _) => clash is null);
@@ -104,11 +103,16 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(
             project
                 .Combine(isNameFree)
+                .Combine(request)
                 .Select(
                     static (source, _) =>
-                        source.Right && source.Left.Sections.Count > 0
-                            ? ModuleSource.WriteModule(source.Left.AssemblyName, source.Left.Sections)
-                            : null
+                    {
+                        var ((project, isNameFree), request) = source;
+
+                        return isNameFree && project.Sections.Count > 0
+                            ? ModuleSource.WriteModule(project.AssemblyName, project.Sections, request.IsInternal)
+                            : null;
+                    }
                 )
                 .WithTrackingName(TrackingNames.Module),
             static (productionContext, source) => _AddSource(productionContext, ModuleSource.ClassName, source)
@@ -143,6 +147,15 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
                             : source.Left.Diagnostics
                 )
                 .WithTrackingName(TrackingNames.Diagnostics)
+        );
+
+        context.RegisterDiagnosticsOutput(
+            request.Select(
+                static (request, _) =>
+                    request.Diagnostic is { } diagnostic
+                        ? new[] { diagnostic }.ToEquatableArray()
+                        : EquatableArray<DiagnosticInfo>.Empty
+            )
         );
     }
 

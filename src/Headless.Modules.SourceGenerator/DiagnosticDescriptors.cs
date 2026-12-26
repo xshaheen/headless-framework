@@ -49,6 +49,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor UnknownModuleRequest = new(
+        "HA007",
+        _Resource("UnknownModuleRequestTitle"),
+        _Resource("UnknownModuleRequestMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("UnknownModuleRequestMessage"),
+        helpLinkUri: _HelpLinkBase + "ha007",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor DuplicateRequestHandler = new(
         "HA003",
         _Resource("DuplicateRequestHandlerTitle"),

@@ -119,10 +119,18 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **A project with no such class has no `AppModule`**, so naming it does not compile. Write the class first.
 - **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
 - **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`.
-- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project, and with it every rule about what the module registers.
+- **`GenerateHeadlessAppModule`** in a project file says what the build writes:
+
+  | Value | Module |
+  | --- | --- |
+  | `true`, the default | `public`, so a host adds the module of another project. |
+  | `internal` | `internal`. Only the project itself can name it. |
+  | `false` | None, and no rule about what a module registers. |
+
+- **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone.
 - The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, and [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find.
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing.
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
 

@@ -84,7 +84,7 @@ internal static class SnippetCompiler
                 [createGenerator()],
                 additionalTexts: _Catalogs(blocks),
                 parseOptions: GeneratorCompilation.ParseOptions,
-                optionsProvider: new ConsumerOptionsProvider(_ItemMetadata(blocks))
+                optionsProvider: new ConsumerOptionsProvider(_ItemMetadata(blocks), _Properties(blocks))
             );
             driver.RunGeneratorsAndUpdateCompilation(
                 compilation,
@@ -124,7 +124,7 @@ internal static class SnippetCompiler
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [family.Generator!()],
             parseOptions: GeneratorCompilation.ParseOptions,
-            optionsProvider: new ConsumerOptionsProvider([])
+            optionsProvider: new ConsumerOptionsProvider([], [])
         );
         driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
 
@@ -202,6 +202,21 @@ internal static class SnippetCompiler
                             attribute => attribute.Value,
                             StringComparer.Ordinal
                         ),
+                StringComparer.Ordinal
+            );
+    }
+
+    /// <summary>The build properties an <c>xml</c> block sets in the project file.</summary>
+    private static Dictionary<string, string> _Properties(IReadOnlyList<CodeBlock> blocks)
+    {
+        return blocks
+            .Where(block => string.Equals(block.Language, "xml", StringComparison.Ordinal))
+            .Select(block => XElement.Parse(block.Code))
+            .Where(root => string.Equals(root.Name.LocalName, "PropertyGroup", StringComparison.Ordinal))
+            .Elements()
+            .ToDictionary(
+                property => $"build_property.{property.Name.LocalName}",
+                property => property.Value,
                 StringComparer.Ordinal
             );
     }
@@ -302,17 +317,24 @@ internal static class SnippetCompiler
     }
 
     /// <summary>The build properties and item metadata a consumer project gives the generators.</summary>
-    private sealed class ConsumerOptionsProvider(Dictionary<string, Dictionary<string, string>> metadata)
-        : AnalyzerConfigOptionsProvider
+    private sealed class ConsumerOptionsProvider(
+        Dictionary<string, Dictionary<string, string>> metadata,
+        Dictionary<string, string> properties
+    ) : AnalyzerConfigOptionsProvider
     {
+        private const string _ModuleProperty = "build_property.GenerateHeadlessAppModule";
+
         private static readonly Options _Empty = new([with(StringComparer.Ordinal)]);
 
         // Headless.Checks sets this in every project it reaches, and the module generator emits nothing without it.
-        private static readonly Options _Global = new(
-            new(StringComparer.Ordinal) { ["build_property.GenerateHeadlessAppModule"] = "true" }
+        private readonly Options _global = new(
+            new(properties, StringComparer.Ordinal)
+            {
+                [_ModuleProperty] = properties.GetValueOrDefault(_ModuleProperty, "true"),
+            }
         );
 
-        public override AnalyzerConfigOptions GlobalOptions => _Global;
+        public override AnalyzerConfigOptions GlobalOptions => _global;
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => _Empty;
 
