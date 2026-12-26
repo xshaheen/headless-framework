@@ -278,8 +278,10 @@ describe('jobs dashboard', () => {
     await within(card).findByText('sandbox.progress')
     expect(within(card).getByText('1 running')).toBeTruthy()
 
-    runs[0] = { ...queued, status: 'InProgress', version: '2' }
-    view.stream.push('change', change(runs[0]))
+    const started = { ...queued, status: 'InProgress' as const, version: '2' }
+    runs[0] = started
+    act(() => view.stream.push('change', change(started)))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
 
     expect(await within(card).findByText('export.ledger')).toBeTruthy()
     await waitFor(() => expect(within(card).getByText('2 running')).toBeTruthy())
@@ -289,6 +291,42 @@ describe('jobs dashboard', () => {
 
     await waitFor(() => expect(within(card).queryByText('sandbox.progress')).toBeNull())
     expect(within(card).getByText('1 running')).toBeTruthy()
+  })
+
+  it('reads Processing now once on first visit, picks up runs started while away, and keeps a pending reread on unmount', async () => {
+    const queued = run('Queued', { function: 'export.ledger' })
+    const second = run('Queued', { function: 'billing.invoice' })
+    const running = run('InProgress', { function: 'sandbox.progress' })
+    const runs = [queued, second, running]
+    const view = open({ runs })
+
+    const card = await screen.findByRole('region', { name: 'Processing now' })
+    await within(card).findByText('sandbox.progress')
+    const processingRequests = () =>
+      view.requests.filter((request) => request.path === 'jobs/runs' && request.query?.status === 'InProgress').length
+    expect(processingRequests()).toBe(1)
+
+    // Visit Runs so All runs caches the queued runs, then start one while away from Dashboard.
+    await act(() => view.navigate('runs'))
+    await screen.findByRole('row', { name: /export\.ledger/ })
+    const startedFirst = { ...queued, status: 'InProgress' as const, version: '2' }
+    runs[0] = startedFirst
+    act(() => view.stream.push('change', change(startedFirst)))
+
+    await act(() => view.navigate(''))
+    const back = await screen.findByRole('region', { name: 'Processing now' })
+    expect(await within(back).findByText('export.ledger')).toBeTruthy()
+
+    // Start another cached run and leave Dashboard before the reread settles, then return.
+    const startedSecond = { ...second, status: 'InProgress' as const, version: '2' }
+    runs[1] = startedSecond
+    act(() => view.stream.push('change', change(startedSecond)))
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    await act(() => view.navigate('nodes'))
+    await act(() => view.navigate(''))
+
+    const returned = await screen.findByRole('region', { name: 'Processing now' })
+    expect(await within(returned).findByText('billing.invoice')).toBeTruthy()
   })
 
   it('adds the alive nodes’ workers to Processing now when every one of them published its max concurrency', async () => {
@@ -587,6 +625,33 @@ describe('jobs dashboard', () => {
 
     const back = (await screen.findByRole('heading', { level: 1, name: 'Dashboard' })).closest('header')!
     await waitFor(() => expect(back.textContent).toContain('reports.nightly'))
+  })
+
+  it('reads the next time job once on first visit and again when returning after a change while away', async () => {
+    const first = run('Idle', { function: 'export.ledger', scheduledAt: '2026-11-05T12:00:30Z' })
+    const sooner = run('Idle', { function: 'billing.capture', scheduledAt: '2026-11-05T11:00:30Z' })
+    const waiting = [first]
+    const view = open({
+      cronJobs: [cronJob({ function: 'reports.nightly', nextDueAt: '2026-11-06T01:00:00Z' })],
+      extra: (request) =>
+        request.path === 'jobs/runs' && request.query?.kind === 'TimeJob'
+          ? { items: waiting, count: waiting.length, countCapped: false }
+          : undefined,
+    })
+
+    const header = (await screen.findByRole('heading', { level: 1, name: 'Dashboard' })).closest('header')!
+    await waitFor(() => expect(header.textContent).toContain('export.ledger'))
+    const nextRequests = () =>
+      view.requests.filter((request) => request.path === 'jobs/runs' && request.query?.kind === 'TimeJob').length
+    expect(nextRequests()).toBe(1)
+
+    // Navigate away while a sooner time job is scheduled, then return to Dashboard.
+    await act(() => view.navigate('nodes'))
+    waiting.splice(0, waiting.length, sooner)
+    await act(() => view.navigate(''))
+
+    const returned = (await screen.findByRole('heading', { level: 1, name: 'Dashboard' })).closest('header')!
+    await waitFor(() => expect(returned.textContent).toContain('billing.capture'))
   })
 
   it('reads the next time job again after a run change that carries no projection', async () => {

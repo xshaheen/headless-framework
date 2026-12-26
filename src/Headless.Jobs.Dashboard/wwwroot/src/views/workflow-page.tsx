@@ -1,5 +1,5 @@
 import { useDashboard } from '@headless/dashboard-sdk'
-import { EmptyState, QueryState, usePageTitle } from '@headless/dashboard-sdk/components'
+import { EmptyState, usePageTitle } from '@headless/dashboard-sdk/components'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { RunsIcon } from '@headless/dashboard-sdk/icons'
 import { useQuery } from '@headless/dashboard-sdk/query'
@@ -47,13 +47,9 @@ export default function WorkflowPage() {
   }
 
   return (
-    <QueryState query={workflow} label="Loading the workflow" rows={4}>
-      {() => (
-        <>
-          <StaleNotice what="this workflow" onRefresh={() => void workflow.refetch()} failed={workflow.isError} />
-          <WorkflowPanel key={workflowId} workflowId={workflowId} page />
-        </>
-      )}
-    </QueryState>
+    <>
+      <StaleNotice what="this workflow" onRefresh={() => void workflow.refetch()} failed={workflow.isError} />
+      <WorkflowPanel key={workflowId} workflowId={workflowId} page />
+    </>
   )
 }

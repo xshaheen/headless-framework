@@ -4,11 +4,11 @@ import { RunsIcon } from '@headless/dashboard-sdk/icons'
 import { DashboardApiError, useDashboardObject } from '@headless/dashboard-sdk/data'
 import { Link, useParams } from '@headless/dashboard-sdk/router'
 import { RunPanel, StaleNotice } from '../parts.tsx'
-import { fetchRun, runsTopic, usePending } from '../runs.ts'
+import { fetchRun, normalizeGuid, runsTopic, usePending } from '../runs.ts'
 
 export default function RunPage() {
   const { api } = useDashboard()
-  const runId = useParams().runId ?? ''
+  const runId = normalizeGuid(useParams().runId ?? '')
   const run = useDashboardObject({ topic: runsTopic, id: runId, fetch: () => fetchRun(api, runId) })
   const pending = usePending()
   const isGone = run.error instanceof DashboardApiError && run.error.status === 404

@@ -63,6 +63,7 @@ import {
   filterNames,
   kindLabel,
   markDone,
+  normalizeGuid,
   operationScope,
   readFilter,
   readSearch,
@@ -306,9 +307,11 @@ export default function RunsView() {
   const functionOptions = [
     ...new Set([...(functions.data ?? []).map((item) => item.name), ...(filter.function ? [filter.function] : [])]),
   ].map((name) => ({ value: name, label: name }))
-  const openRun = items.find((run) => run.id === frame.openId)
+  const openId = frame.openId ? normalizeGuid(frame.openId) : undefined
+  const openRun = openId ? items.find((run) => run.id === openId) : undefined
   // The filters a link set that the header shows as chips to clear: on a state list, every one but the status; on All
-  // runs, those with no select. On the Failed list a pressed cause chip already shows its fingerprint and function.
+  // runs, those with no select. On the Failed list, FailureChips shows the fingerprint and the function: as a pressed
+  // cause chip, or as chips to clear when no listed group matches.
   const chipped: readonly { name: keyof RunFilter; label: string }[] = [
     ...(status ? [{ name: 'kind', label: 'kind' } as const, { name: 'function', label: 'function' } as const] : []),
     { name: 'correlationId', label: 'correlation' },
@@ -321,8 +324,8 @@ export default function RunsView() {
   )
 
   let panel
-  if (frame.openId) {
-    panel = openRun ? <RunPanel run={openRun} pending={pending} /> : <LookedUpRun id={frame.openId} pending={pending} />
+  if (openId) {
+    panel = openRun ? <RunPanel run={openRun} pending={pending} /> : <LookedUpRun id={openId} pending={pending} />
   } else if (creating === 'time-job' || creating === 'chain') {
     panel = (
       <TimeJobForm
@@ -674,6 +677,9 @@ function FailureChips({
       ? [{ id: item.id, fn, fingerprint: scope.fingerprint, count: { value: item.count, capped: item.capped } }]
       : []
   })
+  const matched =
+    Boolean(filter.fingerprint) &&
+    groups.some((group) => filter.fingerprint === group.fingerprint && filter.function === group.fn)
 
   return (
     <FilterChips label="Filter by cause">
@@ -701,6 +707,14 @@ function FailureChips({
           />
         )
       })}
+      {filter.fingerprint && !matched ? (
+        <>
+          <FilterChip label="cause" value={filter.fingerprint} onClear={() => onPick('fingerprint', '')} />
+          {filter.function ? (
+            <FilterChip label="function" value={filter.function} onClear={() => onPick('function', '')} />
+          ) : null}
+        </>
+      ) : null}
     </FilterChips>
   )
 }

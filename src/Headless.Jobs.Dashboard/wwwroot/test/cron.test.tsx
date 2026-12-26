@@ -327,6 +327,28 @@ describe('jobs recurring jobs list', () => {
     expect(succeeded.closest('[role="gridcell"]')?.textContent).toBe('Succeeded · 12 min. ago')
   })
 
+  it('reads recurring jobs once on first visit and refreshes Last run after returning from Dashboard', async () => {
+    const job = cronJob()
+    const running = run('InProgress', { kind: 'CronJobOccurrence', cronJobId: job.id })
+    const cronJobs: CronJob[] = [{ ...job, lastRun: { id: running.id, status: 'InProgress' } }]
+    const view = open({ cronJobs }, { path: 'cron-jobs' })
+
+    const row = await screen.findByRole('row', { name: /reports\.nightly/ })
+    expect(within(row).getByRole('link', { name: 'Last run of reports.nightly: In progress' })).toBeTruthy()
+    expect(view.requests.filter((request) => request.path === 'jobs/cron-jobs')).toHaveLength(1)
+
+    // Dashboard keeps jobs.cron-job subscribed, so returning does not trigger a topic resubscribe.
+    await act(() => view.navigate(''))
+    await screen.findByRole('heading', { level: 1, name: 'Dashboard' })
+
+    cronJobs[0] = { ...job, lastRun: { id: running.id, status: 'Succeeded', executedAt: '2026-11-05T09:47:30Z' } }
+
+    await act(() => view.navigate('cron-jobs'))
+    const returnedRow = await screen.findByRole('row', { name: /reports\.nightly/ })
+    const succeeded = await within(returnedRow).findByRole('link', { name: 'Last run of reports.nightly: Succeeded' })
+    expect(succeeded.closest('[role="gridcell"]')?.textContent).toBe('Succeeded · 12 min. ago')
+  })
+
   it('does not read the list again for a run change that moves no last run', async () => {
     const job = cronJob()
     const running = run('InProgress', { kind: 'CronJobOccurrence', cronJobId: job.id })
@@ -587,6 +609,44 @@ describe('jobs recurring jobs list', () => {
 
     await actor.click(remove)
     expect(within(await screen.findByRole('alertdialog')).getByText('2 stored occurrences go with it')).toBeTruthy()
+  })
+
+  it('holds runs live on the Schedule tab and re-reads stored occurrences on first visit once and on return', async () => {
+    const actor = user()
+    const job = cronJob()
+    const runs = [run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id })]
+    const view = open({ cronJobs: [job], runs }, { path: `cron-jobs/${job.id}` })
+
+    const remove = await screen.findByRole('button', { name: 'Delete' })
+    await waitFor(() => expect(remove.getAttribute('aria-disabled')).toBeNull())
+    const counted = () =>
+      view.requests.filter(
+        (request) =>
+          request.path === 'jobs/runs' && request.query?.cronJobId === job.id && request.query?.limit === '1',
+      ).length
+    expect(counted()).toBe(1)
+    expect(view.stream.topics()).toContain('jobs.run')
+
+    // While staying on the default Schedule tab, a new occurrence updates the delete dialog count.
+    const second = run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id })
+    runs.push(second)
+    act(() => view.stream.push('change', change(second)))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+
+    await actor.click(remove)
+    const firstDialog = await screen.findByRole('alertdialog')
+    expect(within(firstDialog).getByText('2 stored occurrences go with it')).toBeTruthy()
+    await actor.click(within(firstDialog).getByRole('button', { name: 'Back' }))
+
+    // Leave the cron job page while another occurrence is stored, then return: Delete shows the fresh count.
+    await act(() => view.navigate('nodes'))
+    runs.push(run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id }))
+    await act(() => view.navigate(`cron-jobs/${job.id}`))
+
+    const backRemove = await screen.findByRole('button', { name: 'Delete' })
+    await waitFor(() => expect(backRemove.getAttribute('aria-disabled')).toBeNull())
+    await actor.click(backRemove)
+    expect(within(await screen.findByRole('alertdialog')).getByText('3 stored occurrences go with it')).toBeTruthy()
   })
 
   it('counts the stored occurrences once for a burst of run changes, after it settles', async () => {
@@ -924,5 +984,93 @@ describe('jobs recurring jobs list', () => {
     await actor.type(inlineExpression, '0 5 * * *')
     await act(() => vi.advanceTimersByTimeAsync(300))
     expect(await screen.findByText('Preview service unavailable.')).toBeTruthy()
+  })
+
+  it('shows a kept error and retry in the recurring jobs panel when the detail read fails with a 500', async () => {
+    const actor = user()
+    const job = cronJob({ nextFires: fires.slice(0, 2) })
+    let failDetail = true
+
+    open(
+      {
+        cronJobs: [job],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${job.id}`) {
+            if (failDetail) {
+              throw new DashboardApiError(500, 'Store unavailable')
+            }
+            return job
+          }
+          return undefined
+        },
+      },
+      { path: 'cron-jobs' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /reports\.nightly/ }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Store unavailable')
+    expect(alert.textContent).toContain('What is shown is from the last successful read.')
+
+    const panel = screen.getByRole('region', { name: `Cron job ${job.id}` })
+    expect(within(panel).getByText('Nightly report')).toBeTruthy()
+    expect(within(panel).getByText('The next fires could not be read.')).toBeTruthy()
+    expect(within(panel).queryByText('No fires scheduled.')).toBeNull()
+
+    failDetail = false
+    await actor.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(within(panel).queryByText('The next fires could not be read.')).toBeNull()
+    expect(within(panel).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('follows live stream changes on a cron job page opened with uppercase GUID and matches undashed ?open= in the list', async () => {
+    const canonicalId = 'c0000000-0000-0000-0000-000000000001'
+    const upperId = canonicalId.toUpperCase()
+    const undashedId = canonicalId.replaceAll('-', '')
+    let current = cronJob({ id: canonicalId, isPaused: false, nextFires: fires.slice(0, 2), version: '1' })
+
+    const view = open(
+      {
+        cronJobs: [current],
+        extra: (request) => {
+          if (
+            request.method === 'GET' &&
+            (request.path === `jobs/cron-jobs/${canonicalId}` ||
+              request.path === `jobs/cron-jobs/${upperId}` ||
+              request.path === `jobs/cron-jobs/${undashedId}`)
+          ) {
+            return current
+          }
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${upperId}` },
+    )
+
+    const page = await screen.findByRole('region', { name: `Cron job ${canonicalId}` })
+    expect(within(page).getByText('Active')).toBeTruthy()
+
+    // Live change arrives with canonical lowercase dashed GUID.
+    current = { ...current, isPaused: true, version: '2' }
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        topic: 'jobs.cron-job',
+        id: canonicalId,
+        version: '2',
+        projection: { ...current, nextFires: undefined },
+      }),
+    )
+
+    await waitFor(() => expect(within(page).getAllByText('Paused').length).toBeGreaterThan(0))
+
+    // Opening the list with an undashed ?open= id matches the row in the list and requests the canonical id.
+    await act(() => view.navigate(`cron-jobs?open=${undashedId}`))
+    const panel = await screen.findByRole('region', { name: `Cron job ${canonicalId}` })
+    expect(within(panel).getByText('Nightly report')).toBeTruthy()
+    expect(view.requests.some((request) => request.path === `jobs/cron-jobs/${undashedId}`)).toBe(false)
   })
 })

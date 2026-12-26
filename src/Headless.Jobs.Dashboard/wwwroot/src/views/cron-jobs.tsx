@@ -19,14 +19,13 @@ import { DashboardApiError, listKey, useDashboardList } from '@headless/dashboar
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
-import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { RecurringIcon } from '@headless/dashboard-sdk/icons'
 import { useState } from 'react'
 import { CronPanel, deletedText, useCronJob } from '../cron-parts.tsx'
 import { cronJobsTopic, fetchCronJobs, type CronJob, type JobFunction } from '../cron.ts'
-import { CellText, JobsStats, StaleNotice, useLiveFunctions, useSettledRefetch } from '../parts.tsx'
-import { readRunProjection, runStatusMark, runsTopic, viewOnlyReason, type RunProjectionFacts } from '../runs.ts'
+import { CellText, JobsStats, StaleNotice, useLiveFunctions, useRefetchOnMount, useRunsReread } from '../parts.tsx'
+import { normalizeGuid, readRunProjection, runStatusMark, viewOnlyReason, type RunProjectionFacts } from '../runs.ts'
 import { CronJobForm } from './create.tsx'
 
 /**
@@ -58,21 +57,17 @@ export default function CronJobsView() {
   const list = useDashboardList<CronJob>({ topic: cronJobsTopic, fetch: () => fetchCronJobs(api) })
   const rows = list.data?.items ?? []
   const frame = usePageFrame({ viewId: 'jobs.cron-jobs', rows })
-  const openRow = rows.find((row) => row.id === frame.openId)
+  const openId = frame.openId ? normalizeGuid(frame.openId) : undefined
+  const openRow = openId ? rows.find((row) => row.id === openId) : undefined
   // The functions' counts are an extra fact beside the schedules, so only a read that answered fills the column; a
   // pending or failed one leaves it blank rather than putting an error in this list.
   const functions = useLiveFunctions()
   const functionsByName = new Map((functions.isSuccess ? functions.data : []).map((item) => [item.name, item]))
-  const reread = useSettledRefetch(listKey(cronJobsTopic))
 
+  useRefetchOnMount(list.refetch)
   // Only the list read serves a cron job's last run, so the list is read again once a burst of occurrence changes that
   // can move one settles.
-  useTopics([runsTopic])
-  useStreamEvent('change', (change) => {
-    if (change.topic === runsTopic && movesLastRun(rows, change.id, readRunProjection(change.projection))) {
-      reread()
-    }
-  })
+  useRunsReread(listKey(cronJobsTopic), (change) => movesLastRun(rows, change.id, readRunProjection(change.projection)))
 
   /**
    * `Succeeded · 12 min. ago`: how the latest occurrence stands, opening its run, then when it ended. One in progress
@@ -146,8 +141,8 @@ export default function CronJobsView() {
   }
 
   let panel
-  if (frame.openId) {
-    panel = <OpenCronJob key={frame.openId} id={frame.openId} row={openRow} />
+  if (openId) {
+    panel = <OpenCronJob key={openId} id={openId} row={openRow} />
   } else if (creating) {
     panel = (
       <CronJobForm
@@ -282,7 +277,19 @@ function OpenCronJob({ id, row }: { id: string; row: CronJob | undefined }) {
   const [deleted, setDeleted] = useState<string>()
 
   if (cronJob && !gone) {
-    return <CronPanel cronJob={cronJob} fires={detail.data?.nextFires} onDeleted={setDeleted} />
+    return (
+      <>
+        {detail.isError ? (
+          <LoadError kept message={detail.error.message} onRetry={() => void detail.refetch()} />
+        ) : null}
+        <CronPanel
+          cronJob={cronJob}
+          fires={detail.data?.nextFires}
+          firesFailed={detail.isError && !detail.data}
+          onDeleted={setDeleted}
+        />
+      </>
+    )
   }
 
   return (

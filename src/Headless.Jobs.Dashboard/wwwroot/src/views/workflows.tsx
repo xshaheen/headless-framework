@@ -24,6 +24,7 @@ import { isRemovalChange, normalizeGuid } from '../runs.ts'
 import { WorkflowPanel } from '../workflow-panel.tsx'
 import {
   fetchWorkflows,
+  lowerWorkflowCount,
   workflowStatusLabel,
   workflowStatusMark,
   workflowStatuses,
@@ -142,10 +143,7 @@ export default function WorkflowsView() {
           return existing
         }
 
-        const adjustedPages = pages.map((page, index) =>
-          index === 0 && page.count !== undefined ? { ...page, count: Math.max(0, page.count - 1) } : page,
-        )
-        return { ...existing, pages: adjustedPages }
+        return { ...existing, pages: lowerWorkflowCount(pages) }
       })
       return
     }
@@ -196,10 +194,7 @@ export default function WorkflowsView() {
             return { ...existing, pages }
           }
 
-          const adjustedPages = pages.map((page, index) =>
-            index === 0 && page.count !== undefined ? { ...page, count: Math.max(0, page.count - 1) } : page,
-          )
-          return { ...existing, pages: adjustedPages }
+          return { ...existing, pages: lowerWorkflowCount(pages) }
         })
         return
       }
@@ -260,21 +255,6 @@ export default function WorkflowsView() {
 
   const frame = usePageFrame({ viewId: 'jobs.workflows', rows })
 
-  const clearOpenParam = useCallback(() => {
-    setParams(
-      (current) => {
-        if (!current.has('open')) {
-          return current
-        }
-
-        const next = new URLSearchParams(current)
-        next.delete('open')
-        return next
-      },
-      { replace: true },
-    )
-  }, [setParams])
-
   const setStatus = (nextStatus: string) => {
     setParams(
       (current) => {
@@ -331,7 +311,6 @@ export default function WorkflowsView() {
             key={normalizeGuid(frame.openId)}
             workflowId={normalizeGuid(frame.openId)}
             onMutated={requestRefresh}
-            onNotFound={clearOpenParam}
           />
         ) : undefined
       }

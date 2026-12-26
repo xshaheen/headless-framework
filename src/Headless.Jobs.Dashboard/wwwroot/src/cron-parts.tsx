@@ -23,7 +23,7 @@ import { useStreamEvent } from '@headless/dashboard-sdk/stream'
 import { useEffect, useState } from 'react'
 import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, usableTimeZone, type CronJob } from './cron.ts'
 import { useRunsPerDay } from './insight.tsx'
-import { firstLine, RunProgress, useRunRemovals, useSettledRefetch } from './parts.tsx'
+import { firstLine, RunProgress, useRefetchOnMount, useRunRemovals, useRunsReread } from './parts.tsx'
 import {
   fetchRuns,
   readRunProjection,
@@ -58,11 +58,7 @@ export function useCronJob(id: string) {
   const cronJob = useDashboardObject({ topic: cronJobsTopic, id, fetch: () => fetchCronJob(api, id) })
   const { refetch } = cronJob
 
-  // Re-read when reopening a cached page whose fires may be stale after an off-page change; `cancelRefetch: false`
-  // joins an initial fetch already in flight instead of sending a second request.
-  useEffect(() => {
-    void refetch({ cancelRefetch: false })
-  }, [id, refetch])
+  useRefetchOnMount(refetch, id)
 
   useStreamEvent('change', (change) => {
     if (change.topic === cronJobsTopic && change.id === id) {
@@ -91,16 +87,18 @@ export function NextFires({
   fires,
   zone,
   paused,
+  failed,
 }: {
   fires: readonly string[] | undefined
   zone: string | undefined
   paused: boolean
+  failed?: boolean
 }) {
   const format = useFormat()
   const label = `Next fires, ${zone ?? 'scheduler zone'}`
   const displayZone = usableTimeZone(zone)
 
-  if (!fires && !paused) {
+  if (!fires && !paused && !failed) {
     return <Skeleton label="Loading the next fires" rows={5} shape="lines" />
   }
 
@@ -109,9 +107,17 @@ export function NextFires({
       <Text as="h3" tone="label">
         {label}
       </Text>
-      {paused || !fires?.length ? (
+      {paused ? (
         <Text as="p" tone="hint" role="status">
-          {paused ? 'No fires scheduled. Resume the cron job to schedule its next fires.' : 'No fires scheduled.'}
+          No fires scheduled. Resume the cron job to schedule its next fires.
+        </Text>
+      ) : !fires ? (
+        <Text as="p" tone="hint">
+          The next fires could not be read.
+        </Text>
+      ) : !fires.length ? (
+        <Text as="p" tone="hint" role="status">
+          No fires scheduled.
         </Text>
       ) : (
         <ol aria-label={label}>
@@ -287,7 +293,6 @@ export function deletedText(outcome: string) {
 /** How many occurrences the store holds for a cron job, which a delete removes with it: one row read for its count. */
 function useStoredOccurrences(cronJobId: string, enabled: boolean) {
   const { api } = useDashboard()
-  const reread = useSettledRefetch(['jobs', 'stored-occurrences', cronJobId])
   const answer = useQuery({
     queryKey: ['jobs', 'stored-occurrences', cronJobId],
     queryFn: async () => {
@@ -300,16 +305,16 @@ function useStoredOccurrences(cronJobId: string, enabled: boolean) {
       return { value: page.count, capped: page.countCapped }
     },
     enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 
   // A new occurrence of this cron job changes the count the delete confirmation states. A change with no projection
   // names no cron job, and may be a removed occurrence, so it is read again too, once per burst.
-  useStreamEvent('change', (change) => {
+  useRunsReread(['jobs', 'stored-occurrences', cronJobId], (change) => {
     const run = readRunProjection(change.projection)
 
-    if (change.topic === runsTopic && (!run || run.cronJobId === cronJobId)) {
-      reread()
-    }
+    return !run || run.cronJobId === cronJobId
   })
 
   return answer.data
@@ -485,11 +490,13 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
 export function CronPanel({
   cronJob,
   fires,
+  firesFailed,
   page,
   onDeleted,
 }: {
   cronJob: CronJob
   fires: readonly string[] | undefined
+  firesFailed?: boolean
   page?: boolean
   onDeleted?: (outcome: string) => void
 }) {
@@ -513,7 +520,7 @@ export function CronPanel({
                 <CronFields key={cronJob.id} cronJob={cronJob} />
               </div>
               <div>
-                <NextFires fires={fires} zone={zone} paused={cronJob.isPaused} />
+                <NextFires fires={fires} zone={zone} paused={cronJob.isPaused} failed={firesFailed} />
               </div>
             </>
           ),

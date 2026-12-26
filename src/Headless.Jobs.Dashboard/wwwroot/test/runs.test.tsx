@@ -1256,6 +1256,45 @@ describe('jobs failed list', () => {
     await waitFor(() => expect(new URLSearchParams(view.location().search).get('function')).toBe('billing.refund'))
     expect(new URLSearchParams(view.location().search).get('fingerprint')).toBe('v1:io')
   })
+
+  it('shows clearable cause and function chips on Failed when no listed attention group matches, and hides them when one does', async () => {
+    const actor = user()
+    const ioRun = run('Failed', { function: 'billing.charge', failureFingerprint: 'v1:io' })
+    const otherRun = run('Failed', { function: 'billing.refund', failureFingerprint: 'v1:other' })
+    const listedAttention = [attention('billing.charge', 'v1:io', 1)]
+
+    // Fingerprint without function matches no attention group: show clearable cause chip only;
+    // clearing it lists every failed run again.
+    const view = list({ runs: [ioRun, otherRun], attention: listedAttention }, '?status=Failed&fingerprint=v1%3Aio')
+    const chips = await screen.findByRole('group', { name: 'Filter by cause' })
+    expect(await within(chips).findByRole('button', { name: 'Clear cause filter' })).toBeTruthy()
+    expect(within(chips).queryByRole('button', { name: 'Clear function filter' })).toBeNull()
+    expect(await screen.findByRole('row', { name: /billing\.charge/ })).toBeTruthy()
+    expect(screen.queryByRole('row', { name: /billing\.refund/ })).toBeNull()
+
+    await actor.click(within(chips).getByRole('button', { name: 'Clear cause filter' }))
+    await waitFor(() => expect(new URLSearchParams(view.location().search).get('fingerprint')).toBeNull())
+    expect(await screen.findByRole('row', { name: /billing\.refund/ })).toBeTruthy()
+
+    // Fingerprint + function whose group is not listed: both cause and function clearable chips show.
+    await act(() => view.navigate('runs?status=Failed&function=billing.charge&fingerprint=v1%3Agone'))
+    const unlistedChips = await screen.findByRole('group', { name: 'Filter by cause' })
+    expect(await within(unlistedChips).findByRole('button', { name: 'Clear cause filter' })).toBeTruthy()
+    expect(within(unlistedChips).getByRole('button', { name: 'Clear function filter' })).toBeTruthy()
+
+    // Fingerprint + function matching a listed group: only the pressed cause chip shows, no fallback clearable chips.
+    await act(() => view.navigate('runs?status=Failed&function=billing.charge&fingerprint=v1%3Aio'))
+    const matchedChips = await screen.findByRole('group', { name: 'Filter by cause' })
+    await waitFor(() =>
+      expect(
+        within(matchedChips)
+          .getByRole('button', { name: /billing\.charge/ })
+          .getAttribute('aria-pressed'),
+      ).toBe('true'),
+    )
+    expect(within(matchedChips).queryByRole('button', { name: 'Clear cause filter' })).toBeNull()
+    expect(within(matchedChips).queryByRole('button', { name: 'Clear function filter' })).toBeNull()
+  })
 })
 
 describe('jobs run page', () => {
@@ -1310,6 +1349,49 @@ describe('jobs run page', () => {
 
     await user().click(within(page).getByRole('tab', { name: 'Overview' }))
     expect(await within(page).findByText('try 1 · node-b · Card declined', { exact: false })).toBeTruthy()
+  })
+
+  it('follows live stream changes on a run page opened with uppercase GUID and opens an undashed ?open= row without a second request', async () => {
+    const canonicalId = 'aabbccdd-1111-2222-3333-444455556666'
+    const upperId = canonicalId.toUpperCase()
+    const undashedId = canonicalId.replaceAll('-', '')
+    const running = run('InProgress', { id: canonicalId, function: 'billing.charge', version: '1' })
+    const runs = [running]
+
+    const view = open(
+      {
+        runs,
+        extra: (request) => {
+          if (
+            request.method === 'GET' &&
+            (request.path === `jobs/runs/${canonicalId}` || request.path === `jobs/runs/${upperId}`)
+          ) {
+            return { run: runs[0], children: [] }
+          }
+          return undefined
+        },
+      },
+      { path: `runs/${upperId}` },
+    )
+
+    const page = await screen.findByRole('region', { name: `Run ${canonicalId}` })
+    expect(within(page).getAllByText('In progress').length).toBeGreaterThan(0)
+
+    const finished = { ...running, status: 'Succeeded' as const, version: '2' }
+    runs[0] = finished
+    act(() => view.stream.push('change', change(finished)))
+    await waitFor(() => expect(within(page).getAllByText('Succeeded').length).toBeGreaterThan(0))
+
+    // Opening the runs list with an undashed ?open= opens the row already in the list with no single-run GET.
+    const singleRunGetsBefore = view.requests.filter(
+      (request) => request.method === 'GET' && /^jobs\/runs\/[^/]+$/.test(request.path),
+    ).length
+    await act(() => view.navigate(`runs?open=${undashedId}`))
+    await screen.findByRole('region', { name: `Run ${canonicalId}` })
+    const singleRunGetsAfter = view.requests.filter(
+      (request) => request.method === 'GET' && /^jobs\/runs\/[^/]+$/.test(request.path),
+    ).length
+    expect(singleRunGetsAfter).toBe(singleRunGetsBefore)
   })
 })
 

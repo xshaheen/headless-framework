@@ -172,6 +172,17 @@ export function useRunsReread(queryKey: readonly unknown[], moves?: (change: Str
   })
 }
 
+/**
+ * Reads an SDK list or object query again when its view opens (or switches to another `key`), because those hooks
+ * inherit `staleTime: Infinity` and have no `refetchOnMount` option. `cancelRefetch: false` joins a cold first fetch
+ * already in flight instead of sending a second request.
+ */
+export function useRefetchOnMount(refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>, key?: string) {
+  useEffect(() => {
+    void refetch({ cancelRefetch: false })
+  }, [key, refetch])
+}
+
 const runListsKey = listKey(runsTopic)
 const runObjectsPrefix = objectKey(runsTopic, '').slice(0, 2)
 

@@ -5,9 +5,10 @@ import { RecurringIcon } from '@headless/dashboard-sdk/icons'
 import { useState } from 'react'
 import { CronPanel, deletedText, useCronJob } from '../cron-parts.tsx'
 import { StaleNotice } from '../parts.tsx'
+import { normalizeGuid } from '../runs.ts'
 
 export default function CronJobPage() {
-  const cronJobId = useParams().cronJobId ?? ''
+  const cronJobId = normalizeGuid(useParams().cronJobId ?? '')
   const cronJob = useCronJob(cronJobId)
   // The delete's change makes the page read the cron job again and find it gone, which replaces the panel and its
   // outcome; the page keeps the outcome so the operator still sees how many occurrences went with it.
