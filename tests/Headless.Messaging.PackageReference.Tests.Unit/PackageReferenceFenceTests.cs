@@ -67,6 +67,9 @@ public sealed class PackageReferenceFenceTests : TestBase
                 "-p:RunAnalyzers=false",
                 "-p:MinVerSkip=true",
                 "-p:GenerateDocumentationFile=false",
+                // The SDK's static graph restore can read a project before it has recorded the project's target
+                // frameworks. The probe then fails with "No target frameworks specified" and never compiles.
+                "-p:RestoreUseStaticGraphEvaluation=false",
             },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
