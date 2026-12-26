@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -95,6 +96,33 @@ public sealed class CoordinatedHarnessTests : TestBase
         published.ResolvedDeliveryMode.Should().Be(DeliveryMode.Durable);
         published.IsEnlisted.Should().BeTrue();
         harness.Published.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_roll_back_and_return_the_error_when_the_action_returns_a_failed_result()
+    {
+        await using var harness = await _CreatePublishOnlyHarnessAsync();
+        Error refused = new ConflictError("test:refused", "The action refused.");
+        UnitOfWorkFailure? failure = null;
+
+        var result = await harness.RunInUnitOfWorkAsync<Result>(
+            async (_, unit) =>
+            {
+                unit.OnFailed(f =>
+                {
+                    failure = f;
+                    return ValueTask.CompletedTask;
+                });
+                await unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("refused"), AbortToken);
+
+                return refused;
+            }
+        );
+
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeSameAs(refused);
+        failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
+        harness.Published.Should().BeEmpty();
     }
 
     [Fact]

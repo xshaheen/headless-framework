@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -303,6 +304,32 @@ public sealed class UnitOfWorkFactoryTests : TestBase
         // A faulting OnFailed callback does not stop the remaining ones.
         ran.Should().Equal(1, 2);
         logger.Entries.Should().Contain(e => e.Message.Contains("first fault"));
+    }
+
+    [Fact]
+    public async Task should_keep_the_first_error_and_stay_active_when_marked_rollback_only_twice()
+    {
+        var first = new ConflictError("test:first", "First.");
+        await using var unit = await new UnitOfWorkFactory().BeginAsync(AbortToken);
+        unit.RollbackOnlyError.Should().BeNull();
+
+        unit.MarkRollbackOnly(first);
+        unit.MarkRollbackOnly(new ConflictError("test:second", "Second."));
+
+        unit.RollbackOnlyError.Should().BeSameAs(first);
+        unit.State.Should().Be(UnitOfWorkState.Active);
+    }
+
+    [Fact]
+    public async Task should_refuse_the_mark_when_the_unit_already_completed()
+    {
+        await using var unit = await new UnitOfWorkFactory().BeginAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+
+        var act = () => unit.MarkRollbackOnly(new ConflictError("test:late", "Late."));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Completed*only while it is Active*");
+        unit.RollbackOnlyError.Should().BeNull();
     }
 
     [Fact]

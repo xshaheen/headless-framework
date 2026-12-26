@@ -6,6 +6,7 @@
 
 global using Headless.UnitOfWork;
 using Headless.Caching;
+using Headless.Primitives;
 using Microsoft.EntityFrameworkCore;
 
 namespace DocsPrelude
@@ -17,6 +18,7 @@ namespace DocsPrelude
         protected global::Npgsql.NpgsqlConnection connection = null!;
         protected global::Npgsql.NpgsqlDataSource dataSource = null!;
         protected ICache cache = null!;
+        protected StockService stock = null!;
         protected string key = "";
         protected Order order = null!;
         protected OrderId orderId = null!;
@@ -39,6 +41,8 @@ namespace DocsPrelude
         public DbSet<Reservation> Reservations => Set<Reservation>();
 
         public DbSet<Account> Accounts => Set<Account>();
+
+        public DbSet<Payment> Payments => Set<Payment>();
     }
 
     public sealed record OrderId(Guid Value);
@@ -58,6 +62,32 @@ namespace DocsPrelude
         public Guid Id { get; init; }
 
         public void Withdraw(decimal amount) { }
+    }
+
+    public sealed class Payment
+    {
+        public Guid Id { get; init; }
+
+        public PaymentStatus Status { get; private set; }
+
+        public void Record(PaymentStatus outcome) => Status = outcome;
+    }
+
+    public enum PaymentStatus
+    {
+        Approved,
+        Declined,
+    }
+
+    public static class PaymentErrors
+    {
+        public static ErrorDescriptor Declined() => new("payments:declined", "The payment was declined.");
+    }
+
+    public sealed class StockService
+    {
+        public Task<Result> ReserveAsync(OrderId id, CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Success);
     }
 
     public sealed record PlaceOrder(OrderId OrderId);

@@ -276,49 +276,85 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         allowed.ReusedWithinGrace.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_revoke_for_a_guard_only_when_the_unit_commits()
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task should_revoke_for_a_refusal_whatever_the_unit_does(bool byGuard, bool commit)
     {
-        await using var host = await CreateHostAsync();
+        var log = new HookLog { RevokeOnRefusal = true };
+        await using var host = await _CreateRefreshHostAsync(log);
         await using var services = host.Services.CreateAsyncScope();
         var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
         var issued = await sessions.IssueAsync(_MakeSession(host, "banned-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        log.Entries.Clear();
+        log.Refuse = !byGuard;
 
         await using (var scope = await _BeginAsync(host))
         {
-            await _RefuseAsync(scope.Unit);
-            await scope.Unit.RollbackAsync();
+            await _RefuseRefreshAsync(scope.Unit, issued.RefreshToken);
+            log.Entries.Should().Equal($"validator {sessionId}");
+
+            if (commit)
+            {
+                await scope.CommitAsync(AbortToken);
+            }
+            else
+            {
+                await scope.Unit.RollbackAsync();
+            }
         }
 
-        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
-
-        await using (var scope = await _BeginAsync(host))
-        {
-            await _RefuseAsync(scope.Unit);
-            await scope.CommitAsync(AbortToken);
-        }
-
-        var stored = await sessions.GetAsync(issued.Session.SessionId, AbortToken);
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
         stored!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
         stored.RevocationDetail.Should().Be("banned");
-
-        async Task _RefuseAsync(IUnitOfWork unit)
-        {
-            var refused = await unit.Sessions.RefreshAsync(
-                new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
-                static (_, _) =>
-                    Task.FromResult(
-                        SessionRefreshValidationResult.Reject(
-                            "banned",
-                            revokeSession: true,
-                            SessionRevocationReason.AdminRevoked
-                        )
-                    ),
-                AbortToken
-            );
-            refused.FailureReason.Should().Be(SessionRefreshFailureReason.ValidationRejected);
-        }
+        log.Entries.Should().Equal($"validator {sessionId}", $"revoked {sessionId}");
     }
+
+    [Fact]
+    public async Task should_report_a_refusals_revocation_once_when_the_commit_lands_but_its_outcome_is_unknown()
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "in-doubt-banned"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        log.Entries.Clear();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // The observed unit only supplies the provider's transaction; the unit under test owns it.
+        await using (var source = await Fixture.EnlistObservedUnitAsync(factory, AbortToken))
+        {
+            IUnitOfWorkResource resource = source.Unit.Resource is IRelationalUnitOfWorkResource relational
+                ? new InDoubtRelationalResource(relational)
+                : new InDoubtResource();
+            await using var unit = await factory.BeginAsync(_ => ValueTask.FromResult(resource), AbortToken);
+            await _RefuseRefreshAsync(unit, issued.RefreshToken);
+
+            var complete = () => unit.CompleteAsync(AbortToken).AsTask();
+            await complete.Should().ThrowAsync<UnitOfWorkInDoubtException>();
+        }
+
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        log.Entries.Should().Equal($"validator {sessionId}", $"revoked {sessionId}");
+    }
+
+    private static async Task _RefuseRefreshAsync(IUnitOfWork unit, string refreshToken)
+    {
+        var refused = await unit.Sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = refreshToken },
+            static (_, _) => Task.FromResult(_Banned),
+            AbortToken
+        );
+        refused.FailureReason.Should().Be(SessionRefreshFailureReason.ValidationRejected);
+    }
+
+    private static SessionRefreshValidationResult _Banned =>
+        SessionRefreshValidationResult.Reject("banned", revokeSession: true, SessionRevocationReason.AdminRevoked);
 
     [Theory]
     [InlineData(true)]
@@ -1558,6 +1594,8 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         public List<string> Entries { get; } = [];
 
         public bool Refuse { get; set; }
+
+        public bool RevokeOnRefusal { get; init; }
     }
 
     private sealed class LoggingRefreshValidator(HookLog log) : ISessionRefreshValidator
@@ -1569,7 +1607,9 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         {
             log.Entries.Add($"validator {context.Session.SessionId}");
             return Task.FromResult(
-                log.Refuse ? SessionRefreshValidationResult.Reject() : SessionRefreshValidationResult.Allow()
+                !log.Refuse ? SessionRefreshValidationResult.Allow()
+                : log.RevokeOnRefusal ? _Banned
+                : SessionRefreshValidationResult.Reject()
             );
         }
     }
