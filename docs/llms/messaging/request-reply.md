@@ -35,10 +35,16 @@ The responding service declares the responder. It needs no request/reply registr
 ```csharp
 using Headless.Hosting;
 
-// Contracts both services share: the request and the response.
+// Contracts both services share: the request, its topic, and the response.
 public sealed record GetQuote(string Sku, int Quantity);
 
 public sealed record Quote(string Sku, decimal UnitPrice, DateTimeOffset ValidUntil);
+
+public static class PricingTopics
+{
+    // Someone waits for the answer, so a request is always a signal.
+    public static readonly SignalTopic<GetQuote> GetQuote = new("pricing.get-quote");
+}
 
 public interface IPriceBook
 {
@@ -68,12 +74,6 @@ builder.Services.AddHeadlessMessaging(setup =>
     });
     setup.UsePostgreSqlEntityFramework<AppDbContext>();
 });
-
-builder.Services.ConfigureMessaging(messaging =>
-{
-    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
-    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
-});
 ```
 
 The calling service enables requests with `AddRequestReply` and injects `IRequestClient`:
@@ -93,16 +93,14 @@ builder.Services.AddHeadlessMessaging(setup =>
     setup.AddRequestReply(requests => requests.DefaultTimeout = TimeSpan.FromSeconds(10));
 });
 
-builder.Services.ConfigureMessaging(messaging =>
-{
-    messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
-    messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
-});
+// The caller has no consumer for the request, so it declares the destination that provisioning creates.
+builder.Services.ConfigureMessaging(messaging => messaging.Message(PricingTopics.GetQuote, MessageLanes.Queue));
 
 public sealed class CheckoutPricing(IRequestClient requests)
 {
     public Task<Quote> QuoteAsync(string sku, int quantity, CancellationToken cancellationToken) =>
         requests.RequestAsync<GetQuote, Quote>(
+            PricingTopics.GetQuote,
             new GetQuote(sku, quantity),
             new RequestOptions { Timeout = TimeSpan.FromSeconds(5) },
             cancellationToken
@@ -112,12 +110,18 @@ public sealed class CheckoutPricing(IRequestClient requests)
 public sealed record GetQuote(string Sku, int Quantity);
 
 public sealed record Quote(string Sku, decimal UnitPrice, DateTimeOffset ValidUntil);
+
+public static class PricingTopics
+{
+    public static readonly SignalTopic<GetQuote> GetQuote = new("pricing.get-quote");
+}
 ```
 
 **Verify:** a host on a transport without request/reply fails startup with `MessagingConfigurationException` naming the transport. On a supported transport, the RabbitMQ, NATS, and Redis listeners log `ReplyListenerReady` (EventId 4117, Debug) with the reply address once the channel opens. In a test, `RequestAsync` against an in-memory host returns the responder's value.
 
 - **`AddRequestReply` is for callers only.** It registers `IRequestClient` and a reply listener that opens when messaging starts, before any consumer, and closes when it stops. A host that never calls it has no `IRequestClient` registration. Calling it twice is harmless.
-- **Both services must resolve the response type to one contract.** The responder stamps the response's contract name and version from its registry, and the caller compares them with its own. Declare the request and the response with `Message<T>` in a module both services add. The response contract needs no consumer.
+- **Share the request, its topic, and the response in one contracts project.** The request's topic names the destination, and it is a `SignalTopic<TRequest>`. A `CommittedTopic<TRequest>` does not compile, because a request is never stored with a transaction.
+- **A response needs no topic, so declare none for it.** Its contract name is the response type's name, under the host's `UseConventions` and `MessageNamePrefix`, and its version is `1`. The responder stamps both on the reply, and the caller compares them with its own. Both services must therefore use one response type name, the same conventions, and the same prefix. A host that knows a topic or a `Message(...)` contract for the response type uses that name and version instead. When only one of the two hosts knows it, the call fails with `ResponseContractMismatchException`.
 - **Options.** `RequestReplyOptions` lives at `setup.Options.RequestReply`:
   - `DefaultTimeout` (default 30 seconds, greater than zero, at most 10 minutes) applies when a call sets no `RequestOptions.Timeout`. A per-call `Timeout` above `RequestOptions.MaxTimeout` (10 minutes) throws `ArgumentOutOfRangeException`.
   - `RequestOptions` also carries optional `Culture` and `UICulture` overrides; when omitted and `MessagingOptions.PropagateCulture` is enabled, the caller's ambient formatting and UI culture flow to the responder.
@@ -144,6 +148,11 @@ Return an expected business outcome, such as "not found", "rejected", or "out of
 
 ```csharp
 public sealed record FindCustomer(Guid CustomerId);
+
+public static class CustomerTopics
+{
+    public static readonly SignalTopic<FindCustomer> Find = new("customers.find-customer");
+}
 
 // "Not found" is an expected answer, so the response carries it instead of the responder throwing.
 public sealed record CustomerLookup(CustomerSummary? Customer)
@@ -177,6 +186,7 @@ public sealed class CustomerNames(IRequestClient requests)
     public async Task<string?> GetDisplayNameAsync(Guid customerId, CancellationToken cancellationToken)
     {
         var lookup = await requests.RequestAsync<FindCustomer, CustomerLookup>(
+            CustomerTopics.Find,
             new FindCustomer(customerId),
             cancellationToken: cancellationToken
         );
@@ -194,6 +204,11 @@ A responder has one response type. When each outcome carries its own data, make 
 using System.Text.Json.Serialization;
 
 public sealed record ReserveStock(string Sku, int Quantity);
+
+public static class InventoryTopics
+{
+    public static readonly SignalTopic<ReserveStock> ReserveStock = new("inventory.reserve-stock");
+}
 
 [JsonDerivedType(typeof(StockReserved), "reserved")]
 [JsonDerivedType(typeof(StockShort), "short")]
@@ -232,6 +247,7 @@ public sealed class Checkout(IRequestClient requests)
     public async Task<Guid?> TryReserveAsync(string sku, int quantity, CancellationToken cancellationToken)
     {
         var reservation = await requests.RequestAsync<ReserveStock, StockReservation>(
+            InventoryTopics.ReserveStock,
             new ReserveStock(sku, quantity),
             cancellationToken: cancellationToken
         );
@@ -245,7 +261,7 @@ public sealed class Checkout(IRequestClient requests)
 }
 ```
 
-- **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation", MessageLanes.Queue)`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
+- **Respond with the base type.** The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`. Declare no topic for the base: a topic of an abstract type fails the build ([HA030](../diagnostics.md#ha030)), and a response needs none.
 - **Switch without a discard arm.** `closed` (C# 15) makes the base abstract and keeps its subtypes in one assembly, so the compiler knows every outcome. A `switch` that misses one gets warning CS8509. With a `_` arm or an `abstract` base, a new outcome compiles and fails at run time instead.
 - **List every subtype on the base, in both services.** The serializer writes and reads the `$type` discriminator from the `[JsonDerivedType]` list. A reply whose discriminator the caller's list lacks fails the call with `MessageDeserializationException`, after the responder's work ran. When you add an outcome, deploy the callers that know the new subtype before the responder returns it.
 - **Return only a listed subtype.** A responder that returns a subtype its base does not list cannot serialize the reply. The caller gets a `response_not_sent` fault (`RequestFaultedException`), and the responder logs `ReplyBuildFailed` (EventId 117) as a warning.
@@ -256,6 +272,11 @@ A responder can return metadata beside the response, such as where an answer cam
 
 ```csharp
 public sealed record GetPrice(string Sku);
+
+public static class PriceTopics
+{
+    public static readonly SignalTopic<GetPrice> GetPrice = new("pricing.get-price");
+}
 
 public sealed record Price(decimal Amount);
 
@@ -282,6 +303,7 @@ public sealed class PriceReader(IRequestClient requests)
     public async Task<(Price Price, string? Source)> GetAsync(string sku, CancellationToken cancellationToken)
     {
         var reply = await requests.GetReplyAsync<GetPrice, Price>(
+            PriceTopics.GetPrice,
             new GetPrice(sku),
             cancellationToken: cancellationToken
         );
@@ -348,7 +370,11 @@ public sealed class QuoteGateway(IRequestClient requests)
     {
         try
         {
-            return await requests.RequestAsync<GetQuote, Quote>(request, cancellationToken: cancellationToken);
+            return await requests.RequestAsync<GetQuote, Quote>(
+                PricingTopics.GetQuote,
+                request,
+                cancellationToken: cancellationToken
+            );
         }
         catch (RequestNotSentException)
         {
@@ -371,6 +397,11 @@ public sealed class QuoteGateway(IRequestClient requests)
 public sealed record GetQuote(string Sku, int Quantity);
 
 public sealed record Quote(string Sku, decimal UnitPrice);
+
+public static class PricingTopics
+{
+    public static readonly SignalTopic<GetQuote> GetQuote = new("pricing.get-quote");
+}
 ```
 
 ## Deadlines, timeouts, and clock skew

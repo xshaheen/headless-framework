@@ -17,7 +17,10 @@ namespace Tests;
 
 // Top-level and public on purpose: the harness's transport recorder resolves a published payload back to its
 // contract type by name, which a private nested type does not expose.
-public sealed record SavedOrderShipped(string UniqueId);
+public sealed record SavedOrderShipped(string UniqueId)
+{
+    public static readonly CommittedTopic<SavedOrderShipped> Topic = new("saved-order-shipped");
+}
 
 /// <summary>
 /// A <see cref="HeadlessDbContext"/> save over a real database, with in-memory messaging storage: the integration
@@ -107,9 +110,7 @@ public sealed class OutboxIntegrationEventSaveTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging =>
-                messaging.Message<SavedOrderShipped>("saved-order-shipped", MessageLanes.Bus)
-            );
+            services.ConfigureMessaging(messaging => messaging.Message(SavedOrderShipped.Topic, MessageLanes.Bus));
             services
                 .AddHeadlessDbContext<OrdersDbContext>(options => options.UseSqlite(keeper.ConnectionString))
                 .AddDomainEvents()

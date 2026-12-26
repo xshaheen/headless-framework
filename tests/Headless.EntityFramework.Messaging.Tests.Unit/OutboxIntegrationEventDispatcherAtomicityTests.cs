@@ -13,7 +13,10 @@ namespace Tests;
 
 // Top-level and public on purpose: the harness's transport recorder resolves a published payload back to its
 // contract type by name, which a private nested type does not expose.
-public sealed record OutboxOrderPlaced(string UniqueId);
+public sealed record OutboxOrderPlaced(string UniqueId)
+{
+    public static readonly CommittedTopic<OutboxOrderPlaced> Topic = new("order-placed");
+}
 
 /// <summary>
 /// The dispatcher's whole promise: integration events raised during a save become durable outbox rows only if
@@ -55,9 +58,7 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging =>
-                messaging.Message<OutboxOrderPlaced>("order-placed", MessageLanes.Bus)
-            );
+            services.ConfigureMessaging(messaging => messaging.Message(OutboxOrderPlaced.Topic, MessageLanes.Bus));
 
             services.AddHeadlessDbContextServices().AddIntegrationEventOutbox();
         });

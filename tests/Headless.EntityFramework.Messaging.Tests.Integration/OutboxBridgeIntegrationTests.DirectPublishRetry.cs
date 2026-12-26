@@ -87,7 +87,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 attempts++;
                 db.Orders.Add(order);
-                await unit.Outbox.PublishAsync(new OrderShipped(key), ct);
+                await unit.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped(key), ct);
 
                 if (attempts == 1)
                 {
@@ -182,7 +182,11 @@ public sealed partial class OutboxBridgeIntegrationTests
                 var unitOfWork = db.UnitOfWork()
                     ?? throw new InvalidOperationException("The save pipeline must have bound a unit to the context.");
 
-                await unitOfWork.Outbox.PublishAsync(new OrderShipped(evidence.Key), cancellationToken);
+                await unitOfWork.Outbox.PublishAsync(
+                    OrderShipped.Topic,
+                    new OrderShipped(evidence.Key),
+                    cancellationToken
+                );
                 evidence.Writes++;
             }
             else if (evidence.FailNextOccurrence)

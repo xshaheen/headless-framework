@@ -106,7 +106,7 @@ public sealed class ConsumeHeaderIsolationTests : TestBase
             {
                 services.AddSingleton(_probe);
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<HeaderIsolationOrder>(HeaderIsolationOrder.Name, MessageLanes.Queue)
+                    messaging.Message(HeaderIsolationOrder.Topic, MessageLanes.Queue)
                 );
             },
             broker: null,
@@ -119,6 +119,7 @@ public sealed class ConsumeHeaderIsolationTests : TestBase
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
             .EnqueueAsync(
+                HeaderIsolationOrder.Topic,
                 new HeaderIsolationOrder("o-1"),
                 new QueueOptions
                 {
@@ -153,6 +154,8 @@ public sealed class ConsumeHeaderIsolationTests : TestBase
 public sealed record HeaderIsolationOrder(string Id)
 {
     public const string Name = "tests.headers.order";
+
+    public static readonly SignalTopic<HeaderIsolationOrder> Topic = new(Name);
 }
 
 /// <summary>One attempt as the handler saw it: the context it was given and a copy of its headers at that moment.</summary>
@@ -223,7 +226,10 @@ public sealed class HeaderIsolationBatchConsumer(HeaderIsolationProbe probe) : I
 
 public sealed class HeaderIsolationBatchModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(HeaderIsolationOrder.Topic);
+
         catalog.AddQueueBatchConsumer<HeaderIsolationBatchConsumer, HeaderIsolationOrder>(
             HeaderIsolationBatchConsumer.Identity,
             static (services, context, cancellationToken) =>
@@ -231,4 +237,5 @@ public sealed class HeaderIsolationBatchModule : IMessagingModule
                     .CreateInstance<HeaderIsolationBatchConsumer>(services)
                     .ConsumeAsync((ConsumeBatchContext<HeaderIsolationOrder>)context, cancellationToken)
         );
+    }
 }

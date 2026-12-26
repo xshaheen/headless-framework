@@ -34,15 +34,10 @@ public static class SetupDistributedLocksMessaging
                 );
 
                 // Messaging applies the contribution when it starts, so it may come before or after
-                // AddHeadlessMessaging. The message name is declared rather than convention-derived so every host
-                // agrees on the topic whatever naming conventions it configures for its own messages.
+                // AddHeadlessMessaging.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<DistributedLockReleased>(
-                        DistributedLockReleased.MessageName,
-                        MessageLanes.Bus,
-                        "1"
-                    );
+                    messaging.Message(DistributedLockTopics.Released, MessageLanes.Bus, "1");
                 });
                 GeneratedConsumers.Record<Messaging.AppModule>(services);
             });

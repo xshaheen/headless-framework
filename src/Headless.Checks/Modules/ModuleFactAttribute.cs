@@ -25,4 +25,14 @@ public sealed class ModuleFactAttribute(string kind, Type subject) : Attribute
 
     /// <summary>The type the declaration is about, such as the closed interface that a request handler implements.</summary>
     public Type? Related { get; init; }
+
+    /// <summary>
+    /// The member of <see cref="Subject"/> that holds the declaration, when it is one of several, such as a topic field.
+    /// </summary>
+    public string? Member { get; init; }
+
+    /// <summary>
+    /// Whether another host or service uses the declaration, so that the host's build does not report it as unused.
+    /// </summary>
+    public bool ConsumedElsewhere { get; init; }
 }

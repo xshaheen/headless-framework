@@ -47,6 +47,7 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         // when
         var act = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<QueueOnlyWorker>(_QueueOnlyName),
                 new QueueOnlyWorker("w1"),
                 new PublishOptions
                 {
@@ -93,29 +94,29 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
             MessageLane.Bus when useRestrictedType => () =>
                 host.GetRequiredService<IBus>()
                     .PublishAsync(
+                        SignalTopic.FromRuntimeName<QueueOnlyWorker>(explicitName),
                         new QueueOnlyWorker("w1"),
-                        new PublishOptions { MessageName = explicitName },
                         AbortToken
                     ),
             MessageLane.Bus => () =>
                 host.GetRequiredService<IBus>()
                     .PublishAsync(
+                        SignalTopic.FromRuntimeName<UnrestrictedOrder>(explicitName),
                         new UnrestrictedOrder("o1"),
-                        new PublishOptions { MessageName = explicitName },
                         AbortToken
                     ),
             MessageLane.Queue when useRestrictedType => () =>
                 host.GetRequiredService<IQueue>()
                     .EnqueueAsync(
+                        SignalTopic.FromRuntimeName<BusOnlyAnnouncement>(explicitName),
                         new BusOnlyAnnouncement("a1"),
-                        new QueueOptions { MessageName = explicitName },
                         AbortToken
                     ),
             _ => () =>
                 host.GetRequiredService<IQueue>()
                     .EnqueueAsync(
+                        SignalTopic.FromRuntimeName<UnrestrictedOrder>(explicitName),
                         new UnrestrictedOrder("o1"),
-                        new QueueOptions { MessageName = explicitName },
                         AbortToken
                     ),
         };
@@ -135,8 +136,9 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         var bus = host.GetRequiredService<IBus>();
         var publish = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<QueueOnlyWorker>("other.name"),
                 new QueueOnlyWorker("w1"),
-                new PublishOptions { MessageName = "other.name", DeliveryMode = DeliveryMode.Durable },
+                new PublishOptions { DeliveryMode = DeliveryMode.Durable },
                 AbortToken
             );
 
@@ -152,9 +154,10 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         );
         var registry = host.GetRequiredService<IRuntimeConsumerRegistry>();
         var subscribe = () =>
-            registry.Register<UnrestrictedOrder>(
+            registry.Register(
+                SignalTopic.FromRuntimeName<UnrestrictedOrder>(_QueueOnlyName),
                 (_, _, _) => ValueTask.CompletedTask,
-                new RuntimeSubscriptionOptions { HandlerId = "runtime.alias", MessageName = _QueueOnlyName }
+                new RuntimeSubscriptionOptions { HandlerId = "runtime.alias" }
             );
 
         subscribe.Should().Throw<InvalidOperationException>().WithMessage("*acme.workers.run*Bus*Queue*");
@@ -174,16 +177,32 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
                 {
                     // when
 #pragma warning disable HF2001 // The test sends through the injected publishers on purpose, to prove that they apply the restriction too.
-                    var keyedBus = () => partnerBus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
-                    var keyedQueue = () => partnerQueue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+                    var keyedBus = () =>
+                        partnerBus.PublishAsync(
+                            SignalTopic.FromRuntimeName<QueueOnlyWorker>(_QueueOnlyName),
+                            new QueueOnlyWorker("w1"),
+                            AbortToken
+                        );
+                    var keyedQueue = () =>
+                        partnerQueue.EnqueueAsync(
+                            SignalTopic.FromRuntimeName<BusOnlyAnnouncement>(_BusOnlyName),
+                            new BusOnlyAnnouncement("a1"),
+                            AbortToken
+                        );
 #pragma warning restore HF2001
                     var enlistedBus = () =>
                         unit.Outbox.PublishAsync(
+                            CommittedTopic.FromRuntimeName<QueueOnlyWorker>(_QueueOnlyName),
                             new QueueOnlyWorker("w1"),
                             new OutboxOptions { TransportName = "partner" },
                             AbortToken
                         );
-                    var enlistedQueue = () => unit.Outbox.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+                    var enlistedQueue = () =>
+                        unit.Outbox.EnqueueAsync(
+                            CommittedTopic.FromRuntimeName<BusOnlyAnnouncement>(_BusOnlyName),
+                            new BusOnlyAnnouncement("a1"),
+                            AbortToken
+                        );
 
                     // then
                     await keyedBus
@@ -209,16 +228,10 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_forbidden_batched_publish_before_flushing_held_rows_or_running_middleware()
+    public async Task should_reject_forbidden_batched_publish_before_flushing_held_rows()
     {
-        // given — a batch holds one valid row, and an unsafe typed middleware targets UnrestrictedOrder (which would
-        // force a flush if reached)
-        var middleware = new RecordingOrderMiddleware();
-        await using var host = _BuildHost(
-            configureBuilder: builder =>
-                builder.AddPublishMiddlewareFor<RecordingOrderMiddleware, UnrestrictedOrder>(MessageLane.Bus),
-            configureServices: services => services.AddSingleton(middleware)
-        );
+        // given — a batch holds one valid row
+        await using var host = _BuildHost(committed: true);
         await host.GetRequiredService<IUnitOfWorkFactory>()
             .RunAsync(
                 async (unit, _) =>
@@ -226,94 +239,23 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
                     var publisher = host.GetRequiredService<MessagePublisher>();
                     await using var batch = new OutboxStoreBatch(publisher, unit);
 
-                    // Hold one valid Bus-only publish (no middleware targets BusOnlyAnnouncement, so it is held in the batch).
+                    // Hold one valid Bus-only publish.
                     await batch.PublishAsync(new BusOnlyAnnouncement("held-1"), options: null, AbortToken);
                     (await _PublishedRowsAsync(host)).Should().BeEmpty("the held row is still in the batch");
 
-                    // when — attempt a forbidden publish of QueueOnlyWorker on Bus and an alias targeting the excluded Bus name
-                    var byType = () => batch.PublishAsync(new QueueOnlyWorker("w1"), options: null, AbortToken);
-                    var byName = () =>
-                        batch.PublishAsync(
-                            new UnrestrictedOrder("o1"),
-                            new OutboxOptions { MessageName = _QueueOnlyName },
-                            AbortToken
-                        );
+                    // when — attempt a forbidden publish of QueueOnlyWorker on Bus
+                    var act = () => batch.PublishAsync(new QueueOnlyWorker("w1"), options: null, AbortToken);
 
-                    // then — both fail BEFORE batch eligibility/flush or middleware
-                    await byType
-                        .Should()
+                    // then — it fails BEFORE the batch flushes
+                    await act.Should()
                         .ThrowAsync<InvalidOperationException>()
                         .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
-                    await byName
-                        .Should()
-                        .ThrowAsync<InvalidOperationException>()
-                        .WithMessage($"*{_Prefix}.{_QueueOnlyName}*Bus*");
-                    middleware
-                        .Invocations.Should()
-                        .Be(0, "the forbidden alias publish must fail before middleware or flush");
-
                     // Rolling back proves the held row was never prematurely flushed to storage before the rejection.
                     await unit.RollbackAsync();
                 },
                 AbortToken
             );
         (await _PublishedRowsAsync(host)).Should().BeEmpty();
-    }
-
-    [Theory]
-    [InlineData(DeliveryMode.Direct)]
-    [InlineData(DeliveryMode.Durable)]
-    public async Task should_reject_excluded_name_introduced_during_publish_middleware_before_capture_or_dispatch(
-        DeliveryMode mode
-    )
-    {
-        // given — middleware rewrites an unrestricted publish's name to the excluded Bus name
-        await using var busTransport = new RecordingTransport(MessageLane.Bus);
-        await using var host = _BuildHost(busTransport, configureServices: services =>
-            services.AddScoped<IPublishMiddleware<PublishContext>>(_ => new NameRewritingMiddleware(_QueueOnlyName))
-        );
-        var bus = host.GetRequiredService<IBus>();
-
-        // when
-        var act = () =>
-            bus.PublishAsync(new UnrestrictedOrder("o1"), new PublishOptions { DeliveryMode = mode }, AbortToken);
-
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{_Prefix}.{_QueueOnlyName}*Bus*");
-        busTransport.Sent.Should().BeEmpty();
-        (await _PublishedRowsAsync(host)).Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_preserve_middleware_supplying_an_initially_absent_name_on_unrestricted_calls()
-    {
-        // given — a host with no conventions and no mapping for UnmappedDynamic, while middleware supplies a valid name
-        await using var busTransport = new RecordingTransport(MessageLane.Bus);
-        await using var host = _BuildHost(
-            busTransport,
-            configureOptions: options => options.Conventions = null!,
-            configureServices: services =>
-                services.AddScoped<IPublishMiddleware<PublishContext>>(_ => new NameRewritingMiddleware(
-                    "dynamic.allowed"
-                ))
-        );
-        var bus = host.GetRequiredService<IBus>();
-
-        // when
-        var receipt = await bus.PublishAsync(
-            new UnmappedDynamic("d1"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            AbortToken
-        );
-
-        // then
-        receipt.MessageId.Should().NotBeNullOrEmpty();
-        busTransport
-            .Sent.Should()
-            .ContainSingle()
-            .Which.Headers[Headers.MessageName]
-            .Should()
-            .Be($"{_Prefix}.dynamic.allowed");
     }
 
     [Theory]
@@ -334,7 +276,13 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         );
 
         // Confirm new Bus publishes of QueueOnlyWorker are rejected on this host.
-        var newSend = () => host.GetRequiredService<IBus>().PublishAsync(new QueueOnlyWorker("new"), AbortToken);
+        var newSend = () =>
+            host.GetRequiredService<IBus>()
+                .PublishAsync(
+                    SignalTopic.FromRuntimeName<QueueOnlyWorker>(_QueueOnlyName),
+                    new QueueOnlyWorker("new"),
+                    AbortToken
+                );
         await newSend.Should().ThrowAsync<InvalidOperationException>();
 
         var storage = host.GetRequiredService<IDataStorage>();
@@ -397,12 +345,22 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         var queue = host.GetRequiredService<IQueue>();
 
         // when / then — Bus send of inline Queue contract and Queue send of inline Bus contract fail before middleware
-        var busSend = () => bus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
-        var queueSend = () => queue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+        var busSend = () =>
+            bus.PublishAsync(
+                SignalTopic.FromRuntimeName<QueueOnlyWorker>(_QueueOnlyName),
+                new QueueOnlyWorker("w1"),
+                AbortToken
+            );
+        var queueSend = () =>
+            queue.EnqueueAsync(
+                SignalTopic.FromRuntimeName<BusOnlyAnnouncement>(_BusOnlyName),
+                new BusOnlyAnnouncement("a1"),
+                AbortToken
+            );
         var busAlias = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<UnrestrictedOrder>("WORKERS.RUN"),
                 new UnrestrictedOrder("o1"),
-                new PublishOptions { MessageName = "WORKERS.RUN" },
                 AbortToken
             );
 
@@ -449,12 +407,16 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         defaultBusTransport.Sent.Should().ContainSingle();
     }
 
+    private static Topic<T> _Topic<T>(string name, bool committed)
+        where T : class => committed ? CommittedTopic.FromRuntimeName<T>(name) : SignalTopic.FromRuntimeName<T>(name);
+
     private static ServiceProvider _BuildHost(
         RecordingTransport? defaultBusTransport = null,
         RecordingTransport? partnerBusTransport = null,
         RecordingMiddleware? middleware = null,
         bool addNamedPartnerTransport = false,
         bool useInlineSingleLanes = false,
+        bool committed = false,
         Action<MessagingOptions>? configureOptions = null,
         Action<MessagingBuilder>? configureBuilder = null,
         Action<IServiceCollection>? configureServices = null
@@ -475,19 +437,19 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         {
             if (useInlineSingleLanes)
             {
-                messaging.Message<QueueOnlyWorker>(_QueueOnlyName, MessageLanes.Queue, "2");
-                messaging.Message<BusOnlyAnnouncement>(_BusOnlyName, MessageLanes.Bus, "1");
+                messaging.Message(_Topic<QueueOnlyWorker>(_QueueOnlyName, committed), MessageLanes.Queue, "2");
+                messaging.Message(_Topic<BusOnlyAnnouncement>(_BusOnlyName, committed), MessageLanes.Bus, "1");
             }
             else
             {
-                messaging.Message<QueueOnlyWorker>(_QueueOnlyName, MessageLanes.Both, "2");
+                messaging.Message(_Topic<QueueOnlyWorker>(_QueueOnlyName, committed), MessageLanes.Both, "2");
                 messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
 
-                messaging.Message<BusOnlyAnnouncement>(_BusOnlyName, MessageLanes.Both, "1");
+                messaging.Message(_Topic<BusOnlyAnnouncement>(_BusOnlyName, committed), MessageLanes.Both, "1");
                 messaging.RestrictTo<BusOnlyAnnouncement>(MessageLane.Bus);
             }
 
-            messaging.Message<UnrestrictedOrder>(_UnrestrictedName, MessageLanes.Both, "1");
+            messaging.Message(_Topic<UnrestrictedOrder>(_UnrestrictedName, committed), MessageLanes.Both, "1");
         });
 
         var builder = services.AddHeadlessMessaging(setup =>
@@ -555,8 +517,6 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
 
     private sealed record UnrestrictedOrder(string Id);
 
-    private sealed record UnmappedDynamic(string Id);
-
     private sealed class RecordingMiddleware : IPublishMiddleware<PublishContext>
     {
         public int Invocations { get; private set; }
@@ -564,33 +524,6 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
         {
             Invocations++;
-            return next();
-        }
-    }
-
-    private sealed class RecordingOrderMiddleware : IPublishMiddleware<PublishContext<UnrestrictedOrder>>
-    {
-        public int Invocations { get; private set; }
-
-        public ValueTask InvokeAsync(PublishContext<UnrestrictedOrder> context, Func<ValueTask> next)
-        {
-            Invocations++;
-            return next();
-        }
-    }
-
-    private sealed class NameRewritingMiddleware(string targetName) : IPublishMiddleware<PublishContext>
-    {
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
-        {
-            context.WithOptions(
-                context.Options is PublishOptions publish
-                    ? publish with
-                    {
-                        MessageName = targetName,
-                    }
-                    : new PublishOptions { MessageName = targetName }
-            );
             return next();
         }
     }

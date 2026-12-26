@@ -171,13 +171,9 @@ public sealed class MissingTopologyTests : TestBase
         var subscribe = async () =>
             await host.GetRequiredService<IRuntimeSubscriber>()
                 .SubscribeAsync<PipelineRefund>(
+                    SignalTopic.FromRuntimeName<PipelineRefund>(_RuntimeMessage),
                     static (_, _, _) => ValueTask.CompletedTask,
-                    new RuntimeSubscriptionOptions
-                    {
-                        MessageName = _RuntimeMessage,
-                        Identity = _RuntimeMessage,
-                        HandlerId = _RuntimeMessage,
-                    },
+                    new RuntimeSubscriptionOptions { Identity = _RuntimeMessage, HandlerId = _RuntimeMessage },
                     AbortToken
                 );
 

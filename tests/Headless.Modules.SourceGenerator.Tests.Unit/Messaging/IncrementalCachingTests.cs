@@ -30,6 +30,8 @@ public sealed class IncrementalCachingTests : TestBase
         MessagingSection.TrackingNames.LocalResponders,
         MessagingSection.TrackingNames.ReferencedResponders,
         MessagingSection.TrackingNames.RequestDiagnostics,
+        MessagingSection.TrackingNames.TopicFields,
+        MessagingSection.TrackingNames.DeclaredTopics,
         AppModuleGenerator.TrackingNames.Output("Messaging"),
         AppModuleGenerator.TrackingNames.Source("Messaging"),
         AppModuleGenerator.TrackingNames.Module,
@@ -49,6 +51,12 @@ public sealed class IncrementalCachingTests : TestBase
         public sealed record InvoicePaid(string Number);
         public sealed record IssueInvoiceCommand(string OrderId);
 
+        public static class BillingTopics
+        {
+            public static readonly CommittedTopic<InvoiceIssued> Issued = new("billing.invoice-issued");
+            public static readonly SignalTopic<InvoicePaid> Paid = new("billing.invoice-paid");
+        }
+
         [QueueConsumer("billing.issue-invoice")]
         public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
         {
@@ -65,7 +73,7 @@ public sealed class IncrementalCachingTests : TestBase
         // Exercises the request-call steps, so they are tracked and must be reused too.
         public sealed class InvoiceLookup(IRequestClient requests)
         {
-            public Task<InvoiceIssued> FindAsync(InvoicePaid paid) => requests.RequestAsync<InvoicePaid, InvoiceIssued>(paid);
+            public Task<InvoiceIssued> FindAsync(InvoicePaid paid) => requests.RequestAsync<InvoicePaid, InvoiceIssued>(BillingTopics.Paid, paid);
         }
         """;
 

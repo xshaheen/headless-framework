@@ -55,7 +55,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         };
 
         // when
-        await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(SettingTopics.Changed, message, cancellationToken: AbortToken);
 
         // then
         var published = await harness.WaitForPublishedAsync<SettingChangedMessage>(cancellationToken: AbortToken);
@@ -154,7 +154,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         describedNames.Should().NotContain(SettingChangedMessage.MessageName);
         await spyBus
             .DidNotReceiveWithAnyArgs()
-            .PublishAsync(default(SettingChangedMessage), default, CancellationToken.None);
+            .PublishAsync(SettingTopics.Changed, default, default, CancellationToken.None);
         unit.DidNotReceiveWithAnyArgs().OnCompleted(default!);
     }
 
@@ -201,7 +201,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessSettings(static setup => setup.UseEntityFramework<ContractTestDbContext>());
         services.ConfigureMessaging(static messaging =>
-            messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+            messaging.Message(SettingTopics.Changed, MessageLanes.Bus, "1")
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -249,6 +249,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         await spyBus
             .Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(static m => m.SettingNames.SequenceEqual(new[] { "App.Theme" })),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None

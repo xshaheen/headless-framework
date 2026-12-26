@@ -9,6 +9,7 @@ namespace Headless.Messaging;
 public abstract class PublishContext
 {
     private protected PublishContext(
+        string messageName,
         object? content,
         Type messageType,
         Type concreteMessageType,
@@ -32,7 +33,7 @@ public abstract class PublishContext
         IsTransactional = decision.IsTransactional;
         DeliveryFrozen = deliveryFrozen;
         Headers = _CreateHeaders(options);
-        MessageName = options?.MessageName;
+        MessageName = messageName;
         CancellationToken = cancellationToken;
     }
 
@@ -62,8 +63,8 @@ public abstract class PublishContext
     /// <summary>Gets the current publish headers snapshot.</summary>
     public MessageHeader Headers { get; private set; }
 
-    /// <summary>Gets the currently selected message name override, if any.</summary>
-    public string? MessageName { get; private set; }
+    /// <summary>Gets the name of the message's topic, before the host's <c>MessageNamePrefix</c>.</summary>
+    public string MessageName { get; }
 
     /// <summary>
     /// Gets the current publish options for this operation.
@@ -102,7 +103,7 @@ public abstract class PublishContext
 
     /// <summary>
     /// Replaces the active publish options forwarded to the inner publisher.
-    /// Also refreshes the <see cref="Headers"/> and <see cref="MessageName"/> snapshots from the new options.
+    /// Also refreshes the <see cref="Headers"/> snapshot from the new options.
     /// Must not be called after the <c>next()</c> delegate has returned.
     /// </summary>
     /// <param name="options">The replacement options, or <see langword="null"/> to clear all option overrides.</param>
@@ -129,7 +130,7 @@ public abstract class PublishContext
         }
 
         OptionsCore = options;
-        RefreshOptionSnapshot(options);
+        Headers = _CreateHeaders(options);
     }
 
     /// <summary>Replaces the delay on a manually constructed context.</summary>
@@ -142,12 +143,6 @@ public abstract class PublishContext
         }
 
         DelayTime = delayTime;
-    }
-
-    private protected void RefreshOptionSnapshot(MessageOptions? options)
-    {
-        Headers = _CreateHeaders(options);
-        MessageName = options?.MessageName;
     }
 
     private static MessageHeader _CreateHeaders(MessageOptions? options)
@@ -189,8 +184,10 @@ internal interface ICompletablePublishContext
 /// <typeparam name="TMessage">The message type being published.</typeparam>
 /// <remarks>Initializes a new instance of the <see cref="PublishContext{TMessage}"/> class.</remarks>
 public sealed class PublishContext<TMessage> : PublishContext, ICompletablePublishContext
+    where TMessage : class
 {
     /// <summary>Initializes a publish context for direct construction by middleware tests and tooling.</summary>
+    /// <param name="topic">The topic of the message.</param>
     /// <param name="content">The message payload.</param>
     /// <param name="lane">The publish lane.</param>
     /// <param name="options">The message options, including the delivery mode override and relative or absolute schedule.</param>
@@ -222,6 +219,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
     /// Durable delivery is requested while <paramref name="isStorageSupported"/> is <see langword="false"/>.
     /// </exception>
     public PublishContext(
+        Topic<TMessage> topic,
         TMessage? content,
         MessageLane lane,
         MessageOptions? options,
@@ -233,6 +231,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
         CancellationToken cancellationToken = default
     )
         : base(
+            Argument.IsNotNull(topic).Name,
             content,
             typeof(TMessage),
             content?.GetType() ?? typeof(TMessage),
@@ -257,6 +256,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
         ) { }
 
     internal PublishContext(
+        string messageName,
         TMessage? content,
         MessageLane lane,
         MessageOptions? options,
@@ -264,6 +264,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
         CancellationToken cancellationToken
     )
         : this(
+            messageName,
             content,
             content?.GetType() ?? typeof(TMessage),
             lane,
@@ -274,6 +275,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
         ) { }
 
     internal PublishContext(
+        string messageName,
         TMessage? content,
         Type concreteMessageType,
         MessageLane lane,
@@ -283,6 +285,7 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
         CancellationToken cancellationToken
     )
         : base(
+            messageName,
             content,
             typeof(TMessage),
             concreteMessageType,

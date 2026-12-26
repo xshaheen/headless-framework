@@ -26,6 +26,12 @@ public sealed class UnitScopeTests : TestBase
 
         public sealed record OrderPlaced(int Id);
 
+        public static class OrderTopics
+        {
+            public static readonly SignalTopic<OrderPlaced> Placed = new("orders.placed");
+            public static readonly CommittedTopic<OrderPlaced> Committed = new("orders.placed");
+        }
+
         """;
 
     [Fact]
@@ -36,7 +42,7 @@ public sealed class UnitScopeTests : TestBase
             public sealed class Handler(IBus bus, IUnitOfWorkFactory factory)
             {
                 public Task Handle(DbContext db, CancellationToken ct) =>
-                    factory.RunAsync(db, async (unit, token) => await bus.PublishAsync(new OrderPlaced(1), token), cancellationToken: ct);
+                    factory.RunAsync(db, async (unit, token) => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token), cancellationToken: ct);
             }
             """
         );
@@ -94,7 +100,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(DbContext db)
                 {
                     var unit = db.UnitOfWork();
-                    await bus.PublishAsync(new OrderPlaced(1));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                     GC.KeepAlive(unit);
                 }
             }
@@ -115,13 +121,13 @@ public sealed class UnitScopeTests : TestBase
                 {
                     var unit = db.UnitOfWork();
                     if (unit is null) return;
-                    await bus.PublishAsync(new OrderPlaced(1));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                 }
 
                 public async Task Thrown(DbContext db)
                 {
                     var unit = db.UnitOfWork() ?? throw new InvalidOperationException();
-                    await bus.PublishAsync(new OrderPlaced(2));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2));
                 }
             }
             """
@@ -141,7 +147,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(DbConnection connection)
                 {
                     if (connection.UnitOfWork() is not { } unit) return;
-                    await bus.PublishAsync(new OrderPlaced(1));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                 }
             }
             """
@@ -162,10 +168,10 @@ public sealed class UnitScopeTests : TestBase
                     var unit = context.UnitOfWork;
                     if (unit is not null)
                     {
-                        await bus.PublishAsync(new OrderPlaced(1), cancellationToken);
+                        await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), cancellationToken);
                     }
 
-                    await bus.PublishAsync(new OrderPlaced(2), cancellationToken);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), cancellationToken);
                 }
             }
             """
@@ -187,7 +193,7 @@ public sealed class UnitScopeTests : TestBase
                     var unit = db.UnitOfWork();
                     if (unit is null)
                     {
-                        await bus.PublishAsync(new OrderPlaced(1));
+                        await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                     }
                 }
             }
@@ -211,7 +217,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(DbContext db)
                 {
                     var unit = db.UnitOfWork();
-                    await _bus.PublishAsync(new OrderPlaced(1));
+                    await _bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                 }
             }
             """,
@@ -233,7 +239,7 @@ public sealed class UnitScopeTests : TestBase
                     {
                         Func<Task> outer = async () =>
                         {
-                            Func<Task> inner = () => bus.PublishAsync(new OrderPlaced(1), token);
+                            Func<Task> inner = () => bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token);
                             await inner();
                         };
 
@@ -255,11 +261,11 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(DbContext db)
                 {
-                    async Task BeforeAsync() => await bus.PublishAsync(new OrderPlaced(1));
+                    async Task BeforeAsync() => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
 
                     var unit = db.UnitOfWork() ?? throw new InvalidOperationException();
 
-                    async Task AfterAsync() => await bus.PublishAsync(new OrderPlaced(2));
+                    async Task AfterAsync() => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2));
 
                     await BeforeAsync();
                     await AfterAsync();
@@ -281,7 +287,7 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(CancellationToken ct)
                 {
-                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                     await using var unit = factory.Enlist(null!);
                 }
             }
@@ -301,7 +307,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(CancellationToken ct)
                 {
                     IUnitOfWork unit;
-                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                     unit = factory.Enlist(null!);
                     await unit.DisposeAsync();
                 }
@@ -322,8 +328,8 @@ public sealed class UnitScopeTests : TestBase
                 public Task Handle(DbContext db, CancellationToken ct) =>
                     factory.RunAsync(db, (unit, token) =>
                     {
-                        unit.OnCompleted(async () => await bus.PublishAsync(new OrderPlaced(1)));
-                        unit.OnFailed(async failure => await bus.PublishAsync(new OrderPlaced(2)));
+                        unit.OnCompleted(async () => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1)));
+                        unit.OnFailed(async failure => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2)));
                         return Task.CompletedTask;
                     }, cancellationToken: ct);
             }
@@ -347,7 +353,7 @@ public sealed class UnitScopeTests : TestBase
                         {
                             var next = connection.UnitOfWork();
                             if (next is null) return;
-                            await bus.PublishAsync(new OrderPlaced(1));
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                         });
 
                         return Task.CompletedTask;
@@ -372,7 +378,7 @@ public sealed class UnitScopeTests : TestBase
                         unit.OnCompleted(NotifyAsync);
                         return Task.CompletedTask;
 
-                        async ValueTask NotifyAsync() => await bus.PublishAsync(new OrderPlaced(1));
+                        async ValueTask NotifyAsync() => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                     }, cancellationToken: ct);
             }
             """
@@ -394,7 +400,7 @@ public sealed class UnitScopeTests : TestBase
                         unit.OnFailed(AlertAsync);
                         return Task.CompletedTask;
 
-                        async ValueTask AlertAsync(UnitOfWorkFailure failure) => await bus.PublishAsync(new OrderPlaced(1));
+                        async ValueTask AlertAsync(UnitOfWorkFailure failure) => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                     }, cancellationToken: ct);
             }
             """
@@ -413,9 +419,9 @@ public sealed class UnitScopeTests : TestBase
                 public Task Handle(DbContext db, CancellationToken ct) =>
                     factory.RunAsync(db, (unit, token) =>
                     {
-                        unit.OnCompleted((Func<ValueTask>)(async () => await bus.PublishAsync(new OrderPlaced(1))));
+                        unit.OnCompleted((Func<ValueTask>)(async () => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1))));
 
-                        Func<UnitOfWorkFailure, ValueTask> onFailed = async failure => await bus.PublishAsync(new OrderPlaced(2));
+                        Func<UnitOfWorkFailure, ValueTask> onFailed = async failure => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2));
                         unit.OnFailed(onFailed);
 
                         return Task.CompletedTask;
@@ -438,7 +444,7 @@ public sealed class UnitScopeTests : TestBase
                 {
                     await using var unit = factory.Enlist(null!);
                     await unit.CompleteAsync(ct);
-                    await Task.Run(() => bus.PublishAsync(new OrderPlaced(1), ct));
+                    await Task.Run(() => bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct));
                 }
             }
             """
@@ -460,11 +466,17 @@ public sealed class UnitScopeTests : TestBase
             IUnitOfWorkFactory factory = null!;
 
             await using var unit = factory.Enlist(null!);
-            await bus.PublishAsync(new OrderPlaced(1));
+            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
             await unit.CompleteAsync();
-            await bus.PublishAsync(new OrderPlaced(2));
+            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2));
 
             public sealed record OrderPlaced(int Id);
+
+            public static class OrderTopics
+            {
+                public static readonly SignalTopic<OrderPlaced> Placed = new("orders.placed");
+                public static readonly CommittedTopic<OrderPlaced> Committed = new("orders.placed");
+            }
             """,
             AbortToken,
             outputKind: OutputKind.ConsoleApplication
@@ -484,7 +496,7 @@ public sealed class UnitScopeTests : TestBase
                 public Task Handle(DbContext db, CancellationToken ct) =>
                     factory.RunAsync(db, async (unit, token) =>
                     {
-                        Func<IBus, Task> publish = static b => b.PublishAsync(new OrderPlaced(1));
+                        Func<IBus, Task> publish = static b => b.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                         await publish(bus);
                     }, cancellationToken: ct);
             }
@@ -506,7 +518,7 @@ public sealed class UnitScopeTests : TestBase
                     {
                         await PublishAsync(bus, token);
 
-                        static Task PublishAsync(IBus b, CancellationToken t) => b.PublishAsync(new OrderPlaced(1), t);
+                        static Task PublishAsync(IBus b, CancellationToken t) => b.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), t);
                     }, cancellationToken: ct);
             }
             """
@@ -526,14 +538,14 @@ public sealed class UnitScopeTests : TestBase
                 {
                     await using var unit = factory.Enlist(null!);
                     await unit.CompleteAsync(ct);
-                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                 }
 
                 public async Task RolledBack(CancellationToken ct)
                 {
                     await using var unit = factory.Enlist(null!);
                     await unit.RollbackAsync().ConfigureAwait(false);
-                    await bus.PublishAsync(new OrderPlaced(2), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), ct);
                 }
             }
             """
@@ -553,7 +565,7 @@ public sealed class UnitScopeTests : TestBase
                 {
                     var unit = factory.Enlist(null!);
                     unit.Dispose();
-                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                 }
             }
             """
@@ -576,10 +588,10 @@ public sealed class UnitScopeTests : TestBase
                     {
                         case 1:
                             await unit.CompleteAsync(ct);
-                            await bus.PublishAsync(new OrderPlaced(1), ct);
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                             break;
                         case 2:
-                            await bus.PublishAsync(new OrderPlaced(2), ct);
+                            await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), ct);
                             break;
                     }
                 }
@@ -608,7 +620,7 @@ public sealed class UnitScopeTests : TestBase
                         return;
                     }
 
-                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
                     await unit.CompleteAsync(ct);
                 }
             }
@@ -629,14 +641,14 @@ public sealed class UnitScopeTests : TestBase
                     factory.RunAsync(db, async (unit, token) =>
                     {
                         var nested = connection.UnitOfWork() ?? throw new InvalidOperationException();
-                        await bus.PublishAsync(new OrderPlaced(1), token);
+                        await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token);
                     }, cancellationToken: ct);
 
                 public Task Outer(DbContext db, DbConnection connection, CancellationToken ct) =>
                     factory.RunAsync(db, async (unit, token) =>
                     {
                         var nested = connection.UnitOfWork();
-                        await bus.PublishAsync(new OrderPlaced(2), token);
+                        await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), token);
                         GC.KeepAlive(nested);
                     }, cancellationToken: ct);
             }
@@ -659,7 +671,7 @@ public sealed class UnitScopeTests : TestBase
 
                 public async Task Handle()
                 {
-                    await bus.PublishAsync(new OrderPlaced(1));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                     GC.KeepAlive(_held);
                 }
             }
@@ -676,7 +688,7 @@ public sealed class UnitScopeTests : TestBase
             """
             public sealed class Handler(IBus bus)
             {
-                public Task Handle(CancellationToken ct) => bus.PublishAsync(new OrderPlaced(1), ct);
+                public Task Handle(CancellationToken ct) => bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);
             }
             """
         );
@@ -732,7 +744,11 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(IUnitOfWork unit, CancellationToken ct)
                 {
-                    {{body.Replace("CALL", "await bus.PublishAsync(new OrderPlaced(1));", StringComparison.Ordinal)}}
+                    {{body.Replace(
+                "CALL",
+                "await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));",
+                StringComparison.Ordinal
+            )}}
                 }
             }
             """
@@ -742,7 +758,7 @@ public sealed class UnitScopeTests : TestBase
     }
 
     [Theory]
-    [InlineData("UnitOfWorkOutbox outbox", "outbox.PublishAsync(new OrderPlaced(1))")]
+    [InlineData("UnitOfWorkOutbox outbox", "outbox.PublishAsync(OrderTopics.Committed, new OrderPlaced(1))")]
     [InlineData("UnitOfWorkJobs jobs", "jobs.EnqueueAsync(new OrderPlaced(1))")]
     [InlineData("UnitOfWorkSettings settings", "settings.SetForTenantAsync(Limit, 5, \"t1\")")]
     public async Task should_not_report_an_enlisted_receiver_passed_as_a_parameter(string receiver, string call)
@@ -765,11 +781,11 @@ public sealed class UnitScopeTests : TestBase
     [InlineData("if (context.UnitOfWork is not null) { CALL }", "context.UnitOfWork")]
     [InlineData("if (context.UnitOfWork is null) return; CALL", "context.UnitOfWork")]
     [InlineData(
-        "await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new OrderPlaced(2), ct); CALL",
+        "await context.GetRequiredUnitOfWork().Outbox.PublishAsync(OrderTopics.Committed, new OrderPlaced(2), ct); CALL",
         "context.GetRequiredUnitOfWork()"
     )]
     [InlineData(
-        "CALL await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new OrderPlaced(2), ct);",
+        "CALL await context.GetRequiredUnitOfWork().Outbox.PublishAsync(OrderTopics.Committed, new OrderPlaced(2), ct);",
         "context.GetRequiredUnitOfWork()"
     )]
     [InlineData(
@@ -829,19 +845,22 @@ public sealed class UnitScopeTests : TestBase
     public async Task should_not_report_beside_a_unit_that_a_mocking_library_made(string unit, bool reported)
     {
         var diagnostics = await _AnalyzeMockAsync(
-            $"var unit = {unit}; await bus.PublishAsync(new OrderPlaced(1), ct);"
+            $"var unit = {unit}; await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);"
         );
 
         diagnostics.Should().HaveCount(reported ? 1 : 0);
     }
 
     [Theory]
-    [InlineData("await bus.Received(1).PublishAsync(new OrderPlaced(1), ct);", false)]
-    [InlineData("bus.PublishAsync(new OrderPlaced(1), ct).ReturnsForAnyArgs(default(PublishReceipt));", false)]
-    [InlineData("bus.When(b => b.PublishAsync(new OrderPlaced(1), ct)).Do(_ => { });", false)]
-    [InlineData("new Moq.Mock<IBus>().Verify(b => b.PublishAsync(new OrderPlaced(1), ct));", false)]
-    [InlineData("FakeItEasy.A.CallTo(() => bus.PublishAsync(new OrderPlaced(1), ct));", false)]
-    [InlineData("await Substitute.For<IBus>().PublishAsync(new OrderPlaced(1), ct);", true)]
+    [InlineData("await bus.Received(1).PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);", false)]
+    [InlineData(
+        "bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct).ReturnsForAnyArgs(default(PublishReceipt));",
+        false
+    )]
+    [InlineData("bus.When(b => b.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct)).Do(_ => { });", false)]
+    [InlineData("new Moq.Mock<IBus>().Verify(b => b.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct));", false)]
+    [InlineData("FakeItEasy.A.CallTo(() => bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct));", false)]
+    [InlineData("await Substitute.For<IBus>().PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);", true)]
     public async Task should_not_report_a_call_that_sets_up_or_checks_a_mock(string call, bool reported)
     {
         var diagnostics = await _AnalyzeMockAsync($"var unit = held; {call}");
@@ -906,7 +925,7 @@ public sealed class UnitScopeTests : TestBase
                 {
                     {{body.Replace(
                 "CALL",
-                "await bus.PublishAsync(new OrderPlaced(1));",
+                "await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));",
                 StringComparison.Ordinal
             )}}
                 }
@@ -924,7 +943,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(IUnitOfWork unit, bool ok, int kind, CancellationToken ct)
                 {
                     {{end}}
-                    await bus.PublishAsync(new OrderPlaced(1));
+                    await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));
                 }
             }
             """

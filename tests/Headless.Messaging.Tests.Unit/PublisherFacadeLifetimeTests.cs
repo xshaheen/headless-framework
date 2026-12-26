@@ -67,10 +67,10 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
                         lane is MessageLane.Bus
                             ? await scope
                                 .ServiceProvider.GetRequiredService<IBus>()
-                                .PublishAsync(new Placed("value"), AbortToken)
+                                .PublishAsync(Placed.Topic, new Placed("value"), AbortToken)
                             : await scope
                                 .ServiceProvider.GetRequiredService<IQueue>()
-                                .EnqueueAsync(new Placed("value"), AbortToken);
+                                .EnqueueAsync(Placed.Topic, new Placed("value"), AbortToken);
 #pragma warning restore HF2001
 
                     // then — the row is durable and visible immediately, before the unit is resolved
@@ -91,9 +91,7 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<Placed>("tests.facade-lifetime.placed", MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(Placed.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -103,5 +101,8 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
-    private sealed record Placed(string Value);
+    private sealed record Placed(string Value)
+    {
+        public static readonly SignalTopic<Placed> Topic = new("tests.facade-lifetime.placed");
+    }
 }

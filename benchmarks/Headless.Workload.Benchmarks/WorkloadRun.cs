@@ -177,7 +177,7 @@ internal static class WorkloadRun
                     if (scenario == WorkloadScenario.Message)
                     {
                         await unit
-                            .Outbox.EnqueueAsync(new OrderPlaced(id), cancellationToken: token)
+                            .Outbox.EnqueueAsync(OrderPlaced.Topic, new OrderPlaced(id), cancellationToken: token)
                             .ConfigureAwait(false);
                     }
                     else if (scenario == WorkloadScenario.JobInUnit)
@@ -237,9 +237,7 @@ internal static class WorkloadRun
                 setup.UseSqlServerEntityFramework<WorkloadDbContext>();
             }
         });
-        builder.Services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>("workload.order-placed", MessageLanes.Queue)
-        );
+        builder.Services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Queue));
 
         builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessJobs(jobs =>

@@ -40,7 +40,7 @@ public sealed class PermissionMessageContractTests : TestBase
         };
 
         // when
-        await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(PermissionTopics.GrantChanged, message, cancellationToken: AbortToken);
 
         // then
         var published = await harness.WaitForPublishedAsync<PermissionGrantChangedMessage>(
@@ -64,7 +64,11 @@ public sealed class PermissionMessageContractTests : TestBase
         };
 
         // when
-        await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            PermissionTopics.DefinitionsChanged,
+            message,
+            cancellationToken: AbortToken
+        );
 
         // then
         var published = await harness.WaitForPublishedAsync<DynamicPermissionDefinitionsChanged>(
@@ -172,10 +176,10 @@ public sealed class PermissionMessageContractTests : TestBase
         describedNames.Should().NotContain(DynamicPermissionDefinitionsChanged.MessageName);
         await spyBus
             .DidNotReceiveWithAnyArgs()
-            .PublishAsync(default(PermissionGrantChangedMessage), default, CancellationToken.None);
+            .PublishAsync(PermissionTopics.GrantChanged, default, default, CancellationToken.None);
         await spyBus
             .DidNotReceiveWithAnyArgs()
-            .PublishAsync(default(DynamicPermissionDefinitionsChanged), default, AbortToken);
+            .PublishAsync(PermissionTopics.DefinitionsChanged, default, default, AbortToken);
         unit.DidNotReceiveWithAnyArgs().OnCompleted(default!);
     }
 
@@ -195,19 +199,11 @@ public sealed class PermissionMessageContractTests : TestBase
         {
             if (declareDynamicDefinitions)
             {
-                messaging.Message<DynamicPermissionDefinitionsChanged>(
-                    DynamicPermissionDefinitionsChanged.MessageName,
-                    MessageLanes.Bus,
-                    "1"
-                );
+                messaging.Message(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
             }
             else
             {
-                messaging.Message<PermissionGrantChangedMessage>(
-                    PermissionGrantChangedMessage.MessageName,
-                    MessageLanes.Bus,
-                    "1"
-                );
+                messaging.Message(PermissionTopics.GrantChanged, MessageLanes.Bus, "1");
             }
         });
         services.AddHeadlessMessaging(static setup =>
@@ -290,6 +286,7 @@ public sealed class PermissionMessageContractTests : TestBase
         await spyBus
             .Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(static m =>
                     m.PermissionNames.SequenceEqual(new[] { "Orders.Create" })
                 ),
@@ -299,6 +296,7 @@ public sealed class PermissionMessageContractTests : TestBase
         await spyBus
             .Received(1)
             .PublishAsync(
+                PermissionTopics.DefinitionsChanged,
                 Arg.Is<DynamicPermissionDefinitionsChanged>(static m => m.Permissions.Contains("Orders.Create")),
                 Arg.Any<PublishOptions>(),
                 AbortToken

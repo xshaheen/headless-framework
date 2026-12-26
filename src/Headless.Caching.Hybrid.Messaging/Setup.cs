@@ -35,15 +35,10 @@ public static class SetupHybridCacheMessaging
                 services.Replace(ServiceDescriptor.Singleton<IHybridCacheBackplane, MessagingHybridCacheBackplane>());
 
                 // Messaging applies the contribution when it starts, so it may come before or after
-                // AddHeadlessMessaging. The message name is declared rather than convention-derived so every host
-                // agrees on the topic whatever naming conventions it configures for its own messages.
+                // AddHeadlessMessaging.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<CacheInvalidationMessage>(
-                        CacheInvalidationMessage.MessageName,
-                        MessageLanes.Bus,
-                        "1"
-                    );
+                    messaging.Message(HybridCacheTopics.Invalidated, MessageLanes.Bus, "1");
                 });
                 GeneratedConsumers.Record<Hybrid.Messaging.AppModule>(services);
             });

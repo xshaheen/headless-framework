@@ -7,6 +7,7 @@
 global using Headless.UnitOfWork;
 using Headless.Caching;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Primitives;
 using Headless.Settings;
 using Microsoft.EntityFrameworkCore;
@@ -109,4 +110,16 @@ namespace DocsPrelude
     public sealed record MoneyWithdrawn(Guid AccountId, decimal Amount);
 
     public sealed record AccountDebited(Guid AccountId);
+
+    public static class OrderTopics
+    {
+        public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    }
+
+    public static class AccountTopics
+    {
+        public static readonly CommittedTopic<MoneyWithdrawn> Withdrawn = new("accounts.withdrawn");
+
+        public static readonly CommittedTopic<AccountDebited> Debited = new("accounts.debited");
+    }
 }

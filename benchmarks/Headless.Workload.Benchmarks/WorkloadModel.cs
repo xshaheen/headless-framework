@@ -21,7 +21,10 @@ public sealed class WorkloadDbContext(DbContextOptions<WorkloadDbContext> option
     public DbSet<WorkloadOrder> Orders => Set<WorkloadOrder>();
 }
 
-public sealed record OrderPlaced(Guid OrderId);
+public sealed record OrderPlaced(Guid OrderId)
+{
+    public static readonly CommittedTopic<OrderPlaced> Topic = new("workload.order-placed");
+}
 
 public sealed record ProcessOrder(Guid OrderId);
 

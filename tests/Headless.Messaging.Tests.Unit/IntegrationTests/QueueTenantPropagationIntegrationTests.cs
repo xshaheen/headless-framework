@@ -15,8 +15,6 @@ namespace Tests.IntegrationTests;
 /// </summary>
 public sealed class QueueTenantPropagationIntegrationTests : TestBase
 {
-    private const string _MessageName = "tests.queue-tenant-probe";
-
     [Fact]
     public async Task should_stamp_the_ambient_tenant_on_a_plain_enqueue_and_run_the_queue_consumer_under_it()
     {
@@ -28,7 +26,9 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
         // when
         using (currentTenant.Change("tenant-a"))
         {
-            await provider.GetRequiredService<IQueue>().EnqueueAsync(new TenantProbeMessage("m1"), AbortToken);
+            await provider
+                .GetRequiredService<IQueue>()
+                .EnqueueAsync(TenantProbeMessage.Topic, new TenantProbeMessage("m1"), AbortToken);
         }
 
         var observed = await recorder.WaitForConsumeAsync(AbortToken);
@@ -54,7 +54,12 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
         {
             await provider
                 .GetRequiredService<IQueue>()
-                .EnqueueAsync(new TenantProbeMessage("m1"), new QueueOptions { TenantId = "tenant-b" }, AbortToken);
+                .EnqueueAsync(
+                    TenantProbeMessage.Topic,
+                    new TenantProbeMessage("m1"),
+                    new QueueOptions { TenantId = "tenant-b" },
+                    AbortToken
+                );
         }
 
         var observed = await recorder.WaitForConsumeAsync(AbortToken);
@@ -75,7 +80,9 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
         // when
         using (currentTenant.Change("tenant-a"))
         {
-            await provider.GetRequiredService<IQueue>().EnqueueAsync(new TenantProbeMessage("m1"), AbortToken);
+            await provider
+                .GetRequiredService<IQueue>()
+                .EnqueueAsync(TenantProbeMessage.Topic, new TenantProbeMessage("m1"), AbortToken);
         }
 
         var observed = await recorder.WaitForConsumeAsync(AbortToken);
@@ -104,7 +111,7 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
 
         builder.Services.AddSingleton<TenantProbeRecorder>();
         builder.Services.ConfigureMessaging(messaging =>
-            messaging.Message<TenantProbeMessage>(_MessageName, MessageLanes.Queue)
+            messaging.Message(TenantProbeMessage.Topic, MessageLanes.Queue)
         );
         builder
             .Services.AddHeadlessMessaging(setup =>
@@ -123,7 +130,10 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
         return provider;
     }
 
-    private sealed record TenantProbeMessage(string Id);
+    private sealed record TenantProbeMessage(string Id)
+    {
+        public static readonly SignalTopic<TenantProbeMessage> Topic = new("tests.queue-tenant-probe");
+    }
 
     private sealed record TenantObservation(
         string? EnvelopeTenant,

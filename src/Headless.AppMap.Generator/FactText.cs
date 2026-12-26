@@ -9,9 +9,12 @@ namespace Headless.AppMap.Generator;
 /// <summary>Writes one fact as one line for a reviewer.</summary>
 internal static class FactText
 {
+    private const string _Member = "Member";
+
     /// <summary>
     /// What the fact is, its durable name, the class that declares it, and what it is about:
-    /// <c>job "orders.sweep": Orders.Sweep</c>.
+    /// <c>job "orders.sweep": Orders.Sweep</c>. A declaration in a member shows it as C# does:
+    /// <c>committed topic "orders.placed": Orders.OrderTopics.Placed for Orders.OrderPlaced</c>.
     /// </summary>
     public static string Of(DeclaredFact fact)
     {
@@ -24,12 +27,17 @@ internal static class FactText
 
         line.Append(": ").Append(TypeText.Of(fact.Subject));
 
+        if (fact.Others.FirstOrDefault(static other => other.Key is _Member).Value is string member)
+        {
+            line.Append('.').Append(_Escape(member));
+        }
+
         if (fact.Related is not null)
         {
             line.Append(" for ").Append(_AboutOf(fact.Kind, fact.Related));
         }
 
-        foreach (var (name, value) in fact.Others)
+        foreach (var (name, value) in fact.Others.Where(static other => other is not { Key: _Member, Value: string }))
         {
             line.Append(", ").Append(_ValueOf(_Words(name), value));
         }
@@ -44,8 +52,15 @@ internal static class FactText
             FactReader.ModuleAdded => "adds module",
             "request-sent" => "sends request",
             "request-handled" => "handles request, registered by hand",
+            // Both state the open topic where only the running application knows the message.
+            "message-subscribed" when _IsAnyTopic(fact.Subject) => "subscribes to any message, at run time",
+            "message-subscribed" => "subscribes to message, at run time",
+            "message-declared" when _IsAnyTopic(fact.Subject) => "configures any message",
+            "message-declared" => "configures message",
             _ => fact.Kind.Replace('-', ' '),
         };
+
+    private static bool _IsAnyTopic(TypeName subject) => subject.FullName is "Headless.Messaging.Topic`1";
 
     // Both state the closed interface, IRequestHandler<TRequest, TResponse> or IRespond<TRequest, TResponse>.
     private static string _AboutOf(string kind, TypeName related) =>
@@ -83,9 +98,11 @@ internal static class FactText
     }
 
     // A name with a line break must not become two lines, and a reviewer must see a character that has no shape.
-    private static string _Quote(string text)
+    private static string _Quote(string text) => $"\"{_Escape(text)}\"";
+
+    private static string _Escape(string text)
     {
-        var quoted = new StringBuilder("\"");
+        var quoted = new StringBuilder();
 
         foreach (var letter in text)
         {
@@ -105,6 +122,6 @@ internal static class FactText
             }
         }
 
-        return quoted.Append('"').ToString();
+        return quoted.ToString();
     }
 }

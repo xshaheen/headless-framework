@@ -84,6 +84,42 @@ internal static class HostDiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor TwoTopics = new(
+        "HA033",
+        _Resource("TwoTopicsTitle"),
+        _Resource("TwoTopicsMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("TwoTopicsMessage"),
+        helpLinkUri: _HelpLinkBase + "ha033",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor UnconsumedTopic = new(
+        "HA034",
+        _Resource("UnconsumedTopicTitle"),
+        _Resource("UnconsumedTopicMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("UnconsumedTopicMessage"),
+        helpLinkUri: _HelpLinkBase + "ha034",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor MissingTopic = new(
+        "HA035",
+        _Resource("MissingTopicTitle"),
+        _Resource("MissingTopicMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("MissingTopicMessage"),
+        helpLinkUri: _HelpLinkBase + "ha035",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(HostDiagnosticDescriptors));
 }

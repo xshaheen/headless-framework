@@ -73,7 +73,8 @@ public sealed class ConsumerHostOwnershipTests : TestBase
         // when - ConsumeOnly never filters a runtime subscription, and only this host holds its delegate
         provider
             .GetRequiredService<IRuntimeConsumerRegistry>()
-            .Register<InvoiceIssued>(
+            .Register(
+                InvoiceIssued.Topic,
                 static (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions { Identity = _RuntimeIdentity, HandlerId = _RuntimeIdentity }
             );
@@ -93,7 +94,8 @@ public sealed class ConsumerHostOwnershipTests : TestBase
         // when
         provider
             .GetRequiredService<IRuntimeConsumerRegistry>()
-            .Register<InvoiceIssued>(
+            .Register(
+                InvoiceIssued.Topic,
                 static (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions
                 {
@@ -116,9 +118,9 @@ public sealed class ConsumerHostOwnershipTests : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging.AddModule<BillingModule>().AddModule<OrdersModule>().AddModule<BillingPriceCacheModule>();
-            messaging.Message<InvoiceIssued>("billing.invoice-issued", MessageLanes.Bus);
-            messaging.Message<OrderShipped>("orders.order-shipped", MessageLanes.Bus);
-            messaging.Message<PriceChanged>("billing.price-changed", MessageLanes.Bus);
+            messaging.Message(InvoiceIssued.Topic, MessageLanes.Bus);
+            messaging.Message(OrderShipped.Topic, MessageLanes.Bus);
+            messaging.Message(PriceChanged.Topic, MessageLanes.Bus);
         });
         services.AddHeadlessMessaging(setup =>
         {

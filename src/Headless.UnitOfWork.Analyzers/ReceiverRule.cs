@@ -36,13 +36,15 @@ internal sealed record ReceiverRule(
 
     public static ImmutableArray<ReceiverRule> All { get; } =
     [
+        // The bus and the queue take only a SignalTopic, and the outbox only a CommittedTopic, so moving the call also
+        // changes the topic's declaration, which may be in another project. No fix is offered.
         new(
             DiagnosticDescriptors.OutboxReceiver,
             "Headless.Messaging.IBus",
             ["PublishAsync"],
             "Outbox",
             AccessorShape.Property,
-            "Headless.Messaging.UnitOfWorkOutbox"
+            EnlistedMetadataName: null
         ),
         new(
             DiagnosticDescriptors.OutboxReceiver,
@@ -50,7 +52,7 @@ internal sealed record ReceiverRule(
             ["EnqueueAsync"],
             "Outbox",
             AccessorShape.Property,
-            "Headless.Messaging.UnitOfWorkOutbox"
+            EnlistedMetadataName: null
         ),
         new(
             DiagnosticDescriptors.JobsReceiver,

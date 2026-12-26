@@ -52,6 +52,7 @@ public class PublishDispatchBenchmarks
 
         _pipeline
             .ExecuteAsync(
+                BenchmarkPayload.Topic.Name,
                 _payload,
                 MessageLane.Bus,
                 _options,
@@ -73,6 +74,7 @@ public class PublishDispatchBenchmarks
     public Task ExecuteDispatch()
     {
         return _pipeline.ExecuteAsync(
+            BenchmarkPayload.Topic.Name,
             _payload,
             MessageLane.Bus,
             _options,

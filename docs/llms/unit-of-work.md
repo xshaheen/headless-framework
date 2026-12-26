@@ -29,7 +29,7 @@ Pick a provider by what owns the transaction:
 
 The receiver at the call site decides whether a write enlists:
 
-- **Messaging:** `IBus` and `IQueue` are autonomous singletons. A publish through them writes a standalone durable row that survives the caller's rollback. To write the message inside the transaction, publish through the unit: `unit.Outbox.PublishAsync(...)` or `unit.Outbox.EnqueueAsync(...)`, an accessor that `Headless.Messaging.Abstractions` adds to `IUnitOfWork`. It always enlists, and it throws before any effect when the configured storage cannot join the unit. See [messaging.md § Delivery Modes](messaging/publishing.md#delivery-modes).
+- **Messaging:** `IBus` and `IQueue` are autonomous singletons that take a `SignalTopic<T>`. A publish through them writes a standalone durable row that survives the caller's rollback. To write the message inside the transaction, publish through the unit: `unit.Outbox.PublishAsync(...)` or `unit.Outbox.EnqueueAsync(...)`, an accessor that `Headless.Messaging.Abstractions` adds to `IUnitOfWork`. It takes a `CommittedTopic<T>`, so a message that belongs to a transaction does not compile on `IBus` or `IQueue`. It always enlists, and it throws before any effect when the configured storage cannot join the unit. See [messaging.md § Delivery Modes](messaging/publishing.md#delivery-modes).
 - **Jobs:** the injected `IJobScheduler`, `ITimeJobManager<>`, and `ICronJobManager<>` are autonomous singletons. A schedule through them writes outside any transaction, and the poller picks it up. To schedule inside the transaction, use `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`, accessors that `Headless.Jobs.Abstractions` adds to `IUnitOfWork`. They have only operations that enlist, and they throw when the unit carries no live relational resource for the job store. No option or policy overrides the receiver. See [Guarantee Matrix](#guarantee-matrix).
 - **Permissions, settings, and features:** a write on the injected `IPermissionManager`, `ISettingManager`, or `IFeatureManager` commits before it returns and ends in `AndCommitAsync`. The same write inside the transaction is on `unit.Permissions`, `unit.Settings`, or `unit.Features`, without `AndCommit` in its name. See [Names of writes that commit alone](#names-of-writes-that-commit-alone).
 - **Distributed locks:** `IDistributedLock` and `IDistributedReadWriteLock` hand out leases that never enlist, so the lease lives and dies independently of your transaction or `TransactionScope`. For a lock that ends with the transaction, call `unit.TransactionLocks.AcquireAsync(resource, acquireTimeout?)`, `TryAcquireAsync(resource, acquireTimeout?)`, `AcquireSharedAsync(resource, acquireTimeout?)`, or `TryAcquireSharedAsync(resource, acquireTimeout?)`, an accessor that `Headless.DistributedLocks.Abstractions` adds and the PostgreSQL and SQL Server lock providers implement. Concurrent shared holders coexist while exclusive and shared acquires on the same resource contend. Both return a `TransactionLockHandle`. `TryAcquire*` returns `null` on contention. `Acquire*` throws `LockAcquisitionTimeoutException` when its wait (30 seconds by default) elapses. `AcquireAllAsync` and `TryAcquireAllAsync` take either `IEnumerable<string>` (exclusive) or `IEnumerable<DistributedReadWriteLockRequest>` (mixed shared and exclusive, with `Write` winning over `Read`), and `AcquireAllSharedAsync` / `TryAcquireAllSharedAsync` take a uniform shared set, all sorted ordinally by resource name with one wait budget, all or nothing, so two units that lock overlapping sets cannot deadlock. Each form has a synchronous twin (`Acquire`, `TryAcquire`, `AcquireShared`, `TryAcquireShared`, `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, `TryAcquireAllShared`) for a `SavingChanges` interceptor, which reads the unit with `db.UnitOfWork()`. The accessor throws, before any command, for a unit with no relational resource, a transaction from another provider, or a unit that is no longer active. A host using Redis or InMemory for `IDistributedLock` (or no lease provider at all) enables `unit.TransactionLocks` by calling `services.AddHeadlessPostgreSqlTransactionLocks()` or `services.AddHeadlessSqlServerTransactionLocks()`; without a relational lock provider or standalone registration, the accessor throws. See [distributed-locks.md § Locks inside a unit of work](distributed-locks.md#locks-inside-a-unit-of-work).
@@ -138,7 +138,7 @@ The default `UnitOfWorkScopeOption.JoinIfActive` lets a callee join the caller's
 
 Both accessors return an `Active` unit or `null` when no unit remains bound. Accessors and new work on a bound resource throw `InvalidOperationException` while its unit is `Completing`. A binding also detects an **owned** unit whose transaction ended without going through the unit, such as a pooled context reset or a transaction disposed by hand. The next read abandons that unit (it becomes `Failed`, and a handle still held over it throws `ObjectDisposedException` on registrations), so the next entry point begins fresh instead of writing on a dead transaction. The binding retains an observed unit after its transaction ends so its owner can call `CompleteAsync` after committing or `RollbackAsync` after rolling back. `RunAsync` refuses to join the finished transaction before it runs the block.
 
-A domain-event handler resolved during a `HeadlessDbContext` save reads the binding to enlist (`db.UnitOfWork()?.Outbox.PublishAsync(…)`), and a repository handed a context or connection reads it the same way. A context created through `IDbContextFactory<T>` needs no special treatment, because the binding is on the object, not on a scope. One context per module over one shared connection commits several modules and their outbox rows in one transaction.
+A domain-event handler resolved during a `HeadlessDbContext` save reads the binding to enlist (`db.UnitOfWork()?.Outbox.PublishAsync(topic, …)`), and a repository handed a context or connection reads it the same way. A context created through `IDbContextFactory<T>` needs no special treatment, because the binding is on the object, not on a scope. One context per module over one shared connection commits several modules and their outbox rows in one transaction.
 
 ### Replay per `RunAsync` overload
 
@@ -189,7 +189,7 @@ await factory.RunAsync(
     {
         attempts++; // Wrong: 2 after the call. Declare what the block changes inside the block.
         await emailSender.SendAsync(receipt, ct); // Wrong: two emails arrive. Publish through unit.Outbox instead.
-        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // Right: one message, from the second pass.
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), ct); // Right: one message, from the second pass.
     },
     cancellationToken
 );
@@ -261,7 +261,7 @@ public Task<Result<OrderId>> PlaceAsync(PlaceOrder command, CancellationToken ct
         var order = new Order(command.OrderId);
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(order.Id), ct);
 
         var reserved = await stock.ReserveAsync(order.Id, ct); // joins this unit through RunAsync(db, …)
 
@@ -551,7 +551,7 @@ public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext d
             var order = new Order(cmd.OrderId); // inside, because the block can run again
             db.Orders.Add(order);
             await db.SaveChangesAsync(ct);
-            await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
+            await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
             await unit.Jobs.ScheduleAsync(new ExpireReservation(order.Id), dueAt, ct);  // job row inside the same transaction
             return order.Id;
         }, ct);
@@ -672,7 +672,7 @@ await factory.RunAsync(
         var order = new Order(orderId); // inside, because the block can run again
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row in this transaction, dispatched after commit
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(order.Id), ct); // row in this transaction, dispatched after commit
     },
     cancellationToken: ct
 );
@@ -680,7 +680,7 @@ await factory.RunAsync(
 // Handed only the context (a domain-event handler, a repository)? Read the bound unit:
 if (db.UnitOfWork() is { } bound)
 {
-    await bound.Outbox.PublishAsync(new OrderPlaced(orderId), ct);
+    await bound.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), ct);
 }
 
 // Or wrap your own work in RunAsync as if you owned the transaction: under a caller that already opened one on
@@ -707,7 +707,7 @@ await factory.RunAsync(
         var account = await db.Accounts.SingleAsync(x => x.Id == accountId, ct);
         account.Withdraw(amount);
         await db.SaveChangesAsync(ct); // DbUpdateConcurrencyException when the row changed since the read
-        await unit.Outbox.PublishAsync(new MoneyWithdrawn(accountId, amount), ct);
+        await unit.Outbox.PublishAsync(AccountTopics.Withdrawn, new MoneyWithdrawn(accountId, amount), ct);
     },
     IsolationLevel.ReadCommitted,
     retry: EntityFrameworkConflictRetry.Create(),
@@ -766,7 +766,7 @@ await factory.RunAsync(
         await using var command = new NpgsqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, tx);
         command.Parameters.AddWithValue("id", orderId);
         await command.ExecuteNonQueryAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
     },
     ct
 );
@@ -787,7 +787,7 @@ await factory.RunAsync(
         await using var command = new NpgsqlCommand("UPDATE accounts SET balance = balance - 10 WHERE id = @id", connection, tx);
         command.Parameters.AddWithValue("id", accountId);
         await command.ExecuteNonQueryAsync(ct);
-        await unit.Outbox.PublishAsync(new AccountDebited(accountId), ct); // rolled back and written again on a replay
+        await unit.Outbox.PublishAsync(AccountTopics.Debited, new AccountDebited(accountId), ct); // rolled back and written again on a replay
     },
     IsolationLevel.Serializable,
     ct // no retry argument, so the host's UnitOfWorkRetryOptions applies
@@ -848,7 +848,7 @@ await factory.RunAsync(
         await using var command = new SqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, tx);
         command.Parameters.AddWithValue("@id", orderId);
         await command.ExecuteNonQueryAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
     },
     ct
 );
@@ -935,7 +935,7 @@ The build of every project that references a Headless package with these rules f
 
 | Rule | Reports |
 |---|---|
-| [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005), [HF2010](diagnostics.md#hf2010) | A write through an injected service while a unit is in scope. The message names the enlisted receiver, and a code fix rewrites the call where the two are one-to-one. |
+| [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005), [HF2010](diagnostics.md#hf2010) | A write through an injected service while a unit is in scope. The message names the enlisted receiver, and a code fix rewrites the call where the two are one-to-one. A message has none: its topic must become a `CommittedTopic<T>` first. |
 | [HF2006](diagnostics.md#hf2006) | A unit that would begin on a context that may already track entities, which throws at run time. |
 | [HF2007](diagnostics.md#hf2007) | An email, SMS, or push send, or an HTTP write, inside a block that owns a transaction. |
 | [HF2008](diagnostics.md#hf2008) | A job operation that has no transactional form, while a unit is in scope. |

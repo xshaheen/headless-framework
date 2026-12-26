@@ -24,7 +24,6 @@ namespace Tests;
 /// </summary>
 public abstract class RawTransactionalInboxConformanceTests : TestBase
 {
-    private const string _MessageName = "tests.raw-inbox";
     private const string _OutputName = "tests.raw-inbox.output";
     private const string _Consumer = "tests.raw-inbox.consumer";
     private const string _BatchConsumer = "tests.raw-inbox.batch-consumer";
@@ -674,8 +673,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawInboxMessage>(_MessageName, MessageLanes.Both);
-            messaging.Message<RawInboxOutput>(_OutputName, MessageLanes.Both);
+            messaging.Message(RawInboxMessage.Topic, MessageLanes.Both);
+            messaging.Message(RawInboxOutput.Topic, MessageLanes.Both);
             if (batch)
             {
                 messaging.AddModule<RawInboxBatchModule>();
@@ -801,9 +800,15 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         LoseFence,
     }
 
-    public sealed record RawInboxMessage(Guid Id);
+    public sealed record RawInboxMessage(Guid Id)
+    {
+        public static readonly SignalTopic<RawInboxMessage> Topic = new("tests.raw-inbox");
+    }
 
-    public sealed record RawInboxOutput(Guid Id);
+    public sealed record RawInboxOutput(Guid Id)
+    {
+        public static readonly CommittedTopic<RawInboxOutput> Topic = new("tests.raw-inbox.output");
+    }
 
     /// <summary>What the handler observed on one entry.</summary>
     /// <param name="ContextUnit">The unit the consume context handed the handler.</param>
@@ -841,17 +846,24 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
 
     public sealed class RawInboxModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(RawInboxMessage.Topic);
+
             catalog.AddBusConsumer<RawInboxConsumer, RawInboxMessage>(
                 _Consumer,
                 everyInstance: false,
                 TestConsumerDispatch.FromServices<RawInboxConsumer, RawInboxMessage>()
             );
+        }
     }
 
     public sealed class RawInboxBatchModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(RawInboxMessage.Topic);
+
             catalog.AddBusBatchConsumer<RawInboxBatchConsumer, RawInboxMessage>(
                 _BatchConsumer,
                 everyInstance: false,
@@ -860,6 +872,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
                         .CreateInstance<RawInboxBatchConsumer>(services)
                         .ConsumeAsync((ConsumeBatchContext<RawInboxMessage>)context, cancellationToken)
             );
+        }
     }
 
     /// <summary>
@@ -907,8 +920,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             // No consume context is ambient in a batch, so the handler carries a member's correlation itself.
             var output = new RawInboxOutput(state.Id);
             var options = new OutboxOptions { CorrelationId = context.Messages[0].CorrelationId };
-            await unitOfWork.Outbox.PublishAsync(output, options, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, options, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(RawInboxOutput.Topic, output, options, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(RawInboxOutput.Topic, output, options, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);
@@ -951,8 +964,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             }
 
             var output = new RawInboxOutput(context.Message.Id);
-            await unitOfWork.Outbox.PublishAsync(output, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(RawInboxOutput.Topic, output, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(RawInboxOutput.Topic, output, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);

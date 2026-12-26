@@ -104,9 +104,11 @@ internal static class ModuleSource
         {
             var identity = fact.Identity is null ? "" : $", Identity = {HandlerSource.Literal(fact.Identity)}";
             var related = fact.RelatedTypeName is null ? "" : $", Related = typeof({fact.RelatedTypeName})";
+            var member = fact.Member is null ? "" : $", Member = {HandlerSource.Literal(fact.Member)}";
+            var consumedElsewhere = fact.IsConsumedElsewhere ? ", ConsumedElsewhere = true" : "";
 
             writer.AppendLine(
-                $"[assembly: global::Headless.Hosting.ModuleFact({HandlerSource.Literal(fact.Kind)}, typeof({fact.SubjectTypeName}){identity}{related})]"
+                $"[assembly: global::Headless.Hosting.ModuleFact({HandlerSource.Literal(fact.Kind)}, typeof({fact.SubjectTypeName}){identity}{related}{member}{consumedElsewhere})]"
             );
         }
 

@@ -35,7 +35,11 @@ public sealed class UnitOfWorkOutboxTests : TestBase
                 async (unitOfWork, _) =>
                 {
                     // when
-                    var receipt = await unitOfWork.Outbox.PublishAsync(new Placed("rolled-back"), AbortToken);
+                    var receipt = await unitOfWork.Outbox.PublishAsync(
+                        Placed.Topic,
+                        new Placed("rolled-back"),
+                        AbortToken
+                    );
 
                     // then — captured on the unit, not written standalone: nothing is visible before the unit resolves
                     receipt.StorageId.Should().NotBeNull();
@@ -69,7 +73,11 @@ public sealed class UnitOfWorkOutboxTests : TestBase
             .RunAsync(
                 async (unitOfWork, _) =>
                 {
-                    var published = await unitOfWork.Outbox.PublishAsync(new Placed("committed"), AbortToken);
+                    var published = await unitOfWork.Outbox.PublishAsync(
+                        Placed.Topic,
+                        new Placed("committed"),
+                        AbortToken
+                    );
                     host.Dispatcher.CommittedMessages.Should().BeEmpty("dispatch waits for the commit edge");
 
                     return published;
@@ -94,7 +102,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await using var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>().Enlist(resource);
 
         // when
-        await unitOfWork.Outbox.PublishAsync(new Placed("relational"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("relational"), AbortToken);
 
         // then — nothing is visible before completion, one row after it
         (await _CountPublishedAsync(host)).Should().Be(0);
@@ -119,7 +127,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
                 async (unitOfWork, _) =>
                 {
                     // when
-                    var act = () => unitOfWork.Outbox.PublishAsync(new Placed("unjoinable"), AbortToken);
+                    var act = () => unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("unjoinable"), AbortToken);
 
                     // then
                     (await act.Should().ThrowAsync<InvalidOperationException>())
@@ -143,7 +151,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         unitOfWork.State.Should().Be(UnitOfWorkState.Completed);
 
         // when
-        var act = () => unitOfWork.Outbox.PublishAsync(new Placed("dead-unit"), AbortToken);
+        var act = () => unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("dead-unit"), AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -160,7 +168,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         var outbox = await factory.RunAsync((unit, _) => Task.FromResult(unit.Outbox), AbortToken);
 
         // when
-        var act = () => outbox.PublishAsync(new Placed("stale-binding"), AbortToken);
+        var act = () => outbox.PublishAsync(Placed.Topic, new Placed("stale-binding"), AbortToken);
 
         // then — liveness is a per-publish check, not a per-accessor one
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -177,8 +185,8 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         var second = await factory.BeginAsync(cancellationToken: AbortToken);
 
         // when
-        await first.Outbox.PublishAsync(new Placed("first"), AbortToken);
-        await second.Outbox.PublishAsync(new Placed("second"), AbortToken);
+        await first.Outbox.PublishAsync(Placed.Topic, new Placed("first"), AbortToken);
+        await second.Outbox.PublishAsync(Placed.Topic, new Placed("second"), AbortToken);
         await second.RollbackAsync();
 
         // then — the rolled-back unit's row is discarded; the other unit is untouched and still commits its own
@@ -228,8 +236,8 @@ public sealed class UnitOfWorkOutboxTests : TestBase
             .RunAsync(
                 async (unitOfWork, _) =>
                 {
-                    var bus = await unitOfWork.Outbox.PublishAsync(new Placed("bus"), AbortToken);
-                    var queue = await unitOfWork.Outbox.EnqueueAsync(new Placed("queue"), AbortToken);
+                    var bus = await unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("bus"), AbortToken);
+                    var queue = await unitOfWork.Outbox.EnqueueAsync(Placed.Topic, new Placed("queue"), AbortToken);
 
                     return (bus, queue);
                 },
@@ -281,7 +289,10 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // when
         var receipt = await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .RunAsync((unit, ct) => unit.Outbox.PublishAsync(new Placed("claimed-in-a-unit"), ct), AbortToken);
+            .RunAsync(
+                (unit, ct) => unit.Outbox.PublishAsync(Placed.Topic, new Placed("claimed-in-a-unit"), ct),
+                AbortToken
+            );
 
         // then: the body went to the claim check before the row, and the row and its dispatch keep only the reference
         claimCheck.Stores.Should().ContainSingle();
@@ -319,16 +330,14 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         services.AddSingleton<IDispatcher>(dispatcher);
         if (claimCheck is null)
         {
-            services.ConfigureMessaging(messaging =>
-                messaging.Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
-            );
+            services.ConfigureMessaging(messaging => messaging.Message(Placed.Topic, MessageLanes.Both));
         }
         else
         {
             services.AddSingleton<IMessageClaimCheck>(claimCheck);
             services.ConfigureMessaging(messaging =>
                 messaging
-                    .Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
+                    .Message(Placed.Topic, MessageLanes.Both)
                     .OnBus(static bus =>
                         ((IMessageProviderConfigBuilder<Placed>)bus).SetMessageProviderConfig(new TestClaimCheckLane(1))
                     )
@@ -351,7 +360,10 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         return new OutboxHost(provider, dispatcher);
     }
 
-    private sealed record Placed(string Value);
+    private sealed record Placed(string Value)
+    {
+        public static readonly CommittedTopic<Placed> Topic = new("tests.unit-of-work-outbox.placed");
+    }
 
     private sealed class OutboxHost(ServiceProvider provider, RecordingCommittedDispatcher dispatcher)
         : IAsyncDisposable

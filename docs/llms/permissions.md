@@ -163,7 +163,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 
 `IPermissionManager` publishes `PermissionGrantChangedMessage` over `IBus` after each successful `SetAndCommitAsync` or `DeleteAndCommitAsync`. Consume it to refresh a grant decision you copied into state of your own, instead of polling. The grant cache does not need it: store writes already update the cache.
 
-Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed` on `MessageLanes.Bus`, contract version `1` (`PermissionGrantChangedMessage.MessageName`), so you declare no `Message<T>` for it. Naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies.
+Consume it with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery), so every process receives every announcement. Delivery is at most once, so also reload when the subscription is established. `AddHeadlessPermissions` declares the message as `headless.permissions.grant-changed` on `MessageLanes.Bus`, contract version `1` (`PermissionTopics.GrantChanged`), so you declare neither a topic nor a contract for it. Only `MessagingOptions.MessageNamePrefix` applies.
 
 ```csharp
 [BusConsumer("app.reload-role-permissions", EveryInstance = true)]

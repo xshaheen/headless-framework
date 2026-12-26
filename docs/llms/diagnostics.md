@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA024` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
+| `HA001`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
@@ -649,7 +649,7 @@ builder.Services.AddModule<Billing.Application.AppModule>();
 
 **Error.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module.
 
-A module that holds only [permission, setting, or feature keys](core.md#keys-that-nothing-defines) does nothing in a host that cannot use them. The rule reports such a module only when the host references `Headless.Permissions`, `Headless.Settings`, or `Headless.Features`, whichever checks one of its keys. The message then says what is lost: the start does not check those keys.
+A module that holds only [permission, setting, or feature keys](core.md#keys-that-nothing-defines) does nothing in a host that cannot use them. The rule reports such a module only when the host references `Headless.Permissions`, `Headless.Settings`, or `Headless.Features`, whichever checks one of its keys. The message then says what is lost: the start does not check those keys. In the same way, a module that holds only [message topics](messaging/publishing.md#which-topics-a-host-knows) is reported only when the host references `Headless.Messaging`.
 
 **Wrong**
 
@@ -877,6 +877,314 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 ```
 
 **Suppress:** never. Deleting the line changes nothing else.
+
+## HA030
+
+**Error.** A message topic carries an interface, an abstract class, or `object`. A message does not record which type was sent, so a consumer could not read it back.
+
+**Wrong**
+
+```csharp
+public abstract record OrderEvent(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderEvent> Changed = new("orders.changed");
+}
+```
+
+**Right**
+
+Declare one topic for each concrete message. For one message with several shapes, use one concrete record that holds the abstract type as a property.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed record OrderCancelled(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    public static readonly CommittedTopic<OrderCancelled> Cancelled = new("orders.cancelled");
+}
+```
+
+**Suppress:** never. The topic throws when its class loads.
+
+## HA031
+
+**Error.** Two topics in one project carry the same message type. A consumer names only its message type and subscribes to one name, so it would never get what is published to the other.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    public static readonly SignalTopic<OrderPlaced> PlacedHint = new("orders.placed-hint");
+}
+```
+
+**Right**
+
+Keep one topic and use it everywhere. When two destinations carry the same fields, declare a message type for each.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed record OrderPlacedHint(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    public static readonly SignalTopic<OrderPlacedHint> PlacedHint = new("orders.placed-hint");
+}
+```
+
+**Suppress:** never. The host refuses the second topic when it starts.
+
+## HA032
+
+**Error.** The [generated module](core.md#generated-module) cannot register a topic, so no consumer of its message would find the name. The message says why. Either the field or a class around it is private or protected, is `file`-local, or is generic, or the field has the type `object` or `dynamic`.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed class OrderService
+{
+    private static readonly CommittedTopic<OrderPlaced> _Placed = new("orders.placed");
+}
+```
+
+**Right**
+
+Give the field its topic type. Make it `internal`, or `public` when another project publishes or consumes the message. Put it in a class that is neither private nor generic.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+```
+
+**Suppress:** never. The topic is not registered, and a consumer of its message fails the start.
+
+## HA033
+
+**Error.** Two projects of this host declare different topics for one message type. A consumer names only its message type and subscribes to one name, so the application does not start. [HA031](#ha031) reports two topics in one project.
+
+**Wrong**
+
+```csharp
+// Orders.Contracts/OrderPlaced.cs
+namespace Orders.Contracts;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+```
+
+```csharp
+// Billing.Application/OnOrderPlaced.cs
+using Orders.Contracts;
+
+namespace Billing.Application;
+
+public static class BillingTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> OrderPlaced = new("order-placed");
+}
+
+[BusConsumer("orders.on-placed")]
+public sealed class OnOrderPlaced : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Contracts.AppModule>();
+builder.Services.AddModule<Billing.Application.AppModule>();
+```
+
+**Right**
+
+Keep the topic of the project that owns the message, and use that field everywhere.
+
+```csharp
+// Orders.Contracts/OrderPlaced.cs
+namespace Orders.Contracts;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+```
+
+```csharp
+// Billing.Application/OnOrderPlaced.cs
+using Orders.Contracts;
+
+namespace Billing.Application;
+
+[BusConsumer("orders.on-placed")]
+public sealed class OnOrderPlaced : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Contracts.AppModule>();
+builder.Services.AddModule<Billing.Application.AppModule>();
+```
+
+Two topics of the same kind with the same name are one topic, so the rule does not report them.
+
+**Suppress:** fair when the host adds one of the two modules and never both. Exempt that one message with the `HostCheckExemption` line in the message. See [host checks](core.md#host-checks).
+
+## HA034
+
+**Warning.** Nothing in this host consumes the message of a topic, so whatever is published to it is lost.
+
+**Wrong**
+
+```csharp
+// Orders.Application/OrderPlaced.cs
+namespace Orders.Application;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Right**
+
+Write the consumer, or reference the project that has it and add its module.
+
+```csharp
+// Orders.Application/OrderPlaced.cs
+namespace Orders.Application;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+
+[BusConsumer("orders.on-placed")]
+public sealed class OnOrderPlaced : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+When another host or another service consumes the message, say so on the topic: `new("orders.placed", consumedElsewhere: true)`. The other host may be one of your own, such as a worker that shares the project of topics.
+
+A consumer counts wherever it is: a consumer class or a responder of any project that the host references, or a call to `SubscribeAsync`. A consumer of a module that nobody adds counts too, because [HA021](#ha021) names that mistake. The rule says nothing when a consumer may be out of its sight: a `SubscribeAsync` whose message type it cannot name, or a reference that [HA023](#ha023) reports. It says nothing about the topics that an installed library declares for you to consume.
+
+**Suppress:** fair when a plugin that is loaded at run time consumes the message. Exempt that one message with the `HostCheckExemption` line in the message, not the rule.
+
+## HA035
+
+**Error.** A project of this host consumes a message, and no project that the host references declares a topic for it. The consumer cannot know the name to subscribe to, so the application does not start.
+
+**Wrong**
+
+```csharp
+// Orders.Application/OnOrderPlaced.cs
+namespace Orders.Application;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("orders.on-placed")]
+public sealed class OnOrderPlaced : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Right**
+
+Declare the topic in the project that owns the message type. The error prints the line.
+
+```csharp
+// Orders.Application/OnOrderPlaced.cs
+namespace Orders.Application;
+
+public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+
+[BusConsumer("orders.on-placed")]
+public sealed class OnOrderPlaced : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+When another service publishes the message and you share no project with it, declare the topic beside your consumer, with the publisher's name and kind.
+
+A `Message(topic, ...)` contract counts as a declaration, in the host or in any project it references. So does a topic of a module that nobody adds, because [HA021](#ha021) names that mistake. The rule says nothing when a declaration may be out of its sight: a `Message(...)` call whose message type it cannot name, or a reference that [HA023](#ha023) reports.
+
+**Suppress:** fair when a plugin that is loaded at run time names the message. Exempt that one message with the `HostCheckExemption` line in the message.
 
 ## HE001
 
@@ -2121,17 +2429,22 @@ public sealed partial class Sku : IPrimitive<string>
 
 **Error.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
 
-The code fix rewrites the `(content, cancellationToken)` overload. The overloads that take options or a builder get no fix, because the outbox does not take those options.
+There is no code fix, because `unit.Outbox` takes only a `CommittedTopic<T>`. Change the topic's declaration first, then the call.
 
 **Wrong**
 
 ```csharp
 public sealed record OrderPlaced(Guid OrderId);
 
+public static class OrderTopics
+{
+    public static readonly SignalTopic<OrderPlaced> Placed = new("orders.placed");
+}
+
 public sealed class PlaceOrder(IBus bus)
 {
     public Task HandleAsync(IUnitOfWork unit, OrderPlaced placed, CancellationToken cancellationToken) =>
-        bus.PublishAsync(placed, cancellationToken);
+        bus.PublishAsync(OrderTopics.Placed, placed, cancellationToken);
 }
 ```
 
@@ -2140,10 +2453,15 @@ public sealed class PlaceOrder(IBus bus)
 ```csharp
 public sealed record OrderPlaced(Guid OrderId);
 
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+
 public sealed class PlaceOrder
 {
     public Task HandleAsync(IUnitOfWork unit, OrderPlaced placed, CancellationToken cancellationToken) =>
-        unit.Outbox.PublishAsync(placed, cancellationToken);
+        unit.Outbox.PublishAsync(OrderTopics.Placed, placed, cancellationToken);
 }
 ```
 
@@ -2492,7 +2810,7 @@ public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
 }
 ```
 
-When the message needs data that only exists after the block, enqueue a job inside the block that carries the ID, and get the data in its handler.
+For a message, declare its topic as a `CommittedTopic<T>` and call `unit.Outbox.EnqueueAsync` in the block. When the message needs data that only exists after the block, enqueue a job inside the block that carries the ID, and get the data in its handler.
 
 **Suppress:** fair when losing the message or the job is acceptable, or another process creates it again. Also suppress it on a host whose unit uses a different database from the message or job storage. Write that reason: `#pragma warning disable HF2009 // <why>`.
 
@@ -2722,9 +3040,10 @@ The name that the message suggests replaces `:`. To keep the string that is alre
 
 ## HF3005
 
-**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use:
+**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, `LockKey`, `CommittedTopic<T>`, or `SignalTopic<T>` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use:
 
 - the name is a constant that is `null`, empty, or white space;
+- a topic's name has more than 200 characters, a character that is not an ASCII letter, a digit, a dot, a hyphen, or an underscore, a dot at either end, or two dots together;
 - a setting's scope is not a member of `SettingScope`;
 - a cache entry or lock that takes no key has `:` in its name;
 - a key type has no text form and no function formats it;
@@ -2758,7 +3077,7 @@ public static class SeedKeys
 
 ## HF3006
 
-**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too.
+**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, `LockKey`, `CommittedTopic<T>`, or `SignalTopic<T>` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too. So is a topic that a static constructor assigns, because the generated module reads the name beside the field.
 
 **Wrong**
 
@@ -2778,7 +3097,7 @@ public static class OrderPermissions
 }
 ```
 
-For a permission, setting, or feature name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`.
+For a permission, setting, feature, or topic name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. On a topic it is `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`.
 
 **Suppress:** never. Use `FromRuntimeName` or a keyed type.
 
@@ -3355,6 +3674,11 @@ public sealed class GetOrderSummaryResponder : IRespond<GetOrderSummary, OrderSu
 ```csharp
 public sealed record GetOrder(Guid OrderId);
 
+public static class OrderTopics
+{
+    public static readonly SignalTopic<GetOrder> Get = new("orders.get");
+}
+
 public sealed record OrderSummary(Guid OrderId);
 
 public sealed record OrderDetails(Guid OrderId);
@@ -3371,7 +3695,11 @@ public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 public sealed class OrderReader(IRequestClient client)
 {
     public Task<OrderDetails> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
-        client.RequestAsync<GetOrder, OrderDetails>(new GetOrder(orderId), cancellationToken: cancellationToken);
+        client.RequestAsync<GetOrder, OrderDetails>(
+            OrderTopics.Get,
+            new GetOrder(orderId),
+            cancellationToken: cancellationToken
+        );
 }
 ```
 
@@ -3379,6 +3707,11 @@ public sealed class OrderReader(IRequestClient client)
 
 ```csharp
 public sealed record GetOrder(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly SignalTopic<GetOrder> Get = new("orders.get");
+}
 
 public sealed record OrderSummary(Guid OrderId);
 
@@ -3394,7 +3727,11 @@ public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 public sealed class OrderReader(IRequestClient client)
 {
     public Task<OrderSummary> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
-        client.RequestAsync<GetOrder, OrderSummary>(new GetOrder(orderId), cancellationToken: cancellationToken);
+        client.RequestAsync<GetOrder, OrderSummary>(
+            OrderTopics.Get,
+            new GetOrder(orderId),
+            cancellationToken: cancellationToken
+        );
 }
 ```
 

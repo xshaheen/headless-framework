@@ -196,7 +196,7 @@ For a typed value bound from Global settings, use a [settings snapshot](#setting
 
 After each successful `SetAndCommitAsync` or `DeleteAndCommitAsync`, and after a `DeleteAndCommitAsync` that removed values and then threw, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
 
-`AddHeadlessSettings` declares the message as `headless.settings.changed` on `MessageLanes.Bus`, contract version `1` (`SettingChangedMessage.MessageName`), so your consumer needs no `Message<T>` declaration. The host's naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
+`AddHeadlessSettings` declares the message as `headless.settings.changed` on `MessageLanes.Bus`, contract version `1` (`SettingTopics.Changed`), so your consumer needs neither a topic nor a contract of its own. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
 
 ```csharp
 [BusConsumer("app.reload-limits", EveryInstance = true)]

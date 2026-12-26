@@ -8,7 +8,7 @@ namespace Headless.Messaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Registration contracts use this type so every <c>Message&lt;T&gt;(name, lanes, version)</c> call explicitly
+/// Registration contracts use this type so every <c>Message(topic, lanes, version)</c> call explicitly
 /// declares its allowed lanes instead of implicitly exposing both. Single-operation runtime APIs, wire headers,
 /// and persisted records continue to use <see cref="MessageLane"/>.
 /// </para>

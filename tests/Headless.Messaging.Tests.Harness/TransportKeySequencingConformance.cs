@@ -58,7 +58,7 @@ public static class TransportKeySequencingConformance
         services.AddSingleton(probe);
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KeySequencedOrder>(destination, MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<KeySequencedOrder>(destination), MessageLanes.Queue);
             messaging.AddModule<KeySequencingConformanceModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -84,6 +84,7 @@ public static class TransportKeySequencingConformance
             {
                 // Sent directly, so the broker stores the messages in the order of these calls.
                 await queue.EnqueueAsync(
+                    SignalTopic.FromRuntimeName<KeySequencedOrder>(destination),
                     new KeySequencedOrder(key, sequence),
                     new QueueOptions { RoutingAffinityKey = key, DeliveryMode = DeliveryMode.Direct },
                     cancellationToken

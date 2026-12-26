@@ -82,12 +82,13 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _provider
             .DidNotReceiveWithAnyArgs()
             .SetAsync(default(PermissionDefinition)!, default!, default, AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
 
         // and the announcement goes out when the unit commits
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m =>
                     m.PermissionNames.Single() == "Users.Create"
                     && m.ProviderName == _ProviderName
@@ -129,9 +130,9 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _provider
             .DidNotReceiveWithAnyArgs()
             .SetVersionedAsync(default!, default!, default!, cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
         await _CommitAsync();
-        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
     }
 
     [Fact]
@@ -204,6 +205,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _currentTenant.Received(1).Change("tenant-a", "Tenant A");
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -221,10 +223,11 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
 
         // then
         _grantStore.ReceivedCalls().Should().BeEmpty();
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(PermissionTopics.GrantChanged, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -259,12 +262,14 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "admin"),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
             );
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "auditor"),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
@@ -436,6 +441,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Create"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -451,6 +457,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         );
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -459,6 +466,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Delete"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -498,6 +506,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Create" })),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -513,6 +522,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         );
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Read" })),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -521,6 +531,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.SequenceEqual(new[] { "Users.Read" })),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None
@@ -571,6 +582,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken);
         await _bus.Received(2)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Retired"),
                 Arg.Is<PublishOptions>(static o => o.IsSystemMessage),
                 CancellationToken.None

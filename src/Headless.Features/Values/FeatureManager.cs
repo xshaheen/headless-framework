@@ -836,7 +836,8 @@ internal sealed class FeatureManager(
         try
         {
             // The change is committed, so a caller that stops waiting must not keep peers serving the old value.
-            await bus.PublishAsync(message, _ChangedPublishOptions, CancellationToken.None).ConfigureAwait(false);
+            await bus.PublishAsync(FeatureTopics.Changed, message, _ChangedPublishOptions, CancellationToken.None)
+                .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // The commit is durable; a lost announcement is logged, and peers refresh on expiry.
         catch (Exception ex)

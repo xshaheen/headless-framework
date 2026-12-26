@@ -368,7 +368,11 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                     await context.SaveChangesAsync(ct);
                     // The enlisted surface: an IBus publish here would write a standalone row that survives
                     // the rollback this test forces.
-                    await unit.Outbox.PublishAsync(new ApplicationMessage(request.Id), ct);
+                    await unit.Outbox.PublishAsync(
+                        CommittedTopic.FromRuntimeName<ApplicationMessage>("ApplicationMessage"),
+                        new ApplicationMessage(request.Id),
+                        ct
+                    );
                     scheduledId = await unit.Jobs.ScheduleAsync(request, dueAt, ct);
                     if (!commit)
                     {

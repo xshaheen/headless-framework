@@ -19,4 +19,16 @@ internal static class HostFactKinds
 
     /// <summary>The project handles the request that is the subject with a class its module does not register.</summary>
     public const string RequestHandled = "request-handled";
+
+    /// <summary>
+    /// The project subscribes to the message that is the subject at run time. The open <c>Topic&lt;&gt;</c> as the subject
+    /// means that nobody can tell which messages it subscribes to.
+    /// </summary>
+    public const string MessageSubscribed = "message-subscribed";
+
+    /// <summary>
+    /// The project declares the contract of the message that is the subject, so the host knows its topic. The open
+    /// <c>Topic&lt;&gt;</c> as the subject means that nobody can tell which messages it declares.
+    /// </summary>
+    public const string MessageDeclared = "message-declared";
 }

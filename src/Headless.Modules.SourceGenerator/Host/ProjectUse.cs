@@ -2,7 +2,7 @@
 
 namespace Headless.Modules.SourceGenerator.Host;
 
-/// <summary>One place where the project adds a module, sends a request, or registers a request handler.</summary>
+/// <summary>One place where the project adds a module, sends a request, registers a request handler, or passes on a topic.</summary>
 /// <param name="Kind">One of <see cref="HostFactKinds"/>.</param>
 /// <param name="TypeName">
 /// The fully qualified type the place names, or <see langword="null"/> when it does not exist before this generator ran.

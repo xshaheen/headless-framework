@@ -26,7 +26,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
             services =>
             {
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
+                    messaging.Message(FeatureTopics.Changed, MessageLanes.Bus, "1")
                 );
                 services.AddHeadlessMessaging(setup =>
                 {
@@ -71,6 +71,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
         published.Headers.Should().NotContainKey(Headers.TenantId);
         var applicationPublish = () =>
             harness.Publisher.PublishAsync(
+                FeatureTopics.Changed,
                 new FeatureChangedMessage
                 {
                     FeatureNames = [featureName],

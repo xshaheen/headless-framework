@@ -106,7 +106,9 @@ internal static class HostProjectReader
             related is null ? null : types.Of(related),
             related is INamedTypeSymbol { IsUnboundGenericType: false, TypeArguments.Length: > 0 } closed
                 ? types.Of(closed.TypeArguments[0])
-                : null
+                : null,
+            ModuleFactReader.ValueOf<string>(fact, "Member"),
+            ModuleFactReader.ValueOf<object>(fact, "ConsumedElsewhere") is true
         );
     }
 }

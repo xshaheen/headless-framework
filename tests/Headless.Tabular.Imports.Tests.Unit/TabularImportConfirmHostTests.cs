@@ -64,6 +64,12 @@ public sealed class TabularImportConfirmHostTests : TestBase
         var (jobs, consumers) = await _RegisteredAsync(host);
         jobs.Should().BeNull("the host has no jobs");
         consumers.Should().BeEquivalentTo("tabular.import-confirm");
+        host.Services.GetRequiredService<IConsumerRegistry>()
+            .GetAll()
+            .Should()
+            .ContainSingle()
+            .Which.MessageName.Should()
+            .Be("tabular.import-confirm", "imports queued by an earlier release wait under this name");
         await host.StopAsync(AbortToken);
     }
 

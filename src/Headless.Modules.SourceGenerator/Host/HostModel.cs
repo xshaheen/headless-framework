@@ -47,6 +47,20 @@ internal sealed class HostModel
 
     public bool IsAdded(HostType module) => _added.Contains(module);
 
+    /// <summary>Whether the host references the assembly, with facts or not.</summary>
+    public bool References(string assembly) => _assemblies.Contains(assembly);
+
+    /// <summary>
+    /// Whether a part of the host is out of sight: facts in another format, or a module in a project that the host does
+    /// not reference, such as with <c>DisableTransitiveProjectReferences</c>. What a check misses may be there.
+    /// </summary>
+    public bool IsPartlyOutOfSight =>
+        UnreadableProjects.Length > 0
+        || AddedModules.Any(module =>
+            module.Assembly is { } assembly
+            && !Projects.Any(project => string.Equals(project.Name, assembly, StringComparison.Ordinal))
+        );
+
     /// <summary>
     /// Whether the project has a module that does something in this host. One that only a package reads does nothing in a
     /// host that does not reference that package.

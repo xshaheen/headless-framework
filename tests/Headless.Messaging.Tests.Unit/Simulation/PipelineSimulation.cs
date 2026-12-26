@@ -17,6 +17,8 @@ namespace Tests.Simulation;
 public sealed record PipelineOrder(string Id)
 {
     public const string Name = "tests.pipeline.order";
+
+    public static readonly SignalTopic<PipelineOrder> Topic = new(Name);
 }
 
 /// <summary>Hands every <see cref="PipelineOrder"/> to the test's <see cref="PipelineProbe"/>.</summary>
@@ -354,7 +356,7 @@ internal static class PipelineHosts
         // declaring the message a second time.
         services.ConfigureMessaging(messaging =>
         {
-            var builder = messaging.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Both);
+            var builder = messaging.Message(PipelineOrder.Topic, MessageLanes.Both);
             contract?.Invoke(builder);
         });
         configureServices?.Invoke(services);
@@ -477,7 +479,7 @@ internal static class PipelineHosts
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new PipelineOrder(id), options, cancellationToken)
+            .EnqueueAsync(PipelineOrder.Topic, new PipelineOrder(id), options, cancellationToken)
             .ConfigureAwait(false);
     }
 

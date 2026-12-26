@@ -45,8 +45,10 @@ builder.Services.AddHeadlessMessaging(setup =>
 builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().AddMessaging());
 
 builder.Services.ConfigureMessaging(messaging =>
-    messaging.Message<KafkaMessage>("sample.kafka.postgrsql", MessageLanes.Queue)
-);
+{
+    messaging.Message(KafkaMessage.Topic, MessageLanes.Queue);
+    messaging.Message(KafkaPing.Topic, MessageLanes.Queue);
+});
 
 // Declares the two unit-of-work providers this demo enlists through: the Npgsql helpers
 // (RunAsync(connection, …), Enlist(connection, transaction)) for the raw-ADO capability,

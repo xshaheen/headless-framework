@@ -339,7 +339,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await using var unitOfWork = unitOfWorkFactory.Enlist(db, transaction);
 
         // when — publish enlists the row inside the transaction, then the consumer rolls back.
-        await unitOfWork.Outbox.PublishAsync(new OrderShipped($"{marker}-1"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped($"{marker}-1"), AbortToken);
 
         await transaction.RollbackAsync(AbortToken);
         await unitOfWork.RollbackAsync();
@@ -363,7 +363,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
         await using var unitOfWork = unitOfWorkFactory.Enlist(db, transaction);
 
-        await unitOfWork.Outbox.PublishAsync(new OrderShipped($"{marker}-1"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped($"{marker}-1"), AbortToken);
 
         // when — commit the enlisting transaction, then complete the unit so after-commit work drains.
         await transaction.CommitAsync(AbortToken);
@@ -841,10 +841,10 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderShipped>("orders.shipped", MessageLanes.Bus, "2");
-            messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
-            messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
-            messaging.Message<TenantOrderCompleted>("orders.tenant-completed", MessageLanes.Bus, "1");
+            messaging.Message(OrderShipped.Topic, MessageLanes.Bus, "2");
+            messaging.Message(OrderInvoiced.Topic, MessageLanes.Bus, "3");
+            messaging.Message(ShipOrder.Topic, MessageLanes.Bus, "2");
+            messaging.Message(TenantOrderCompleted.Topic, MessageLanes.Bus, "1");
             messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.AppModule>();
         });
 
@@ -1064,7 +1064,10 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         public IExecutionStrategy Create() => new RetryOnceStrategy(dependencies);
     }
 
-    internal sealed record ShipOrder(string Name);
+    internal sealed record ShipOrder(string Name)
+    {
+        public static readonly SignalTopic<ShipOrder> Topic = new("orders.ship");
+    }
 
     internal sealed record OrderShipping(OrderEntity Order);
 
@@ -1123,11 +1126,20 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         }
     }
 
-    internal sealed record OrderShipped(string UniqueId);
+    internal sealed record OrderShipped(string UniqueId)
+    {
+        public static readonly CommittedTopic<OrderShipped> Topic = new("orders.shipped");
+    }
 
-    private sealed record OrderInvoiced(string UniqueId);
+    internal sealed record OrderInvoiced(string UniqueId)
+    {
+        public static readonly CommittedTopic<OrderInvoiced> Topic = new("orders.invoiced");
+    }
 
-    internal sealed record TenantOrderCompleted(Guid OrderId, string UniqueId);
+    internal sealed record TenantOrderCompleted(Guid OrderId, string UniqueId)
+    {
+        public static readonly CommittedTopic<TenantOrderCompleted> Topic = new("orders.tenant-completed");
+    }
 
     internal sealed class TenantConsumeEvidence
     {

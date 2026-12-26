@@ -23,7 +23,6 @@ namespace Tests;
 public abstract class InboxCommandConformanceTests : TestBase
 {
     private const string _MessageName = "tests.inbox-command";
-    private const string _NoticeName = "tests.inbox-command.notice";
 
     /// <summary>Points the context at the provider's test database.</summary>
     protected abstract void ConfigureContext(DbContextOptionsBuilder options);
@@ -259,6 +258,7 @@ public abstract class InboxCommandConformanceTests : TestBase
                     await call
                         .Services.GetRequiredService<IBus>()
                         .PublishAsync(
+                            InboxCommandNotice.Topic,
                             new InboxCommandNotice(noticeId),
                             new PublishOptions { DeliveryMode = deliveryMode },
                             call.CancellationToken
@@ -298,7 +298,9 @@ public abstract class InboxCommandConformanceTests : TestBase
         await provider.SetupResourcesAndBootstrapAsync(AbortToken);
 
         // when
-        await provider.GetRequiredService<IBus>().PublishAsync(new InboxCommandMessage(state.Id), AbortToken);
+        await provider
+            .GetRequiredService<IBus>()
+            .PublishAsync(InboxCommandMessage.Topic, new InboxCommandMessage(state.Id), AbortToken);
         await attemptDone.Task.Bounded();
 
         // then
@@ -395,8 +397,8 @@ public abstract class InboxCommandConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxCommandMessage>(_MessageName, MessageLanes.Bus);
-            messaging.Message<InboxCommandNotice>(_NoticeName, MessageLanes.Bus);
+            messaging.Message(InboxCommandMessage.Topic, MessageLanes.Bus);
+            messaging.Message(InboxCommandNotice.Topic, MessageLanes.Bus);
             messaging.AddModule<InboxCommandModule>();
         });
 
@@ -484,9 +486,15 @@ public abstract class InboxCommandConformanceTests : TestBase
         PooledFactory,
     }
 
-    public sealed record InboxCommandMessage(Guid Id);
+    public sealed record InboxCommandMessage(Guid Id)
+    {
+        public static readonly SignalTopic<InboxCommandMessage> Topic = new("tests.inbox-command");
+    }
 
-    public sealed record InboxCommandNotice(Guid Id);
+    public sealed record InboxCommandNotice(Guid Id)
+    {
+        public static readonly SignalTopic<InboxCommandNotice> Topic = new("tests.inbox-command.notice");
+    }
 
     public sealed class InboxCommandEffect
     {
@@ -546,6 +554,9 @@ public abstract class InboxCommandConformanceTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(InboxCommandMessage.Topic);
+            catalog.AddTopic(InboxCommandNotice.Topic);
+
             catalog.AddBusConsumer<InboxCommandConsumer, InboxCommandMessage>(
                 "tests.inbox-command.consumer",
                 everyInstance: false,

@@ -441,18 +441,6 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     }
 
     /// <inheritdoc />
-    public IMessagingBuilder WithMessageNameMapping<TMessage>(string messageName)
-        where TMessage : class
-    {
-        MessagingOptions.ValidateMessageName(messageName);
-
-        // Folded with every other declaration when the host's consumer registry freezes, where a second mapping of the
-        // type to a different name fails.
-        Services.AddSingleton<MessageDeclaration>(new MessageNameMappingDeclaration(typeof(TMessage), messageName));
-        return this;
-    }
-
-    /// <inheritdoc />
     public IMessagingBuilder UseConventions(Action<MessagingConventions> configure)
     {
         Argument.IsNotNull(configure);

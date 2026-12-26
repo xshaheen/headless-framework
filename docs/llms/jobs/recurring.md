@@ -139,6 +139,11 @@ using Headless.Messaging;
 
 public sealed record InvoiceRunDue(DateTimeOffset DueAt);
 
+public static class BillingTopics
+{
+    public static readonly SignalTopic<InvoiceRunDue> InvoiceRunDue = new("billing.invoice-run-due");
+}
+
 [Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
 public sealed class InvoiceRunJob(IBus bus) : IJob
 {
@@ -148,6 +153,7 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 
         // context.Id is the occurrence's row id: every attempt of this occurrence publishes under one message id.
         await bus.PublishAsync(
+            BillingTopics.InvoiceRunDue,
             message,
             new PublishOptions { MessageId = $"billing.invoice-run:{context.Id:N}" },
             cancellationToken
@@ -158,7 +164,7 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 
 - **What deduplicates.** The consumer's inbox, for a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, while the first copy's inbox row is retained (`InboxRetention`, 30 days by default). The outbox stores each attempt's publish as its own row. [When a publish throws](../messaging/publishing.md#when-a-publish-throws) lists the cases where the handler can still run twice, so keep it idempotent by business key.
 - **What shares an id.** `JobContext.Id` stays the same across retries, crash re-runs, and requeues of one occurrence. The next tick, and a misfire recovery run, are new occurrences with new ids, so each publishes a new message. When the message must be unique per period whichever occurrence sends it, build the id from `context.ScheduledFor` instead.
-- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
+- **Atomic with the job's own writes.** An injected `IBus` publishes on its own commit. When the publish must commit or roll back with the job's database writes, declare its topic as a `CommittedTopic<T>` and publish through `unit.Outbox` instead ([atomic-enqueue.md](atomic-enqueue.md)).
 
 **Verify:** in an integration test on PostgreSQL or SQL Server messaging storage, give the job one retry and make it throw after the publish on its first attempt (`context.RetryCount == 0`). Assert that the job ran twice and the consumer's handler ran once. The dashboard's Published view shows two rows under one message id.
 

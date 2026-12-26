@@ -46,11 +46,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
             s.TryAddSingleton<INotificationDelivery, MessagingNotificationDelivery>();
             s.ConfigureMessaging(static messaging =>
             {
-                messaging.Message<NotificationDispatchMessage>(
-                    NotificationDispatchMessage.MessageName,
-                    MessageLanes.Queue,
-                    "1"
-                );
+                messaging.Message(NotificationTopics.Dispatch, MessageLanes.Queue, "1");
             });
             GeneratedConsumers.Record<AppModule>(s);
         });

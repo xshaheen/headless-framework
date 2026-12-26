@@ -19,6 +19,8 @@ namespace Headless.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 {
+    private const int _MessageNameMaxLength = 200;
+
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [DiagnosticDescriptors.InvalidKeyDeclaration, DiagnosticDescriptors.UndeclaredKey];
 
@@ -44,10 +46,11 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var isDefinition = keys.IsDefinition(type);
-        var isKeyless = !isDefinition && keys.IsKeyless(type);
+        var isTopic = keys.IsTopic(type);
+        var isDefinition = !isTopic && keys.IsDefinition(type);
+        var isKeyless = !isTopic && !isDefinition && keys.IsKeyless(type);
 
-        if (!isDefinition && !isKeyless && !keys.IsKeyed(type))
+        if (!isTopic && !isDefinition && !isKeyless && !keys.IsKeyed(type))
         {
             return;
         }
@@ -60,7 +63,8 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 
         var refusal = _FindBlankName(creation)
             ?? (
-                isDefinition ? _FindRefusedScope(creation)
+                isTopic ? _FindRefusedMessageName(creation)
+                : isDefinition ? _FindRefusedScope(creation)
                 : isKeyless ? _FindRefusedSeparator(creation)
                 : _FindRefusedFormatter(creation, type, keys)
             );
@@ -74,14 +78,18 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 
         var problem =
             !_IsStaticReadonlyField(creation) ? "outside a 'static readonly' field"
+            // The generated module reads the value of the field, and the build does not run a constructor.
+            : isTopic && _FindTarget(creation) is ISimpleAssignmentOperation
+                ? "in a static constructor, where the generated module cannot find it"
             : !_HasConstantName(creation) ? "with a name that is not a constant"
             : null;
 
         if (problem is not null)
         {
-            var otherwise = isDefinition
-                ? $"call '{type.Name}.FromRuntimeName' when the name exists only at run time"
-                : $"pass the part that varies as the key of a '{_GetKeyedName(type)}'";
+            var otherwise =
+                isTopic || isDefinition
+                    ? $"call '{type.Name}.FromRuntimeName' when the name exists only at run time"
+                    : $"pass the part that varies as the key of a '{_GetKeyedName(type)}'";
 
             _Report(context, DiagnosticDescriptors.UndeclaredKey, creation, type, problem, otherwise);
         }
@@ -140,6 +148,41 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
         return $"its scope is not a member of '{scope.Name}'; pass one of its members";
     }
 
+    /// <summary>
+    /// Says why a topic refuses its name, when the name is known. A broker address is built from the name, so it allows only
+    /// characters that every broker accepts.
+    /// </summary>
+    private static string? _FindRefusedMessageName(IObjectCreationOperation creation)
+    {
+        if (_FindArgument(creation, ordinal: 0)?.ConstantValue is not { HasValue: true, Value: string name })
+        {
+            return null;
+        }
+
+        if (name.Length > _MessageNameMaxLength)
+        {
+            return $"its name has {name.Length} characters; shorten it to {_MessageNameMaxLength}";
+        }
+
+        if (name[0] == '.' || name[name.Length - 1] == '.' || name.Contains(".."))
+        {
+            return $"its name '{name}' has an empty part; put text on both sides of every dot";
+        }
+
+        foreach (var character in name)
+        {
+            if (
+                character
+                is not ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '-' or '_')
+            )
+            {
+                return $"its name '{name}' contains '{character}'; use ASCII letters, digits, dots, hyphens, and underscores";
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Says why a key that takes no value refuses its name, when the name is known.</summary>
     private static string? _FindRefusedSeparator(IObjectCreationOperation creation)
     {
@@ -192,6 +235,18 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 
     private static bool _IsStaticReadonlyField(IObjectCreationOperation creation)
     {
+        return _FindTarget(creation) switch
+        {
+            IFieldInitializerOperation { InitializedFields: { Length: > 0 } fields } => _IsStaticReadonly(fields[0]),
+            // The compiler allows this only in the static constructor, which runs once.
+            ISimpleAssignmentOperation { Target: IFieldReferenceOperation target } => _IsStaticReadonly(target.Field),
+            _ => false,
+        };
+    }
+
+    /// <summary>Finds what takes the created key, behind any conversion.</summary>
+    private static IOperation? _FindTarget(IObjectCreationOperation creation)
+    {
         var parent = creation.Parent;
 
         while (parent is IConversionOperation)
@@ -199,13 +254,7 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
             parent = parent.Parent;
         }
 
-        return parent switch
-        {
-            IFieldInitializerOperation { InitializedFields: { Length: > 0 } fields } => _IsStaticReadonly(fields[0]),
-            // The compiler allows this only in the static constructor, which runs once.
-            ISimpleAssignmentOperation { Target: IFieldReferenceOperation target } => _IsStaticReadonly(target.Field),
-            _ => false,
-        };
+        return parent;
     }
 
     private static bool _IsStaticReadonly(IFieldSymbol field)

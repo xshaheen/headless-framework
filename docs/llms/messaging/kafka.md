@@ -39,9 +39,14 @@ setup.Tune(PlaceOrderWorker.Identity, consumer =>
 services.AddModule<Orders.AppModule>();
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<PlaceOrder>("orders.place", MessageLanes.Queue)
+        .Message(OrderTopics.Place, MessageLanes.Queue)
         .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())))
 );
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<PlaceOrder> Place = new("orders.place");
+}
 
 [QueueConsumer(Identity)]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>

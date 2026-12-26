@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// <summary>The message declarations of one host, folded into the contracts, effective single-lane policies, and names they establish.</summary>
 /// <param name="Contracts">One contract per declared message type, in first-declaration order.</param>
 /// <param name="Routes">The allowed route each contract contributes.</param>
-/// <param name="NameMappings">The raw name mappings, in declaration order.</param>
 /// <param name="Restrictions">
 /// The single allowed lane for every message type limited to one lane on this host, either by its declared
 /// <see cref="MessageLanes"/> or by a host-local <c>RestrictTo&lt;T&gt;</c> narrowing.
@@ -15,7 +14,6 @@ namespace Headless.Messaging;
 internal sealed record MessageDeclarationFold(
     IReadOnlyList<MessageContract> Contracts,
     IReadOnlyList<MessageRegistration> Routes,
-    IReadOnlyList<MessageNameMappingDeclaration> NameMappings,
     IReadOnlyDictionary<Type, MessageLane> Restrictions
 )
 {
@@ -27,13 +25,12 @@ internal sealed record MessageDeclarationFold(
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// Two contract declarations or two lane restrictions for one message type differ, a lane restriction targets a
-    /// message type with no explicit <c>Message&lt;T&gt;</c> declaration, or a restriction attempts to switch a
+    /// message type with no explicit <c>Message(topic, …)</c> declaration, or a restriction attempts to switch a
     /// single-lane contract to the other lane.
     /// </exception>
     public static MessageDeclarationFold Create(IEnumerable<MessageDeclaration> declarations)
     {
         var contracts = new List<MessageContract>();
-        var nameMappings = new List<MessageNameMappingDeclaration>();
         var hostRestrictions = new Dictionary<Type, MessageLane>();
 
         foreach (var declaration in declarations)
@@ -42,9 +39,6 @@ internal sealed record MessageDeclarationFold(
             {
                 case MessageContract contract:
                     _AddContract(contracts, contract);
-                    break;
-                case MessageNameMappingDeclaration mapping:
-                    nameMappings.Add(mapping);
                     break;
                 case MessageLaneRestrictionDeclaration restriction:
                     _AddRestriction(hostRestrictions, restriction);
@@ -70,8 +64,8 @@ internal sealed record MessageDeclarationFold(
                 {
                     throw new InvalidOperationException(
                         $"Message type {messageType.FullName ?? messageType.Name} is restricted to lane {restrictedLane}, "
-                            + $"but no explicit Message<{messageType.Name}>(...) contract was declared on this host. "
-                            + $"Declare Message<{messageType.Name}>(...) with ConfigureMessaging, or remove the lane restriction."
+                            + "but this host declares no contract for it. Declare Message(topic, lanes) with its topic inside "
+                            + "ConfigureMessaging, or remove the lane restriction."
                     );
                 }
 
@@ -119,12 +113,7 @@ internal sealed record MessageDeclarationFold(
             }
         }
 
-        return new MessageDeclarationFold(
-            contracts,
-            routes.ToArray(),
-            nameMappings,
-            effectiveRestrictions.AsReadOnly()
-        );
+        return new MessageDeclarationFold(contracts, routes.ToArray(), effectiveRestrictions.AsReadOnly());
     }
 
     private static bool _TryGetSingleLane(MessageLanes lanes, out MessageLane lane)
@@ -202,8 +191,3 @@ internal sealed record MessageDeclarationFold(
         );
     }
 }
-
-/// <summary>One <c>WithMessageNameMapping&lt;T&gt;(name)</c> call: a raw name for the type on both lanes.</summary>
-/// <param name="MessageType">The message type.</param>
-/// <param name="Name">The raw logical message name.</param>
-internal sealed record MessageNameMappingDeclaration(Type MessageType, string Name) : MessageDeclaration(MessageType);

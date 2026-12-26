@@ -98,7 +98,7 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<CbTestMessage>(_MessageName, MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(CbTestMessage.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<CbTestConsumer>();
@@ -371,7 +371,10 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
 
 // Supporting types
 
-public sealed record CbTestMessage(string Id);
+public sealed record CbTestMessage(string Id)
+{
+    public static readonly SignalTopic<CbTestMessage> Topic = new("cb.test.messageName");
+}
 
 [BusConsumer("tests.circuit-breaker")]
 public sealed class CbTestConsumer : IConsume<CbTestMessage>

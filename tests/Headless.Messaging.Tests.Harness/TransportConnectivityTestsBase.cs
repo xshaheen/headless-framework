@@ -66,7 +66,10 @@ public abstract class TransportConnectivityTestsBase : TestBase
                 builder.SetMinimumLevel(LogLevel.Information);
             });
             services.ConfigureMessaging(messaging =>
-                messaging.Message<ConnectivityProbeMessage>(ProbeMessageName, MessageLanes.Both)
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<ConnectivityProbeMessage>(ProbeMessageName),
+                    MessageLanes.Both
+                )
             );
             services.AddHeadlessMessaging(setup =>
             {

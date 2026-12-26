@@ -785,7 +785,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxRetryBatchMessage>(_BatchFlushMessageName, MessageLanes.Bus);
+            messaging.Message(InboxRetryBatchMessage.Topic, MessageLanes.Bus);
             messaging.AddModule<InboxRetryBatchModule>();
         });
 
@@ -1187,7 +1187,10 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         }
     }
 
-    public sealed record InboxRetryBatchMessage(Guid Id);
+    public sealed record InboxRetryBatchMessage(Guid Id)
+    {
+        public static readonly SignalTopic<InboxRetryBatchMessage> Topic = new("tests.inbox-batch-flush");
+    }
 
     /// <summary>How many times the batch handler was entered.</summary>
     public sealed class BatchFlushState
@@ -1201,7 +1204,10 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
 
     public sealed class InboxRetryBatchModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxRetryBatchMessage.Topic);
+
             catalog.AddBusBatchConsumer<InboxRetryBatchConsumer, InboxRetryBatchMessage>(
                 $"{_BatchFlushMessageName}.consumer",
                 everyInstance: false,
@@ -1210,6 +1216,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
                         .CreateInstance<InboxRetryBatchConsumer>(services)
                         .ConsumeAsync((ConsumeBatchContext<InboxRetryBatchMessage>)context, cancellationToken)
             );
+        }
     }
 
     /// <summary>

@@ -188,7 +188,7 @@ public sealed class NatsSubjectResolverTests : TestBase
 
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<OrderPlaced>(_Name, lanes);
+            var contract = messaging.Message(OrderPlaced.Topic, lanes);
             configureContract?.Invoke(contract);
             configureMessaging?.Invoke(messaging);
         });
@@ -221,7 +221,10 @@ public sealed class NatsSubjectResolverTests : TestBase
         return new TransportMessage(headers, "body"u8.ToArray());
     }
 
-    public sealed record OrderPlaced(string CustomerId);
+    public sealed record OrderPlaced(string CustomerId)
+    {
+        public static readonly SignalTopic<OrderPlaced> Topic = new("orders.placed");
+    }
 
     public sealed record UndeclaredMessage;
 }

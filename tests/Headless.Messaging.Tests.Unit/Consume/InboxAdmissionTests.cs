@@ -115,6 +115,7 @@ public sealed class InboxAdmissionTests : TestBase
         await using var host = await PipelineHosts.StartAsync(probe, AbortToken);
         await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
+                PipelineOrder.Topic,
                 (context, _, cancellationToken) =>
                 {
                     if (probe.Attempts(context.Message.Id) == 0)
@@ -126,7 +127,6 @@ public sealed class InboxAdmissionTests : TestBase
                 },
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = PipelineOrder.Name,
                     Identity = "tests.pipeline.runtime-settle",
                     HandlerId = "tests.pipeline.runtime-settle",
                 },
@@ -140,6 +140,7 @@ public sealed class InboxAdmissionTests : TestBase
             await scope
                 .ServiceProvider.GetRequiredService<IBus>()
                 .PublishAsync(
+                    PipelineOrder.Topic,
                     new PipelineOrder(_OrderId),
                     new PublishOptions { MessageId = "runtime-commit-1", DeliveryMode = DeliveryMode.Direct },
                     AbortToken

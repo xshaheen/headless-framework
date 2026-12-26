@@ -64,7 +64,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // when the write ran in tenant-a, and the unit completes after the code left it
         await _sut.SetAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         _currentTenant.Id.Returns((string?)null);
         await _CommitAsync();
 
@@ -81,6 +81,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         _currentTenant.Received(1).Change("tenant-a", "Tenant A");
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m =>
                     m.FeatureNames.Single() == "Reports"
                     && m.ProviderName == _Writer
@@ -122,9 +123,9 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         await _writer
             .DidNotReceiveWithAnyArgs()
             .SetAllVersionedAsync(default!, default, default!, cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
-        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
     }
 
     [Fact]
@@ -304,10 +305,11 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         // then
         await _fallback.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(FeatureTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m => m.FeatureNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None

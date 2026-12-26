@@ -256,16 +256,16 @@ builder.Services.AddHeadlessMessaging(setup =>
     });
 });
 
-// The Contracts view lists declared contracts only. Each keeps the name its type already publishes under by
-// convention, so declaring it renames no stored row.
+// The Contracts view lists declared contracts only. Each contract takes its name from the
+// message's topic, so declaring it renames no stored row.
 builder.Services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<SandboxOrderPlaced>(nameof(SandboxOrderPlaced), MessageLanes.Bus);
-    messaging.Message<SandboxPaymentCaptured>(nameof(SandboxPaymentCaptured), MessageLanes.Bus);
-    messaging.Message<SandboxShipmentRequested>(nameof(SandboxShipmentRequested), MessageLanes.Queue);
-    messaging.Message<SandboxStockCounted>(nameof(SandboxStockCounted), MessageLanes.Queue);
+    messaging.Message(SandboxOrderPlaced.Topic, MessageLanes.Bus);
+    messaging.Message(SandboxPaymentCaptured.Topic, MessageLanes.Bus);
+    messaging.Message(SandboxShipmentRequested.Topic, MessageLanes.Queue);
+    messaging.Message(SandboxStockCounted.Topic, MessageLanes.Queue);
     messaging
-        .Message<SandboxDocumentAttached>(nameof(SandboxDocumentAttached), MessageLanes.Bus)
+        .Message(SandboxDocumentAttached.Topic, MessageLanes.Bus)
         .OnBus(bus => bus.ClaimCheck(SandboxDocumentAttached.ClaimCheckThresholdBytes));
 });
 

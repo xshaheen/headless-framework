@@ -6,7 +6,7 @@ namespace Headless.Hosting;
 
 /// <summary>
 /// Heads the <see cref="ModuleFactAttribute"/> values of an assembly. Only generated code writes it, and only builds and
-/// tools read it: the running application never does.
+/// tools read it. The running application reads it only to name a module in an error.
 /// </summary>
 /// <param name="factFormat">
 /// The version of the fact format. A reader that knows another version skips the assembly's facts instead of misreading

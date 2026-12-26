@@ -532,7 +532,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<CancellationExecutorTestMessage>("test.messageName", MessageLanes.Bus)
+            messaging.Message(CancellationExecutorTestMessage.Topic, MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {

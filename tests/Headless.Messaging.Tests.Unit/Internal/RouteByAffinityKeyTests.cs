@@ -30,9 +30,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.ConfigureMessaging(messaging =>
-            messaging
-                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
-                .RouteBy(static m => $"order:{m.OrderId}")
+            messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(static m => $"order:{m.OrderId}")
         );
 
         await using var provider = services.BuildServiceProvider();
@@ -40,17 +38,28 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
 
-        var busPrepared = factory.Create(new OrderUpdated("42"), new PublishOptions());
+        var busPrepared = factory.Create(OrderUpdated.Topic, new OrderUpdated("42"), new PublishOptions());
         busPrepared.Message.Headers[Headers.RoutingAffinityKey].Should().Be("order:42");
 
-        var queuePrepared = factory.Create(new OrderUpdated("42"), new QueueOptions(), lane: MessageLane.Queue);
+        var queuePrepared = factory.Create(
+            OrderUpdated.Topic,
+            new OrderUpdated("42"),
+            new QueueOptions(),
+            lane: MessageLane.Queue
+        );
         queuePrepared.Message.Headers[Headers.RoutingAffinityKey].Should().Be("order:42");
 
-        var outboxPrepared = factory.Create(new OrderUpdated("42"), new OutboxOptions(), lane: MessageLane.Bus);
+        var outboxPrepared = factory.Create(
+            OrderUpdated.Topic,
+            new OrderUpdated("42"),
+            new OutboxOptions(),
+            lane: MessageLane.Bus
+        );
         outboxPrepared.Message.Headers[Headers.RoutingAffinityKey].Should().Be("order:42");
 
         // Explicit per-call RoutingAffinityKey takes precedence over RouteBy.
         var overridePrepared = factory.Create(
+            OrderUpdated.Topic,
             new OrderUpdated("42"),
             new PublishOptions { RoutingAffinityKey = "override:99" }
         );
@@ -71,14 +80,14 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(_ => key)
+            messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(_ => key)
         );
 
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
-        var prepared = factory.Create(new OrderUpdated("42"), new PublishOptions());
+        var prepared = factory.Create(OrderUpdated.Topic, new OrderUpdated("42"), new PublishOptions());
 
         prepared.Message.Headers.Should().NotContainKey(Headers.RoutingAffinityKey);
     }
@@ -95,7 +104,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
+                .Message(OrderUpdated.Topic, MessageLanes.Both)
                 .RouteBy(static _ => throw new InvalidOperationException("boom"))
         );
 
@@ -103,7 +112,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
-        var act = () => factory.Create(new OrderUpdated("42"), new PublishOptions());
+        var act = () => factory.Create(OrderUpdated.Topic, new OrderUpdated("42"), new PublishOptions());
 
         act.Should()
             .Throw<InvalidOperationException>()
@@ -123,16 +132,14 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.ConfigureMessaging(messaging =>
-            messaging
-                .Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both)
-                .RouteBy(static m => $"order:\n{m.OrderId}")
+            messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(static m => $"order:\n{m.OrderId}")
         );
 
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
 
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
-        var act = () => factory.Create(new OrderUpdated("42"), new PublishOptions());
+        var act = () => factory.Create(OrderUpdated.Topic, new OrderUpdated("42"), new PublishOptions());
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*control characters*");
     }
@@ -171,10 +178,10 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         conflicting.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"a:{m.OrderId}")
+            messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(static m => $"a:{m.OrderId}")
         );
         conflicting.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"b:{m.OrderId}")
+            messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(static m => $"b:{m.OrderId}")
         );
 
         await using var conflictingProvider = conflicting.BuildServiceProvider();
@@ -190,7 +197,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
         services.ConfigureMessaging(messaging =>
         {
-            captured = messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both);
+            captured = messaging.Message(OrderUpdated.Topic, MessageLanes.Both);
             var nullAct = () => captured.RouteBy(null!);
             nullAct.Should().Throw<ArgumentNullException>().WithParameterName("selector");
         });
@@ -267,11 +274,13 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
         // when: publishing directly and durably through the named transport with a key the default transport rejects
         await partnerQueue.EnqueueAsync(
+            OrderUpdated.Topic,
             new OrderUpdated("42"),
             new QueueOptions { DeliveryMode = DeliveryMode.Direct, RoutingAffinityKey = key },
             AbortToken
         );
         var durableReceipt = await partnerQueue.EnqueueAsync(
+            OrderUpdated.Topic,
             new OrderUpdated("43"),
             new QueueOptions { DeliveryMode = DeliveryMode.Durable, RoutingAffinityKey = key },
             AbortToken
@@ -281,6 +290,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
             .RunAsync(
                 (unit, cancellationToken) =>
                     unit.Outbox.EnqueueAsync(
+                        CommittedTopic.FromRuntimeName<OrderUpdated>(_OrderUpdatedName),
                         new OrderUpdated("44"),
                         new OutboxOptions { TransportName = partner, RoutingAffinityKey = key },
                         cancellationToken
@@ -327,12 +337,14 @@ public sealed class RouteByAffinityKeyTests : TestBase
         // when
         var directAct = () =>
             partnerQueue.EnqueueAsync(
+                OrderUpdated.Topic,
                 new OrderUpdated("42"),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct, RoutingAffinityKey = invalidKey },
                 AbortToken
             );
         var durableAct = () =>
             partnerQueue.EnqueueAsync(
+                OrderUpdated.Topic,
                 new OrderUpdated("43"),
                 new QueueOptions { DeliveryMode = DeliveryMode.Durable, RoutingAffinityKey = invalidKey },
                 AbortToken
@@ -363,9 +375,7 @@ public sealed class RouteByAffinityKeyTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
             setup.AddTransport(partnerName).UseInMemory();
         });
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Queue)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(OrderUpdated.Topic, MessageLanes.Queue));
         TransportCapabilityOverrides.Replace(
             services,
             transportName: null,
@@ -427,8 +437,11 @@ public sealed class RouteByAffinityKeyTests : TestBase
 
     private static void _DeclareOrderUpdated(MessagingContributionBuilder messaging)
     {
-        messaging.Message<OrderUpdated>(_OrderUpdatedName, MessageLanes.Both).RouteBy(static m => $"order:{m.OrderId}");
+        messaging.Message(OrderUpdated.Topic, MessageLanes.Both).RouteBy(static m => $"order:{m.OrderId}");
     }
 
-    public sealed record OrderUpdated(string OrderId);
+    public sealed record OrderUpdated(string OrderId)
+    {
+        public static readonly SignalTopic<OrderUpdated> Topic = new("orders.updated");
+    }
 }

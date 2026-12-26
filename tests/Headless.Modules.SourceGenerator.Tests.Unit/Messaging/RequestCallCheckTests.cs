@@ -27,6 +27,11 @@ public sealed class RequestCallCheckTests : TestBase
             public sealed record GetQuote(string Sku);
             public sealed record Quote(decimal Price);
             public sealed record OtherQuote(decimal Price);
+
+            public static class PricingTopics
+            {
+                public static readonly SignalTopic<GetQuote> GetQuote = new("pricing.get-quote");
+            }
         }
 
         """;
@@ -234,7 +239,7 @@ public sealed class RequestCallCheckTests : TestBase
                     public sealed class Pricing(IRequestClient? requests)
                     {
                         public Task<global::Pricing.OtherQuote>? QuoteAsync() =>
-                            requests?.RequestAsync<global::Pricing.GetQuote, global::Pricing.OtherQuote>(new global::Pricing.GetQuote("sku"));
+                            requests?.RequestAsync<global::Pricing.GetQuote, global::Pricing.OtherQuote>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"));
                     }
                 }
                 """;
@@ -259,9 +264,9 @@ public sealed class RequestCallCheckTests : TestBase
                 {
                     public sealed class Requests(IRequestClient requests)
                     {
-                        public Task<TResponse> SendAsync<TRequest, TResponse>(TRequest request)
+                        public Task<TResponse> SendAsync<TRequest, TResponse>(SignalTopic<TRequest> topic, TRequest request)
                             where TRequest : class
-                            where TResponse : class => requests.RequestAsync<TRequest, TResponse>(request);
+                            where TResponse : class => requests.RequestAsync<TRequest, TResponse>(topic, request);
                     }
                 }
                 """;
@@ -345,7 +350,7 @@ public sealed class RequestCallCheckTests : TestBase
             public sealed class CheckoutPricing(IRequestClient requests)
             {
                 public Task<Reply<global::{{responseType}}>> QuoteAsync(CancellationToken cancellationToken) =>
-                    requests.GetReplyAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
+                    requests.GetReplyAsync<global::Pricing.GetQuote, global::{{responseType}}>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
         }
         """;
@@ -360,7 +365,7 @@ public sealed class RequestCallCheckTests : TestBase
             public sealed class CheckoutPricing(IRequestClient requests)
             {
                 public Task<global::{{responseType}}> QuoteAsync(CancellationToken cancellationToken) =>
-                    requests.RequestAsync<global::Pricing.GetQuote, global::{{responseType}}>(new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
+                    requests.RequestAsync<global::Pricing.GetQuote, global::{{responseType}}>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
         }
         """;

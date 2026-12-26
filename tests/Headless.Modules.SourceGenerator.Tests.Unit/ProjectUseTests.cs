@@ -27,6 +27,12 @@ public sealed class ProjectUseTests : TestBase
         }
         """;
 
+    private const string _Subscriber = """
+        public sealed record Placed(int Id);
+        public static class Topics { public static readonly SignalTopic<Placed> Placed = new("orders.placed"); }
+
+        """;
+
     [Theory]
     [InlineData("static void Go(object routes) => routes.MapPostRequest<Order, int>(\"/orders\");", "Order")]
     [InlineData("static void Go(object routes) => routes.MapDeleteRequest<Order>(\"/orders\");", "Order")]
@@ -93,6 +99,67 @@ public sealed class ProjectUseTests : TestBase
     public void should_state_nothing_about_a_type_that_another_file_cannot_name(string method)
     {
         _Facts($"file static class Sender {{ {method} }}", "request-sent").Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        "static void Go(IRuntimeSubscriber bus, Topic<Placed> topic) => bus.SubscribeAsync(topic, null!);",
+        "Placed"
+    )]
+    [InlineData("static void Go(IRuntimeSubscriber bus) => bus.SubscribeAsync(Topics.Placed, null!);", "Placed")]
+    [InlineData(
+        "static void Go(IRuntimeSubscriber bus, Topic<Placed[]> topic) => bus.SubscribeAsync(topic, null!);",
+        "Placed[]"
+    )]
+    [InlineData(
+        "static void Go<T>(IRuntimeSubscriber bus, Topic<T> topic) where T : class => bus.SubscribeAsync(topic, null!);",
+        "Headless.Messaging.Topic<>"
+    )]
+    [InlineData(
+        "static void Go<T>(IRuntimeSubscriber bus, Topic<Page<T[]>> topic) => bus.SubscribeAsync(topic, null!);",
+        "Headless.Messaging.Topic<>"
+    )]
+    public void should_state_the_message_that_a_place_subscribes_to(string method, string message)
+    {
+        _Facts(_Subscriber + $"public static class Listener {{ {method} }}", "message-subscribed")
+            .Should()
+            .Equal(
+                $"[assembly: global::Headless.Hosting.ModuleFact(\"message-subscribed\", typeof(global::{message}))]"
+            );
+    }
+
+    [Theory]
+    [InlineData(
+        "services.ConfigureMessaging(messaging => messaging.Message(Topics.Placed, MessageLanes.Bus));",
+        "Placed"
+    )]
+    [InlineData(
+        "services.ConfigureMessaging(messaging => messaging.Message(SignalTopic.FromRuntimeName<Placed>(Environment.MachineName), MessageLanes.Bus));",
+        "Placed"
+    )]
+    public void should_state_the_message_that_a_place_declares_by_hand(string statement, string message)
+    {
+        _Facts(
+                _Subscriber
+                    + $"public static class Setup {{ static void Go(IServiceCollection services) {{ {statement} }} }}",
+                "message-declared"
+            )
+            .Should()
+            .Equal($"[assembly: global::Headless.Hosting.ModuleFact(\"message-declared\", typeof(global::{message}))]");
+    }
+
+    [Theory]
+    [InlineData(
+        "static void Go(Feed feed) => feed.SubscribeAsync(\"placed\"); public sealed class Feed { public void SubscribeAsync(string name) { } }"
+    )]
+    [InlineData(
+        "static void Go(Dialog dialog) => dialog.Message(1); public sealed class Dialog { public void Message(int id) { } }"
+    )]
+    public void should_read_no_topic_in_a_call_that_takes_none(string method)
+    {
+        var source = $"public static class Other {{ {method} }}";
+
+        _Facts(source, "message-subscribed").Concat(_Facts(source, "message-declared")).Should().BeEmpty();
     }
 
     [Fact]

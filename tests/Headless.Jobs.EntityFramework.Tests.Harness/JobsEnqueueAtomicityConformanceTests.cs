@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -163,7 +164,11 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
                 await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
                 // The enlisted surface: an IBus publish would write a standalone row that survives the
                 // rollback this test forces, which is exactly the non-atomic outcome it guards against.
-                await unitOfWork.Outbox.PublishAsync(new CapstoneMessage(job.Id), innerCt);
+                await unitOfWork.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<CapstoneMessage>("CapstoneMessage"),
+                    new CapstoneMessage(job.Id),
+                    innerCt
+                );
                 await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
             },
             ct

@@ -12,7 +12,7 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-builder.Services.ConfigureMessaging(messaging => messaging.Message<Person>("test-message", MessageLanes.Queue));
+builder.Services.ConfigureMessaging(messaging => messaging.Message(Person.Topic, MessageLanes.Queue));
 
 builder.Services.AddModule<Headless.Messaging.Redis.SqlServer.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>

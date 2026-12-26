@@ -163,7 +163,8 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _timeProvider
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatedMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatedMessage.Topic, new CoordinatedMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -195,19 +196,19 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
 
     private MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(CoordinatedMessage), "coordinated.message");
-
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             _timeProvider,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant()
         );
     }
 
-    private sealed record CoordinatedMessage(string Value);
+    private sealed record CoordinatedMessage(string Value)
+    {
+        public static readonly CommittedTopic<CoordinatedMessage> Topic = new("coordinated.message");
+    }
 
     private sealed class RecordingCommittedDispatcher(InMemoryDataStorage storage)
         : IDispatcher,

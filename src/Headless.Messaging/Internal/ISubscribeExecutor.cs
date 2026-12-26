@@ -1429,54 +1429,34 @@ internal sealed class SubscribeExecutor(
                 var callbackCausationId = message.Origin.Id;
                 var callbackSequence = message.Origin.GetCorrelationSequence() + 1;
 
-                if (unitOfWork is not null)
-                {
-                    // Transactional tier: publish through the unit the inbox transaction runner enlisted and handed
-                    // down, so the callback response joins the handler's transaction and is discarded when it
-                    // rolls back. The autonomous IBus would leave the response behind.
-                    await unitOfWork
-                        .Outbox.PublishAsync(
-                            ret.Result,
-                            new OutboxOptions
-                            {
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                // Chain the next hop: the published response carries this callback name so its
-                                // consumer can react and publish a further response.
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    // Non-transactional tier: no unit of work is bound here, and the bus publishes autonomously,
-                    // so the callback response is a standalone durable write that outlives the dispatch scope.
-                    await provider
-                        .GetRequiredService<IBus>()
-                        .PublishAsync(
-                            ret.Result,
-                            new PublishOptions
-                            {
-                                DeliveryMode = DeliveryMode.Durable,
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
+                var callbackOptions = unitOfWork is null
+                    ? (MessageOptions)new PublishOptions { DeliveryMode = DeliveryMode.Durable }
+                    : new OutboxOptions();
+
+                // Transactional tier: the response joins the unit the inbox transaction runner enlisted and handed down,
+                // so it is discarded when the handler's transaction rolls back. Non-transactional tier: no unit is bound
+                // here, so the response is a standalone durable write that outlives the dispatch scope.
+                await provider
+                    .GetRequiredService<MessagePublisher>()
+                    .PublishCallbackAsync(
+                        ret.CallbackName,
+                        ret.Result,
+                        callbackOptions with
+                        {
+                            Headers = ret.CallbackHeader,
+                            MessageType = ret.ResultMessageType,
+                            CorrelationId = callbackCorrelationId,
+                            CausationId = callbackCausationId,
+                            CorrelationSequence = callbackSequence,
+                            // Chain the next hop: the published response carries this callback name so its
+                            // consumer can react and publish a further response.
+                            CallbackName = ret.ResponseCallbackName,
+                        },
+                        unitOfWork,
+                        // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
             }
 
             var pendingReply = _ResolveReply(message, descriptor, ret, traceHandle);

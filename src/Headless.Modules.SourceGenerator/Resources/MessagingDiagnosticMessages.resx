@@ -102,4 +102,22 @@
   <data name="MixedConsumeAndConsumeBatchMessage" xml:space="preserve">
     <value>The consumer class '{0}' mixes single-message handling (IConsume&lt;T&gt; or IRespond&lt;TRequest, TResponse&gt;) with IConsumeBatch&lt;T&gt;; a consumer identity handles either one message or one batch per call, because its concurrency, circuit breaker, and rate limiter apply to the identity as a whole, so move the batch handling to its own class with its own identity</value>
   </data>
+  <data name="AbstractTopicMessageTitle" xml:space="preserve">
+    <value>Topic of an interface, an abstract class, or object</value>
+  </data>
+  <data name="AbstractTopicMessageMessage" xml:space="preserve">
+    <value>The topic '{0}' carries '{1}', which is an interface, an abstract class, or object; the message does not record which type was sent, so a consumer could not read it back, so declare one topic for each concrete message type</value>
+  </data>
+  <data name="DuplicateTopicTitle" xml:space="preserve">
+    <value>Two topics for one message type</value>
+  </data>
+  <data name="DuplicateTopicMessage" xml:space="preserve">
+    <value>The message type '{0}' has two topics, '{1}' and '{2}'; a consumer subscribes to the one name its message type has, so keep one topic and use it everywhere</value>
+  </data>
+  <data name="UnusableTopicTitle" xml:space="preserve">
+    <value>Topic field that generated code cannot use</value>
+  </data>
+  <data name="UnusableTopicMessage" xml:space="preserve">
+    <value>The generated module cannot register the topic '{0}', so no consumer of its message would find the name: {1}</value>
+  </data>
 </root>

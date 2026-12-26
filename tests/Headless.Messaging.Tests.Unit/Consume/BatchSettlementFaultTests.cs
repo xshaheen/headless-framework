@@ -565,9 +565,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         services.AddSingleton(probe);
         services.AddSingleton<IMessageStateObserver>(_states);
         services.AddSingleton<IInboxTransactionRunner>(_runner);
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue));
     }
 
     /// <summary>

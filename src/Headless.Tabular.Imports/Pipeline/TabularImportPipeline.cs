@@ -406,6 +406,7 @@ internal sealed class TabularImportPipeline(
                 {
                     receipt = await unitOfWork
                         .Outbox.EnqueueAsync(
+                            TabularImportTopics.Confirm,
                             args,
                             new OutboxOptions
                             {
@@ -418,13 +419,14 @@ internal sealed class TabularImportPipeline(
                 }
                 else
                 {
-                    var queue = serviceProvider.GetService<IQueue>()
+                    var queue = serviceProvider.GetService<ICommittedQueue>()
                         ?? throw new InvalidOperationException(
                             "TabularConfirmMode.Outbox requires Headless.Messaging (AddHeadlessMessaging and tabular.UseOutboxConfirm())."
                         );
 
                     receipt = await queue
                         .EnqueueAsync(
+                            TabularImportTopics.Confirm,
                             args,
                             new QueueOptions
                             {

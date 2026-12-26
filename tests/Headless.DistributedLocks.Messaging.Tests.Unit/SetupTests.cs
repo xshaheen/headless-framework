@@ -167,6 +167,7 @@ public sealed class SetupTests : TestBase
         // then - the container's bus carries the signal, still autonomous and Direct.
         await bus.Received(1)
             .PublishAsync(
+                DistributedLockTopics.Released,
                 Arg.Is<DistributedLockReleased>(message =>
                     message.Resource == resource && message.LeaseId == handle.LeaseId
                 ),

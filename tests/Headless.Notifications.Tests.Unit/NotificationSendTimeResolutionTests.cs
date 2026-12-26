@@ -382,7 +382,7 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddUnitOfWork();
-        services.AddSingleton(Substitute.For<IQueue>());
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();

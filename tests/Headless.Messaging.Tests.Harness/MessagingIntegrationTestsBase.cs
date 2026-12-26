@@ -145,24 +145,24 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<TestMessage>("test-message", MessageLanes.Both);
-            messaging.Message<FailingTestMessage>("failing-message", MessageLanes.Both);
-            messaging.Message<CallbackRequestMessage>("callback-request", MessageLanes.Both);
-            messaging.Message<CallbackQueueRequestMessage>("callback-queue-request", MessageLanes.Both);
-            messaging.Message<CallbackFailureRequestMessage>("callback-failure-request", MessageLanes.Both);
-            messaging.Message<FanOutRequestMessage>("fanout-request", MessageLanes.Both);
-            messaging.Message<IsolationRequestMessage>("isolation-request", MessageLanes.Both);
-            messaging.Message<ChainRequestMessage>("chain-request", MessageLanes.Both);
-            messaging.Message<CallbackResponse>("callback-response", MessageLanes.Both);
-            messaging.Message<ConcreteCallbackResponse>("callback-contract-response", MessageLanes.Both);
-            messaging.Message<RewrittenCallbackResponse>("rewritten-callback-response", MessageLanes.Both);
-            messaging.Message<FanOutResponse>("fanout-response", MessageLanes.Both);
-            messaging.Message<IsolationKeepResponse>("isolation-callback", MessageLanes.Both);
-            messaging.Message<IsolationRewriteResponse>("isolation-rewritten-callback", MessageLanes.Both);
-            messaging.Message<ChainIntermediateResponse>("chain-intermediate-callback", MessageLanes.Both);
-            messaging.Message<ChainFinalResponse>("chain-final-callback", MessageLanes.Both);
-            messaging.Message<BacklogMessage>("backlog-message", MessageLanes.Both);
-            messaging.Message<TerminalFailureMessage>("terminal-failure", MessageLanes.Both);
+            messaging.Message(TestMessage.Topic, MessageLanes.Both);
+            messaging.Message(FailingTestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackQueueRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackFailureRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(FanOutRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(IsolationRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(ChainRequestMessage.Topic, MessageLanes.Both);
+            messaging.Message(CallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(ConcreteCallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(RewrittenCallbackResponse.Topic, MessageLanes.Both);
+            messaging.Message(FanOutResponse.Topic, MessageLanes.Both);
+            messaging.Message(IsolationKeepResponse.Topic, MessageLanes.Both);
+            messaging.Message(IsolationRewriteResponse.Topic, MessageLanes.Both);
+            messaging.Message(ChainIntermediateResponse.Topic, MessageLanes.Both);
+            messaging.Message(ChainFinalResponse.Topic, MessageLanes.Both);
+            messaging.Message(BacklogMessage.Topic, MessageLanes.Both);
+            messaging.Message(TerminalFailureMessage.Topic, MessageLanes.Both);
 
             if (Lane == MessageLane.Bus)
             {
@@ -320,23 +320,15 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
     {
         return Lane == MessageLane.Bus
             ? Publisher.PublishAsync(
+                SignalTopic.FromRuntimeName<T>(messageName),
                 message,
-                new PublishOptions
-                {
-                    MessageName = messageName,
-                    MessageId = messageId,
-                    DeliveryMode = deliveryMode,
-                },
+                new PublishOptions { MessageId = messageId, DeliveryMode = deliveryMode },
                 AbortToken
             )
             : QueuePublisher.EnqueueAsync(
+                SignalTopic.FromRuntimeName<T>(messageName),
                 message,
-                new QueueOptions
-                {
-                    MessageName = messageName,
-                    MessageId = messageId,
-                    DeliveryMode = deliveryMode,
-                },
+                new QueueOptions { MessageId = messageId, DeliveryMode = deliveryMode },
                 AbortToken
             );
     }
@@ -1202,11 +1194,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
 
     private Task<PublishReceipt> _PublishInUnitAsync(IUnitOfWork unit, TestMessage message)
     {
-        var options = new OutboxOptions { MessageName = "test-message" };
+        var options = new OutboxOptions();
 
         return Lane == MessageLane.Bus
-            ? unit.Outbox.PublishAsync(message, options, AbortToken)
-            : unit.Outbox.EnqueueAsync(message, options, AbortToken);
+            ? unit.Outbox.PublishAsync(TestMessage.Topic, message, options, AbortToken)
+            : unit.Outbox.EnqueueAsync(TestMessage.Topic, message, options, AbortToken);
     }
 
     private Task<MessageView?> _WaitForReceivedRowAsync(
@@ -1246,10 +1238,10 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     )
         where T : class =>
         Publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<T>(messageName),
             message,
             new PublishOptions
             {
-                MessageName = messageName,
                 CallbackName = callbackName,
                 MessageId = messageId,
                 Headers = headers,
@@ -1262,11 +1254,11 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     private Task _EnqueueDurableCallbackAsync<T>(T message, string messageId, string messageName, string callbackName)
         where T : class =>
         QueuePublisher.EnqueueAsync(
+            SignalTopic.FromRuntimeName<T>(messageName),
             message,
             new QueueOptions
             {
                 MessageId = messageId,
-                MessageName = messageName,
                 CallbackName = callbackName,
                 DeliveryMode = DeliveryMode.Durable,
             },

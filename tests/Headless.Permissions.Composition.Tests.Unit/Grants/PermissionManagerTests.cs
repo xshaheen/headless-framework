@@ -122,6 +122,7 @@ public sealed class PermissionManagerTests : TestBase
             exception.Error.Code.Should().Be("g:permission_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
+                    PermissionTopics.GrantChanged,
                     Arg.Any<PermissionGrantChangedMessage>(),
                     Arg.Any<PublishOptions>(),
                     Arg.Any<CancellationToken>()
@@ -132,6 +133,7 @@ public sealed class PermissionManagerTests : TestBase
             (await save()).Should().Be("committed");
             await _bus.Received(1)
                 .PublishAsync(
+                    PermissionTopics.GrantChanged,
                     Arg.Any<PermissionGrantChangedMessage>(),
                     Arg.Any<PublishOptions>(),
                     CancellationToken.None
@@ -1035,6 +1037,7 @@ public sealed class PermissionManagerTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m =>
                     m.PermissionNames.Count == 1
                     && m.PermissionNames[0] == permissionName
@@ -1073,6 +1076,7 @@ public sealed class PermissionManagerTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m =>
                     m.PermissionNames.Count == 2
                     && m.PermissionNames.Contains("Users.Create")
@@ -1110,6 +1114,7 @@ public sealed class PermissionManagerTests : TestBase
         await act.Should().ThrowAsync<ConflictException>();
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Any<PermissionGrantChangedMessage>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -1130,6 +1135,7 @@ public sealed class PermissionManagerTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Is<PermissionGrantChangedMessage>(m =>
                     m.PermissionNames.Count == 2
                     && m.PermissionNames.Contains("Users.Create")
@@ -1154,6 +1160,7 @@ public sealed class PermissionManagerTests : TestBase
         // then
         await _bus.DidNotReceive()
             .PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Any<PermissionGrantChangedMessage>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -1211,6 +1218,7 @@ public sealed class PermissionManagerTests : TestBase
         _definitionManager.FindAsync(permissionName, AbortToken).Returns(permission);
         _grantProviderManager.ValueProviders.Returns([provider]);
         _bus.PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Any<PermissionGrantChangedMessage>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -1246,6 +1254,7 @@ public sealed class PermissionManagerTests : TestBase
 
         using var cts = new CancellationTokenSource();
         _bus.PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Any<PermissionGrantChangedMessage>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()
@@ -1269,7 +1278,12 @@ public sealed class PermissionManagerTests : TestBase
         // then the write is durable, so the announcement runs on its own token and its failure is only logged
         await act.Should().NotThrowAsync();
         await _bus.Received(1)
-            .PublishAsync(Arg.Any<PermissionGrantChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+            .PublishAsync(
+                PermissionTopics.GrantChanged,
+                Arg.Any<PermissionGrantChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
     }
 
     #endregion

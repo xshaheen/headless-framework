@@ -23,6 +23,12 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
 
         public sealed record OrderPlaced(int Id);
 
+        public static class OrderTopics
+        {
+            public static readonly SignalTopic<OrderPlaced> Placed = new("orders.placed");
+            public static readonly CommittedTopic<OrderPlaced> Committed = new("orders.placed");
+        }
+
         public sealed class ReportJob : TimeJobEntity<ReportJob>;
 
         public sealed class NightlyJob : CronJobEntity;
@@ -33,10 +39,10 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     private const string _ResultBlock = "var result = await factory.RunAsync(db, Place, cancellationToken: ct);";
     private const string _FoundBlock = "var order = await factory.RunAsync(db, Find, cancellationToken: ct);";
     private const string _IdBlock = "var id = await factory.RunAsync(db, FindId, cancellationToken: ct);";
-    private const string _Enqueue = "await queue.EnqueueAsync(new OrderPlaced(1), ct);";
+    private const string _Enqueue = "await queue.EnqueueAsync(OrderTopics.Placed, new OrderPlaced(1), ct);";
 
     [Theory]
-    [InlineData("await queue.EnqueueAsync(new OrderPlaced(1), ct);", "unit.Outbox.EnqueueAsync")]
+    [InlineData("await queue.EnqueueAsync(OrderTopics.Placed, new OrderPlaced(1), ct);", "unit.Outbox.EnqueueAsync")]
     [InlineData("await jobs.EnqueueAsync(new OrderPlaced(1), ct);", "unit.Jobs.EnqueueAsync")]
     [InlineData(
         "await jobs.ScheduleAfterAsync(new OrderPlaced(1), TimeSpan.Zero, ct);",
@@ -62,7 +68,7 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     [InlineData("try { " + _Block + " } catch (Exception) { return; } " + _Enqueue)]
     [InlineData("try { " + _Block + _Enqueue + " } finally { Console.WriteLine(); }")]
     [InlineData(
-        "await queue.EnqueueAsync(await factory.RunAsync(db, Find, cancellationToken: ct) ?? new OrderPlaced(1), ct);"
+        "await queue.EnqueueAsync(OrderTopics.Placed, await factory.RunAsync(db, Find, cancellationToken: ct) ?? new OrderPlaced(1), ct);"
     )]
     [InlineData("await using (var owned = db) { " + _Block + " } " + _Enqueue)]
     // The path on which the block succeeded.
@@ -99,7 +105,7 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
 
     [Theory]
     // A signal, and an operation that creates nothing.
-    [InlineData(_Block + "await bus.PublishAsync(new OrderPlaced(1), ct);")]
+    [InlineData(_Block + "await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), ct);")]
     [InlineData(_Block + "await jobs.CancelAsync(Guid.Empty, ct);")]
     // The block failed on this path, so it could not have kept the enqueue.
     [InlineData(_ResultBlock + "if (result.TryGetError(out var error)) { " + _Enqueue + " }")]
@@ -172,7 +178,10 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     [InlineData("try { " + _Block + " } catch (Exception) { Console.WriteLine(); } " + _Enqueue)]
     // Not after the block, or not in the same function.
     [InlineData(_Enqueue + _Block)]
-    [InlineData(_Block + "Func<Task> later = () => queue.EnqueueAsync(new OrderPlaced(1), ct); GC.KeepAlive(later);")]
+    [InlineData(
+        _Block
+            + "Func<Task> later = () => queue.EnqueueAsync(OrderTopics.Placed, new OrderPlaced(1), ct); GC.KeepAlive(later);"
+    )]
     // This overload takes no database, so nothing committed.
     [InlineData("await factory.RunAsync(async (unit, _) => { await Task.Yield(); }, ct); " + _Enqueue)]
     public async Task should_not_report_where_the_enqueue_is_right_or_the_rule_cannot_tell(string body) =>
@@ -192,7 +201,7 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     }
 
     [Theory]
-    [InlineData("await queue.Received(1).EnqueueAsync(new OrderPlaced(1), ct);")]
+    [InlineData("await queue.Received(1).EnqueueAsync(OrderTopics.Placed, new OrderPlaced(1), ct);")]
     [InlineData("await jobs.DidNotReceiveWithAnyArgs().EnqueueAsync(new OrderPlaced(1), ct);")]
     public async Task should_not_report_a_check_of_a_mock(string check)
     {

@@ -9,8 +9,6 @@ namespace Demo.Controllers;
 [Route("api/[controller]")]
 public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : Controller
 {
-    private const string _MessageName = "sample.kafka.postgrsql";
-
     [Route("~/control/start")]
     public async Task<IActionResult> Start([FromServices] IBootstrapper bootstrapper)
     {
@@ -26,13 +24,15 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     }
 
     // Baseline: enqueue with no surrounding transaction — stored and dispatched immediately, not atomic with any
-    // database write. Contrast with the coordinated endpoints below.
+    // database write. IQueue takes a signal topic, so this sends a type of its own; the coordinated endpoints below send
+    // the committed topic through the unit's outbox.
     [Route("~/without/transaction")]
     public async Task<IActionResult> WithoutTransaction()
     {
         await producer.EnqueueAsync(
-            new KafkaMessage(DateTime.UtcNow),
-            new QueueOptions { MessageName = _MessageName, DeliveryMode = DeliveryMode.Durable }
+            KafkaPing.Topic,
+            new KafkaPing(DateTime.UtcNow),
+            new QueueOptions { DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
@@ -42,13 +42,9 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     public async Task<IActionResult> Delay(int delaySeconds)
     {
         await producer.EnqueueAsync(
-            new KafkaMessage(DateTime.UtcNow),
-            new QueueOptions
-            {
-                MessageName = _MessageName,
-                Delay = TimeSpan.FromSeconds(delaySeconds),
-                DeliveryMode = DeliveryMode.Durable,
-            }
+            KafkaPing.Topic,
+            new KafkaPing(DateTime.UtcNow),
+            new QueueOptions { Delay = TimeSpan.FromSeconds(delaySeconds), DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
@@ -88,9 +84,9 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                 );
 
                 await uow.Outbox.EnqueueAsync(
+                    KafkaMessage.Topic,
                     new KafkaMessage(DateTime.UtcNow),
-                    new OutboxOptions { MessageName = _MessageName },
-                    token
+                    cancellationToken: token
                 );
             },
             cancellationToken: ct
@@ -120,9 +116,9 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.EnqueueAsync(
+                    KafkaMessage.Topic,
                     new KafkaMessage(DateTime.UtcNow),
-                    new OutboxOptions { MessageName = _MessageName },
-                    ct
+                    cancellationToken: ct
                 );
 
                 return added;
@@ -157,9 +153,9 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                     await dbContext.SaveChangesAsync(ct);
 
                     await uow.Outbox.EnqueueAsync(
+                        KafkaMessage.Topic,
                         new KafkaMessage(DateTime.UtcNow),
-                        new OutboxOptions { MessageName = _MessageName },
-                        ct
+                        cancellationToken: ct
                     );
 
                     throw new InvalidOperationException("Simulated failure after the buffered enqueue.");
@@ -193,8 +189,9 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.EnqueueAsync(
+                    KafkaMessage.Topic,
                     new KafkaMessage(DateTime.UtcNow),
-                    new OutboxOptions { MessageName = _MessageName, Delay = TimeSpan.FromSeconds(delaySeconds) },
+                    new OutboxOptions { Delay = TimeSpan.FromSeconds(delaySeconds) },
                     ct
                 );
 
@@ -212,7 +209,17 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     }
 }
 
-public record KafkaMessage(DateTime Value);
+/// <summary>Sent when the work it belongs to commits, so it goes through <c>unit.Outbox</c>.</summary>
+public record KafkaMessage(DateTime Value)
+{
+    public static readonly CommittedTopic<KafkaMessage> Topic = new("sample.kafka.postgrsql");
+}
+
+/// <summary>Sent on its own through <see cref="IQueue"/>, and not tied to any database write.</summary>
+public record KafkaPing(DateTime Value)
+{
+    public static readonly SignalTopic<KafkaPing> Topic = new("sample.kafka.postgrsql.ping");
+}
 
 [QueueConsumer("kafka-postgresql.message")]
 public sealed class KafkaMessageConsumer : IConsume<KafkaMessage>
@@ -220,6 +227,16 @@ public sealed class KafkaMessageConsumer : IConsume<KafkaMessage>
     public ValueTask ConsumeAsync(ConsumeContext<KafkaMessage> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output message: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
+        return ValueTask.CompletedTask;
+    }
+}
+
+[QueueConsumer("kafka-postgresql.ping")]
+public sealed class KafkaPingConsumer : IConsume<KafkaPing>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<KafkaPing> context, CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"Subscriber output ping: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
         return ValueTask.CompletedTask;
     }
 }

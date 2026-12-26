@@ -143,6 +143,7 @@ public sealed class FeatureManagerDeleteTests : TestBase
     {
         return _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m => m.FeatureNames.Order(StringComparer.Ordinal).SequenceEqual(names)),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 Arg.Any<CancellationToken>()

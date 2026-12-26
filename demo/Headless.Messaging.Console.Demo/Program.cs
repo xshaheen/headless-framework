@@ -25,8 +25,8 @@ container
 
 container.ConfigureMessaging(messaging =>
 {
-    messaging.Message<ShowTimeEvent>("sample.console.showtime", MessageLanes.Bus);
-    messaging.Message<ShowTimeResponse>("sample.console.showtime.response", MessageLanes.Bus);
+    messaging.Message(ShowTimeEvent.Topic, MessageLanes.Bus);
+    messaging.Message(ShowTimeResponse.Topic, MessageLanes.Bus);
 });
 
 var sp = container.BuildServiceProvider();
@@ -42,11 +42,11 @@ _ = Task.Run(
 
             await sp.GetRequiredService<IBus>()
                 .PublishAsync(
+                    ShowTimeEvent.Topic,
                     new ShowTimeEvent(DateTime.UtcNow),
                     new PublishOptions
                     {
-                        MessageName = "sample.console.showtime",
-                        CallbackName = "sample.console.showtime.response",
+                        CallbackName = ShowTimeResponse.Topic.Name,
                         DeliveryMode = DeliveryMode.Durable,
                     },
                     cts.Token

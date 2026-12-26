@@ -821,7 +821,7 @@ public sealed class SettingManagerTests : TestBase
         var definition = new SettingDefinition("TestSetting");
         var provider = _Provider("Provider1");
         _SetupSingle(definition, provider);
-        _bus.PublishAsync<SettingChangedMessage>(default, default, AbortToken)
+        _bus.PublishAsync(SettingTopics.Changed, default, default, AbortToken)
             .ReturnsForAnyArgs(Task.FromException<PublishReceipt>(new InvalidOperationException("broker down")));
 
         var act = () =>
@@ -845,7 +845,7 @@ public sealed class SettingManagerTests : TestBase
         _valueProviderManager.Providers.Returns([_Provider("Provider1")]);
 
         using var cts = new CancellationTokenSource();
-        _bus.PublishAsync<SettingChangedMessage>(default, default, AbortToken)
+        _bus.PublishAsync(SettingTopics.Changed, default, default, AbortToken)
             .ReturnsForAnyArgs<Task<PublishReceipt>>(async _ =>
             {
                 await cts.CancelAsync();
@@ -864,7 +864,12 @@ public sealed class SettingManagerTests : TestBase
         // The write is durable, so the announcement runs on its own token and its failure is only logged.
         await act.Should().NotThrowAsync();
         await _bus.Received(1)
-            .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+            .PublishAsync(
+                SettingTopics.Changed,
+                Arg.Any<SettingChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
     }
 
     #endregion
@@ -1501,6 +1506,7 @@ public sealed class SettingManagerTests : TestBase
     {
         return _bus.Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(m => predicate(m)),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 Arg.Any<CancellationToken>()
@@ -1509,7 +1515,7 @@ public sealed class SettingManagerTests : TestBase
 
     private Task _AssertNotPublishedAsync()
     {
-        return _bus.DidNotReceiveWithAnyArgs().PublishAsync<SettingChangedMessage>(default, default, AbortToken);
+        return _bus.DidNotReceiveWithAnyArgs().PublishAsync(SettingTopics.Changed, default, default, AbortToken);
     }
 
     private (SettingManager Sut, ICache<SettingValueCacheItem> Cache) _CreateStoreChain(

@@ -112,6 +112,7 @@ public sealed class FeatureManagerTests : TestBase
             exception.Error.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
+                    FeatureTopics.Changed,
                     Arg.Any<FeatureChangedMessage>(),
                     Arg.Any<PublishOptions>(),
                     Arg.Any<CancellationToken>()
@@ -121,7 +122,12 @@ public sealed class FeatureManagerTests : TestBase
         {
             (await save()).Should().Be("committed");
             await _bus.Received(1)
-                .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+                .PublishAsync(
+                    FeatureTopics.Changed,
+                    Arg.Any<FeatureChangedMessage>(),
+                    Arg.Any<PublishOptions>(),
+                    CancellationToken.None
+                );
         }
     }
 
@@ -450,6 +456,7 @@ public sealed class FeatureManagerTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m =>
                     m.FeatureNames.Count == 1
                     && m.FeatureNames[0] == featureName
@@ -476,6 +483,7 @@ public sealed class FeatureManagerTests : TestBase
         await _provider.DidNotReceiveWithAnyArgs().ClearAsync(default!, default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m =>
                     m.FeatureNames.Count == 2
                     && m.FeatureNames.Contains("Feature1")
@@ -504,6 +512,7 @@ public sealed class FeatureManagerTests : TestBase
         await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m => m.FeatureNames.Count == 1 && m.FeatureNames[0] == "Feature1"),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 Arg.Any<CancellationToken>()
@@ -521,7 +530,12 @@ public sealed class FeatureManagerTests : TestBase
 
         // then
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -626,7 +640,12 @@ public sealed class FeatureManagerTests : TestBase
         const string featureName = "TestFeature";
         var definition = new FeatureDefinition(featureName);
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
-        _bus.PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            )
             .ThrowsAsync(new InvalidOperationException("broker down"));
 
         // when
@@ -661,7 +680,12 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, Arg.Any<CancellationToken>()).Returns(definition);
 
         using var cts = new CancellationTokenSource();
-        _bus.PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns<Task<PublishReceipt>>(async _ =>
             {
                 await cts.CancelAsync();
@@ -681,7 +705,12 @@ public sealed class FeatureManagerTests : TestBase
         // then the write is durable, so the announcement runs on its own token and its failure is only logged
         await act.Should().NotThrowAsync();
         await _bus.Received(1)
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
     }
 
     [Fact]
@@ -717,6 +746,7 @@ public sealed class FeatureManagerTests : TestBase
             );
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m =>
                     m.FeatureNames.Count == 2
                     && m.FeatureNames.Contains("Feature1")
@@ -751,7 +781,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -778,7 +813,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -896,7 +936,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]

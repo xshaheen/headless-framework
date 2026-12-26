@@ -7,7 +7,7 @@ namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
 /// Registers every <c>[BusConsumer]</c> and <c>[QueueConsumer]</c> class of the project, with a typed dispatcher for each,
-/// and checks each request call against the responders the project can see.
+/// and every topic the project declares, and checks each request call against the responders the project can see.
 /// </summary>
 /// <remarks>
 /// Declarations are found with <c>ForAttributeWithMetadataName</c> and reduced to value-equal models in their
@@ -32,6 +32,8 @@ internal sealed class MessagingSection : ModuleSection
         public const string LocalResponders = nameof(LocalResponders);
         public const string ReferencedResponders = nameof(ReferencedResponders);
         public const string RequestDiagnostics = nameof(RequestDiagnostics);
+        public const string TopicFields = nameof(TopicFields);
+        public const string DeclaredTopics = nameof(DeclaredTopics);
     }
 
     public override string Name => _Name;
@@ -70,8 +72,18 @@ internal sealed class MessagingSection : ModuleSection
             .Select(static (result, _) => result.Model)
             .WithTrackingName(TrackingNames.RegistrationModel);
 
+        var declaredTopics = context
+            .Generator.SyntaxProvider.CreateSyntaxProvider(TopicParser.IsCandidate, TopicParser.Parse)
+            .WhereNotNull()
+            .WithTrackingName(TrackingNames.TopicFields)
+            .CollectEquatable()
+            .Select(static (topics, _) => TopicParser.Combine(topics))
+            .WithTrackingName(TrackingNames.DeclaredTopics);
+
         var registrations = registrationModel
-            .Select(static (model, _) => model is null ? SectionOutput.Empty : _Register(model))
+            .Join(declaredTopics)
+            .Join(context.AssemblyName)
+            .Select(static (source, _) => _Register(source.Left.Left, source.Left.Right, source.Right))
             .WithTrackingName(TrackingNames.Registrations);
 
         var consumerDiagnostics = generation
@@ -85,17 +97,52 @@ internal sealed class MessagingSection : ModuleSection
                 static (source, _) =>
                     source.Left.Left with
                     {
-                        Diagnostics = source.Left.Right.Concat(source.Right).ToEquatableArray(),
+                        Diagnostics = source
+                            .Left.Left.Diagnostics.Concat(source.Left.Right)
+                            .Concat(source.Right)
+                            .ToEquatableArray(),
                     }
             );
     }
 
-    private static SectionOutput _Register(MessagingRegistrationModel model) =>
-        SectionOutput.Empty with
+    private static SectionOutput _Register(
+        MessagingRegistrationModel? consumerModel,
+        DeclaredTopics declared,
+        string assemblyName
+    )
+    {
+        if (consumerModel is null && !declared.IsAny)
         {
-            Source = MessagingSourceEmitter.Emit(_Name, model),
-            Facts = model.Consumers.SelectMany(registration => _Facts(registration.Consumer)).ToEquatableArray(),
+            return SectionOutput.Empty;
+        }
+
+        var model = consumerModel
+            ?? new MessagingRegistrationModel(assemblyName, EquatableArray<ConsumerRegistrationModel>.Empty);
+        var topics = declared.Topics.Select(topic => topic.Expression).ToEquatableArray();
+        var consumers = model.Consumers.SelectMany(registration => _Facts(registration.Consumer));
+
+        return new(
+            MessagingSourceEmitter.Emit(_Name, model with { Topics = topics }),
+            declared.Topics.Select(_Fact).Concat(consumers).ToEquatableArray(),
+            declared.Diagnostics
+        )
+        {
+            // Consumers always have an effect. Topics alone have one only where messaging reads them.
+            UsedBy = consumerModel is null
+                ? new EquatableArray<string>([SourceGeneratorConstants.Package])
+                : EquatableArray<string>.Empty,
         };
+    }
+
+    private static ModuleFact _Fact(TopicModel topic) =>
+        new(
+            topic.FactKind,
+            topic.HolderTypeName,
+            topic.Name,
+            topic.MessageTypeName,
+            topic.FieldName,
+            topic.IsConsumedElsewhere
+        );
 
     private static IEnumerable<ModuleFact> _Facts(ConsumerModel consumer)
     {

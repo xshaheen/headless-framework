@@ -45,7 +45,7 @@ public sealed class MessagingDeliverySetupTests : TestBase
             .Should()
             .ContainSingle()
             .Which.MessageName.Should()
-            .Be(NotificationDispatchMessage.MessageName);
+            .Be("headless.notifications.dispatch");
     }
 
     [Fact]

@@ -180,12 +180,13 @@ public static class SetupFeatures
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcement's wire name is declared rather than convention-derived, so services sharing a
-        // broker agree on it whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
-            messaging.OptionalMessage<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
-        );
+        {
+            messaging.AddModule<AppModule>();
+            messaging.OptionalMessage(FeatureTopics.Changed, MessageLanes.Bus, "1");
+        });
 
         services.TryAddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
 

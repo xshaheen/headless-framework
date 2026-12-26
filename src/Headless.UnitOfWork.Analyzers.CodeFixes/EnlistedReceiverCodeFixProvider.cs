@@ -14,7 +14,7 @@ namespace Headless.UnitOfWork.Analyzers.CodeFixes;
 
 /// <summary>
 /// Rewrites a flagged call onto the enlisted receiver of the unit of work in scope, for example
-/// <c>bus.PublishAsync(message, ct)</c> to <c>unit.Outbox.PublishAsync(message, ct)</c>, or
+/// <c>scheduler.EnqueueAsync(request, cancellationToken: ct)</c> to the same call on <c>unit.Jobs</c>, or
 /// <c>settings.SetAndCommitAsync(…)</c> to <c>unit.Settings.SetAsync(…)</c>.
 /// </summary>
 /// <remarks>

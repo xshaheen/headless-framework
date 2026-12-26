@@ -8,8 +8,8 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Headless.Modules.SourceGenerator.Host;
 
 /// <summary>
-/// Finds what the project adds, sends, and handles by hand. The host's build needs it from every project, because an
-/// infrastructure project may add the modules, and a library may send a request that nobody handles.
+/// Finds what the project adds, sends, handles, subscribes to, and names by hand. The host's build needs it from every
+/// project, because an infrastructure project may add the modules, and a library may send a request that nobody handles.
 /// </summary>
 /// <remarks>
 /// It reads the place, not whether the place runs: a module added inside an <see langword="if"/> counts.
@@ -23,7 +23,8 @@ internal static class ProjectUseScan
         {
             TypeSyntax type when _IsAddedModule(type) => true,
             GenericNameSyntax name => _KindOf(name) is not null,
-            InvocationExpressionSyntax { ArgumentList.Arguments.Count: > 0 } call => _IsSend(call),
+            InvocationExpressionSyntax { ArgumentList.Arguments.Count: > 0 } call => _IsSend(call)
+                || _TopicUseOf(call) is not null,
             _ => false,
         };
 
@@ -33,7 +34,9 @@ internal static class ProjectUseScan
 
         if (context.Node is InvocationExpressionSyntax call)
         {
-            return _ParseSend(model, call, cancellationToken);
+            return _TopicUseOf(call) is { } topicUse
+                ? _ParseTopicUse(model, call, topicUse, cancellationToken)
+                : _ParseSend(model, call, cancellationToken);
         }
 
         var name = (TypeSyntax)context.Node;
@@ -106,6 +109,60 @@ internal static class ProjectUseScan
             "Ok" or "NoContent" => call.Expression
                 is SimpleNameSyntax
                     or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax },
+            _ => false,
+        };
+
+    // IRuntimeSubscriber.SubscribeAsync(topic, ...) and ConfigureMessaging(messaging => messaging.Message(topic, ...)).
+    private static string? _TopicUseOf(InvocationExpressionSyntax call) =>
+        SyntaxNames.MethodOf(call)?.Identifier.ValueText switch
+        {
+            "SubscribeAsync" => HostFactKinds.MessageSubscribed,
+            "Message" => HostFactKinds.MessageDeclared,
+            _ => null,
+        };
+
+    private static ProjectUse? _ParseTopicUse(
+        SemanticModel model,
+        InvocationExpressionSyntax call,
+        string kind,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var argument in call.ArgumentList.Arguments)
+        {
+            for (
+                var type = _TypeOf(model, argument.Expression, cancellationToken) as INamedTypeSymbol;
+                type is not null;
+                type = type.BaseType
+            )
+            {
+                if (
+                    type is { Name: "Topic", TypeArguments.Length: 1, ContainingType: null }
+                    && string.Equals(
+                        type.ContainingNamespace.ToDisplayString(),
+                        "Headless.Messaging",
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    // A wrapper such as Subscribe<T>(Topic<T> topic) gets its messages from its callers. The parameter of a
+                    // method does not resolve, and neither does a type that another generator writes.
+                    return _HasTypeParameter(type) || UnresolvedDependency.HasErrorType(type)
+                        ? new ProjectUse(kind, RoleTypeNames.Of(type.ConstructUnboundGenericType()))
+                        : _Use(kind, type.TypeArguments[0], model.Compilation);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool _HasTypeParameter(ITypeSymbol type) =>
+        type switch
+        {
+            ITypeParameterSymbol => true,
+            IArrayTypeSymbol array => _HasTypeParameter(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(_HasTypeParameter),
             _ => false,
         };
 

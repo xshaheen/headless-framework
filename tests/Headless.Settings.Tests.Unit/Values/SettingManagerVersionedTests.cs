@@ -56,7 +56,12 @@ public sealed class SettingManagerVersionedTests : TestBase
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception.Error.Code.Should().Be("g:setting_version_mismatch");
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                SettingTopics.Changed,
+                Arg.Any<SettingChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -80,6 +85,7 @@ public sealed class SettingManagerVersionedTests : TestBase
             );
         await _bus.Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(x => x.SettingNames.SequenceEqual(new[] { "App.Theme" })),
                 Arg.Any<PublishOptions>(),
                 // Not the caller's token: a caller that stops waiting after the commit must not keep peers stale.

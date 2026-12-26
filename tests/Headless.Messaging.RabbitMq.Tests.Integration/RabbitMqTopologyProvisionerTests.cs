@@ -301,12 +301,16 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
         {
             if (lane is MessageLane.Bus)
             {
-                messaging.Message<Order>(name, MessageLanes.Bus, "1").OnBus(bus => bus.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<Order>(name), MessageLanes.Bus, "1")
+                    .OnBus(bus => bus.RawPayload());
                 messaging.AddModule<CacheModule>();
             }
             else
             {
-                messaging.Message<Order>(name, MessageLanes.Queue, "1").OnQueue(queue => queue.RawPayload());
+                messaging
+                    .Message(SignalTopic.FromRuntimeName<Order>(name), MessageLanes.Queue, "1")
+                    .OnQueue(queue => queue.RawPayload());
 
                 if (consume)
                 {

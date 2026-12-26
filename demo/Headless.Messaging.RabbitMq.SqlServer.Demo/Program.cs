@@ -44,7 +44,10 @@ builder.Services.AddModule<Headless.Messaging.RabbitMq.SqlServer.Demo.AppModule>
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseSqlServerEntityFramework<AppDbContext>();
-    setup.UseRabbitMq("127.0.0.1");
+    // docker run -d --name rabbitmq -p 5672:5672 -e RABBITMQ_DEFAULT_USER=demo -e RABBITMQ_DEFAULT_PASS=demo-only rabbitmq:4
+    // Binds Headless:Messaging:RabbitMq. The options refuse the broker's guest account, so appsettings.json names the
+    // local demo user that the command above creates.
+    setup.UseRabbitMq();
 
     //setup.Options.EnablePublishParallelSend = true;
     // (commit-coordination registration follows AddHeadlessMessaging, below)

@@ -18,7 +18,7 @@ packages: Checks, Domain
 
 ## Agent Rules
 
-- When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error. A `CacheEntry` or `LockKey` has no such call: give the part that varies as its key.
+- When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error. A message topic has the same call: `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)`. A `CacheEntry` or `LockKey` has none: give the part that varies as its key.
 - Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
 - When the build says that `AppMap.txt` is not what a host declares, read the lines it lists. Run the command it names only if you meant each change. Never edit the file by hand. See [App map](#app-map).
 - When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
@@ -150,10 +150,13 @@ The build of the host reads what every referenced project declares, and fails on
 | Rule | Reports |
 | --- | --- |
 | [HA020](diagnostics.md#ha020), error | One job, message consumer, or request that two projects own. |
-| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. A module that holds only keys counts when the host references a package that checks them. |
+| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. A module that holds only keys or topics counts when the host references a package that uses them. |
 | [HA022](diagnostics.md#ha022), error | A request that a project sends and no project handles. |
 | [HA023](diagnostics.md#ha023), warning | A reference whose facts this build cannot read, because its Headless packages have another version. |
 | [HA024](diagnostics.md#ha024), warning | An exemption that excuses nothing. |
+| [HA033](diagnostics.md#ha033), error | Two different topics for one message type, in two projects. |
+| [HA034](diagnostics.md#ha034), warning | A topic whose message nothing in the host consumes. |
+| [HA035](diagnostics.md#ha035), error | A consumer of a message that has no topic. |
 
 - **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a tool that adds no module.
 - **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as a type argument of a wrapper of your own, such as `AddFeature<Orders.Application.AppModule>()`. So every module that a generic call names counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
@@ -182,8 +185,12 @@ Orders.Application
   permission "Orders.Edit": Orders.Application.OrderPermissions
   request handler: Orders.Application.PlaceOrderHandler for Orders.Application.PlaceOrder, returns System.Guid
 
+Orders.Contracts
+  committed topic "orders.placed": Orders.Contracts.OrderTopics.Placed for Orders.Contracts.OrderPlaced
+
 Shop.Api
   adds module: Orders.Application.AppModule
+  adds module: Orders.Contracts.AppModule
 ```
 
 Create the file, and update it after a change you meant:
@@ -285,7 +292,7 @@ The package adds analyzers to every C# project that reaches it, through any numb
 - [HF2006](diagnostics.md#hf2006): a unit of work that would begin on a context already tracking entities.
 - [HF3001](diagnostics.md#hf3001) and [HF3002](diagnostics.md#hf3002): a result or a send response that nobody reads.
 - [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
-- [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, or definition key that is not declared once.
+- [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, definition key, or message topic that is not declared once.
 - [HF3007](diagnostics.md#hf3007): a validation rule returned or thrown without the field it belongs to.
 
 **Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.

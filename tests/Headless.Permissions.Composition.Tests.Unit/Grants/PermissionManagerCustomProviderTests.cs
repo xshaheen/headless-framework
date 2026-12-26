@@ -28,6 +28,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
         providers.ValueProviders.Returns([_provider]);
         var bus = Substitute.For<IBus>();
         bus.PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Do<PermissionGrantChangedMessage>(_published.Add),
                 Arg.Any<PublishOptions?>(),
                 Arg.Any<CancellationToken>()

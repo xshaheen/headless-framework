@@ -16,10 +16,10 @@
     <value>Message sent outside the unit of work's transaction</value>
   </data>
   <data name="OutboxReceiverMessage" xml:space="preserve">
-    <value>This call commits on its own while unit of work '{0}' is in scope; call it through '{1}' so the message commits with the unit</value>
+    <value>This call commits on its own while unit of work '{0}' is in scope; declare the topic as a CommittedTopic and call it through '{1}' so the message commits with the unit, or send the signal after the unit has committed</value>
   </data>
   <data name="OutboxReceiverDescription" xml:space="preserve">
-    <value>IBus and IQueue never join a transaction, so a message they send goes out even when the unit's work rolls back, and the unit's work can commit while the send is lost. The unit's outbox writes the message inside the unit's transaction. Keep the autonomous call only for a message that must go out even if the unit rolls back.</value>
+    <value>IBus and IQueue never join a transaction, so a message they send goes out even when the unit's work rolls back, and the unit's work can commit while the send is lost. The unit's outbox writes the message inside the unit's transaction, and takes only a CommittedTopic. Keep the autonomous call only for a message that must go out even if the unit rolls back.</value>
   </data>
   <data name="JobsReceiverTitle" xml:space="preserve">
     <value>Job scheduled outside the unit of work's transaction</value>
@@ -97,9 +97,9 @@
     <value>Message or job enqueued after the unit-of-work block that it belongs to</value>
   </data>
   <data name="EnqueueAfterBlockMessage" xml:space="preserve">
-    <value>'{0}' runs after the block has committed, so it is lost when the process stops in between; enqueue inside the block through '{1}'</value>
+    <value>'{0}' runs after the block has committed, so it is lost when the process stops in between; enqueue inside the block through '{1}'{2}</value>
   </data>
   <data name="EnqueueAfterBlockDescription" xml:space="preserve">
-    <value>The block commits before this call starts. When the process stops, or the call fails, between the two, the work is saved and the message or the job never exists. Enqueued on the unit inside the block, it commits with the work. A publish through IBus after the block is not reported, because it is right for a signal that can be lost.</value>
+    <value>The block commits before this call starts. When the process stops, or the call fails, between the two, the work is saved and the message or the job never exists. Enqueued on the unit inside the block, it commits with the work; a message needs a CommittedTopic for that. A publish through IBus after the block is not reported, because it is right for a signal that can be lost.</value>
   </data>
 </root>

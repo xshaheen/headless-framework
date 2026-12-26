@@ -96,7 +96,10 @@ public sealed class AwsEveryInstanceTests : TestBase
     }
 }
 
-public sealed record PriceChanged(string Sku);
+public sealed record PriceChanged(string Sku)
+{
+    public static readonly SignalTopic<PriceChanged> Topic = new("PriceChanged");
+}
 
 public sealed class PriceCache : IConsume<PriceChanged>
 {
@@ -110,6 +113,8 @@ public sealed class PriceCacheModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<PriceCache, PriceChanged>(
             Identity,
             everyInstance: true,

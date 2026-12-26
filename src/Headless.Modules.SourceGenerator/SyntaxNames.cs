@@ -48,4 +48,17 @@ internal static class SyntaxNames
 
         return model.GetSpeculativeTypeInfo(position, type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type;
     }
+
+    /// <summary>
+    /// The constant text of <paramref name="expression"/>, or <see langword="null"/>. Most names are literals, and a literal
+    /// needs no binding of the declaration around it.
+    /// </summary>
+    public static string? TextOf(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        CancellationToken cancellationToken
+    ) =>
+        expression.IsKind(SyntaxKind.StringLiteralExpression)
+            ? ((LiteralExpressionSyntax)expression).Token.ValueText
+            : model.GetConstantValue(expression, cancellationToken).Value as string;
 }

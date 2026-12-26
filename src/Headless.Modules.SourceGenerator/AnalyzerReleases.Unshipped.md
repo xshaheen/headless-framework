@@ -21,6 +21,12 @@ HA021   | Headless.Modules.SourceGenerator | Error | Module of the host or of a 
 HA022   | Headless.Modules.SourceGenerator | Error | Request that a project of the host sends and no project handles
 HA023   | Headless.Modules.SourceGenerator | Warning | Reference whose facts have a format this build does not read
 HA024   | Headless.Modules.SourceGenerator | Warning | Host check exemption that exempts nothing, names an unknown check, or has no reason
+HA030   | Headless.Modules.SourceGenerator | Error | Topic of an interface, an abstract class, or object
+HA031   | Headless.Modules.SourceGenerator | Error | Two topics for one message type in one project
+HA032   | Headless.Modules.SourceGenerator | Error | Topic field that generated code cannot use
+HA033   | Headless.Modules.SourceGenerator | Error | Two different topics for one message type in two projects of the host
+HA034   | Headless.Modules.SourceGenerator | Warning | Topic whose message no project of the host consumes
+HA035   | Headless.Modules.SourceGenerator | Error | Consumer whose message has no topic in any project of the host
 HE001   | Headless.Modules.SourceGenerator | Error | Abstract type or interface as an endpoint group, with nothing derived from it
 HE002   | Headless.Modules.SourceGenerator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.SourceGenerator | Error | Endpoint group is inaccessible to generated code

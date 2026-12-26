@@ -25,7 +25,7 @@ internal interface INotificationDelivery
 }
 
 /// <summary>Delivers through the Messaging queue lane; chosen by <c>UseMessagingDelivery()</c>.</summary>
-internal sealed class MessagingNotificationDelivery(IQueue? autonomousQueue = null) : INotificationDelivery
+internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQueue = null) : INotificationDelivery
 {
     public void ValidateAutonomous() => _RequireQueue();
 
@@ -47,37 +47,32 @@ internal sealed class MessagingNotificationDelivery(IQueue? autonomousQueue = nu
                 TenantId = message.TenantId,
             };
 
-            await unitOfWork.Outbox.EnqueueAsync(message, outboxOptions, cancellationToken).ConfigureAwait(false);
+            await unitOfWork
+                .Outbox.EnqueueAsync(NotificationTopics.Dispatch, message, outboxOptions, cancellationToken)
+                .ConfigureAwait(false);
 
             return;
         }
 
         await _RequireQueue()
             .EnqueueAsync(
+                NotificationTopics.Dispatch,
                 message,
-                options =>
+                new QueueOptions
                 {
-                    options.WithMessageId(messageId);
-
-                    if (correlationId is not null)
-                    {
-                        options.WithCorrelationId(correlationId);
-                    }
-
-                    if (message.TenantId is not null)
-                    {
-                        options.WithTenantId(message.TenantId);
-                    }
+                    MessageId = messageId,
+                    CorrelationId = correlationId,
+                    TenantId = message.TenantId,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
     }
 
-    private IQueue _RequireQueue() =>
+    private ICommittedQueue _RequireQueue() =>
         autonomousQueue
         ?? throw new InvalidOperationException(
-            "Notifications deliver through Messaging, but no Headless Messaging IQueue is registered. Call "
+            "Notifications deliver through Messaging, but Headless Messaging is not registered. Call "
                 + "AddHeadlessMessaging during startup, or choose UseJobsDelivery()."
         );
 }

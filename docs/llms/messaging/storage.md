@@ -41,7 +41,11 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
     {
         var unit = context.GetRequiredUnitOfWork();
 
-        await unit.Outbox.PublishAsync(new OrderChanged(context.Message.OrderId), cancellationToken);
+        await unit.Outbox.PublishAsync(
+            OrderTopics.Changed,
+            new OrderChanged(context.Message.OrderId),
+            cancellationToken
+        );
     }
 }
 ```
@@ -93,6 +97,14 @@ public sealed record StockRequested(Guid ItemId, int Quantity);
 
 public sealed record StockRefused(Guid ItemId);
 
+public static class StockTopics
+{
+    public static readonly CommittedTopic<StockRequested> Requested = new("stock.requested");
+
+    // Committed: the refusal goes out only when the attempt that decided it commits.
+    public static readonly CommittedTopic<StockRefused> Refused = new("stock.refused");
+}
+
 public sealed class StockDb(DbContextOptions<StockDb> options) : DbContext(options)
 {
     public DbSet<StockItem> Items => Set<StockItem>();
@@ -114,7 +126,9 @@ public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveSt
         if (!await db.Items.AnyAsync(item => item.Id == itemId && item.Available >= quantity, cancellationToken))
         {
             // No command failed, so the refusal commits with the inbox record.
-            await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new StockRefused(itemId), cancellationToken);
+            await context
+                .GetRequiredUnitOfWork()
+                .Outbox.PublishAsync(StockTopics.Refused, new StockRefused(itemId), cancellationToken);
 
             return;
         }
@@ -176,7 +190,11 @@ public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
         command.Parameters.Add(orderId);
         await command.ExecuteNonQueryAsync(cancellationToken);
 
-        await unitOfWork.Outbox.PublishAsync(context.Message, cancellationToken);
+        await unitOfWork.Outbox.PublishAsync(
+            OrderTopics.Changed,
+            new OrderChanged(context.Message.OrderId),
+            cancellationToken
+        );
     }
 }
 ```

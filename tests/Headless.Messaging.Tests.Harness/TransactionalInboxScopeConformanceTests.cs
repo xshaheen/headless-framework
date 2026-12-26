@@ -298,8 +298,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
-            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
+            messaging.Message(InboxScopeMessage.Topic, MessageLanes.Both);
+            messaging.Message(InboxScopeOutput.Topic, MessageLanes.Both);
             if (lane is MessageLane.Queue)
             {
                 messaging.AddModule<InboxScopeQueueModule>();
@@ -364,9 +364,15 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         );
     }
 
-    public sealed record InboxScopeMessage(Guid Id);
+    public sealed record InboxScopeMessage(Guid Id)
+    {
+        public static readonly SignalTopic<InboxScopeMessage> Topic = new("tests.inbox-scope");
+    }
 
-    public sealed record InboxScopeOutput(Guid Id);
+    public sealed record InboxScopeOutput(Guid Id)
+    {
+        public static readonly CommittedTopic<InboxScopeOutput> Topic = new("tests.inbox-scope.output");
+    }
 
     public sealed class InboxScopeEffect : IMultiTenant
     {
@@ -443,22 +449,30 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
 
     public sealed class InboxScopeModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxScopeMessage.Topic);
+
             catalog.AddBusConsumer<InboxScopeConsumer, InboxScopeMessage>(
                 "tests.inbox-scope.consumer",
                 everyInstance: false,
                 TestConsumerDispatch.FromServices<InboxScopeConsumer, InboxScopeMessage>()
             );
+        }
     }
 
     /// <summary>The same consumer declared on the Queue lane, so the theory proves the attempt scope on both lanes.</summary>
     public sealed class InboxScopeQueueModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxScopeMessage.Topic);
+
             catalog.AddQueueConsumer<InboxScopeConsumer, InboxScopeMessage>(
                 "tests.inbox-scope.queue-consumer",
                 TestConsumerDispatch.FromServices<InboxScopeConsumer, InboxScopeMessage>()
             );
+        }
     }
 
     /// <summary>A scoped service, so its instance identifies the scope the consumer was resolved from.</summary>
@@ -493,8 +507,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
                     "The transactional inbox guarantee must hand the consumer its unit."
                 );
             var output = new InboxScopeOutput(context.Message.Id);
-            await unitOfWork.Outbox.PublishAsync(output, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(InboxScopeOutput.Topic, output, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(InboxScopeOutput.Topic, output, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);

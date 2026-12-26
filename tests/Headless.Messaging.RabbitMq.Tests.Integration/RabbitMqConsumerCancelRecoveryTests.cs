@@ -135,8 +135,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         TimeSpan? transportCheckInterval
     )
     {
-        var cancelledName = $"cancel-x-{Guid.NewGuid():N}";
-        var survivorName = $"cancel-y-{Guid.NewGuid():N}";
+        var cancelledTopic = SignalTopic.FromRuntimeName<CancelledRun>($"cancel-x-{Guid.NewGuid():N}");
+        var survivorTopic = SignalTopic.FromRuntimeName<SurvivorRun>($"cancel-y-{Guid.NewGuid():N}");
         var exchange = $"cancel-{Guid.NewGuid():N}";
         var log = new RecordingLoggerProvider();
         var services = new ServiceCollection();
@@ -165,8 +165,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<CancelledRun>(cancelledName, MessageLanes.Queue);
-            messaging.Message<SurvivorRun>(survivorName, MessageLanes.Queue);
+            messaging.Message(cancelledTopic, MessageLanes.Queue);
+            messaging.Message(survivorTopic, MessageLanes.Queue);
             messaging.AddModule<CancelRecoveryModule>();
         });
 
@@ -183,17 +183,19 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
             return new CancelHost(
                 provider,
                 log,
+                cancelledTopic,
+                survivorTopic,
                 RabbitMqPhysicalAddress.Queue(
                     "",
                     MessageLane.Queue,
                     CancelRecoveryModule.CancelledIdentity,
-                    cancelledName
+                    cancelledTopic.Name
                 ),
                 RabbitMqPhysicalAddress.Queue(
                     "",
                     MessageLane.Queue,
                     CancelRecoveryModule.SurvivorIdentity,
-                    survivorName
+                    survivorTopic.Name
                 )
             );
         }
@@ -286,6 +288,8 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
     private sealed class CancelHost(
         ServiceProvider services,
         RecordingLoggerProvider log,
+        SignalTopic<CancelledRun> cancelledTopic,
+        SignalTopic<SurvivorRun> survivorTopic,
         string cancelledQueue,
         string survivorQueue
     ) : IAsyncDisposable
@@ -308,20 +312,24 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         public bool LoggedEvent(string eventName) => CountEvents(eventName) > 0;
 
         public Task EnqueueCancelledAsync(string id, CancellationToken cancellationToken) =>
-            _EnqueueAsync(new CancelledRun(id), cancellationToken);
+            _EnqueueAsync(cancelledTopic, new CancelledRun(id), cancellationToken);
 
         public Task EnqueueSurvivorAsync(string id, CancellationToken cancellationToken) =>
-            _EnqueueAsync(new SurvivorRun(id), cancellationToken);
+            _EnqueueAsync(survivorTopic, new SurvivorRun(id), cancellationToken);
 
         public ValueTask DisposeAsync() => services.DisposeAsync();
 
-        private async Task _EnqueueAsync<TMessage>(TMessage message, CancellationToken cancellationToken)
+        private async Task _EnqueueAsync<TMessage>(
+            SignalTopic<TMessage> topic,
+            TMessage message,
+            CancellationToken cancellationToken
+        )
             where TMessage : class
         {
             await using var scope = services.CreateAsyncScope();
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(message, options: null, cancellationToken);
+                .EnqueueAsync(topic, message, options: null, cancellationToken);
         }
     }
 

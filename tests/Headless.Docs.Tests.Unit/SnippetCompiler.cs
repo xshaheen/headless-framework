@@ -253,6 +253,7 @@ internal static partial class SnippetCompiler
                     "Headless.Domain",
                     "Headless.Hosting",
                     "Headless.Mediator",
+                    "Headless.Messaging",
                     "Headless.Primitives",
                     "Microsoft.AspNetCore.Builder",
                     "Microsoft.AspNetCore.Routing",

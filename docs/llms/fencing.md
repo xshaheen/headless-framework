@@ -44,7 +44,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 // a cron or hosted service recovers abandoned attempts:
 await leases.SweepExpiredAsync("exports", async (expired, unit, ct) =>
 {
-    await unit.Outbox.PublishAsync(new ExportAbandoned(expired.Resource), ct);
+    await unit.Outbox.PublishAsync(ExportTopics.Abandoned, new ExportAbandoned(expired.Resource), ct);
 }, limit: 100, ct);
 ```
 

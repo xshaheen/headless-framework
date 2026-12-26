@@ -37,6 +37,7 @@ public sealed class ConsumerRequestShutdownTests : TestBase
                     await running
                         .GetRequiredService<IRequestClient>()
                         .RequestAsync<ExpiringQuoteRequest, ExpiringQuote>(
+                            ExpiringQuoteRequest.Topic,
                             new ExpiringQuoteRequest("sku-1"),
                             cancellationToken: CancellationToken.None
                         );
@@ -89,7 +90,7 @@ public sealed class ConsumerRequestShutdownTests : TestBase
     private static void _DeclareQuote(IServiceCollection services) =>
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ExpiringQuoteRequest>(ExpiringQuoteRequest.Name, MessageLanes.Queue);
-            messaging.Message<ExpiringQuote>(ExpiringQuote.Name, MessageLanes.Queue, ExpiringQuote.Version);
+            messaging.Message(ExpiringQuoteRequest.Topic, MessageLanes.Queue);
+            messaging.Message(ExpiringQuote.Topic, MessageLanes.Queue, ExpiringQuote.Version);
         });
 }

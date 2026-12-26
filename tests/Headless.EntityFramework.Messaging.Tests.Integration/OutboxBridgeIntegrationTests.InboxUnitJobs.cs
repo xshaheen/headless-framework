@@ -90,7 +90,7 @@ public sealed partial class OutboxBridgeIntegrationTests
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxJobsMessage>("tests.inbox-jobs", MessageLanes.Bus);
+            messaging.Message(InboxJobsMessage.Topic, MessageLanes.Bus);
             messaging.AddModule<InboxJobsModule>();
         });
         _RegisterJobs(services);
@@ -134,7 +134,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         await assert(provider, admitted.Message, result);
     }
 
-    internal sealed record InboxJobsMessage(string Key);
+    internal sealed record InboxJobsMessage(string Key)
+    {
+        public static readonly SignalTopic<InboxJobsMessage> Topic = new("tests.inbox-jobs");
+    }
 
     internal sealed class InboxJobsState
     {
@@ -147,12 +150,16 @@ public sealed partial class OutboxBridgeIntegrationTests
 
     private sealed class InboxJobsModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxJobsMessage.Topic);
+
             catalog.AddBusConsumer<InboxJobsConsumer, InboxJobsMessage>(
                 "tests.inbox-jobs.consumer",
                 everyInstance: false,
                 TestConsumerDispatch.FromServices<InboxJobsConsumer, InboxJobsMessage>()
             );
+        }
     }
 
     // Declared through a hand-written module rather than [BusConsumer], so the generated module the other tests

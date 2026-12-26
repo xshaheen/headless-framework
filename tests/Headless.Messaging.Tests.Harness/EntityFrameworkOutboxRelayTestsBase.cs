@@ -122,7 +122,7 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RelayedOrderPlaced>("orders.placed", MessageLanes.Bus);
+            messaging.Message(RelayedOrderPlaced.Topic, MessageLanes.Bus);
             messaging.AddModule<EntityFrameworkOutboxRelayModule>();
         });
         services.AddSingleton<MessageCollector<RelayedOrderPlaced>>();
@@ -158,7 +158,10 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
 }
 
 /// <summary>The integration event the relay suite's aggregate raises.</summary>
-public sealed record RelayedOrderPlaced(string Marker);
+public sealed record RelayedOrderPlaced(string Marker)
+{
+    public static readonly CommittedTopic<RelayedOrderPlaced> Topic = new("orders.placed");
+}
 
 /// <summary>An aggregate that raises <see cref="RelayedOrderPlaced"/> when it is placed.</summary>
 public sealed class RelayOrder : AggregateRoot, IEntity<Guid>
@@ -197,6 +200,8 @@ public sealed class EntityFrameworkOutboxRelayModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(RelayedOrderPlaced.Topic);
+
         catalog.AddBusConsumer<MessageCollector<RelayedOrderPlaced>, RelayedOrderPlaced>(
             "tests.integration.relayed-order-placed",
             everyInstance: false,

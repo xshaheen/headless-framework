@@ -14,6 +14,7 @@ internal interface IRuntimeConsumerRegistry
     IReadOnlyList<ConsumerExecutorDescriptor> GetDescriptors();
 
     RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
@@ -47,6 +48,7 @@ internal sealed class EmptyRuntimeConsumerRegistry : IRuntimeConsumerRegistry
     }
 
     public RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
@@ -106,7 +108,6 @@ internal sealed record RuntimeConsumerRegistration(
 
 internal sealed class RuntimeConsumerRegistry(
     IOptions<MessagingOptions> options,
-    IConsumerRegistry consumerRegistry,
     ILogger<RuntimeConsumerRegistry> logger,
     IMessageCapabilityGate? capabilityGate = null,
     ConsumerRegistry? hostRegistry = null
@@ -132,11 +133,13 @@ internal sealed class RuntimeConsumerRegistry(
     }
 
     public RuntimeConsumerRegistrationResult Register<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null
     )
         where TMessage : class
     {
+        Argument.IsNotNull(topic);
         Argument.IsNotNull(handler);
 
         const MessageLane lane = MessageLane.Bus;
@@ -147,7 +150,7 @@ internal sealed class RuntimeConsumerRegistry(
 
         var method = handler.Method;
         var handlerId = _ResolveHandlerId(method, typeof(TMessage), options?.HandlerId);
-        var messageName = _ResolveMessageName(typeof(TMessage), lane, options?.MessageName);
+        var messageName = _options.ApplyMessageNamePrefix(topic.Name);
         lanePolicy.EnsureMessageNameAllowed(messageName, lane, "subscribe to");
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
@@ -324,22 +327,6 @@ internal sealed class RuntimeConsumerRegistry(
             RuntimeInvokerKeyComparer.Instance
         );
         _registrations = registrations;
-    }
-
-    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitMessageName))
-        {
-            MessagingOptions.ValidateMessageName(explicitMessageName);
-            return _options.ApplyMessageNamePrefix(explicitMessageName);
-        }
-
-        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var mappedMessageName))
-        {
-            return _options.ApplyMessageNamePrefix(mappedMessageName);
-        }
-
-        return _options.ApplyMessageNamePrefix(_options.Conventions.GetMessageName(messageType));
     }
 
     private static string _ResolveHandlerId(

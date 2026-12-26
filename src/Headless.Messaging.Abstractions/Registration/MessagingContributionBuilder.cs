@@ -27,39 +27,40 @@ public sealed class MessagingContributionBuilder
     internal IServiceCollection Services { get; }
 
     /// <summary>
-    /// Declares the contract of one message type: the logical name publishing and consuming resolve the type to, the
-    /// lanes it allows, and its schema version. Chain <see cref="IMessageContractBuilder{TMessage}.CorrelateBy"/>,
+    /// Declares the contract of one topic's message: the lanes it allows and its schema version. The topic already names
+    /// it. Chain <see cref="IMessageContractBuilder{TMessage}.CorrelateBy"/>,
     /// <see cref="IMessageContractBuilder{TMessage}.OnBus"/>, and <see cref="IMessageContractBuilder{TMessage}.OnQueue"/>
     /// for the remaining settings.
     /// </summary>
     /// <remarks>
     /// The message type needs no attribute and no reference to Headless, so a contracts package stays framework-free.
-    /// Several modules may declare the same contract: identical declarations merge, and declarations that differ in name,
+    /// Several modules may declare the same contract: identical declarations merge, and declarations that differ in topic,
     /// allowed lanes, version, correlation selector, or lane settings fail naming both when messaging builds the host's
     /// consumer registry. The declaration is recorded when the <c>ConfigureMessaging</c> callback returns, so configure
     /// it inside that callback.
     /// </remarks>
     /// <typeparam name="TMessage">The message type.</typeparam>
-    /// <param name="name">The stable logical message name, for example <c>orders.placed</c>.</param>
+    /// <param name="topic">The topic of the message, committed or signal.</param>
     /// <param name="lanes">
     /// The lane or lanes the contract allows: <see cref="MessageLanes.Bus"/>, <see cref="MessageLanes.Queue"/>, or
     /// <see cref="MessageLanes.Both"/>.
     /// </param>
     /// <param name="version">The contract schema version, compared ordinally.</param>
     /// <returns>A builder for the contract's remaining settings.</returns>
-    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="version"/> is not valid.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="topic"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="version"/> is not valid.</exception>
     /// <exception cref="InvalidEnumArgumentException">
     /// <paramref name="lanes"/> is not a defined <see cref="MessageLanes"/> value, including
     /// <see langword="default"/>(<see cref="MessageLanes"/>).
     /// </exception>
     public IMessageContractBuilder<TMessage> Message<TMessage>(
-        string name,
+        Topic<TMessage> topic,
         MessageLanes lanes,
         string version = MessageOptions.InitialContractVersion
     )
         where TMessage : class
     {
-        var contract = new MessageContractBuilder<TMessage>(name, lanes, version);
+        var contract = new MessageContractBuilder<TMessage>(topic, lanes, version);
         _contracts.Add(contract);
         return contract;
     }
@@ -74,13 +75,13 @@ public sealed class MessagingContributionBuilder
     /// lose startup validation.
     /// </remarks>
     internal IMessageContractBuilder<TMessage> OptionalMessage<TMessage>(
-        string name,
+        Topic<TMessage> topic,
         MessageLanes lanes,
         string version = MessageOptions.InitialContractVersion
     )
         where TMessage : class
     {
-        var contract = new MessageContractBuilder<TMessage>(name, lanes, version, isOptional: true);
+        var contract = new MessageContractBuilder<TMessage>(topic, lanes, version, isOptional: true);
         _contracts.Add(contract);
         return contract;
     }
@@ -92,8 +93,8 @@ public sealed class MessagingContributionBuilder
     /// <para>
     /// The message type must also be explicitly declared with <see cref="Message{TMessage}"/> in this host, in either
     /// order and from any <c>ConfigureMessaging</c> call. A restriction with no matching
-    /// <see cref="Message{TMessage}"/> declaration — including a type named only by conventions or
-    /// <c>WithMessageNameMapping&lt;T&gt;</c> — fails when the host builds its consumer registry.
+    /// <see cref="Message{TMessage}"/> declaration fails when the host builds its consumer registry, even when a topic
+    /// names the type.
     /// </para>
     /// <para>
     /// <see cref="RestrictTo{TMessage}"/> can narrow a <see cref="MessageLanes.Both"/> contract to one lane or repeat

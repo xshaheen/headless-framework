@@ -29,7 +29,7 @@ await factory.RunAsync(
         db.Set<Order>().Add(order);
         await db.SaveChangesAsync(ct);
         // unit.Outbox, not an injected IBus: the autonomous publisher would leave a row behind on rollback.
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);
+        await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(order.Id), ct);
         // unit.Jobs, not an injected IJobScheduler, for the same reason.
         await unit.Jobs.ScheduleAsync(new OrderReminderRequest(order.Id), reminderDueAt, ct);
     },

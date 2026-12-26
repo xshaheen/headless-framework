@@ -8,13 +8,25 @@ namespace Tests.Registration;
 // Hand-written equivalents of generated AppModule types. They stand in for separate module assemblies, so a test
 // can put two modules that declare one identity or one Queue message into a single host.
 
-public sealed record InvoiceIssued(string Number);
+public sealed record InvoiceIssued(string Number)
+{
+    public static readonly SignalTopic<InvoiceIssued> Topic = new("billing.invoice-issued");
+}
 
-public sealed record OrderShipped(string OrderId);
+public sealed record OrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<OrderShipped> Topic = new("orders.order-shipped");
+}
 
-public sealed record PriceChanged(string Sku);
+public sealed record PriceChanged(string Sku)
+{
+    public static readonly SignalTopic<PriceChanged> Topic = new("billing.price-changed");
+}
 
-public sealed record IssueInvoiceCommand(string OrderId);
+public sealed record IssueInvoiceCommand(string OrderId)
+{
+    public static readonly SignalTopic<IssueInvoiceCommand> Topic = new("IssueInvoiceCommand");
+}
 
 /// <summary>Records what the test consumers and middleware did, in order.</summary>
 public sealed class HostControlProbe
@@ -106,23 +118,31 @@ public sealed class AuditMiddleware(HostControlProbe probe) : IConsumeMiddleware
 
 public sealed class BillingModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(InvoiceIssued.Topic);
+
         catalog.AddBusConsumer<BillingInvoiceProjection, InvoiceIssued>(
             TestConsumers.InvoiceProjection,
             everyInstance: false,
             TestConsumers.Dispatch<BillingInvoiceProjection, InvoiceIssued>()
         );
+    }
 }
 
 /// <summary>An every-instance consumer outside the <c>orders</c> owner, for hosts that filter with <c>ConsumeOnly</c>.</summary>
 public sealed class BillingPriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<BillingPriceCache, PriceChanged>(
             TestConsumers.PriceCache,
             everyInstance: true,
             TestConsumers.Dispatch<BillingPriceCache, PriceChanged>()
         );
+    }
 }
 
 /// <summary>Declares exactly what <see cref="BillingModule"/> declares, as a second assembly would on reuse.</summary>
@@ -133,50 +153,70 @@ public sealed class MirrorBillingModule : IMessagingModule
 
 public sealed class RivalInvoiceModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(InvoiceIssued.Topic);
+
         catalog.AddBusConsumer<RivalInvoiceProjection, InvoiceIssued>(
             TestConsumers.InvoiceProjection,
             everyInstance: false,
             TestConsumers.Dispatch<RivalInvoiceProjection, InvoiceIssued>()
         );
+    }
 }
 
 public sealed class RivalShipmentModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderShipped.Topic);
+
         catalog.AddBusConsumer<RivalShipmentProjection, OrderShipped>(
             TestConsumers.InvoiceProjection,
             everyInstance: false,
             TestConsumers.Dispatch<RivalShipmentProjection, OrderShipped>()
         );
+    }
 }
 
 public sealed class OrdersModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderShipped.Topic);
+
         catalog.AddBusConsumer<OrdersShipmentProjection, OrderShipped>(
             TestConsumers.Shipment,
             everyInstance: false,
             TestConsumers.Dispatch<OrdersShipmentProjection, OrderShipped>()
         );
+    }
 }
 
 public sealed class BillingQueueModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(IssueInvoiceCommand.Topic);
+
         catalog.AddQueueConsumer<BillingIssueInvoice, IssueInvoiceCommand>(
             TestConsumers.BillingIssueInvoice,
             TestConsumers.Dispatch<BillingIssueInvoice, IssueInvoiceCommand>()
         );
+    }
 }
 
 public sealed class OrdersQueueModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(IssueInvoiceCommand.Topic);
+
         catalog.AddQueueConsumer<OrdersIssueInvoice, IssueInvoiceCommand>(
             TestConsumers.OrdersIssueInvoice,
             TestConsumers.Dispatch<OrdersIssueInvoice, IssueInvoiceCommand>()
         );
+    }
 }
 
 internal static class TestConsumers

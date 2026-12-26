@@ -31,7 +31,12 @@ internal static class MessagingSourceEmitter
             "global::Headless.Messaging.IMessagingModule"
         );
 
-        writer.AppendLine($"global::Headless.Messaging.GeneratedConsumers.Record<{ModuleSource.ClassName}>(services);");
+        // Topics alone never refuse to start a host without messaging: it may only reference the messages.
+        writer.AppendLine(
+            model.Consumers.Count > 0
+                ? $"global::Headless.Messaging.GeneratedConsumers.Record<{ModuleSource.ClassName}>(services);"
+                : $"global::Headless.Messaging.MessagingContributionExtensions.ConfigureMessaging(services, static messaging => messaging.AddModule<{ModuleSource.ClassName}>());"
+        );
         writer.CloseBracket();
         writer.NewLine();
         _WriteRegister(writer, model);
@@ -74,6 +79,11 @@ internal static class MessagingSourceEmitter
             "static void global::Headless.Messaging.IMessagingModule.Register(global::Headless.Messaging.MessagingCatalogBuilder catalog)"
         );
         writer.OpenBracket();
+
+        foreach (var topic in model.Topics)
+        {
+            writer.AppendLine($"catalog.AddTopic({topic});");
+        }
 
         foreach (var registration in model.Consumers)
         {

@@ -12,7 +12,10 @@ namespace Tests;
 
 // ─── Message types ────────────────────────────────────────────────────────────
 
-public sealed record CoordinatedOrderPlaced(string Id);
+public sealed record CoordinatedOrderPlaced(string Id)
+{
+    public static readonly CommittedTopic<CoordinatedOrderPlaced> Topic = new("coordinated-order-placed");
+}
 
 public sealed class CoordinatedOrderPlacedConsumer : IConsume<CoordinatedOrderPlaced>
 {
@@ -22,7 +25,10 @@ public sealed class CoordinatedOrderPlacedConsumer : IConsume<CoordinatedOrderPl
     }
 }
 
-public sealed record StandaloneOrderPlaced(string Id);
+public sealed record StandaloneOrderPlaced(string Id)
+{
+    public static readonly CommittedTopic<StandaloneOrderPlaced> Topic = new("standalone-order-placed");
+}
 
 public sealed class StandaloneOrderPlacedConsumer : IConsume<StandaloneOrderPlaced>
 {
@@ -53,9 +59,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                 setup.UseInMemory();
                 setup.UseInMemoryStorage();
             });
-            services.ConfigureMessaging(messaging =>
-                messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed", MessageLanes.Bus)
-            );
+            services.ConfigureMessaging(messaging => messaging.Message(CoordinatedOrderPlaced.Topic, MessageLanes.Bus));
         });
     }
 
@@ -70,7 +74,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                 setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<StandaloneOrderPlaced>("standalone-order-placed", MessageLanes.Bus);
+                    messaging.Message(StandaloneOrderPlaced.Topic, MessageLanes.Bus);
                     messaging.AddModule<StandaloneOrderPlacedModule>();
                 });
             });
@@ -83,7 +87,8 @@ public sealed class CoordinatedHarnessTests : TestBase
         await using var harness = await _CreatePublishOnlyHarnessAsync();
 
         await harness.RunInUnitOfWorkAsync(
-            (_, unit) => unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("C1"), AbortToken)
+            (_, unit) =>
+                unit.Outbox.PublishAsync(CoordinatedOrderPlaced.Topic, new CoordinatedOrderPlaced("C1"), AbortToken)
         );
 
         var published = await harness.WaitForPublishedAsync<CoordinatedOrderPlaced>(
@@ -113,7 +118,11 @@ public sealed class CoordinatedHarnessTests : TestBase
                     failure = f;
                     return ValueTask.CompletedTask;
                 });
-                await unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("refused"), AbortToken);
+                await unit.Outbox.PublishAsync(
+                    CoordinatedOrderPlaced.Topic,
+                    new CoordinatedOrderPlaced("refused"),
+                    AbortToken
+                );
 
                 return refused;
             }
@@ -134,7 +143,11 @@ public sealed class CoordinatedHarnessTests : TestBase
             harness.RunInUnitOfWorkAsync(
                 async (_, unit) =>
                 {
-                    await unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("C2"), AbortToken);
+                    await unit.Outbox.PublishAsync(
+                        CoordinatedOrderPlaced.Topic,
+                        new CoordinatedOrderPlaced("C2"),
+                        AbortToken
+                    );
                     throw new InvalidOperationException("boom");
                 }
             );
@@ -144,7 +157,8 @@ public sealed class CoordinatedHarnessTests : TestBase
         // A later completed publish flows through the same single-threaded sender: had the rolled-back row been
         // handed to the dispatcher it would have been recorded before this one.
         await harness.RunInUnitOfWorkAsync(
-            (_, unit) => unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("C3"), AbortToken)
+            (_, unit) =>
+                unit.Outbox.PublishAsync(CoordinatedOrderPlaced.Topic, new CoordinatedOrderPlaced("C3"), AbortToken)
         );
         await harness.WaitForPublishedAsync<CoordinatedOrderPlaced>(
             m => string.Equals(m.Id, "C3", StringComparison.Ordinal),
@@ -181,7 +195,11 @@ public sealed class CoordinatedHarnessTests : TestBase
         var result = await harness.RunInUnitOfWorkAsync(
             async (_, unit) =>
             {
-                await unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("C4"), AbortToken);
+                await unit.Outbox.PublishAsync(
+                    CoordinatedOrderPlaced.Topic,
+                    new CoordinatedOrderPlaced("C4"),
+                    AbortToken
+                );
                 return 42;
             }
         );
@@ -197,7 +215,11 @@ public sealed class CoordinatedHarnessTests : TestBase
 
         // harness.Publisher carries no unit of work, so the same publish is recorded as standalone — the
         // counterpart to the coordinated recording above, and distinct from a row that recorded no answer.
-        await harness.Publisher.PublishAsync(new CoordinatedOrderPlaced("C5"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<CoordinatedOrderPlaced>(CoordinatedOrderPlaced.Topic.Name),
+            new CoordinatedOrderPlaced("C5"),
+            cancellationToken: AbortToken
+        );
 
         var published = await harness.WaitForPublishedAsync<CoordinatedOrderPlaced>(
             TimeSpan.FromSeconds(5),
@@ -223,7 +245,7 @@ public sealed class CoordinatedHarnessTests : TestBase
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<CoordinatedOrderPlaced>("coordinated-order-placed", MessageLanes.Bus);
+                        messaging.Message(CoordinatedOrderPlaced.Topic, MessageLanes.Bus);
                         messaging.AddModule<CoordinatedOrderPlacedModule>();
                     });
                 });
@@ -232,7 +254,8 @@ public sealed class CoordinatedHarnessTests : TestBase
         );
 
         await harness.RunInUnitOfWorkAsync(
-            (_, unit) => unit.Outbox.PublishAsync(new CoordinatedOrderPlaced("C6"), AbortToken)
+            (_, unit) =>
+                unit.Outbox.PublishAsync(CoordinatedOrderPlaced.Topic, new CoordinatedOrderPlaced("C6"), AbortToken)
         );
 
         var consumed = await harness.WaitForConsumedAsync<CoordinatedOrderPlaced>(TimeSpan.FromSeconds(5), AbortToken);
@@ -249,14 +272,19 @@ public sealed class CoordinatedHarnessTests : TestBase
             harness.RunInUnitOfWorkAsync(
                 async (_, unit) =>
                 {
-                    await unit.Outbox.PublishAsync(new StandaloneOrderPlaced("S1"), AbortToken);
+                    await unit.Outbox.PublishAsync(
+                        StandaloneOrderPlaced.Topic,
+                        new StandaloneOrderPlaced("S1"),
+                        AbortToken
+                    );
                     throw new InvalidOperationException("boom");
                 }
             );
         await act.Should().ThrowAsync<InvalidOperationException>();
 
         await harness.RunInUnitOfWorkAsync(
-            (_, unit) => unit.Outbox.PublishAsync(new StandaloneOrderPlaced("S2"), AbortToken)
+            (_, unit) =>
+                unit.Outbox.PublishAsync(StandaloneOrderPlaced.Topic, new StandaloneOrderPlaced("S2"), AbortToken)
         );
         var consumed = await harness.WaitForConsumedAsync<StandaloneOrderPlaced>(TimeSpan.FromSeconds(5), AbortToken);
 

@@ -42,4 +42,22 @@
   <data name="MistakenExemptionMessage" xml:space="preserve">
     <value>The exemption of '{0}' from {1} says nothing: {2}</value>
   </data>
+  <data name="TwoTopicsTitle" xml:space="preserve">
+    <value>Two topics for one message in one host</value>
+  </data>
+  <data name="TwoTopicsMessage" xml:space="preserve">
+    <value>The message '{0}' has two topics in this host, so the application does not start: {1}; keep one, in the project that owns the message, and use it in both projects; if the host never adds both modules at once, add {2}</value>
+  </data>
+  <data name="UnconsumedTopicTitle" xml:space="preserve">
+    <value>Topic that nobody consumes</value>
+  </data>
+  <data name="UnconsumedTopicMessage" xml:space="preserve">
+    <value>Nothing in this host consumes the topic {0}, so a message of type '{1}' is lost once it is published; write a consumer class for it, or reference the project that has one and add its module; if another host or service consumes it, pass consumedElsewhere: true to the topic; otherwise delete the topic, or add {2}</value>
+  </data>
+  <data name="MissingTopicTitle" xml:space="preserve">
+    <value>Consumer of a message without a topic</value>
+  </data>
+  <data name="MissingTopicMessage" xml:space="preserve">
+    <value>No project that this host references declares a topic for the message '{0}', so the application does not start, because {1} cannot know the name to subscribe to; declare one in the project that owns the type, or in the consumer's project with the publisher's name when another service publishes it: {2} if the host names the message in a way that this build cannot see, add {3}</value>
+  </data>
 </root>

@@ -79,7 +79,12 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleFact("module-added", typeof(Shop.Host.Added))]
             [assembly: ModuleFact("request-sent", typeof(int))]
             [assembly: ModuleFact("request-handled", typeof(string))]
+            [assembly: ModuleFact("message-declared", typeof(string))]
+            [assembly: ModuleFact("message-declared", typeof(Headless.Messaging.Topic<>))]
+            [assembly: ModuleFact("message-subscribed", typeof(string))]
+            [assembly: ModuleFact("message-subscribed", typeof(Headless.Messaging.Topic<>))]
             namespace Shop.Host { public sealed class Added; }
+            namespace Headless.Messaging { public abstract class Topic<T>; }
             """
         );
 
@@ -94,8 +99,12 @@ public sealed class AppMapToolTests : TestBase
                     + """
                     Shop.Host
                       adds module: Shop.Host.Added
+                      configures any message: Headless.Messaging.Topic<>
+                      configures message: string
                       handles request, registered by hand: string
                       sends request: int
+                      subscribes to any message, at run time: Headless.Messaging.Topic<>
+                      subscribes to message, at run time: string
 
                     Shop.Orders
                       bus consumer "orders.on-placed": Shop.Orders.OnPlaced for Shop.Orders.Placed
@@ -205,7 +214,7 @@ public sealed class AppMapToolTests : TestBase
             .EndWith(
                 """
                 Shop.Orders
-                  committed topic "orders": Shop.Orders.Topics for Shop.Orders.Placed, consumed elsewhere, member "Placed"
+                  committed topic "orders": Shop.Orders.Topics.Placed for Shop.Orders.Placed, consumed elsewhere
                   signal topic "a \"b\"\u000a\\c": Shop.Orders.Topics, not consumed elsewhere, order 2, owner Shop.Orders.Placed
 
                 """

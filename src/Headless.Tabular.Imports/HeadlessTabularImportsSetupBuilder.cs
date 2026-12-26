@@ -146,7 +146,7 @@ public sealed class HeadlessTabularImportsSetupBuilder
         {
             OutboxConfirmEnabled = true;
             Services.ConfigureMessaging(static messaging =>
-                messaging.Message<TabularImportConfirmArgs>(TabularImportConfirmArgs.QueueName, MessageLanes.Queue, "1")
+                messaging.Message(TabularImportTopics.Confirm, MessageLanes.Queue, "1")
             );
             GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(Services);
         }

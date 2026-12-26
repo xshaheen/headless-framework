@@ -123,6 +123,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         await harness.Publisher.PublishAsync(
+            SettingTopics.Changed,
             new SettingChangedMessage
             {
                 SettingNames = [_Theme],
@@ -184,7 +185,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
                 services.AddSingleton(settingManager);
                 services.AddSingleton(definitionManager);
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+                    messaging.Message(SettingTopics.Changed, MessageLanes.Bus, "1")
                 );
 
                 if (registerSnapshot)

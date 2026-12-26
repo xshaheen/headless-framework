@@ -16,7 +16,7 @@ public sealed class ResetMessagingHarnessExtensionTests : TestBase
         await fixture.InitializeAsync();
         var harness = fixture.Harness;
 
-        await harness.Publisher.PublishAsync(new AlphaEvent("A1"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(AlphaEvent.Topic, new AlphaEvent("A1"), cancellationToken: AbortToken);
         await harness.WaitForConsumedAsync<AlphaEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // when

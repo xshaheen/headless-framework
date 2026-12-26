@@ -31,11 +31,11 @@ namespace Headless.Messaging.Testing;
 /// {
 ///     services.AddHeadlessMessaging(setup =>
 ///     {
-///         setup.Subscribe&lt;MyHandler&gt;("my-message-name");
+///         setup.AddModule&lt;AppModule&gt;();
 ///     });
 /// });
 ///
-/// await harness.Publisher.PublishAsync(new MyMessage { ... });
+/// await harness.Publisher.PublishAsync(MyTopics.Changed, new MyMessage { ... });
 /// var recorded = await harness.WaitForConsumedAsync&lt;MyMessage&gt;();
 /// </code>
 /// </para>

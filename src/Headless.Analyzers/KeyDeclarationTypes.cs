@@ -5,7 +5,9 @@ using Microsoft.CodeAnalysis;
 
 namespace Headless.Analyzers;
 
-/// <summary>The types of one compilation that name something once for all its users: a definition, a cache entry, or a lock.</summary>
+/// <summary>
+/// The types of one compilation that name something once for all its users: a definition, a topic, a cache entry, or a lock.
+/// </summary>
 internal sealed class KeyDeclarationTypes
 {
     /// <summary>
@@ -17,6 +19,13 @@ internal sealed class KeyDeclarationTypes
         "Headless.Permissions.Permission",
         "Headless.Settings.Setting`1",
         "Headless.Features.Feature`1",
+    ];
+
+    /// <summary>The topics, which have the same shape as the definitions and allow fewer characters in the name.</summary>
+    private static readonly string[] _TopicNames =
+    [
+        "Headless.Messaging.CommittedTopic`1",
+        "Headless.Messaging.SignalTopic`1",
     ];
 
     /// <summary>
@@ -36,6 +45,7 @@ internal sealed class KeyDeclarationTypes
     ];
 
     private readonly ImmutableArray<INamedTypeSymbol> _definitions;
+    private readonly ImmutableArray<INamedTypeSymbol> _topics;
     private readonly ImmutableArray<INamedTypeSymbol> _keyless;
     private readonly ImmutableArray<INamedTypeSymbol> _keyed;
     private readonly INamedTypeSymbol? _spanFormattable;
@@ -44,11 +54,13 @@ internal sealed class KeyDeclarationTypes
     private KeyDeclarationTypes(
         Compilation compilation,
         ImmutableArray<INamedTypeSymbol> definitions,
+        ImmutableArray<INamedTypeSymbol> topics,
         ImmutableArray<INamedTypeSymbol> keyless,
         ImmutableArray<INamedTypeSymbol> keyed
     )
     {
         _definitions = definitions;
+        _topics = topics;
         _keyless = keyless;
         _keyed = keyed;
         _spanFormattable = compilation.GetTypeByMetadataName("System.ISpanFormattable");
@@ -59,18 +71,25 @@ internal sealed class KeyDeclarationTypes
     public static KeyDeclarationTypes? Find(Compilation compilation)
     {
         var definitions = TypeLookup.Resolve(compilation, _DefinitionNames);
+        var topics = TypeLookup.Resolve(compilation, _TopicNames);
         var keyless = TypeLookup.Resolve(compilation, _KeylessNames);
         var keyed = TypeLookup.Resolve(compilation, _KeyedNames);
 
-        return definitions.IsEmpty && keyless.IsEmpty && keyed.IsEmpty
+        return definitions.IsEmpty && topics.IsEmpty && keyless.IsEmpty && keyed.IsEmpty
             ? null
-            : new KeyDeclarationTypes(compilation, definitions, keyless, keyed);
+            : new KeyDeclarationTypes(compilation, definitions, topics, keyless, keyed);
     }
 
     /// <summary>Whether <paramref name="type"/> is a permission, setting, or feature.</summary>
     public bool IsDefinition(INamedTypeSymbol type)
     {
         return TypeLookup.Contains(_definitions, type);
+    }
+
+    /// <summary>Whether <paramref name="type"/> is the topic of a message.</summary>
+    public bool IsTopic(INamedTypeSymbol type)
+    {
+        return TypeLookup.Contains(_topics, type);
     }
 
     /// <summary>Whether <paramref name="type"/> is a cache entry or lock whose name is the whole key.</summary>

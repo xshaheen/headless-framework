@@ -50,6 +50,13 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
         where TClass : class, IConsume<TMessage>
         where TMessage : class
     {
+        // The generated module adds the topics it can reach. A message whose tests share one name keeps its topic in a
+        // Topic field; a message without one gets its name from the test's own contract.
+        if (typeof(TMessage).GetField("Topic")?.GetValue(null) is Topic<TMessage> topic)
+        {
+            catalog.AddTopic(topic, $"{typeof(TMessage).Name}.Topic");
+        }
+
         if (attribute is BusConsumerAttribute bus)
         {
             // The generator hands messaging the hook only for an every-instance class that implements it.

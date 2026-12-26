@@ -205,6 +205,42 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor AbstractTopicMessage = new(
+        "HA030",
+        _Resource("AbstractTopicMessageTitle"),
+        _Resource("AbstractTopicMessageMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("AbstractTopicMessageMessage"),
+        helpLinkUri: _HelpLinkBase + "ha030",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor DuplicateTopic = new(
+        "HA031",
+        _Resource("DuplicateTopicTitle"),
+        _Resource("DuplicateTopicMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("DuplicateTopicMessage"),
+        helpLinkUri: _HelpLinkBase + "ha031",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor UnusableTopic = new(
+        "HA032",
+        _Resource("UnusableTopicTitle"),
+        _Resource("UnusableTopicMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("UnusableTopicMessage"),
+        helpLinkUri: _HelpLinkBase + "ha032",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

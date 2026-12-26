@@ -409,7 +409,7 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
         var registry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
 
         // when
-        registry.Register<InvoiceIssued>(new RuntimeInvoiceHandler().HandleAsync);
+        registry.Register(InvoiceIssued.Topic, new RuntimeInvoiceHandler().HandleAsync);
 
         // then
         var descriptor = registry.GetDescriptors().Should().ContainSingle().Subject;
@@ -425,7 +425,7 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
         var registry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
 
         // when
-        registry.Register<InvoiceIssued>(new RuntimeInvoiceHandler().HandleAsync);
+        registry.Register(InvoiceIssued.Topic, new RuntimeInvoiceHandler().HandleAsync);
 
         // then
         var policy = registry.GetDescriptors().Should().ContainSingle().Subject.FailurePolicy;
@@ -506,24 +506,32 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
 
     public sealed class StrictBillingModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InvoiceIssued.Topic);
+
             catalog.AddBusConsumer<BillingInvoiceProjection, InvoiceIssued>(
                 _Invoice,
                 everyInstance: false,
                 TestConsumers.Dispatch<BillingInvoiceProjection, InvoiceIssued>(),
                 failurePolicy: static () => new StrictPolicy()
             );
+        }
     }
 
     public sealed class LenientBillingModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InvoiceIssued.Topic);
+
             catalog.AddBusConsumer<BillingInvoiceProjection, InvoiceIssued>(
                 _Invoice,
                 everyInstance: false,
                 TestConsumers.Dispatch<BillingInvoiceProjection, InvoiceIssued>(),
                 failurePolicy: static () => new LenientPolicy()
             );
+        }
     }
 
     public sealed class StrictLedgerModule : IMessagingModule
@@ -532,6 +540,9 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(InvoiceIssued.Topic);
+            catalog.AddTopic(OrderShipped.Topic);
+
             catalog.AddBusConsumer<LedgerProjection, InvoiceIssued>(
                 Identity,
                 everyInstance: false,
@@ -551,6 +562,9 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(InvoiceIssued.Topic);
+            catalog.AddTopic(OrderShipped.Topic);
+
             catalog.AddBusConsumer<LedgerProjection, InvoiceIssued>(
                 StrictLedgerModule.Identity,
                 everyInstance: false,
@@ -570,6 +584,9 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(InvoiceIssued.Topic);
+            catalog.AddTopic(OrderShipped.Topic);
+
             catalog.AddBusConsumer<LedgerProjection, InvoiceIssued>(
                 StrictLedgerModule.Identity,
                 everyInstance: false,
@@ -592,12 +609,16 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
 
     public sealed class EveryInstancePolicyModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(PriceChanged.Topic);
+
             catalog.AddBusConsumer<BillingPriceCache, PriceChanged>(
                 TestConsumers.PriceCache,
                 everyInstance: true,
                 TestConsumers.Dispatch<BillingPriceCache, PriceChanged>(),
                 failurePolicy: static () => new LenientPolicy()
             );
+        }
     }
 }

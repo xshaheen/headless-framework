@@ -37,6 +37,11 @@ namespace DocsPrelude
 
     public sealed record OrderPlaced(string OrderId);
 
+    public static class OrderTopics
+    {
+        public static readonly global::Headless.Messaging.CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    }
+
     public sealed record ProcessOrder(string OrderId);
 
     public sealed record ChargeCard(string OrderId);

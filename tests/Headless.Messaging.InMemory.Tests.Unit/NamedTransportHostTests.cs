@@ -40,13 +40,21 @@ public sealed class NamedTransportHostTests : TestBase
         };
 
         // when
-        await defaultBus.PublishAsync(new OrderShipped("internal-order"), cancellationToken: AbortToken);
-        await partnerBus.PublishAsync(new OrderShipped("partner-order"), cancellationToken: AbortToken);
+        await defaultBus.PublishAsync(
+            OrderShipped.Topic,
+            new OrderShipped("internal-order"),
+            cancellationToken: AbortToken
+        );
+        await partnerBus.PublishAsync(
+            OrderShipped.Topic,
+            new OrderShipped("partner-order"),
+            cancellationToken: AbortToken
+        );
 
         // A sentinel published on each transport after the others reaches each consumer behind any message that is
         // still in flight, so waiting for both gives a message on the wrong broker the time to show up.
-        await defaultBus.PublishAsync(new OrderShipped(_Sentinel), cancellationToken: AbortToken);
-        await partnerBus.PublishAsync(new OrderShipped(_Sentinel), cancellationToken: AbortToken);
+        await defaultBus.PublishAsync(OrderShipped.Topic, new OrderShipped(_Sentinel), cancellationToken: AbortToken);
+        await partnerBus.PublishAsync(OrderShipped.Topic, new OrderShipped(_Sentinel), cancellationToken: AbortToken);
         await sentinels.Task.Bounded();
 
         // then
@@ -64,10 +72,12 @@ public sealed class NamedTransportHostTests : TestBase
 
         // when
         var partnerReceipt = await partnerBus.PublishAsync(
+            OrderShipped.Topic,
             new OrderShipped("partner-order"),
             cancellationToken: AbortToken
         );
         var defaultReceipt = await defaultBus.PublishAsync(
+            OrderShipped.Topic,
             new OrderShipped("internal-order"),
             cancellationToken: AbortToken
         );
@@ -119,6 +129,7 @@ public sealed class NamedTransportHostTests : TestBase
                 {
                     // when
                     receipt = await unitOfWork.Outbox.PublishAsync(
+                        CommittedTopic.FromRuntimeName<OrderShipped>(OrderShipped.Topic.Name),
                         new OrderShipped("enlisted-order"),
                         new OutboxOptions { TransportName = _Partner },
                         AbortToken
@@ -150,6 +161,7 @@ public sealed class NamedTransportHostTests : TestBase
                     // when
                     var act = () =>
                         unitOfWork.Outbox.PublishAsync(
+                            CommittedTopic.FromRuntimeName<OrderShipped>(OrderShipped.Topic.Name),
                             new OrderShipped("lost-order"),
                             new OutboxOptions { TransportName = "billing" },
                             AbortToken
@@ -233,7 +245,10 @@ public sealed class NamedTransportHostTests : TestBase
     }
 }
 
-public sealed record OrderShipped(string OrderId);
+public sealed record OrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<OrderShipped> Topic = new("OrderShipped");
+}
 
 public sealed class TransportProbe
 {
@@ -273,6 +288,8 @@ public sealed class OrdersModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(OrderShipped.Topic);
+
         catalog.AddBusConsumer<InternalShipmentProjection, OrderShipped>(
             "orders.internal-projection",
             everyInstance: false,

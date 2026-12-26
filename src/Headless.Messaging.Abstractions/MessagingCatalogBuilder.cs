@@ -1,15 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Reliability;
 
 namespace Headless.Messaging;
 
 /// <summary>
-/// Collects one host's generated consumer declarations while its consumer registry is built. Each generated
-/// <see cref="IMessagingModule"/> writes its <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/>
-/// consumers here, one entry per consumed message or answered request.
+/// Collects one host's generated topic and consumer declarations while its consumer registry is built. Each generated
+/// <see cref="IMessagingModule"/> writes the topics its project declares or references here, and its
+/// <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/> consumers, one entry per consumed message
+/// or answered request.
 /// </summary>
 /// <remarks>
 /// Generated code is the only intended caller, which is why the type is hidden from IntelliSense: no fluent call
@@ -27,11 +29,43 @@ public sealed class MessagingCatalogBuilder
     private const string _FrameworkSource = "Headless.Messaging";
 
     private readonly List<MessagingConsumerDeclaration> _consumers = [];
+    private readonly List<MessageTopicDeclaration> _topics = [];
     private string _source = _FrameworkSource;
 
     internal MessagingCatalogBuilder() { }
 
     internal IReadOnlyList<MessagingConsumerDeclaration> Consumers => _consumers;
+
+    internal IReadOnlyList<MessageTopicDeclaration> Topics => _topics;
+
+    /// <summary>
+    /// Adds one topic, so that the consumers of <typeparamref name="TMessage"/> subscribe to the name its publishers use.
+    /// </summary>
+    /// <remarks>
+    /// Several modules may add the same topic. The host refuses to start when two different topics carry one message type.
+    /// A topic alone creates nothing on the broker: a consumer or a message contract does.
+    /// </remarks>
+    /// <typeparam name="TMessage">The message type.</typeparam>
+    /// <param name="topic">The field that holds the topic.</param>
+    /// <param name="declaration">The field's name, which the compiler fills in for conflict messages.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="topic"/> is <see langword="null"/>.</exception>
+    public void AddTopic<TMessage>(
+        Topic<TMessage> topic,
+        [CallerArgumentExpression(nameof(topic))] string declaration = ""
+    )
+        where TMessage : class
+    {
+        Argument.IsNotNull(topic);
+
+        _topics.Add(
+            new MessageTopicDeclaration(
+                typeof(TMessage),
+                topic.Name,
+                topic.Capture,
+                declaration.Replace("global::", "", StringComparison.Ordinal)
+            )
+        );
+    }
 
     /// <summary>Adds one message handled by a <see cref="BusConsumerAttribute"/> consumer.</summary>
     /// <typeparam name="TConsumer">The consumer class.</typeparam>

@@ -14,6 +14,8 @@ namespace Headless.Dashboards.Sandbox;
 /// <param name="Cause">What the failure says, so failures group by cause; <see langword="null"/> uses the default.</param>
 public sealed record SandboxOrderPlaced(int OrderId, bool ShouldFail, string? Cause = null)
 {
+    public static readonly SignalTopic<SandboxOrderPlaced> Topic = new(nameof(SandboxOrderPlaced));
+
     /// <summary>The cause whose failures throw <see cref="TimeoutException"/>, a group of their own.</summary>
     public const string StockTimeoutCause = "timed out reserving stock";
 }
@@ -45,7 +47,10 @@ public sealed class SandboxOrderPlacedConsumer : IConsume<SandboxOrderPlaced>
 /// <summary>A Queue-lane message whose consumer retries a failure later instead of ending it.</summary>
 /// <param name="ShipmentId">Sequence number, visible in the message content.</param>
 /// <param name="ShouldFail">Whether the consumer throws.</param>
-public sealed record SandboxShipmentRequested(int ShipmentId, bool ShouldFail);
+public sealed record SandboxShipmentRequested(int ShipmentId, bool ShouldFail)
+{
+    public static readonly SignalTopic<SandboxShipmentRequested> Topic = new(nameof(SandboxShipmentRequested));
+}
 
 /// <summary>
 /// Retries a failed shipment eight times, a minute after the first failure and then at doubling delays up to 15
@@ -85,7 +90,10 @@ public sealed class SandboxShipmentRequestedConsumer : IConsume<SandboxShipmentR
 /// <summary>A message whose consumer times out on request, the failure its circuit breaker counts.</summary>
 /// <param name="PaymentId">Sequence number, visible in the message content.</param>
 /// <param name="ShouldFail">Whether the consumer throws.</param>
-public sealed record SandboxPaymentCaptured(int PaymentId, bool ShouldFail);
+public sealed record SandboxPaymentCaptured(int PaymentId, bool ShouldFail)
+{
+    public static readonly SignalTopic<SandboxPaymentCaptured> Topic = new(nameof(SandboxPaymentCaptured));
+}
 
 /// <summary>
 /// Consumes <see cref="SandboxPaymentCaptured"/>. The host tunes its circuit breaker to open after two timeouts in a
@@ -113,7 +121,10 @@ public sealed class SandboxPaymentCapturedConsumer : IConsume<SandboxPaymentCapt
 /// <summary>A Queue-lane message whose consumer takes as long as the publisher asks before it succeeds.</summary>
 /// <param name="Sku">Sequence number, visible in the message content.</param>
 /// <param name="CountSeconds">How long the consumer takes; while it runs, the received row counts as backlog.</param>
-public sealed record SandboxStockCounted(int Sku, int CountSeconds);
+public sealed record SandboxStockCounted(int Sku, int CountSeconds)
+{
+    public static readonly SignalTopic<SandboxStockCounted> Topic = new(nameof(SandboxStockCounted));
+}
 
 /// <summary>
 /// Consumes <see cref="SandboxStockCounted"/> slowly and always succeeds, so its received rows stay stored and
@@ -133,7 +144,10 @@ public sealed class SandboxStockCountedConsumer : IConsume<SandboxStockCounted>
 
 /// <summary>A Queue-lane message whose consumer the host limits to one delivery every 30 seconds.</summary>
 /// <param name="QuoteId">Sequence number, visible in the message content.</param>
-public sealed record SandboxQuoteRequested(int QuoteId);
+public sealed record SandboxQuoteRequested(int QuoteId)
+{
+    public static readonly SignalTopic<SandboxQuoteRequested> Topic = new(nameof(SandboxQuoteRequested));
+}
 
 /// <summary>
 /// Consumes <see cref="SandboxQuoteRequested"/> at once and always succeeds. The host's rate limit is what makes a
@@ -151,7 +165,10 @@ public sealed class SandboxQuoteRequestedConsumer : IConsume<SandboxQuoteRequest
 /// <summary>A Queue-lane message its consumer handles in batches.</summary>
 /// <param name="MovementId">Sequence number, visible in the message content.</param>
 /// <param name="Quantity">How many units moved; the projection sums them per batch.</param>
-public sealed record SandboxStockMoved(int MovementId, int Quantity);
+public sealed record SandboxStockMoved(int MovementId, int Quantity)
+{
+    public static readonly SignalTopic<SandboxStockMoved> Topic = new(nameof(SandboxStockMoved));
+}
 
 /// <summary>
 /// Retries a stock movement that failed inside a batch three times, from 30 s up to 5 minutes. A batch consumer needs
@@ -206,7 +223,10 @@ public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddl
 
 /// <summary>The message <see cref="TraceCheckoutJob"/> publishes, consumed by two subscribers.</summary>
 /// <param name="OrderId">The order checked out, visible in the message content.</param>
-public sealed record SandboxCheckoutCompleted(int OrderId);
+public sealed record SandboxCheckoutCompleted(int OrderId)
+{
+    public static readonly SignalTopic<SandboxCheckoutCompleted> Topic = new(nameof(SandboxCheckoutCompleted));
+}
 
 /// <summary>Consumes <see cref="SandboxCheckoutCompleted"/> and does nothing: one of the two received generations.</summary>
 [BusConsumer(SandboxConsumerIds.Invoices)]
@@ -242,6 +262,8 @@ public sealed class SandboxFulfilmentConsumer(IJobScheduler jobs) : IConsume<San
 /// <param name="Text">The document's text; its length decides whether the body is claimed.</param>
 public sealed record SandboxDocumentAttached(int DocumentId, string Text)
 {
+    public static readonly SignalTopic<SandboxDocumentAttached> Topic = new(nameof(SandboxDocumentAttached));
+
     /// <summary>The body size over which the host claims a document's body.</summary>
     public const int ClaimCheckThresholdBytes = 1024;
 }

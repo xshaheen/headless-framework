@@ -188,6 +188,7 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var bus = Substitute.For<IBus>();
         var published = new List<PermissionGrantChangedMessage>();
         bus.PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Do<PermissionGrantChangedMessage>(published.Add),
                 Arg.Any<PublishOptions?>(),
                 Arg.Any<CancellationToken>()

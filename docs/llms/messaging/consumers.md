@@ -35,6 +35,12 @@ public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
         ValueTask.CompletedTask;
 }
 
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    public static readonly CommittedTopic<FulfilOrderCommand> Fulfil = new("orders.fulfil");
+}
+
 services.AddModule<Orders.AppModule>();
 services.AddHeadlessMessaging(setup =>
 {
@@ -45,12 +51,36 @@ services.AddHeadlessMessaging(setup =>
 
 services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
-    messaging.Message<FulfilOrderCommand>("orders.fulfil", MessageLanes.Queue);
+    messaging.Message(OrderTopics.Placed, MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
+    messaging.Message(OrderTopics.Fulfil, MessageLanes.Queue);
 });
 ```
 
-`IBus.PublishAsync(new OrderPlaced(...))` reaches `OrderPlacedConsumer`, and `IQueue.EnqueueAsync(new FulfilOrderCommand(...))` reaches `FulfilOrder`.
+Inside a unit of work, `unit.Outbox.PublishAsync(OrderTopics.Placed, ...)` reaches `OrderPlacedConsumer`, and `unit.Outbox.EnqueueAsync(OrderTopics.Fulfil, ...)` reaches `FulfilOrder`. A consumer receives a committed topic and a signal the same way.
+
+### The topic of a consumed message
+
+A consumer class names only its message type. The host finds the type's [topic](publishing.md#topics) and subscribes under its name.
+
+- **The project that owns the message declares the topic.** That project's module registers it. Add both modules on the host: the one of the project that declares the topic and the one of the consumer.
+- **For another service's message,** declare the type and a topic with that service's name in your own project. Copy the name exactly, because nothing else connects the two services:
+
+```csharp
+// Published by the payments service under this name.
+public sealed record PaymentCaptured(Guid PaymentId);
+
+public static class PaymentsServiceTopics
+{
+    public static readonly CommittedTopic<PaymentCaptured> Captured = new("payments.captured");
+}
+```
+
+- **Either kind works for a message you only consume.** `CommittedTopic<T>` and `SignalTopic<T>` differ in how the message is sent.
+- **A consumer without a topic fails the build of the host** ([HA035](../diagnostics.md#ha035)). The error names the consumer and the message type, and prints the line to add. What the build cannot see fails the start with the same line, or with the module to add when the message's project has one.
+
+**Verify:** `describe` prints the message name beside each consumer. Compare it with the name the publisher's `describe` prints.
+
+### Relay a message to a job
 
 - **Jobs** keeps one store. To schedule a job or deliver a workflow signal atomically with a consumer's business writes, call `unit.Jobs.EnqueueAsync(...)` or `unit.Jobs.SignalAsync(...)` inside the consumer's `IUnitOfWork` (see [Jobs external waits and signals](../jobs/scheduling.md#external-waits-and-signals)).
 
@@ -106,26 +136,30 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
 
 ## Message contracts
 
-`m.Message<T>(name, lanes, version = "1")` sets the logical name, allowed `MessageLanes` (`Bus`, `Queue`, or `Both`), and schema version that publishing and consuming resolve `T` to. The `lanes` argument is required. `default(MessageLanes)` (`0`) and undefined values throw `InvalidEnumArgumentException`. The message type needs no attribute and no Headless reference.
+The [topic](publishing.md#topics) states the name. `m.Message(topic, lanes, version = "1")` adds what a topic does not: the allowed `MessageLanes` (`Bus`, `Queue`, or `Both`), the schema version, and settings such as a correlation key. A topic without a contract travels on both lanes at version `"1"`. Declare a contract to set any of these, and on a host that publishes a message it does not consume, so `resources provision` creates the destination. The `lanes` argument is required. `default(MessageLanes)` (`0`) and undefined values throw `InvalidEnumArgumentException`.
+
+```csharp
+services.ConfigureMessaging(messaging =>
+    messaging.Message(OrderTopics.Placed, MessageLanes.Bus, "2").CorrelateBy(order => order.OrderId.ToString())
+);
+```
 
 - Chain `.CorrelateBy(selector)` for the root correlation id, `.RouteBy(selector)` to derive `Headers.RoutingAffinityKey` from the outgoing payload on every active lane whenever the publish call does not pass an explicit `RoutingAffinityKey` (returning `null` or whitespace omits the header), `.DeliverWithin(period)` for a default delivery deadline a publish without its own `DeliverWithin` uses ([Delivery deadline](publishing.md#delivery-deadline-deliverwithin)), and `.OnBus(b => ...)` and `.OnQueue(q => ...)` for lane settings: `RequireRoutingAffinity()`, `WithDeliveryMode(mode)`, `RawPayload()`, and provider message hatches. See [Delivery Modes](publishing.md#delivery-modes), [Routing affinity](transports.md#routing-affinity), and [Foreign producers](foreign-producers.md#foreign-producers-and-raw-payloads).
 - The name and version are stamped on every outgoing envelope and checked before durable dispatch. Consumers check the version header before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
-- Identical declarations from several modules merge. A different name, allowed `MessageLanes`, version, correlation selector, routing affinity selector, `DeliverWithin`, or lane setting fails startup and names both sources. Selectors compare by delegate, so share one declaration method instead of writing the same lambda twice.
+- Identical declarations from several modules merge. A different topic, allowed `MessageLanes`, version, correlation selector, routing affinity selector, `DeliverWithin`, or lane setting fails startup and names both sources. Selectors compare by delegate, so share one declaration method instead of writing the same lambda twice.
 - Declaring a single lane inline (`MessageLanes.Queue` or `MessageLanes.Bus`) enforces the same startup, transport-capability, topology, manifest, excluded-name, and runtime guards described below without a separate `RestrictTo<T>` call. Declare `MessageLanes.Both` when a contract intentionally travels on both lanes (a `MessageLanes.Both` contract without a host restriction stays accepted on Queue-only transports such as Kafka, which skip the unsupported Bus lane).
-- **Migrating from `Message<T>(name, version)`.** Pass the message's actual lane (`MessageLanes.Bus` for broadcast events, `MessageLanes.Queue` for commands, work items, and request/reply, or `MessageLanes.Both` for shared dual-lane contracts). Remove host `RestrictTo<T>` calls that only existed to exclude the unused lane of a single-lane contract. Keep `RestrictTo<T>` only when narrowing a shared `MessageLanes.Both` contract on a specific host.
+- Pass the message's actual lane: `MessageLanes.Bus` for broadcast events, `MessageLanes.Queue` for commands, work items, and request/reply, or `MessageLanes.Both` for a message that travels on both.
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
-- `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
-- Explicit names (contract names and `PublishOptions.MessageName`) go through one validator: at most 200 characters, ASCII letters, digits, dots, hyphens, and underscores, with no leading, trailing, or consecutive dots. Invalid names are rejected before publish.
-- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. The 200 characters include the prefix. Consumer identities are never prefixed.
+- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same [name rules](publishing.md#topic-rules), so `"prod."` fails startup. The 200 characters include the prefix. Consumer identities are never prefixed.
 
 ### Restricting a contract to one lane
 
-For a single-lane contract, declare `MessageLanes.Queue` or `MessageLanes.Bus` directly in `Message<T>(name, lanes, version)`. When a shared module declares a contract with `MessageLanes.Both`, a host can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)` to narrow that contract to one lane locally without repeating its schema. `RestrictTo<T>` can run in any `ConfigureMessaging(...)` contribution, before or after `Message<T>`.
+For a single-lane contract, declare `MessageLanes.Queue` or `MessageLanes.Bus` directly in `Message(topic, lanes, version)`. When a shared module declares a contract with `MessageLanes.Both`, a host can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)` to narrow that contract to one lane locally without repeating its schema. `RestrictTo<T>` can run in any `ConfigureMessaging(...)` contribution, before or after `Message(...)`.
 
 ```csharp
 // Shared module declares the contract once for every host.
 services.ConfigureMessaging(m =>
-    m.Message<OrderPlaced>("orders.placed", MessageLanes.Both)
+    m.Message(OrderTopics.Placed, MessageLanes.Both)
         .OnBus(bus => bus.WithDeliveryMode(DeliveryMode.Durable))
 );
 
@@ -134,21 +168,21 @@ services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>(MessageLane.Queue));
 ```
 
 - **Narrowing and inactive lane settings.** `RestrictTo<T>` narrows a `MessageLanes.Both` contract or repeats an identical single lane (`MessageLanes.Queue` with `MessageLane.Queue`, or `MessageLanes.Bus` with `MessageLane.Bus`). It can never widen a single-lane contract or switch it to the opposite lane. Identical restrictions from several contributions merge. Conflicting restrictions fail startup. Both `OnBus(...)` and `OnQueue(...)` settings remain on the contract for cross-module schema equality checks, while settings on an excluded lane stay inert for provider validation, claim check, and topology planning.
-- **Startup checks.** `RestrictTo<T>` requires an explicit `Message<T>` declaration. Conventions or `WithMessageNameMapping<T>` alone fail startup. For any single-lane contract (declared inline or narrowed by `RestrictTo<T>`), startup rejects any consumer or explicitly lane-targeted middleware (`AddPublishMiddlewareFor`, `AddConsumeMiddlewareFor`, `AddConsumeBatchMiddlewareFor`, `AddReceiveMiddlewareFor`) on the excluded lane, even when `ConsumeOnly` excludes the consumer. Host-wide and lane-wide middleware stay valid. Another type declaring, mapping, or consuming the contract's prefixed name on the excluded lane fails startup naming both types.
+- **Startup checks.** `RestrictTo<T>` requires a `Message(...)` contract for the type. A topic alone fails startup. For any single-lane contract (declared inline or narrowed by `RestrictTo<T>`), startup rejects any consumer or explicitly lane-targeted middleware (`AddPublishMiddlewareFor`, `AddConsumeMiddlewareFor`, `AddConsumeBatchMiddlewareFor`, `AddReceiveMiddlewareFor`) on the excluded lane, even when `ConsumeOnly` excludes the consumer. Host-wide and lane-wide middleware stay valid. Another type declaring or consuming the contract's prefixed name on the excluded lane fails startup naming both types.
 - **Transport capabilities.** Startup fails if the default transport does not support a contract's single active lane, even with zero consumers and even when a dual-lane named transport is registered (for example, `MessageLanes.Bus` or `RestrictTo<T>(MessageLane.Bus)` on Kafka). An unrestricted `MessageLanes.Both` contract remains allowed on Queue-only Kafka. Named transports are checked only for bound consumers and actual keyed sends.
-- **Runtime enforcement.** An excluded type or destination name causes an `InvalidOperationException` before publish middleware, batch flush, or a request's reply-listener wait. This covers sends, outbox writes, and callback publishes. If middleware changes the destination, the framework checks the final name again before serialization, storage, or dispatch. Runtime Bus subscriptions check the type and resolved name before changing the registry or broker. Replies use the declared schema independently of lanes, so `IRequestClient` can receive a Bus-only response contract.
+- **Runtime enforcement.** An excluded type or destination name causes an `InvalidOperationException` before publish middleware, batch flush, or a request's reply-listener wait. This covers sends, outbox writes, and callback publishes. Runtime Bus subscriptions check the type and resolved name before changing the registry or broker. Replies use the declared schema independently of lanes, so `IRequestClient` can receive a Bus-only response contract.
 - **Rollout and drain precondition.** Before removing a lane that previously carried traffic (whether by changing `MessageLanes.Both` to a single lane or adding `RestrictTo<T>`), stop new sends on that lane and drain scheduled, retry, and outbox rows that rely on its provider bindings or affinity settings. Historical outbox relays and retries bypass new-send checks and keep their persisted lane, logical name, transport, and wire identity while the original broker resources remain available, but excluding a lane does not preserve removed provider bindings (for example, a NATS `ExternalSubject` binding resolves from current route metadata). To re-enable a lane, restore the prior bindings and provision topology before re-enabling sends.
 
 **Verify:** run `describe`. The `messaging.messages` section lists only the active lane for each single-lane or host-restricted contract, and calling `NatsSubjectResolver.Subject<T>(excludedLane)` throws `InvalidOperationException`.
 
 ## Modules and registration
 
-The build registers a project's consumers in its generated `<AssemblyName>.AppModule` (see [Generated registration](../messaging.md#generated-registration)). Nothing registers until `services.AddModule<Orders.AppModule>()` adds it. That one call covers everything the project declares, so a new consumer class needs no other line.
+The build registers a project's topics and consumers in its generated `<AssemblyName>.AppModule` (see [Generated registration](../messaging.md#generated-registration)). Nothing registers until `services.AddModule<Orders.AppModule>()` adds it. That one call covers everything the project declares, so a new consumer class needs no other line.
 
 - The host calls `AddHeadlessMessaging(...)` exactly once, for transport, storage, and options.
-- A module adds its consumers and contracts from its own `Add{Module}` entry point with `services.AddModule<X.AppModule>()` and `services.ConfigureMessaging(m => m.Message<T>(...))`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
+- A module adds its consumers and contracts from its own `Add{Module}` entry point with `services.AddModule<X.AppModule>()` and `services.ConfigureMessaging(m => m.Message(topic, ...))`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
 - Adding a module twice registers it once. A framework package registers its own consumers in its setup method, so an application adds nothing for them.
-- Every contribution and `WithMessageNameMapping` call is folded once per service provider, when messaging first builds its consumer registry: at startup, or at an earlier publish that needs a message name. Identical contributions merge there. One identity on two consumer classes in the same lane, a conflicting contract, or one type mapped to two names fails at that point and names both sources.
+- Every contribution is folded once per service provider, when messaging first builds its consumer registry: at startup, or at an earlier publish. Identical contributions merge there. One identity on two consumer classes in the same lane, a conflicting contract, two topics for one message type, or a consumer without a topic fails at that point and names both sources.
 - A host that adds a module with consumers and never calls `AddHeadlessMessaging` fails to start, and so do its `check` and `deploy` commands. The error names the module and the missing call. `ConfigureMessaging` alone stays inert in such a host.
 - A library that declares consumers references `Headless.Messaging.Abstractions`, sets `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` so an application [cannot bind to its module by mistake](../core.md#generated-module), and exposes an `Add{Module}` entry point. A library never calls `AddHeadlessMessaging`. `Tune` needs `Headless.Messaging`.
 
@@ -404,6 +438,7 @@ public sealed class InvoiceBatch : IConsumeBatch<OrderPlaced>
         foreach (var member in context.Messages)
         {
             await unit.Outbox.PublishAsync(
+                OrderTopics.Changed,
                 new OrderChanged(member.Message.OrderId),
                 new OutboxOptions { CorrelationId = member.CorrelationId, CausationId = member.MessageId },
                 cancellationToken
@@ -484,13 +519,13 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 
 ## Runtime subscriptions
 
-`IRuntimeSubscriber.SubscribeAsync<T>(handler, options)` attaches a delegate to the Bus lane after startup. Use it for ephemeral, broker-attached handlers. Runtime handlers share scoped DI, middleware, diagnostics, retry, and correlation with class consumers.
+`IRuntimeSubscriber.SubscribeAsync(topic, handler, options)` attaches a delegate to the Bus lane after startup. It takes a committed topic or a signal. For a name chosen at run time, pass `SignalTopic.FromRuntimeName<T>(name)`: the name is exact, and a pattern such as `orders.*` is refused. Use it for ephemeral, broker-attached handlers. Runtime handlers share scoped DI, middleware, diagnostics, retry, and correlation with class consumers.
 
-- `RuntimeSubscriptionOptions` carries `Identity` (the consumer identity and Bus subscription name, derived from `HandlerId` when omitted), `HandlerId` (defaults to `{DeclaringType}|{Method}|{Message}`; required for anonymous delegates), `MessageName` (an exact name that follows the message name rules; patterns such as `orders.*` are refused), `Concurrency`, `EveryInstance`, and `DuplicateBehavior` (`RuntimeSubscriptionDuplicateBehavior.Reject` by default, or `Ignore` or `Replace`). A duplicate runtime subscription throws unless you opt out.
+- `RuntimeSubscriptionOptions` carries `Identity` (the consumer identity and Bus subscription name, derived from `HandlerId` when omitted), `HandlerId` (defaults to `{DeclaringType}|{Method}|{Message}`; required for anonymous delegates), `Concurrency`, `EveryInstance`, and `DuplicateBehavior` (`RuntimeSubscriptionDuplicateBehavior.Reject` by default, or `Ignore` or `Replace`). A duplicate runtime subscription throws unless you opt out.
 - The returned `RuntimeSubscriptionHandle` exposes `Identity`, `HandlerId`, `MessageName`, `SubscriptionId`, and `IsAttached`. Dispose it to unsubscribe. An attempt that already started finishes on the handler it started with, so keep what the delegate captured usable until then. A later immediate retry does not run the detached handler: it waits for a subscription like any stored message.
 - A competing runtime subscription retries by the host's `DefaultFailurePolicy`. It keeps no inbox record, so a broker redelivery of a message it already stored finds the stored row: a due row runs again as its next attempt, keeping its retry count, and a row whose retry, circuit deferral, or dispatch grace is still ahead is left to retry pickup.
 - Only a host with the subscription attached runs its stored messages. When none has it, they wait without spending a retry and end `Failed` after `MissingSubscriptionTimeout` (24 hours by default). See [Messages waiting for a runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription).
-- Keep `Identity` and `MessageName` stable across deployments and hosts, or a new release leaves the stored messages of the old identity waiting. When several subscriptions share one explicit `Identity`, attach all of them on every host that attaches one.
+- Keep `Identity` and the topic's name stable across deployments and hosts, or a new release leaves the stored messages of the old identity waiting. When several subscriptions share one explicit `Identity`, attach all of them on every host that attaches one.
 - On a running host, `SubscribeAsync` and `UnsubscribeAsync` apply the change before they return. While the host is starting or rebuilding clients after a broker failure, they return at once and the change applies afterwards. If old clients do not stop in time, or the broker is unreachable, the call still returns, the host reports itself unhealthy, and the transport health check's full rebuild applies the change. Only subscription groups whose consumers or concurrency changed are restarted.
 - A transport without the Bus lane rejects `SubscribeAsync` with `MessagingConfigurationException` before registering anything. If applying the topology fails or the caller cancels `SubscribeAsync` while it waits to apply, nothing stays attached, a `Replace` call restores the previous handler, and the call can be repeated.
 - During `UnsubscribeAsync`, the caller's token applies until the registration is removed; stopping the broker client then finishes regardless of the token. A competing message that arrives for a detached name while its client is still stopping is rejected back to the broker with redelivery backoff instead of being stored as failed, committed, or dead-lettered, so another host with the subscription can handle it. An every-instance delivery already matched before the detach finishes on the handler it was matched with.
@@ -512,17 +547,17 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 
 ## Framework messages
 
-Every message a Headless package publishes or consumes is declared by that package as `headless.<domain>.<event>`, version `1`, through `ConfigureMessaging`. The name is a `MessageName` constant on the message type. Host conventions (`UseConventions` suffix, kebab-case) never rename them, so services with different conventions interoperate on one broker. Only `MessagingOptions.MessageNamePrefix` applies.
+Every message a Headless package publishes or consumes is declared by that package as `headless.<domain>.<event>`, version `1`, through `ConfigureMessaging`. Each one is a `SignalTopic<T>`. No host setting renames them except `MessagingOptions.MessageNamePrefix`, so all services on one broker agree.
 
-An application consumer of a framework message declares only its consumer, never a second `Message<T>` for it.
+An application consumer of a framework message declares only its consumer, never a second topic or contract for it. A runtime subscription passes the public topic.
 
-| Message | Name | Declared by |
+| Message | Name | Topic |
 | --- | --- | --- |
-| `CacheInvalidationMessage` | `headless.caching.hybrid.invalidation` | `Headless.Caching.Hybrid.Messaging` |
-| `DistributedLockReleased` | `headless.locks.released` | `Headless.DistributedLocks.Messaging` |
-| `SettingChangedMessage` | `headless.settings.changed` | Settings |
-| `FeatureChangedMessage` | `headless.features.changed` | Features |
-| `PermissionGrantChangedMessage` | `headless.permissions.grant-changed` | Permissions |
-| `DynamicPermissionDefinitionsChanged` | `headless.permissions.definitions-changed` | Permissions |
+| `CacheInvalidationMessage` | `headless.caching.hybrid.invalidation` | Internal to `Headless.Caching.Hybrid.Messaging` |
+| `DistributedLockReleased` | `headless.locks.released` | Internal to `Headless.DistributedLocks.Messaging` |
+| `SettingChangedMessage` | `headless.settings.changed` | `SettingTopics.Changed` |
+| `FeatureChangedMessage` | `headless.features.changed` | `FeatureTopics.Changed` |
+| `PermissionGrantChangedMessage` | `headless.permissions.grant-changed` | `PermissionTopics.GrantChanged` |
+| `DynamicPermissionDefinitionsChanged` | `headless.permissions.definitions-changed` | `PermissionTopics.DefinitionsChanged` |
 
 These messages are system messages: they publish without a tenant under required tenancy. See [Strict Publish Tenancy](publishing.md#strict-publish-tenancy).

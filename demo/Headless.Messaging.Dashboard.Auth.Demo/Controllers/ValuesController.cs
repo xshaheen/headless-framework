@@ -8,14 +8,13 @@ namespace Demo.Controllers;
 [Route("api/[controller]")]
 public sealed class ValuesController(IBus publisher) : Controller
 {
-    private const string _MyTopic = "sample.dashboard.auth";
-
     [Route("publish")]
     public async Task<IActionResult> Publish()
     {
         await publisher.PublishAsync(
+            Person.Topic,
             new Person { Id = Random.Shared.Next(1, 100), Name = "Bar" },
-            new PublishOptions { MessageName = _MyTopic, DeliveryMode = DeliveryMode.Durable }
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
@@ -23,6 +22,8 @@ public sealed class ValuesController(IBus publisher) : Controller
 
     public sealed record Person
     {
+        public static readonly SignalTopic<Person> Topic = new("sample.dashboard.auth");
+
         public int Id { get; set; }
         public required string Name { get; set; }
     }

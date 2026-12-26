@@ -119,6 +119,47 @@ public sealed class ModuleUseTests : TestBase
             .StartWith("HA022: The request 'Shop.Orders.Place' is sent by 'Shop.Orders'");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_ask_for_a_module_that_holds_only_topics_beside_messaging_alone(bool hasMessaging)
+    {
+        // given
+        var contracts = HostTestProjects.Library(
+            "Shop.Contracts",
+            """
+            namespace Shop.Contracts;
+            public sealed record Placed(int Id);
+            public static class Topics
+            {
+                public static readonly CommittedTopic<Placed> Placed = new("orders.placed", consumedElsewhere: true);
+            }
+            """
+        );
+
+        // when
+        var reports = HostTestProjects.Host(
+            _HostSource(),
+            hasMessaging ? [_Tools, contracts, _Package("Headless.Messaging")] : [_Tools, contracts]
+        );
+
+        // then
+        if (!hasMessaging)
+        {
+            reports.Should().BeEmpty();
+
+            return;
+        }
+
+        reports
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .StartWith(
+                "HA021: Nobody adds the module 'Shop.Contracts.AppModule', so this host does not know the topics that project 'Shop.Contracts' declares: a consumer of its messages stops the start, and a save that raises one as an integration event throws: add it where the host registers its services, with services.AddModule<Shop.Contracts.AppModule>()"
+            );
+    }
+
     [Fact]
     public void should_say_what_every_package_that_a_section_names_loses()
     {

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transactions;
 using Headless.UnitOfWork;
@@ -50,6 +51,7 @@ internal sealed class MessagePublisher(
 
     internal Task<PublishReceipt> PublishAsync<T>(
         MessageLane lane,
+        Topic<T> topic,
         T? content,
         MessageOptions? options,
         IUnitOfWork? unitOfWork,
@@ -57,9 +59,14 @@ internal sealed class MessagePublisher(
         CancellationToken cancellationToken,
         PublishTarget? target = null
     )
+        where T : class
     {
+        Argument.IsNotNull(topic);
+        topic.EnsureCarries(content);
+
         return _PublishAsync(
             lane,
+            topic.Name,
             content,
             options,
             unitOfWork,
@@ -71,23 +78,55 @@ internal sealed class MessagePublisher(
         );
     }
 
-    /// <summary>Publishes one message of an <see cref="OutboxStoreBatch" /> run on that batch's unit.</summary>
-    internal Task<PublishReceipt> PublishAsync<T>(
-        MessageLane lane,
-        T? content,
-        MessageOptions? options,
-        IUnitOfWork unitOfWork,
-        bool requireCoordination,
-        OutboxStoreBatch batch,
+    /// <summary>
+    /// Publishes a consumer's response on the Bus lane under the callback name its message carried. The name comes from
+    /// another service at run time, so no topic can state it.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="callbackName"/> breaks the message name rules.</exception>
+    internal Task<PublishReceipt> PublishCallbackAsync(
+        string callbackName,
+        object? content,
+        MessageOptions options,
+        IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
     {
+        MessagingOptions.ValidateMessageName(callbackName);
+
         return _PublishAsync(
-            lane,
+            MessageLane.Bus,
+            callbackName,
             content,
             options,
             unitOfWork,
-            requireCoordination,
+            requireCoordination: unitOfWork is not null,
+            request: null,
+            batch: null,
+            target: null,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Publishes one message of an <see cref="OutboxStoreBatch" /> run on that batch's unit, under the committed topic this
+    /// host knows for its type.
+    /// </summary>
+    internal Task<PublishReceipt> PublishBatchedAsync<T>(
+        T? content,
+        MessageOptions? options,
+        IUnitOfWork unitOfWork,
+        OutboxStoreBatch batch,
+        CancellationToken cancellationToken
+    )
+        where T : class
+    {
+        return _PublishAsync(
+            MessageLane.Bus,
+            publishRequestFactory.ResolveCommittedName(typeof(T)),
+            content,
+            options,
+            unitOfWork,
+            requireCoordination: true,
             request: null,
             batch,
             target: null,
@@ -106,14 +145,17 @@ internal sealed class MessagePublisher(
     /// The receipt of the sent request, or an empty receipt when publish middleware suppressed it.
     /// </returns>
     internal Task<PublishReceipt> PublishRequestAsync<T>(
+        SignalTopic<T> topic,
         T content,
         QueueOptions options,
         RequestStamp request,
         CancellationToken cancellationToken
     )
+        where T : class
     {
         return _PublishAsync(
             MessageLane.Queue,
+            topic.Name,
             content,
             options,
             unitOfWork: null,
@@ -127,6 +169,7 @@ internal sealed class MessagePublisher(
 
     private async Task<PublishReceipt> _PublishAsync<T>(
         MessageLane lane,
+        string messageName,
         T? content,
         MessageOptions? options,
         IUnitOfWork? unitOfWork,
@@ -136,17 +179,16 @@ internal sealed class MessagePublisher(
         PublishTarget? target,
         CancellationToken cancellationToken
     )
+        where T : class
     {
         // A keyed IBus or IQueue names its transport; a unit-of-work publish names it through its options.
         target ??= options is OutboxOptions { TransportName: { } transportName } ? _ResolveNamed(transportName) : null;
         var capabilities = target?.Capabilities ?? defaultCapabilities;
-        var transportResolver = target?.TransportResolver ?? defaultTransportResolver;
         var coordination = _ResolveCoordination(unitOfWork);
         var declaredMessageType = options?.MessageType?.Type ?? typeof(T);
-        // Guard the initial intent before delivery decision, batch flush, or publish middleware so a forbidden
-        // declared type or available destination name fails with no side effects. Final names rewritten during
-        // middleware are rechecked inside publishRequestFactory.Create before serialization, dispatch, or capture.
-        publishRequestFactory.EnsureLaneAllowed(declaredMessageType, lane, options);
+        // Checked before the delivery decision, the batch flush, and publish middleware, so a type or a name this host
+        // forbids on the lane fails with no side effects.
+        publishRequestFactory.EnsureLaneAllowed(declaredMessageType, messageName, lane, options);
         // An enlisted publish has no mode to resolve: durable capture is the mechanism it enlists through, so
         // the mode is Durable by construction and none of the three autonomous inputs may reach this path. A
         // type pinned Direct would otherwise turn every coordinated publish of that type into a refusal.
@@ -195,7 +237,10 @@ internal sealed class MessagePublisher(
         // publish first writes the rows held so far, before its middleware runs, so its middleware sees only its own
         // store, as without a batch, and the rows still land in publish order.
         var holdIn = batch;
-        if (batch is not null && !await _CanHoldAsync(content, lane, options, decision).ConfigureAwait(false))
+        if (
+            batch is not null
+            && !await _CanHoldAsync(messageName, content, lane, options, decision).ConfigureAwait(false)
+        )
         {
             await batch.FlushAsync(cancellationToken).ConfigureAwait(false);
             holdIn = null;
@@ -204,6 +249,7 @@ internal sealed class MessagePublisher(
         PublishReceipt receipt = default;
         await publishPipeline
             .ExecuteAsync(
+                messageName,
                 content,
                 lane,
                 options,
@@ -215,6 +261,7 @@ internal sealed class MessagePublisher(
                             ? publishRequestFactory.CreateRequest(
                                 content,
                                 declaredMessageType,
+                                messageName,
                                 middlewareOptions,
                                 request
                             )
@@ -222,6 +269,7 @@ internal sealed class MessagePublisher(
                             ? publishRequestFactory.Create(
                                 content,
                                 declaredMessageType,
+                                messageName,
                                 middlewareOptions,
                                 // An absolute schedule has no relative delay.
                                 decision.Delay,
@@ -232,6 +280,7 @@ internal sealed class MessagePublisher(
                         : publishRequestFactory.Create(
                             content,
                             declaredMessageType,
+                            messageName,
                             middlewareOptions,
                             lane: lane,
                             capabilityGate: target?.Capabilities
@@ -246,7 +295,8 @@ internal sealed class MessagePublisher(
                             request.OnPrepared(tenantId);
                         }
 
-                        var transport = transportResolver(lane);
+                        // Resolved here, not above, so this block captures one value less on every publish.
+                        var transport = (target?.TransportResolver ?? defaultTransportResolver)(lane);
                         var sent = await DirectPublisherCore
                             .SendAsync(
                                 prepared.Message,
@@ -348,15 +398,17 @@ internal sealed class MessagePublisher(
     }
 
     private async ValueTask<bool> _CanHoldAsync<T>(
+        string messageName,
         T? content,
         MessageLane lane,
         MessageOptions? options,
         DeliveryDecision decision
     )
+        where T : class
     {
         return decision.Path is DeliveryPath.DurableEnlisted
             && !await publishPipeline
-                .HasBatchUnsafeMiddlewareAsync(content, lane, options, decision)
+                .HasBatchUnsafeMiddlewareAsync(messageName, content, lane, options, decision)
                 .ConfigureAwait(false);
     }
 

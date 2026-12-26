@@ -9,6 +9,7 @@ using Headless.DistributedLocks;
 using Headless.Emails;
 using Headless.Features;
 using Headless.Mediator;
+using Headless.Messaging;
 using Headless.Permissions;
 using Headless.Primitives;
 using Headless.PushNotifications;
@@ -39,6 +40,7 @@ internal static class AnalyzerHarness
         using Headless.DistributedLocks;
         using Headless.Emails;
         using Headless.Features;
+        using Headless.Messaging;
         using Headless.Permissions;
         using Headless.Primitives;
         using Headless.PushNotifications;
@@ -67,6 +69,7 @@ internal static class AnalyzerHarness
             typeof(Permission).Assembly,
             typeof(Setting).Assembly,
             typeof(Feature).Assembly,
+            typeof(SignalTopic).Assembly,
             typeof(NSubstitute.Substitute).Assembly,
             typeof(IUnitOfWork).Assembly,
             typeof(UnitOfWorkFactorySqliteExtensions).Assembly,

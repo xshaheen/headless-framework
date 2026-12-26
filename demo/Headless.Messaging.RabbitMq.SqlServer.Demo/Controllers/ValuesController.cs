@@ -1,4 +1,5 @@
 using Dapper;
+using Demo.Messages;
 using Headless.Messaging;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Mvc;
@@ -10,8 +11,6 @@ namespace Demo.Controllers;
 [Route("api/[controller]")]
 public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Controller
 {
-    private const string _MessageName = "sample.rabbitmq.sqlserver";
-
     [Route("~/control/start")]
     public async Task<IActionResult> Start([FromServices] IBootstrapper bootstrapper)
     {
@@ -27,13 +26,15 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
     }
 
     // Baseline: publish with no surrounding transaction. The message is stored and dispatched immediately, NOT
-    // atomic with any database write. Contrast with the coordinated endpoints below.
+    // atomic with any database write. IBus takes a signal topic, so this sends a type of its own; the coordinated endpoints
+    // below send the committed topic through the unit's outbox.
     [Route("~/without/transaction")]
     public async Task<IActionResult> WithoutTransaction()
     {
         await producer.PublishAsync(
-            new Person { Name = "Bar", Age = 42 },
-            new PublishOptions { MessageName = _MessageName, DeliveryMode = DeliveryMode.Durable }
+            TestMessage.Topic,
+            new TestMessage("Bar"),
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
@@ -43,13 +44,9 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
     public async Task<IActionResult> Delay(int delaySeconds)
     {
         await producer.PublishAsync(
-            new Person { Name = "Bar", Age = 42 },
-            new PublishOptions
-            {
-                MessageName = _MessageName,
-                Delay = TimeSpan.FromSeconds(delaySeconds),
-                DeliveryMode = DeliveryMode.Durable,
-            }
+            TestMessage.Topic,
+            new TestMessage("Bar"),
+            new PublishOptions { Delay = TimeSpan.FromSeconds(delaySeconds), DeliveryMode = DeliveryMode.Durable }
         );
 
         return Ok();
@@ -84,7 +81,7 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
                     )
                 );
 
-                await uow.Outbox.PublishAsync(person, new OutboxOptions { MessageName = _MessageName }, token);
+                await uow.Outbox.PublishAsync(Person.Topic, person, cancellationToken: token);
             },
             cancellationToken: ct
         );
@@ -109,7 +106,7 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
                 dbContext.Persons.Add(added);
                 await dbContext.SaveChangesAsync(ct);
 
-                await uow.Outbox.PublishAsync(added, new OutboxOptions { MessageName = _MessageName }, ct);
+                await uow.Outbox.PublishAsync(Person.Topic, added, cancellationToken: ct);
 
                 return added;
             },
@@ -139,7 +136,7 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
                     dbContext.Persons.Add(person);
                     await dbContext.SaveChangesAsync(ct);
 
-                    await uow.Outbox.PublishAsync(person, new OutboxOptions { MessageName = _MessageName }, ct);
+                    await uow.Outbox.PublishAsync(Person.Topic, person, cancellationToken: ct);
 
                     throw new InvalidOperationException("Simulated failure after the buffered publish.");
                 },
@@ -168,8 +165,9 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.PublishAsync(
+                    Person.Topic,
                     added,
-                    new OutboxOptions { MessageName = _MessageName, Delay = TimeSpan.FromSeconds(delaySeconds) },
+                    new OutboxOptions { Delay = TimeSpan.FromSeconds(delaySeconds) },
                     ct
                 );
 

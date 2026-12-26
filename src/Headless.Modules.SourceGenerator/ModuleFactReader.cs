@@ -46,18 +46,29 @@ internal static class ModuleFactReader
         return null;
     }
 
-    // An assembly with no manifest, or with a fact format this build does not know, states none.
     private static IEnumerable<T> _ValuesOf<T>(IAssemblySymbol assembly, string kind, string property)
-        where T : class
+        where T : class => _FactsOf(assembly, kind).Select(fact => ValueOf<T>(fact.Fact, property)).OfType<T>();
+
+    // An assembly with no manifest, or with a fact format this build does not know, states none.
+    private static IEnumerable<(AttributeData Fact, ITypeSymbol Subject)> _FactsOf(
+        IAssemblySymbol assembly,
+        string kind
+    )
     {
         var attributes = assembly.GetAttributes();
 
-        return attributes.Any(attribute => IsManifest(attribute) && FormatOf(attribute) is ModuleSource.FactFormat)
-            ? attributes
-                .Where(attribute => string.Equals(FactOf(attribute)?.Kind, kind, StringComparison.Ordinal))
-                .Select(attribute => ValueOf<T>(attribute, property))
-                .OfType<T>()
-            : [];
+        if (!attributes.Any(attribute => IsManifest(attribute) && FormatOf(attribute) is ModuleSource.FactFormat))
+        {
+            yield break;
+        }
+
+        foreach (var attribute in attributes)
+        {
+            if (FactOf(attribute) is var (found, subject) && string.Equals(found, kind, StringComparison.Ordinal))
+            {
+                yield return (attribute, subject);
+            }
+        }
     }
 
     // The simple-name check runs first: it rejects nearly every assembly attribute without formatting the name of its

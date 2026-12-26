@@ -142,6 +142,7 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | Choose it when | the application already runs Headless Messaging | the application has no message broker |
 | Needs | `AddHeadlessMessaging`, before or after; without it the host fails to start | `AddHeadlessJobs` |
 | `unit.Notifications` writes | an outbox message in the unit's transaction | a job in the unit's transaction |
+| `INotificationDispatcher` writes | a stored message, whatever `DefaultDeliveryMode` the host sets | a stored job |
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
 | In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 

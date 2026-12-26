@@ -14,6 +14,7 @@ internal sealed class RuntimeSubscriber(
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
 
     public async ValueTask<RuntimeSubscriptionHandle> SubscribeAsync<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null,
         CancellationToken cancellationToken = default
@@ -28,7 +29,7 @@ internal sealed class RuntimeSubscriber(
             // The lock can be handed to a waiting call in the moment its token is cancelled.
             cancellationToken.ThrowIfCancellationRequested();
 
-            var result = runtimeRegistry.Register(handler, options);
+            var result = runtimeRegistry.Register(topic, handler, options);
 
             if (result.Status == RuntimeConsumerRegistrationStatus.Ignored)
             {

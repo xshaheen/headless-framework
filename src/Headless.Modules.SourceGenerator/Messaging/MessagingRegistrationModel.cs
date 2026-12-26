@@ -8,7 +8,14 @@ namespace Headless.Modules.SourceGenerator.Messaging;
 internal sealed record MessagingRegistrationModel(
     string AssemblyName,
     EquatableArray<ConsumerRegistrationModel> Consumers
-);
+)
+{
+    /// <summary>
+    /// How generated code names each topic field the project declares. A consumer subscribes to the name its message's topic
+    /// states, and an entity event is published under it.
+    /// </summary>
+    public EquatableArray<string> Topics { get; init; } = EquatableArray<string>.Empty;
+}
 
 /// <summary>
 /// One consumer class as the emitter writes it: its model plus the member names chosen for the assembly. The factory,

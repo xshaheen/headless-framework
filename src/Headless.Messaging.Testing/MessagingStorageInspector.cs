@@ -28,11 +28,14 @@ public sealed class MessagingStorageInspector
     /// <exception cref="ArgumentException">A held row has an explicit retry time.</exception>
     /// <exception cref="NotSupportedException">The host uses a custom storage provider.</exception>
     public async Task<StoredMessageRow> SeedOutboxAsync<T>(
+        Topic<T> topic,
         T? message,
         OutboxSeedOptions? options = null,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
+        Argument.IsNotNull(topic);
         options ??= new();
         Argument.IsInEnum(options.Lane);
         Argument.IsFalse(
@@ -43,8 +46,9 @@ public sealed class MessagingStorageInspector
         cancellationToken.ThrowIfCancellationRequested();
 
         var request = _requests.Create(
+            topic,
             message,
-            new OutboxOptions { MessageId = options.MessageId, MessageName = options.MessageName },
+            new OutboxOptions { MessageId = options.MessageId },
             lane: options.Lane
         );
         var envelope = new MediumMessage

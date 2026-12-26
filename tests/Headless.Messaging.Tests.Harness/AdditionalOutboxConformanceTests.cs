@@ -155,7 +155,11 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             async (unit, ct) =>
             {
                 passes++;
-                await unit.Outbox.PublishAsync(new OutboxProbe($"{marker}-pass-{passes}"), cancellationToken: ct);
+                await unit.Outbox.PublishAsync(
+                    OutboxProbe.Topic,
+                    new OutboxProbe($"{marker}-pass-{passes}"),
+                    cancellationToken: ct
+                );
             },
             cancellationToken: AbortToken
         );
@@ -199,7 +203,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             db,
             async (unit, ct) =>
             {
-                await unit.Outbox.PublishAsync(new OutboxProbe(marker), cancellationToken: ct);
+                await unit.Outbox.PublishAsync(OutboxProbe.Topic, new OutboxProbe(marker), cancellationToken: ct);
 
                 return joined
                     ? await factory.RunAsync<Result>(db, (_, _) => Task.FromResult<Result>(refused), ct)
@@ -565,9 +569,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             configureAdditional?.Invoke(setup);
             setup.AddModule<AdditionalOutboxTestsModule>();
         });
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<OutboxProbe>("tests.additional-outbox.probe", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(OutboxProbe.Topic, MessageLanes.Bus));
 
         return builder.Build();
     }
@@ -632,7 +634,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             db,
             async (unit, ct) =>
             {
-                await unit.Outbox.PublishAsync(new OutboxProbe(marker), new OutboxOptions { Delay = delay }, ct);
+                await unit.Outbox.PublishAsync(
+                    OutboxProbe.Topic,
+                    new OutboxProbe(marker),
+                    new OutboxOptions { Delay = delay },
+                    ct
+                );
                 afterPublish?.Invoke();
             },
             cancellationToken: AbortToken
@@ -725,7 +732,10 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         public bool Contains(string marker) => Content?.Contains(marker, StringComparison.Ordinal) is true;
     }
 
-    public sealed record OutboxProbe(string Marker);
+    public sealed record OutboxProbe(string Marker)
+    {
+        public static readonly CommittedTopic<OutboxProbe> Topic = new("tests.additional-outbox.probe");
+    }
 
     public sealed class OutboxProbeConsumer(ProbeInbox inbox) : IConsume<OutboxProbe>
     {
@@ -776,6 +786,8 @@ public sealed class AdditionalOutboxTestsModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(AdditionalOutboxConformanceTests.OutboxProbe.Topic);
+
         catalog.AddBusConsumer<
             AdditionalOutboxConformanceTests.OutboxProbeConsumer,
             AdditionalOutboxConformanceTests.OutboxProbe

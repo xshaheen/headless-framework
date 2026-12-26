@@ -137,21 +137,13 @@ public static class SetupPermissions
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcements' wire names are declared rather than convention-derived, so services sharing a
-        // broker agree on them whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<PermissionGrantChangedMessage>(
-                PermissionGrantChangedMessage.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
-            messaging.OptionalMessage<DynamicPermissionDefinitionsChanged>(
-                DynamicPermissionDefinitionsChanged.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
+            messaging.AddModule<AppModule>();
+            messaging.OptionalMessage(PermissionTopics.GrantChanged, MessageLanes.Bus, "1");
+            messaging.OptionalMessage(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
         });
 
         services.AddTransient<IGrantPermissionsSeedHelper, GrantPermissionsSeedHelper>();

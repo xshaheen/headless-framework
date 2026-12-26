@@ -444,7 +444,7 @@ internal sealed class DynamicPermissionDefinitionStore(
             };
 
             await messagePublisher
-                .PublishAsync(message, _ChangedPublishOptions, cancellationToken)
+                .PublishAsync(PermissionTopics.DefinitionsChanged, message, _ChangedPublishOptions, cancellationToken)
                 .ConfigureAwait(false);
 
             _unannouncedPermissions = _unannouncedPermissions.Clear();

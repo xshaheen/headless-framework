@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using MessagingFacts = Headless.Modules.SourceGenerator.Messaging.SourceGeneratorConstants;
 
 namespace Headless.Modules.SourceGenerator.Host;
 
@@ -31,6 +32,10 @@ internal sealed record ModuleUse(string Assembly, string Loss)
         new(
             "Headless.Features",
             "the start does not check the features that project '{0}' declares, and a misspelled or undefined one throws only when it is read"
+        ),
+        new(
+            MessagingFacts.Package,
+            "this host does not know the topics that project '{0}' declares: a consumer of its messages stops the start, and a save that raises one as an integration event throws"
         ),
     ];
 }

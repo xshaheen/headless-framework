@@ -19,7 +19,15 @@ internal static class HostStep
 {
     /// <summary>The checks, in the order they report. A new check is one entry here.</summary>
     internal static ImmutableArray<HostCheck> Checks { get; } =
-    [new OwnerCheck(), new ForgottenModuleCheck(), new UnhandledRequestCheck(), new FactFormatCheck()];
+    [
+        new OwnerCheck(),
+        new ForgottenModuleCheck(),
+        new UnhandledRequestCheck(),
+        new FactFormatCheck(),
+        new TwoTopicsCheck(),
+        new UnconsumedTopicCheck(),
+        new MissingTopicCheck(),
+    ];
 
     private static readonly ImmutableHashSet<string> _FactKinds =
     [

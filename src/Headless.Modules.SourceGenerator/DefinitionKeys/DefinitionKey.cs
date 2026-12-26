@@ -56,7 +56,7 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
             && _FamilyOf(type) is { } family
             && _IsOwn(member!, declaration, model, cancellationToken)
             && _FindName(creation) is { } argument
-            && _ReadText(argument, model, cancellationToken) is { } name
+            && SyntaxNames.TextOf(model, argument, cancellationToken) is { } name
             && !string.IsNullOrWhiteSpace(name)
             ? new DefinitionKey(
                 family,
@@ -92,15 +92,6 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
 
         return type is null ? null : RoleTypeNames.Of(type.IsGenericType ? type.ConstructUnboundGenericType() : type);
     }
-
-    private static string? _ReadText(
-        ExpressionSyntax expression,
-        SemanticModel model,
-        CancellationToken cancellationToken
-    ) =>
-        expression.IsKind(SyntaxKind.StringLiteralExpression)
-            ? ((LiteralExpressionSyntax)expression).Token.ValueText
-            : model.GetConstantValue(expression, cancellationToken).Value as string;
 
     private static ExpressionSyntax? _FindName(BaseObjectCreationExpressionSyntax creation)
     {

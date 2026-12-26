@@ -46,7 +46,7 @@
     <value>'{0}' cannot be created: {1}</value>
   </data>
   <data name="InvalidKeyDeclarationDescription" xml:space="preserve">
-    <value>The constructor of a typed key refuses a declaration that could not name one thing, and in a static readonly field that failure appears only when the field is first used, as a TypeInitializationException. Every key needs a name with text, and a setting needs a defined scope. A CacheEntry or LockKey that takes no value cannot contain ':', because it would be the same string as another key with a value. Its key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it, which cannot be null.</value>
+    <value>The constructor of a typed key refuses a declaration that could not name one thing, and in a static readonly field that failure appears only when the field is first used, as a TypeInitializationException. Every key needs a name with text, and a setting needs a defined scope. A topic's name holds at most 200 ASCII letters, digits, dots, hyphens, and underscores, with text on both sides of every dot. A CacheEntry or LockKey that takes no value cannot contain ':', because it would be the same string as another key with a value. Its key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it, which cannot be null.</value>
   </data>
   <data name="HiddenBlockFailureTitle" xml:space="preserve">
     <value>Unit-of-work block hides its failure</value>
@@ -64,7 +64,7 @@
     <value>This '{0}' is created {1}; declare it once in a 'static readonly' field with a constant name, or {2}</value>
   </data>
   <data name="UndeclaredKeyDescription" xml:space="preserve">
-    <value>A permission, setting, feature, cache entry, or lock is a name that everything that defines, reads, or writes it shares. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. For a permission, setting, or feature whose name comes from data, such as one an administrator picks from a list, call FromRuntimeName. A cache entry or lock takes the part that varies as its key.</value>
+    <value>A permission, setting, feature, topic, cache entry, or lock is a name that everything that defines, reads, or writes it shares. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. For a permission, setting, feature, or topic whose name comes from data, such as one an administrator picks from a list, call FromRuntimeName. A cache entry or lock takes the part that varies as its key.</value>
   </data>
   <data name="LoneValidationRuleTitle" xml:space="preserve">
     <value>Validation rule answered without its field</value>

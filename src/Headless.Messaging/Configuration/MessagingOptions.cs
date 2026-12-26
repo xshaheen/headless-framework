@@ -571,7 +571,7 @@ public sealed class MessagingOptions
     internal ConsumerMetadata CreateConsumerMetadata(
         Type consumerType,
         Type messageType,
-        string? mappedMessageName,
+        string messageName,
         string consumerIdentity,
         string messageContractVersion,
         MessageLane lane
@@ -604,12 +604,10 @@ public sealed class MessagingOptions
             );
         }
 
-        var resolvedMessageName = mappedMessageName ?? Conventions.GetMessageName(messageType);
-
         return new ConsumerMetadata(
             messageType,
             consumerType,
-            ApplyMessageNamePrefix(resolvedMessageName),
+            ApplyMessageNamePrefix(messageName),
             Concurrency: 1,
             lane,
             consumerIdentity,

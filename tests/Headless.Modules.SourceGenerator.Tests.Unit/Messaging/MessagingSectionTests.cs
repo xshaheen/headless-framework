@@ -1147,7 +1147,12 @@ public sealed class MessagingSectionTests : TestBase
             .OfType<DiagnosticDescriptor>()
             .Select(descriptor => descriptor.Id)
             .Should()
-            .BeEquivalentTo(Enumerable.Range(1, 15).Select(number => $"HM{number:000}"));
+            .BeEquivalentTo([
+                .. Enumerable.Range(1, 15).Select(number => $"HM{number:000}"),
+                "HA030",
+                "HA031",
+                "HA032",
+            ]);
     }
 
     private static string _GenerateClean(string source)

@@ -102,6 +102,30 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     }
 
     [Fact]
+    public void should_subscribe_every_generated_consumer_under_the_name_of_its_topic()
+    {
+        // given: the host declares no contract, and this project never states a name
+        using var provider = _BuildProvider(services =>
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+        );
+
+        // when
+        var consumers = _Consumers(provider);
+
+        // then
+        consumers
+            .Select(x => (x.MessageType, x.MessageName))
+            .Should()
+            .BeEquivalentTo([
+                (typeof(Fixture.InvoiceIssued), "fixture.invoice-issued"),
+                (typeof(Fixture.IssueInvoiceCommand), "fixture.issue-invoice-command"),
+                (typeof(Fixture.LedgerEntryPosted), "fixture.ledger-entry-posted"),
+                (typeof(Fixture.LedgerEntryReversed), "fixture.ledger-entry-reversed"),
+                (typeof(Fixture.OrderPlaced), "fixture.order-placed"),
+            ]);
+    }
+
+    [Fact]
     public void should_take_the_name_and_contract_version_the_message_contract_declares()
     {
         // given
@@ -109,7 +133,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<Fixture.InvoiceIssued>("fixture.invoice-issued", MessageLanes.Bus, "2");
+                messaging.Message(Fixture.FixtureTopics.InvoiceIssued, MessageLanes.Bus, "2");
                 messaging.AddModule<Fixture.AppModule>();
             });
             services.AddHeadlessMessaging(_ => { });

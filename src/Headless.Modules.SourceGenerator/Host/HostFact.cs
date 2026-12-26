@@ -11,12 +11,16 @@ namespace Headless.Modules.SourceGenerator.Host;
 /// The first type argument of <paramref name="Related"/>, such as the request of a closed handler interface, or
 /// <see langword="null"/>.
 /// </param>
+/// <param name="Member">The member of <paramref name="Subject"/> that holds the declaration, or <see langword="null"/>.</param>
+/// <param name="IsConsumedElsewhere">Whether something this host does not run uses the declaration.</param>
 internal sealed record HostFact(
     string Kind,
     HostType Subject,
     string? Identity = null,
     HostType? Related = null,
-    HostType? RelatedArgument = null
+    HostType? RelatedArgument = null,
+    string? Member = null,
+    bool IsConsumedElsewhere = false
 )
 {
     /// <summary>A fact that the project that is being built states about itself.</summary>
@@ -26,6 +30,8 @@ internal sealed record HostFact(
             HostType.OfOwn(fact.SubjectTypeName),
             fact.Identity,
             fact.RelatedTypeName is { } related ? HostType.OfOwn(related) : null,
-            TypeNameText.FirstArgumentOf(fact.RelatedTypeName) is { } argument ? HostType.OfOwn(argument) : null
+            TypeNameText.FirstArgumentOf(fact.RelatedTypeName) is { } argument ? HostType.OfOwn(argument) : null,
+            fact.Member,
+            fact.IsConsumedElsewhere
         );
 }

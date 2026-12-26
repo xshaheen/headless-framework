@@ -20,6 +20,10 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("public static readonly Setting<int> Limit = new(scope: SettingScope.Tenant, name: \"Orders.Limit\");")]
     [InlineData("public static readonly Feature<bool> Export = new(\"Orders.Export\");")]
     [InlineData("static readonly Permission Edit; static Keys() { Edit = new(\"Orders.Edit\"); }")]
+    [InlineData("static readonly Setting<int> Limit; static Keys() { Limit = new(\"Limit\", SettingScope.User); }")]
+    [InlineData("static readonly Feature<bool> Export; static Keys() { Export = new(\"Orders.Export\"); }")]
+    [InlineData("static readonly CacheEntry<int> Latest; static Keys() { Latest = new(\"latest\"); }")]
+    [InlineData("static readonly LockKey Seed; static Keys() { Seed = new(\"seed\"); }")]
     [InlineData("static readonly CacheEntry<int, string> Orders = new(\"orders\");")]
     [InlineData("static readonly CacheEntry<int> Latest = new(\"latest\");")]
     [InlineData("static readonly LockKey<Guid> Wallet = new(\"wallet\");")]
@@ -28,6 +32,9 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("static Setting<int> Make(string name) => Setting.FromRuntimeName<int>(name);")]
     [InlineData("static Feature<bool> Make(string name) => Feature.FromRuntimeName<bool>(name);")]
     [InlineData("static object Make(string name) => new List<Permission>();")]
+    [InlineData("public static readonly CommittedTopic<Version> Released = new(\"app_v2.version-released\");")]
+    [InlineData("static readonly SignalTopic<Version> Released = new(consumedElsewhere: true, name: \"released\");")]
+    [InlineData("static SignalTopic<Version> Make(string name) => SignalTopic.FromRuntimeName<Version>(name);")]
     public async Task should_accept_a_declared_key_and_a_run_time_name(string member)
     {
         (await _AnalyzeAsync(member)).Should().BeEmpty();
@@ -49,9 +56,25 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("static object Make() => new CacheEntry<int>(\"latest\");", "CacheEntry<int>")]
     [InlineData("static readonly LockKey<Guid>[] All = [new(\"wallet\")];", "LockKey<Guid>")]
     [InlineData("static object Make() => new LockKey(\"seed\");", "LockKey")]
+    [InlineData("static CommittedTopic<Version> Released => new(\"released\");", "CommittedTopic<Version>")]
+    [InlineData("static object Make() => new SignalTopic<Version>(\"released\");", "SignalTopic<Version>")]
     public async Task should_report_a_key_made_outside_a_static_readonly_field(string member, string type)
     {
         _ShouldReport(await _AnalyzeAsync(member), type, "outside a 'static readonly' field");
+    }
+
+    [Theory]
+    [InlineData("static readonly CommittedTopic<Version> Released; static Keys() { Released = new(\"released\"); }")]
+    [InlineData(
+        "static readonly Topic<Version> Released; static Keys() { Released = new CommittedTopic<Version>(\"released\"); }"
+    )]
+    public async Task should_report_a_topic_that_a_static_constructor_assigns(string member)
+    {
+        _ShouldReport(
+            await _AnalyzeAsync(member),
+            "CommittedTopic<Version>",
+            "in a static constructor, where the generated module cannot find it"
+        );
     }
 
     [Theory]
@@ -63,6 +86,7 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
         "Setting<int>"
     )]
     [InlineData("static readonly LockKey Node = new(Environment.MachineName);", "LockKey")]
+    [InlineData("static readonly SignalTopic<Version> Node = new(Environment.MachineName);", "SignalTopic<Version>")]
     [InlineData("static readonly CacheEntry<int, int> Node = new(Environment.MachineName);", "CacheEntry<int, int>")]
     public async Task should_report_a_field_whose_name_is_not_a_constant(string member, string type)
     {
@@ -90,6 +114,12 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("new Setting<int>(\"Limit\", default)", "Setting<int>", "its scope is not a member of 'SettingScope'")]
     [InlineData("new Setting<int>(scope: (SettingScope)9, name: \"Limit\")", "Setting<int>", "its scope is not")]
     [InlineData("new Feature<bool>(\"\")", "Feature<bool>", "its name is blank")]
+    [InlineData("new SignalTopic<Version>(\"\")", "SignalTopic<Version>", "its name is blank")]
+    [InlineData("new SignalTopic<Version>(\"app:released\")", "SignalTopic<Version>", "contains ':'")]
+    [InlineData("new CommittedTopic<Version>(\"app released\")", "CommittedTopic<Version>", "contains ' '")]
+    [InlineData("new CommittedTopic<Version>(\"app..released\")", "CommittedTopic<Version>", "has an empty part")]
+    [InlineData("new CommittedTopic<Version>(\".released\")", "CommittedTopic<Version>", "has an empty part")]
+    [InlineData("new CommittedTopic<Version>(\"released.\")", "CommittedTopic<Version>", "has an empty part")]
     [InlineData(
         "new CacheEntry<int, int>(\"orders\", null!)",
         "CacheEntry<int, int>",
@@ -121,6 +151,18 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
                 .StartWith($"'{type}' cannot be created")
                 .And.Contain(reason);
         }
+    }
+
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(201, true)]
+    public async Task should_report_a_topic_name_longer_than_a_broker_address_allows(int length, bool isReported)
+    {
+        var name = new string('a', length);
+
+        var diagnostics = await _AnalyzeAsync($"static readonly SignalTopic<Version> Released = new(\"{name}\");");
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal(isReported ? ["HF3005"] : []);
     }
 
     [Theory]

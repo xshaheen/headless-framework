@@ -298,9 +298,7 @@ public sealed class TransportConnectivityTests : TestBase
                 logging.AddProvider(loggerProvider);
             }
         });
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<ConnectivityProbe>("connectivity-probe", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(ConnectivityProbe.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -318,7 +316,10 @@ public sealed class TransportConnectivityTests : TestBase
     private static int _CountEvents(RecordingLoggerProvider logs, string eventName) =>
         logs.Entries.Count(entry => string.Equals(entry.EventId.Name, eventName, StringComparison.Ordinal));
 
-    private sealed record ConnectivityProbe;
+    private sealed record ConnectivityProbe
+    {
+        public static readonly SignalTopic<ConnectivityProbe> Topic = new("connectivity-probe");
+    }
 
     [BusConsumer("tests.transport-connectivity.probe")]
     private sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbe>

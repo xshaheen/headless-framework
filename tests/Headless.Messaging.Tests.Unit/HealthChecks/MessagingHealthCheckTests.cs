@@ -182,9 +182,7 @@ public sealed class MessagingHealthCheckTests : TestBase
             services =>
             {
                 services.AddSingleton<TimeProvider>(time);
-                services.ConfigureMessaging(messaging =>
-                    messaging.Message<PaymentReceived>("tests.payment-received", MessageLanes.Bus)
-                );
+                services.ConfigureMessaging(messaging => messaging.Message(PaymentReceived.Topic, MessageLanes.Bus));
                 services.AddSingleton<PaymentsConsumer>();
             }
         );
@@ -460,7 +458,10 @@ public sealed class MessagingHealthCheckTests : TestBase
         }
     }
 
-    private sealed record PaymentReceived;
+    private sealed record PaymentReceived
+    {
+        public static readonly SignalTopic<PaymentReceived> Topic = new("tests.payment-received");
+    }
 
     private sealed class BlockingStopService : IHostedService
     {

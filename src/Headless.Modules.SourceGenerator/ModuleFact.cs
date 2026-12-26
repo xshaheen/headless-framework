@@ -7,5 +7,7 @@ internal sealed record ModuleFact(
     string Kind,
     string SubjectTypeName,
     string? Identity = null,
-    string? RelatedTypeName = null
+    string? RelatedTypeName = null,
+    string? Member = null,
+    bool IsConsumedElsewhere = false
 );

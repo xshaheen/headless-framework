@@ -22,7 +22,12 @@ public sealed class EnqueueAfterBlockAnalyzer : DiagnosticAnalyzer
 {
     internal static ImmutableArray<EnqueueRule> Enqueues { get; } =
     [
-        new("Headless.Messaging.IQueue", ["EnqueueAsync"], "unit.Outbox"),
+        new(
+            "Headless.Messaging.IQueue",
+            ["EnqueueAsync"],
+            "unit.Outbox",
+            ", with the topic declared as a CommittedTopic"
+        ),
         new(
             "Headless.Jobs.IJobScheduler",
             [
@@ -121,7 +126,8 @@ public sealed class EnqueueAfterBlockAnalyzer : DiagnosticAnalyzer
                 DiagnosticDescriptors.EnqueueAfterBlock,
                 call.GetLocation(),
                 method.Name,
-                receiver + "." + method.Name
+                receiver + "." + method.Name,
+                rule.Remark
             )
         );
     }
@@ -130,5 +136,11 @@ public sealed class EnqueueAfterBlockAnalyzer : DiagnosticAnalyzer
     /// <param name="ReceiverMetadataName">Metadata name of the type that enqueues on its own.</param>
     /// <param name="Members">The members that create a message or a job. One that cancels or signals is no enqueue.</param>
     /// <param name="Receiver">What to write inside the block instead.</param>
-    internal sealed record EnqueueRule(string ReceiverMetadataName, ImmutableHashSet<string> Members, string Receiver);
+    /// <param name="Remark">What else the call inside the block needs, as the end of the message.</param>
+    internal sealed record EnqueueRule(
+        string ReceiverMetadataName,
+        ImmutableHashSet<string> Members,
+        string Receiver,
+        string Remark = ""
+    );
 }

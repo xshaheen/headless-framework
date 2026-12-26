@@ -20,8 +20,8 @@ internal sealed class UnhandledRequestCheck : HostCheck
 
     public override IEnumerable<HostFinding> Run(HostModel host)
     {
-        // A handler may be in facts that this build cannot read.
-        if (host.UnreadableProjects.Length > 0 || _AddsModuleOutOfSight(host))
+        // A handler may be in the part that this build cannot read.
+        if (host.IsPartlyOutOfSight)
         {
             return [];
         }
@@ -45,12 +45,4 @@ internal sealed class UnhandledRequestCheck : HostCheck
                 )
             );
     }
-
-    // The host does not reference every project that its own references do, such as with
-    // DisableTransitiveProjectReferences. The handlers of such a module are out of sight.
-    private static bool _AddsModuleOutOfSight(HostModel host) =>
-        host.AddedModules.Any(module =>
-            module.Assembly is { } assembly
-            && !host.Projects.Any(project => string.Equals(project.Name, assembly, StringComparison.Ordinal))
-        );
 }

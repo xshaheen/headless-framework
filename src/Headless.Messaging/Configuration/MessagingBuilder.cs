@@ -115,6 +115,7 @@ public sealed class MessagingBuilder(IServiceCollection services)
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     public MiddlewareRegistration AddPublishMiddlewareFor<TMiddleware, TMessage>(MessageLane lane)
         where TMiddleware : class, IPublishMiddleware<PublishContext<TMessage>>
+        where TMessage : class
     {
         var contextType = typeof(PublishContext<TMessage>);
         var serviceType = typeof(IPublishMiddleware<PublishContext<TMessage>>);
