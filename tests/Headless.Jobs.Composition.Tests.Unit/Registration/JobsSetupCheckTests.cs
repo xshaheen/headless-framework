@@ -143,6 +143,22 @@ public sealed class JobsSetupCheckTests : TestBase
             .WithMessage("*'billing.close-day'*services.AddHeadlessJobs(...)*");
     }
 
+    [Fact]
+    public async Task should_start_a_host_whose_contribution_records_nothing()
+    {
+        // given a module that contributes only when a feature is on, in a host where it is off
+        var builder = _WorkerBuilder();
+        builder.Services.ConfigureJobs(static _ => { });
+        using var host = builder.Build();
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        await start.Should().NotThrowAsync();
+        await host.StopAsync(AbortToken);
+    }
+
     private static HostApplicationBuilder _WorkerBuilder() =>
         Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
