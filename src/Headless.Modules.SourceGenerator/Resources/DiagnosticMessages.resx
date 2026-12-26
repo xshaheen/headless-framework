@@ -22,7 +22,7 @@
     <value>Constructor dependency not resolved</value>
   </data>
   <data name="UnresolvedDependencyMessage" xml:space="preserve">
-    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build can neither check nor register it; fix the type name, or register it by hand and suppress this warning if another source generator writes it</value>
+    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
   </data>
   <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
     <value>Two handlers for one request</value>

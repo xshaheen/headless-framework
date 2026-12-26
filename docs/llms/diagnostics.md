@@ -99,7 +99,7 @@ public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<Canc
 }
 ```
 
-**Suppress:** fair when another source generator writes the type: put `#pragma warning disable HA002 // <why>` around the class.
+**Suppress:** fair when another source generator writes the type: register that type by hand, and put `#pragma warning disable HA002 // <why>` around the class.
 
 ## HA003
 
