@@ -17,6 +17,6 @@
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\Headless.Cloudflare\Headless.Cloudflare.csproj" />
     <ProjectReference Include="..\Headless.Http.Resilience\Headless.Http.Resilience.csproj" />
-    <ProjectReference Include="..\Headless.IpGeolocation.Abstractions\Headless.IpGeolocation.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.IpGeolocation\Headless.IpGeolocation.csproj" />
   </ItemGroup>
 </Project>

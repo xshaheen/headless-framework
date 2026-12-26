@@ -1,7 +1,0 @@
-<Project Sdk="Headless.NET.Sdk">
-  <PropertyGroup>
-    <Description>Contracts for Headless IP geolocation packages.</Description>
-    <PackageTags>headless;geolocation;geoip;ip;dotnet</PackageTags>
-    <RootNamespace>Headless.IpGeolocation</RootNamespace>
-  </PropertyGroup>
-</Project>

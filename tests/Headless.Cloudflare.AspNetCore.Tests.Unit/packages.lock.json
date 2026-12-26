@@ -669,7 +669,7 @@
           "Headless.Api": "[1.0.0, )",
           "Headless.Cloudflare": "[1.0.0, )",
           "Headless.Http.Resilience": "[1.0.0, )",
-          "Headless.IpGeolocation.Abstractions": "[1.0.0, )",
+          "Headless.IpGeolocation": "[1.0.0, )",
           "Microsoft.Extensions.Telemetry.Abstractions": "[11.1.0, )",
           "Microsoft.IdentityModel.JsonWebTokens": "[8.25.0, )",
           "OpenTelemetry": "[1.21.0, )"
@@ -745,8 +745,11 @@
           "Microsoft.Extensions.Http.Resilience": "[11.1.0, )"
         }
       },
-      "headless.ipgeolocation.abstractions": {
-        "type": "Project"
+      "headless.ipgeolocation": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
       },
       "headless.logging": {
         "type": "Project",
@@ -819,8 +822,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Serializer.Abstractions": "[1.0.0, )",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )"
+          "Headless.Serializer.Abstractions": "[1.0.0, )"
         }
       },
       "headless.testing": {

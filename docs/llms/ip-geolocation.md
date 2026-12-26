@@ -1,6 +1,6 @@
 ---
 domain: IP Geolocation
-packages: IpGeolocation.Abstractions, IpGeolocation, IpGeolocation.MaxMind
+packages: IpGeolocation, IpGeolocation.MaxMind
 ---
 
 # IP Geolocation
@@ -9,10 +9,9 @@ packages: IpGeolocation.Abstractions, IpGeolocation, IpGeolocation.MaxMind
 
 ## Orientation
 
-Install all three packages in the host:
+Install both packages in the host:
 
-- `Headless.IpGeolocation.Abstractions`: `IIpGeolocator` and the `IpLocation` result. Libraries that only look up addresses reference this package alone.
-- `Headless.IpGeolocation`: `AddHeadlessIpGeolocation(geo => …)`.
+- `Headless.IpGeolocation`: `IIpGeolocator`, the `IpLocation` result, and `AddHeadlessIpGeolocation(geo => …)`. Libraries that only look up addresses reference this package alone.
 - `Headless.IpGeolocation.MaxMind`: the only provider, chosen with `geo.UseMaxMind(…)`. It brings the database updater, a readiness warm-up, and the `MaxMind` provisioned resource.
 
 ```csharp
@@ -84,37 +83,17 @@ A failed check or download, a checksum mismatch, or a file that is not a databas
 
 ---
 
-## Headless.IpGeolocation.Abstractions
-
-The provider-agnostic contract for IP geolocation.
-
-### Setup
-
-```bash
-dotnet add package Headless.IpGeolocation.Abstractions
-```
-
-Reference this package from application and domain libraries that only call `IIpGeolocator`. The host registers the provider.
-
-**Verify:** no signal of its own. The host's Verify step under [Headless.IpGeolocation.MaxMind](#headlessipgeolocationmaxmind) covers it.
-
-### Design and runtime behavior
-
-- `IIpGeolocator.Locate(IPAddress address)` returns `IpLocation?` and throws `ArgumentNullException` for a `null` address.
-- `IpLocation` is an immutable record. Its properties are `CountryCode` (ISO 3166-1 alpha-2), `CountryName`, `SubdivisionCode` and `SubdivisionName` (the most specific subdivision), `City`, `PostalCode`, `Latitude`, `Longitude`, `AccuracyRadiusKilometers`, `TimeZone` (IANA), `AutonomousSystemNumber`, and `AutonomousSystemOrganization`. Every property is nullable.
-- Names come in the first configured locale the database has. Codes and coordinates do not depend on the locale.
-
----
-
 ## Headless.IpGeolocation
 
-The registration entry point.
+The provider-agnostic contract for IP geolocation, and the registration entry point.
 
 ### Setup
 
 ```bash
 dotnet add package Headless.IpGeolocation
 ```
+
+Reference this package from application and domain libraries that only call `IIpGeolocator`. It has no third-party dependency. The host registers the provider:
 
 ```csharp
 builder.Services.AddHeadlessIpGeolocation(geo => geo.UseMaxMind(builder.Configuration.GetSection("MaxMind")));
@@ -124,6 +103,9 @@ builder.Services.AddHeadlessIpGeolocation(geo => geo.UseMaxMind(builder.Configur
 
 ### Design and runtime behavior
 
+- `IIpGeolocator.Locate(IPAddress address)` returns `IpLocation?` and throws `ArgumentNullException` for a `null` address.
+- `IpLocation` is an immutable record. Its properties are `CountryCode` (ISO 3166-1 alpha-2), `CountryName`, `SubdivisionCode` and `SubdivisionName` (the most specific subdivision), `City`, `PostalCode`, `Latitude`, `Longitude`, `AccuracyRadiusKilometers`, `TimeZone` (IANA), `AutonomousSystemNumber`, and `AutonomousSystemOrganization`. Every property is nullable.
+- Names come in the first configured locale the database has. Codes and coordinates do not depend on the locale.
 - `services.AddHeadlessIpGeolocation(Action<HeadlessIpGeolocationSetupBuilder> configure)` registers the chosen provider.
 - Zero providers, two providers, or a second `AddHeadlessIpGeolocation` call throws `InvalidOperationException` during registration.
 

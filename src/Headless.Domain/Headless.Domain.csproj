@@ -1,10 +1,16 @@
 ﻿<Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Domain modeling primitives and local event abstractions for Headless Framework packages.</Description>
-    <PackageTags>headless;domain;dotnet</PackageTags>
+    <Description>Domain modeling primitives, domain event contracts, and the in-process domain event dispatcher for Headless Framework packages.</Description>
+    <PackageTags>headless;domain;domain-events;dotnet</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Domain.Tests.Unit" />
+    <!-- The EF save pipeline asks which payloads have handlers so it can skip events and transactions nobody observes. -->
+    <InternalsVisibleTo Include="Headless.EntityFramework" />
   </ItemGroup>
 </Project>

@@ -1,11 +1,10 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Setup primitives for Headless IP geolocation providers.</Description>
+    <Description>IP geolocation contracts and setup for Headless IP geolocation providers.</Description>
     <PackageTags>headless;geolocation;geoip;ip;dotnet</PackageTags>
     <RootNamespace>Headless.IpGeolocation</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
-    <ProjectReference Include="..\Headless.IpGeolocation.Abstractions\Headless.IpGeolocation.Abstractions.csproj" />
   </ItemGroup>
 </Project>

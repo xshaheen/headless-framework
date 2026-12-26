@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-268 packages &bull; One setup grammar &bull; Swap any provider in one line
+266 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 268.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 266.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -258,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 268 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 266 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -289,8 +289,7 @@ Foundational building blocks shared across the framework — domain primitives, 
 | [Headless.Hashing](src/Headless.Hashing/README.md) | Secret hashing (PBKDF2) services |
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Argon2id secret hashing, the default `ISecretHasher` algorithm |
 | [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses and argument validation |
-| [Headless.Domain](src/Headless.Domain/README.md) | Domain entities and events |
-| [Headless.Domain.EventDispatcher](src/Headless.Domain.EventDispatcher/README.md) | DI-based `IDomainEventDispatcher` that runs in-process domain event handlers |
+| [Headless.Domain](src/Headless.Domain/README.md) | Domain entities and events, and the `IDomainEventDispatcher` that runs in-process handlers |
 | [Headless.Mediator](src/Headless.Mediator/README.md) | Mediator pipeline behaviors (FluentValidation, request/response logging) |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | Tenant-context contracts plus the optional tenant catalog's store SPI and models |
 | [Headless.MultiTenancy](src/Headless.MultiTenancy/README.md) | Composition surface for tenant posture across Headless packages |
@@ -452,8 +451,7 @@ Resolve an IP address to its country, city, coordinates, time zone, and network 
 
 | Package | Description |
 |---------|-------------|
-| [Headless.IpGeolocation.Abstractions](src/Headless.IpGeolocation.Abstractions/README.md) | IP geolocation interfaces |
-| [Headless.IpGeolocation](src/Headless.IpGeolocation/README.md) | IP geolocation setup |
+| [Headless.IpGeolocation](src/Headless.IpGeolocation/README.md) | IP geolocation interfaces and setup |
 | [Headless.IpGeolocation.MaxMind](src/Headless.IpGeolocation.MaxMind/README.md) | MaxMind GeoIP2 and GeoLite2 databases with automatic updates |
 
 ### Logging
