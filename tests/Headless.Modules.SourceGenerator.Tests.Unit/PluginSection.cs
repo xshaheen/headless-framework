@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis;
 namespace Tests;
 
 /// <summary>A section like the ones other features add: a generic role interface and classes the container constructs.</summary>
-internal sealed class PluginSection(bool hasSource) : ModuleSection
+internal sealed class PluginSection(bool hasSource, params string[] usedBy) : ModuleSection
 {
     public override string Name => "Plugins";
 
@@ -48,7 +48,10 @@ internal sealed class PluginSection(bool hasSource) : ModuleSection
                 ))
                 .ToEquatableArray(),
             EquatableArray<DiagnosticInfo>.Empty
-        );
+        )
+        {
+            UsedBy = usedBy.ToEquatableArray(),
+        };
     }
 
     private sealed record Plugin(string TypeName, string ArgumentTypeName) : RoleModel;

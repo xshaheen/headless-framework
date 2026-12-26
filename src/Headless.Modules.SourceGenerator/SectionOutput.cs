@@ -17,6 +17,13 @@ internal sealed record SectionOutput(
     EquatableArray<DiagnosticInfo> Diagnostics
 )
 {
+    /// <summary>
+    /// The packages that read what <see cref="Source"/> registers, when it has no effect without one of them. Empty when it
+    /// always has an effect. A module in which every section names some is asked for only in a host that references one;
+    /// <see cref="Host.ModuleUse"/> says what such a host loses.
+    /// </summary>
+    public EquatableArray<string> UsedBy { get; init; } = EquatableArray<string>.Empty;
+
     public static SectionOutput Empty { get; } =
         new(Source: null, EquatableArray<ModuleFact>.Empty, EquatableArray<DiagnosticInfo>.Empty);
 }

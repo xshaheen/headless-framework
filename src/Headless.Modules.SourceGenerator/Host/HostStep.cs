@@ -32,6 +32,7 @@ internal static class HostStep
     internal static class TrackingNames
     {
         public const string HostReferences = nameof(HostReferences);
+        public const string HostAssemblies = nameof(HostAssemblies);
         public const string HostExemptions = nameof(HostExemptions);
         public const string HostReport = nameof(HostReport);
         public const string HostDiagnostics = nameof(HostDiagnostics);
@@ -61,6 +62,17 @@ internal static class HostStep
             )
             .WithTrackingName(TrackingNames.HostReferences);
 
+        // A module may matter only beside a package that states no facts, so the names of all references are kept.
+        var assemblies = context
+            .CompilationProvider.Join(references)
+            .Select(
+                static (source, _) =>
+                    source.Right is null
+                        ? EquatableArray<string>.Empty
+                        : source.Left.ReferencedAssemblyNames.Select(assembly => assembly.Name).ToEquatableArray()
+            )
+            .WithTrackingName(TrackingNames.HostAssemblies);
+
         var located = context
             .SyntaxProvider.ForAttributeWithMetadataName(
                 HostExemption.AttributeMetadataName,
@@ -79,8 +91,12 @@ internal static class HostStep
         );
 
         var report = own.Join(references)
+            .Join(assemblies)
             .Join(exemptions)
-            .Select(static (source, _) => _Check(source.Left.Left, source.Left.Right, source.Right))
+            .Select(
+                static (source, _) =>
+                    _Check(source.Left.Left.Left, source.Left.Left.Right, source.Left.Right, source.Right)
+            )
             .WithTrackingName(TrackingNames.HostReport);
 
         context.RegisterDiagnosticsOutput(
@@ -97,10 +113,11 @@ internal static class HostStep
     private static HostReport _Check(
         HostProject own,
         EquatableArray<HostProject>? references,
+        EquatableArray<string> assemblies,
         EquatableArray<HostExemption> exemptions
     )
     {
-        var host = references is null ? null : new HostModel(own, references);
+        var host = references is null ? null : new HostModel(own, references, assemblies);
 
         if (host is not { IsHost: true })
         {

@@ -22,7 +22,7 @@
     <value>Module that nobody adds</value>
   </data>
   <data name="ForgottenModuleMessage" xml:space="preserve">
-    <value>Nobody adds the module '{0}', so nothing that project '{1}' declares runs in this host: {2}; if the host leaves it out on purpose, add {3}</value>
+    <value>Nobody adds the module '{0}', so {1}: {2}; if the host leaves it out on purpose, add {3}</value>
   </data>
   <data name="UnhandledRequestTitle" xml:space="preserve">
     <value>Request that nobody handles</value>

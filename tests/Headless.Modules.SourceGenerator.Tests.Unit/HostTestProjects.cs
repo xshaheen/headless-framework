@@ -39,6 +39,7 @@ internal static class HostTestProjects
         string source,
         IEnumerable<MetadataReference>? references = null,
         string property = "true",
+        AppModuleGenerator? generator = null,
         string? otherFile = null
     )
     {
@@ -50,7 +51,7 @@ internal static class HostTestProjects
             compilation = compilation.AddSyntaxTrees(parsed);
         }
 
-        GeneratorTestHelper.Run(compilation, out var output, property: property);
+        GeneratorTestHelper.Run(compilation, out var output, generator, property);
 
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream, options: new EmitOptions(metadataOnly: true, includePrivateMembers: false));
@@ -66,10 +67,11 @@ internal static class HostTestProjects
         string name = "Shop.Host",
         OutputKind kind = OutputKind.ConsoleApplication,
         string property = "true",
+        AppModuleGenerator? generator = null,
         params string[] isTrue
     )
     {
-        var driver = Drive(Compile(name, source, references, kind), out var output, property, isTrue);
+        var driver = Drive(Compile(name, source, references, kind), out var output, property, generator, isTrue);
         output.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
 
         return
@@ -86,10 +88,11 @@ internal static class HostTestProjects
         CSharpCompilation compilation,
         out Compilation output,
         string property = "true",
+        AppModuleGenerator? generator = null,
         params string[] isTrue
     ) =>
         GeneratorCompilation
-            .CreateTrackingDriver(new AppModuleGenerator(), GeneratorTestHelper.Options(property, isTrue))
+            .CreateTrackingDriver(generator ?? new AppModuleGenerator(), GeneratorTestHelper.Options(property, isTrue))
             .RunGeneratorsAndUpdateCompilation(compilation, out output, out _);
 
     public static CSharpCompilation Compile(

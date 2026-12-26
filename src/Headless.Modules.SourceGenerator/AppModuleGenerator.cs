@@ -238,6 +238,11 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         /// <summary>Whether the project gets a module. It gets none when a type of the project has the name.</summary>
         public bool HasModule { get; init; }
 
+        /// <summary>
+        /// The packages without which the module has no effect, or <see langword="null"/> when a section always has one.
+        /// </summary>
+        private EquatableArray<string>? UsedBy { get; init; } = EquatableArray<string>.Empty;
+
         private string? ModuleTypeName => HasModule ? ModuleSource.TypeNameOf(AssemblyName) : null;
 
         public static ProjectModel Start(string assemblyName, IEnumerable<DiagnosticInfo> diagnostics) =>
@@ -252,6 +257,10 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             this with
             {
                 Sections = output.Source is null ? Sections : Sections.Append(section).ToEquatableArray(),
+                UsedBy =
+                    output.Source is null ? UsedBy
+                    : UsedBy is { } usedBy && output.UsedBy.Count > 0 ? usedBy.Union(output.UsedBy).ToEquatableArray()
+                    : null,
                 Facts = output.Facts.Count == 0 ? Facts : Facts.Concat(output.Facts).ToEquatableArray(),
                 Diagnostics =
                     output.Diagnostics.Count == 0
@@ -261,9 +270,19 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
 
         public ProjectModel With(EquatableArray<ProjectUse> uses, EquatableArray<RequestHandler> unregistered)
         {
-            var facts = ProjectUses.ToFacts(uses, ModuleTypeName, Facts, unregistered);
+            var facts = ProjectUses.ToFacts(uses, ModuleTypeName, Facts, unregistered).AsEnumerable();
 
-            return facts.Count == 0 ? this : this with { Facts = Facts.Concat(facts).ToEquatableArray() };
+            if (ModuleTypeName is { } module && UsedBy is { } usedBy)
+            {
+                facts = facts.Concat(
+                    usedBy.Select(assembly => new ModuleFact(HostFactKinds.ModuleUsedBy, module, assembly))
+                );
+            }
+
+            return this with
+            {
+                Facts = Facts.Concat(facts).ToEquatableArray(),
+            };
         }
 
         public HostProject ToHostProject() =>
