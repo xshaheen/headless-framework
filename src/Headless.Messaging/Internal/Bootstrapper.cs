@@ -381,11 +381,9 @@ internal sealed class Bootstrapper(
         _CheckReplyNamespaceIsFree();
         _CheckClaimCheckRoutes();
         var capabilities = serviceProvider.GetRequiredService<MessagingCapabilityModel>();
+        var metadataRoutes = serviceProvider.GetRequiredService<IMessageMetadataRegistry>().GetAll();
         capabilities.ValidateRoutingAffinityStartup(
-            serviceProvider
-                .GetRequiredService<IMessageMetadataRegistry>()
-                .GetAll()
-                .Where(route => capabilities.Supports(route.Route.Lane, MessagingProviderRole.Transport))
+            metadataRoutes.Where(route => capabilities.Supports(route.Route.Lane, MessagingProviderRole.Transport))
         );
         var consumers = serviceProvider.GetRequiredService<ConsumerRegistry>().GetAll();
         var gate = serviceProvider.GetRequiredService<IMessageCapabilityGate>();
@@ -403,10 +401,10 @@ internal sealed class Bootstrapper(
         var transports = serviceProvider.GetService<MessagingTransports>();
         foreach (var named in transports?.Named ?? [])
         {
-            named.Capabilities.ValidateStartup(
-                _GetRegisteredRoutes(named.Capabilities, named.Name),
-                hasDurableConsumers,
-                options.Value.MinimumInboxGuarantee
+            var namedRoutes = _GetRegisteredRoutes(named.Capabilities, named.Name);
+            named.Capabilities.ValidateStartup(namedRoutes, hasDurableConsumers, options.Value.MinimumInboxGuarantee);
+            named.Capabilities.ValidateRoutingAffinityStartup(
+                metadataRoutes.Where(route => namedRoutes.Contains(route.Route))
             );
         }
 

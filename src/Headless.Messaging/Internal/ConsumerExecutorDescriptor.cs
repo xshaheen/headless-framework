@@ -8,30 +8,26 @@ internal sealed class ConsumerExecutorDescriptorComparer(ILogger logger) : IEqua
 {
     public bool Equals(ConsumerExecutorDescriptor? x, ConsumerExecutorDescriptor? y)
     {
-        //Check whether the compared objects reference the same data.
         if (ReferenceEquals(x, y))
         {
-            logger.ConsumerDuplicates(x!.MessageName, x.SubscriptionName);
             return true;
         }
 
-        //Check whether any of the compared objects is null.
         if (x is null || y is null)
         {
             return false;
         }
 
-        //Check whether the ConsumerExecutorDescriptor' properties are equal.
-        // Lane and kind are part of the identity: a (MessageName, subscription) pair under Bus and the same pair
-        // under Queue, or competing and every-instance, are independent subscriptions and must not collapse.
+        // Lane, kind, and transport are part of the identity: a (MessageName, subscription) pair under Bus and the
+        // same pair under Queue, competing and every-instance, or on different transports are independent
+        // subscriptions and must not collapse. MessageName and TransportName match case-insensitively;
+        // SubscriptionName is case-sensitive.
         var ret =
-            x.MessageName.Equals(y.MessageName, StringComparison.OrdinalIgnoreCase)
+            string.Equals(x.MessageName, y.MessageName, StringComparison.OrdinalIgnoreCase)
             && x.Lane == y.Lane
             && x.EveryInstance == y.EveryInstance
-            && (
-                (y.SubscriptionName is null && x.SubscriptionName is null)
-                || x.SubscriptionName?.Equals(y.SubscriptionName, StringComparison.OrdinalIgnoreCase) == true
-            );
+            && string.Equals(x.SubscriptionName, y.SubscriptionName, StringComparison.Ordinal)
+            && string.Equals(x.TransportName, y.TransportName, StringComparison.OrdinalIgnoreCase);
 
         if (
             ret
@@ -48,19 +44,17 @@ internal sealed class ConsumerExecutorDescriptorComparer(ILogger logger) : IEqua
 
     public int GetHashCode(ConsumerExecutorDescriptor? obj)
     {
-        //Check whether the object is null
         if (obj is null)
         {
             return 0;
         }
 
-        //Get hash code for the SubscriptionName field if it is not null.
-        var hashGroup = obj.SubscriptionName == null ? 0 : StringComparer.Ordinal.GetHashCode(obj.SubscriptionName);
+        var hashMessageName = StringComparer.OrdinalIgnoreCase.GetHashCode(obj.MessageName);
+        var hashGroup = obj.SubscriptionName is null ? 0 : StringComparer.Ordinal.GetHashCode(obj.SubscriptionName);
+        var hashTransport = obj.TransportName is null
+            ? 0
+            : StringComparer.OrdinalIgnoreCase.GetHashCode(obj.TransportName);
 
-        //Get hash code for the MessageName field.
-        var hashMessageName = StringComparer.Ordinal.GetHashCode(obj.MessageName);
-
-        // Calculate the hash code with the runtime lane so Bus and Queue do not collide.
-        return HashCode.Combine(hashMessageName, hashGroup, obj.Lane, obj.EveryInstance);
+        return HashCode.Combine(hashMessageName, hashGroup, obj.Lane, obj.EveryInstance, hashTransport);
     }
 }

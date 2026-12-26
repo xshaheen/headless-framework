@@ -191,7 +191,7 @@ Inbox retention bounds duplicate suppression. While a message's inbox row is ret
 - `Batch:MaxSize` (1 to 1000) and `Batch:MaxWait`, a positive `TimeSpan` such as `00:00:01`. Set either one alone, and the other keeps its `Tune` value or default. Only a batch consumer accepts them.
 - `Transport`, the name of a [named transport](transports.md#named-transports).
 
-The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
+The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an empty or scalar `CircuitBreaker`, `FailurePolicy`, `RateLimit`, or `Batch` section, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
 
 ```json
 {

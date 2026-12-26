@@ -154,10 +154,15 @@ internal sealed class PublishMiddlewarePipeline(
         }
         catch (Exception ex) when (_ShouldRethrowOce(ex, context.CancellationToken))
         {
-            throw new OperationCanceledException(context.CancellationToken);
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
         }
 
-        if (context.CancellationToken.IsCancellationRequested)
+        if (!innerRingCompleted.Value)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
         }

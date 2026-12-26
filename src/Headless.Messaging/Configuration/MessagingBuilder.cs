@@ -36,26 +36,29 @@ public sealed class MessagingBuilder(IServiceCollection services)
 
     /// <summary>Registers publish middleware that intercepts every publish operation on the bus lane.</summary>
     /// <typeparam name="T">
-    /// The middleware implementation type. Must implement <see cref="IPublishMiddleware{TContext}"/> with a
-    /// context type that derives from <see cref="PublishContext"/>.
+    /// The middleware implementation type. Must implement <see cref="IPublishMiddleware{TContext}"/> for
+    /// <see cref="PublishContext"/>. For a single message type, use
+    /// <see cref="AddPublishMiddlewareFor{TMiddleware, TMessage}"/>.
     /// </typeparam>
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     public MiddlewareRegistration AddBusPublishMiddleware<T>()
-        where T : class => _AddLaneMiddleware<T>(MiddlewareDirection.Publish, MessageLane.Bus);
+        where T : class, IPublishMiddleware<PublishContext> => _AddLanePublishMiddleware<T>(MessageLane.Bus);
 
     /// <summary>Registers consume middleware that intercepts every consume operation on the bus lane.</summary>
     /// <typeparam name="T">
-    /// The middleware implementation type. Must implement <see cref="IConsumeMiddleware{TContext}"/> with a
-    /// context type that derives from <see cref="ConsumeContext"/>.
+    /// The middleware implementation type. Must implement <see cref="IConsumeMiddleware{TContext}"/> for
+    /// <see cref="ConsumeContext"/>. For a single message type, use
+    /// <see cref="AddConsumeMiddlewareFor{TMiddleware, TMessage}"/>.
     /// </typeparam>
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     public MiddlewareRegistration AddBusConsumeMiddleware<T>()
-        where T : class => _AddLaneMiddleware<T>(MiddlewareDirection.Consume, MessageLane.Bus);
+        where T : class, IConsumeMiddleware<ConsumeContext> => _AddLaneConsumeMiddleware<T>(MessageLane.Bus);
 
     /// <summary>Registers publish middleware that intercepts every publish operation on the queue lane.</summary>
     /// <typeparam name="T">
-    /// The middleware implementation type. Must implement <see cref="IPublishMiddleware{TContext}"/> with a
-    /// context type that derives from <see cref="PublishContext"/>.
+    /// The middleware implementation type. Must implement <see cref="IPublishMiddleware{TContext}"/> for
+    /// <see cref="PublishContext"/>. For a single message type, use
+    /// <see cref="AddPublishMiddlewareFor{TMiddleware, TMessage}"/>.
     /// </typeparam>
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     /// <remarks>
@@ -63,12 +66,13 @@ public sealed class MessagingBuilder(IServiceCollection services)
     /// from one scoped registration and runs on both lanes.
     /// </remarks>
     public MiddlewareRegistration AddQueuePublishMiddleware<T>()
-        where T : class => _AddLaneMiddleware<T>(MiddlewareDirection.Publish, MessageLane.Queue);
+        where T : class, IPublishMiddleware<PublishContext> => _AddLanePublishMiddleware<T>(MessageLane.Queue);
 
     /// <summary>Registers consume middleware that intercepts every consume operation on the queue lane.</summary>
     /// <typeparam name="T">
-    /// The middleware implementation type. Must implement <see cref="IConsumeMiddleware{TContext}"/> with a
-    /// context type that derives from <see cref="ConsumeContext"/>.
+    /// The middleware implementation type. Must implement <see cref="IConsumeMiddleware{TContext}"/> for
+    /// <see cref="ConsumeContext"/>. For a single message type, use
+    /// <see cref="AddConsumeMiddlewareFor{TMiddleware, TMessage}"/>.
     /// </typeparam>
     /// <returns>A <see cref="MiddlewareRegistration"/> handle for chaining priority configuration.</returns>
     /// <remarks>
@@ -76,20 +80,33 @@ public sealed class MessagingBuilder(IServiceCollection services)
     /// from one scoped registration and runs on both lanes.
     /// </remarks>
     public MiddlewareRegistration AddQueueConsumeMiddleware<T>()
-        where T : class => _AddLaneMiddleware<T>(MiddlewareDirection.Consume, MessageLane.Queue);
+        where T : class, IConsumeMiddleware<ConsumeContext> => _AddLaneConsumeMiddleware<T>(MessageLane.Queue);
 
-    // Lane-wide middleware for every message type: the one shape the four public lane methods share, so a change to
-    // how a middleware's context type is discovered lands in one place.
-    private MiddlewareRegistration _AddLaneMiddleware<T>(MiddlewareDirection direction, MessageLane lane)
-        where T : class
+    // The constraint pins the untyped context so typed per-message middleware cannot be registered lane-wide.
+    private MiddlewareRegistration _AddLanePublishMiddleware<T>(MessageLane lane)
+        where T : class, IPublishMiddleware<PublishContext>
     {
-        var (middlewareDefinition, baseContextType) =
-            direction is MiddlewareDirection.Publish
-                ? (typeof(IPublishMiddleware<>), typeof(PublishContext))
-                : (typeof(IConsumeMiddleware<>), typeof(ConsumeContext));
-        var (serviceType, contextType) = _GetMiddlewareServiceType(typeof(T), middlewareDefinition, baseContextType);
+        return _AddMiddleware<T>(
+            MiddlewareDirection.Publish,
+            MiddlewareScope.Bus,
+            typeof(IPublishMiddleware<PublishContext>),
+            typeof(PublishContext),
+            messageType: null,
+            lane
+        );
+    }
 
-        return _AddMiddleware<T>(direction, MiddlewareScope.Bus, serviceType, contextType, messageType: null, lane);
+    private MiddlewareRegistration _AddLaneConsumeMiddleware<T>(MessageLane lane)
+        where T : class, IConsumeMiddleware<ConsumeContext>
+    {
+        return _AddMiddleware<T>(
+            MiddlewareDirection.Consume,
+            MiddlewareScope.Bus,
+            typeof(IConsumeMiddleware<ConsumeContext>),
+            typeof(ConsumeContext),
+            messageType: null,
+            lane
+        );
     }
 
     /// <summary>Registers publish middleware that intercepts publish operations for a specific message type.</summary>
@@ -296,49 +313,6 @@ public sealed class MessagingBuilder(IServiceCollection services)
         services.AddSingleton(registry);
 
         return registry;
-    }
-
-    // Returns the closed middleware interface the type implements as its service type, so registration never closes a
-    // generic type itself.
-    private static (Type ServiceType, Type ContextType) _GetMiddlewareServiceType(
-        Type middlewareType,
-        Type openMiddlewareType,
-        Type baseContextType
-    )
-    {
-        var serviceTypes = middlewareType
-            .GetInterfaces()
-            .Where(type => type.IsGenericType && type.GetGenericTypeDefinition() == openMiddlewareType)
-            .ToArray();
-
-        if (serviceTypes.Length == 0)
-        {
-            throw new ArgumentException(
-                $"Middleware `{middlewareType.FullName}` must implement `{openMiddlewareType.Name}`.",
-                nameof(middlewareType)
-            );
-        }
-
-        if (serviceTypes.Length > 1)
-        {
-            throw new ArgumentException(
-                $"Middleware `{middlewareType.FullName}` must implement exactly one `{openMiddlewareType.Name}` interface.",
-                nameof(middlewareType)
-            );
-        }
-
-        var serviceType = serviceTypes[0];
-        var contextType = serviceType.GetGenericArguments()[0];
-
-        if (!baseContextType.IsAssignableFrom(contextType))
-        {
-            throw new ArgumentException(
-                $"Middleware `{middlewareType.FullName}` context `{contextType.FullName}` must derive from `{baseContextType.FullName}`.",
-                nameof(middlewareType)
-            );
-        }
-
-        return (serviceType, contextType);
     }
 
     /// <summary>

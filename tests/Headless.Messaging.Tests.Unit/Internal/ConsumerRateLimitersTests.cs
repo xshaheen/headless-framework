@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Threading.RateLimiting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -271,6 +272,121 @@ public sealed class ConsumerRateLimitersTests : TestBase
         sut.TryAcquire(late).Should().BeFalse();
     }
 
+    [Fact]
+    public void should_return_false_without_throwing_when_underlying_rate_limiter_is_disposed_before_try_acquire()
+    {
+        // given — simulate Dispose disposing the inner RateLimiter after _GetLimiter returned the cached wrapper
+        using var inner = new FixedWindowRateLimiter(
+            new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 1,
+                Window = _Hour,
+                QueueLimit = int.MaxValue,
+                AutoReplenishment = false,
+            }
+        );
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer(
+            "orders.audit",
+            "orders.placed",
+            ConsumerRateLimit.FixedWindowUsing(1, _Hour, () => inner)
+        );
+        sut.TryAcquire(consumer).Should().BeTrue();
+        inner.Dispose();
+
+        // when / then
+        sut.TryAcquire(consumer).Should().BeFalse();
+        sut.TryAcquire(consumer).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_return_false_without_throwing_when_a_queued_acquisition_faults_with_object_disposed()
+    {
+        // given
+        using var sut = new ConsumerRateLimiters();
+        var consumer = _Consumer("orders.audit", "orders.placed", _HandRenewed(1, out var limiter));
+        sut.TryAcquire(consumer).Should().BeTrue();
+        sut.TryAcquire(consumer).Should().BeFalse("queues one pending acquisition");
+
+        // when
+        limiter.FailWaitingWithDisposed();
+
+        // then
+        sut.TryAcquire(consumer).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_observe_disposal_faults_from_try_acquire_without_raising_unobserved_task_exception()
+    {
+        // given: one synchronous AcquireAsync disposal fault and one asynchronous queued disposal fault
+        var syncDisposed = new ObjectDisposedException("sync-disposed");
+        var asyncDisposed = new ObjectDisposedException("async-disposed");
+        var control = new InvalidOperationException("control");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        // The event is process-wide, so other tests may add faults here; only the exceptions above are asserted.
+        void collect(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var exception in e.Exception.InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += collect;
+
+        try
+        {
+            await Task.Run(
+                () =>
+                {
+                    using (var syncSut = new ConsumerRateLimiters())
+                    {
+                        var syncConsumer = _Consumer(
+                            "orders.sync",
+                            "orders.placed",
+                            _HandRenewed(1, out var syncLimiter)
+                        );
+                        syncSut.TryAcquire(syncConsumer).Should().BeTrue();
+                        syncLimiter.FailNextAcquireAsyncWith(syncDisposed);
+
+                        // AttemptAcquire returns unacquired; AcquireAsync returns a faulted ValueTask.
+                        syncSut.TryAcquire(syncConsumer).Should().BeFalse();
+                        syncSut.TryAcquire(syncConsumer).Should().BeFalse();
+                    }
+
+                    using (var asyncSut = new ConsumerRateLimiters())
+                    {
+                        var asyncConsumer = _Consumer(
+                            "orders.async",
+                            "orders.placed",
+                            _HandRenewed(1, out var asyncLimiter)
+                        );
+                        asyncSut.TryAcquire(asyncConsumer).Should().BeTrue();
+                        asyncSut.TryAcquire(asyncConsumer).Should().BeFalse("queues one pending acquisition");
+
+                        // Limiter faults the queued task during shutdown and TryAcquire is never called again.
+                        asyncLimiter.FailWaitingWithDisposed(asyncDisposed);
+                    }
+
+                    // The control is never observed. Its report proves that GC below reached abandoned tasks.
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= collect;
+        }
+
+        unobserved.Should().Contain(control).And.NotContain(syncDisposed).And.NotContain(asyncDisposed);
+    }
+
     private static ConsumerRateLimit _HandRenewed(int permitLimit, out HandRenewedLimiter limiter)
     {
         var handRenewed = new HandRenewedLimiter(permitLimit);
@@ -305,6 +421,7 @@ public sealed class ConsumerRateLimitersTests : TestBase
         private readonly Queue<TaskCompletionSource<RateLimitLease>> _waiting = [];
         private readonly int _permitLimit = permitLimit;
         private int _available = permitLimit;
+        private Exception? _acquireAsyncFault;
 
         public override TimeSpan? IdleDuration => null;
 
@@ -318,6 +435,25 @@ public sealed class ConsumerRateLimitersTests : TestBase
                 {
                     _available--;
                     oldest.SetResult(new Lease(isAcquired: true));
+                }
+            }
+        }
+
+        public void FailNextAcquireAsyncWith(Exception exception)
+        {
+            lock (_sync)
+            {
+                _acquireAsyncFault = exception;
+            }
+        }
+
+        public void FailWaitingWithDisposed(ObjectDisposedException? exception = null)
+        {
+            lock (_sync)
+            {
+                while (_waiting.TryDequeue(out var oldest))
+                {
+                    oldest.SetException(exception ?? new ObjectDisposedException(nameof(HandRenewedLimiter)));
                 }
             }
         }
@@ -339,6 +475,11 @@ public sealed class ConsumerRateLimitersTests : TestBase
         {
             lock (_sync)
             {
+                if (_acquireAsyncFault is { } fault)
+                {
+                    return ValueTask.FromException<RateLimitLease>(fault);
+                }
+
                 if (_TryTake())
                 {
                     return ValueTask.FromResult<RateLimitLease>(new Lease(isAcquired: true));

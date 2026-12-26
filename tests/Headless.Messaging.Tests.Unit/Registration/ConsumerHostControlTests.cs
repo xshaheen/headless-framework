@@ -316,7 +316,14 @@ public sealed class ConsumerHostControlTests : TestBase
         "x",
         "*not a circuit breaker setting*"
     )]
-    public void should_fail_startup_when_configuration_tuning_is_invalid(string key, string value, string expected)
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:CircuitBreaker", "false", "*CircuitBreaker*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:CircuitBreaker", "", "*CircuitBreaker*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:CircuitBreaker", null, "*CircuitBreaker*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:FailurePolicy", "none", "*FailurePolicy*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:FailurePolicy", "", "*FailurePolicy*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:Batch", "100", "*Batch*")]
+    [InlineData("Headless:Messaging:Consumers:billing.invoice-projection:Batch", "", "*Batch*")]
+    public void should_fail_startup_when_configuration_tuning_is_invalid(string key, string? value, string expected)
     {
         // given
         using var provider = _BuildProvider(services =>
@@ -521,7 +528,7 @@ public sealed class ConsumerHostControlTests : TestBase
         });
     }
 
-    private static IConfiguration _Configuration(params (string Key, string Value)[] values) =>
+    private static IConfiguration _Configuration(params (string Key, string? Value)[] values) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(values.Select(x => new KeyValuePair<string, string?>(x.Key, x.Value)))
             .Build();

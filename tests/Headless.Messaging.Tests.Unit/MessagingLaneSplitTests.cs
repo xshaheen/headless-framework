@@ -10,6 +10,7 @@ using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -470,6 +471,114 @@ public sealed class MessagingLaneSplitTests : TestBase
 
         comparer.Equals(first, second).Should().BeTrue();
         comparer.GetHashCode(first).Should().Be(comparer.GetHashCode(second));
+    }
+
+    [Fact]
+    public void should_keep_descriptors_on_different_transports_distinct_and_treat_transport_name_case_insensitively()
+    {
+        var comparer = new ConsumerExecutorDescriptorComparer(NullLogger<ConsumerExecutorDescriptorComparer>.Instance);
+
+        var defaultTransport = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+            TransportName = null,
+        };
+        var partnerLower = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+            TransportName = "partner",
+        };
+        var partnerUpper = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+            TransportName = "PARTNER",
+        };
+
+        comparer.Equals(defaultTransport, partnerLower).Should().BeFalse();
+        new[] { defaultTransport, partnerLower }.Distinct(comparer).Should().HaveCount(2);
+        comparer.Equals(partnerLower, partnerUpper).Should().BeTrue();
+        comparer.GetHashCode(partnerLower).Should().Be(comparer.GetHashCode(partnerUpper));
+        new[] { partnerLower, partnerUpper }.Distinct(comparer).Should().ContainSingle();
+    }
+
+    [Fact]
+    public void should_compare_message_name_case_insensitively_and_subscription_name_case_sensitively_with_consistent_hashes()
+    {
+        var logger = new RecordingLogger();
+        var comparer = new ConsumerExecutorDescriptorComparer(logger);
+
+        var lowerMessage = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+        };
+        var mixedMessage = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "Orders.Created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+        };
+        var upperSubscription = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestBusConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "Workers",
+            Lane = MessageLane.Bus,
+        };
+        var conflictingConsumer = new ConsumerExecutorDescriptor
+        {
+            ConsumerType = typeof(TestQueueConsumer),
+            MessageName = "orders.created",
+            SubscriptionName = "workers",
+            Lane = MessageLane.Bus,
+        };
+
+        comparer.Equals(lowerMessage, mixedMessage).Should().BeTrue();
+        comparer.GetHashCode(lowerMessage).Should().Be(comparer.GetHashCode(mixedMessage));
+        new[] { lowerMessage, mixedMessage }.Distinct(comparer).Should().ContainSingle();
+
+        comparer.Equals(lowerMessage, upperSubscription).Should().BeFalse();
+        new[] { lowerMessage, upperSubscription }.Distinct(comparer).Should().HaveCount(2);
+
+        comparer.Equals(lowerMessage, lowerMessage).Should().BeTrue();
+        comparer.Equals(null, null).Should().BeTrue();
+        logger.LoggedEvents.Should().BeEmpty();
+
+        comparer.Equals(lowerMessage, conflictingConsumer).Should().BeTrue();
+        logger.LoggedEvents.Should().ContainSingle(e => e.Name == "ConsumerDuplicates");
+    }
+
+    private sealed class RecordingLogger : ILogger
+    {
+        public List<EventId> LoggedEvents { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            LoggedEvents.Add(eventId);
+        }
     }
 
     private sealed record TestMessage;
