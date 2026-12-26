@@ -375,8 +375,9 @@ internal sealed class ProblemDetailsCreator(
     }
 
     // A status an error kind answers with always carries an error, so a client reads the code in one place whether or
-    // not the failure named its own. The other statuses have no default code to give.
-    private ErrorDescriptor? _CreateDefaultError(ProblemDetails problemDetails)
+    // not the failure named its own. The other statuses have no default code to give. Only the framework's own text goes
+    // to the localizer: an application that translates g:conflict must not replace the detail a caller wrote.
+    private ProblemDetailsError? _CreateDefaultError(ProblemDetails problemDetails)
     {
         var (code, message) = problemDetails.Status switch
         {
@@ -405,7 +406,14 @@ internal sealed class ProblemDetailsCreator(
             _ => ((string?)null, string.Empty),
         };
 
-        return code is null ? null : new ErrorDescriptor(code, problemDetails.Detail ?? message);
+        if (code is null)
+        {
+            return null;
+        }
+
+        return problemDetails.Detail is { } detail
+            ? new ProblemDetailsError { Code = code, Message = detail }
+            : _ToWire(new ErrorDescriptor(code, message));
     }
 
     private static bool _IsEntityNotFound(ProblemDetails problemDetails)

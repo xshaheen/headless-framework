@@ -252,6 +252,44 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     }
 
     [Fact]
+    public void should_keep_the_caller_detail_in_the_default_error_when_the_localizer_maps_its_code()
+    {
+        // given
+        const string callerDetail = "Order 7 is closed.";
+        var creator = _CreateCreator(new DictionaryLocalizer((CommonErrorCodes.Conflict, "تعارض")));
+        var external = new ProblemDetails { Status = StatusCodes.Status409Conflict, Detail = callerDetail };
+
+        // when
+        var created = creator.Conflict(detail: callerDetail);
+        creator.Normalize(external);
+
+        // then
+        var expected = new ProblemDetailsError { Code = CommonErrorCodes.Conflict, Message = callerDetail };
+        created.Detail.Should().Be(callerDetail);
+        created.Extensions["error"].Should().Be(expected);
+        external.Detail.Should().Be(callerDetail);
+        external.Extensions["error"].Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_apply_localizer_to_the_default_error_when_the_caller_gives_no_detail()
+    {
+        // given
+        var creator = _CreateCreator(new DictionaryLocalizer((CommonErrorCodes.Conflict, "تعارض")));
+
+        // when
+        var created = creator.Conflict();
+        var normalized = _Normalized(creator, StatusCodes.Status409Conflict);
+
+        // then
+        var expected = new ProblemDetailsError { Code = CommonErrorCodes.Conflict, Message = "تعارض" };
+        created.Detail.Should().Be("تعارض");
+        created.Extensions["error"].Should().Be(expected);
+        normalized.Detail.Should().Be("تعارض");
+        normalized.Extensions["error"].Should().Be(expected);
+    }
+
+    [Fact]
     public void should_keep_the_original_message_when_localizer_returns_null()
     {
         // given
