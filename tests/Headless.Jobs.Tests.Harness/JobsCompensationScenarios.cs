@@ -7,6 +7,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -1547,6 +1548,7 @@ public sealed class CompensationTestModule : IJobsModule
                 [StepFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(CompStepJob),
@@ -1611,6 +1613,7 @@ public sealed class CompensationTestModule : IJobsModule
                 [UndoFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(CompUndoJob),

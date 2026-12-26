@@ -14,6 +14,13 @@ namespace Headless.Jobs.Testing;
 /// Configures and builds an in-process <see cref="JobWorkflowTestHarness"/> running the real in-memory Headless Jobs
 /// scheduler with a controllable <see cref="FakeTimeProvider"/>.
 /// </summary>
+/// <remarks>
+/// A job added inline with one of the <c>AddJob</c> overloads and no <c>failurePolicy</c> takes the harness's
+/// <c>DefaultFailurePolicy</c> when <see cref="ConfigureJobs"/> sets one, and otherwise does not retry. A job that comes
+/// from a generated module follows the host rule instead: with no policy from its attribute, <c>Tune</c>, or
+/// <c>DefaultFailurePolicy</c>, <see cref="Build"/> throws, so a test never runs a job under a policy its real host does
+/// not have.
+/// </remarks>
 [PublicAPI]
 public sealed class JobWorkflowTestHarnessBuilder
 {
@@ -23,6 +30,9 @@ public sealed class JobWorkflowTestHarnessBuilder
     private readonly List<Action<IServiceCollection>> _serviceConfigurators = [];
     private readonly List<Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>> _jobsConfigurators = [];
     private readonly List<Action<JobsCatalogBuilder>> _inlineRegistrations = [];
+
+    // The policy of an inline job that states none, or null when the harness's own default covers it. Set by Build.
+    private Func<FailurePolicy>? _unstatedPolicy;
 
     /// <summary>Sets the initial UTC time of the harness's <see cref="FakeTimeProvider"/>.</summary>
     public JobWorkflowTestHarnessBuilder StartTime(DateTimeOffset startTime)
@@ -81,7 +91,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                         Priority = priority,
                         Delegate = (_, ctx, ct) => handler(ctx, ct).AsTask(),
                         MaxConcurrency = 0,
-                        FailurePolicy = failurePolicy,
+                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
                     },
                 }
             );
@@ -137,7 +147,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                             await handler(typedContext, ct).ConfigureAwait(false);
                         },
                         MaxConcurrency = 0,
-                        FailurePolicy = failurePolicy,
+                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
                     },
                 }
             );
@@ -190,7 +200,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                         Delegate = (sp, ctx, ct) => sp.GetRequiredService<TJob>().ExecuteAsync(ctx, ct).AsTask(),
                         MaxConcurrency = 0,
                         JobType = typeof(TJob),
-                        FailurePolicy = failurePolicy,
+                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
                     },
                 }
             );
@@ -244,7 +254,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                         },
                         MaxConcurrency = 0,
                         JobType = typeof(TJob),
-                        FailurePolicy = failurePolicy,
+                        FailurePolicy = failurePolicy ?? _unstatedPolicy,
                     },
                 }
             );
@@ -302,6 +312,10 @@ public sealed class JobWorkflowTestHarnessBuilder
             {
                 configure(options);
             }
+
+            _unstatedPolicy = options.FreezeDefaultFailurePolicy() is null
+                ? static () => new NoRetryFailurePolicy()
+                : null;
 
             // Drive scheduling deterministically through RunUntilIdleAsync rather than wall-clock background loops.
             options.DisableBackgroundServices();

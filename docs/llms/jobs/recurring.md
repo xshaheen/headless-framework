@@ -26,10 +26,11 @@ The seed has two sources, reconciled as one set:
 
 ```csharp
 using Headless.Jobs;
+using Headless.Reliability;
 
 public sealed record ReportRequest(string Region);
 
-[Job("reports.regional")]
+[Job("reports.regional", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class RegionalReportJob : IJob<ReportRequest>
 {
     public ValueTask ExecuteAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>

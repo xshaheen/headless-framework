@@ -5,6 +5,7 @@ using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Reliability;
 using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -342,6 +343,7 @@ public sealed partial class OutboxBridgeIntegrationTests
                     [DeadlineRegistration.Descriptor.FunctionName] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 1,
                         Delegate = static (_, _, _) => Task.CompletedTask,

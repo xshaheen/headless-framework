@@ -5,6 +5,7 @@ using Headless.Coordination;
 using Headless.EntityFramework.Testing;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -416,7 +417,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         builder.Services.AddHeadlessJobs<RetryTimeJob, CronJobEntity>(options =>
         {
             options.DisableBackgroundServices();
-            options.AddModule<CoordinatedJobsModule>();
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
                 ef.UsePortableClaims(Fixture.Dialect)
                     .UseJobsDbContext<RetryJobsDbContext>(db =>

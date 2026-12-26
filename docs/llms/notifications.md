@@ -143,7 +143,7 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
 | In-memory unit (`BeginAsync()` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
-The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too.
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
 
 ### Send-time steps
 
@@ -185,6 +185,8 @@ Recipient locale resolves at dispatch time through the shared `IRecipientLocaleR
 
 1. **Expired active leases:** `FencedRows.AbandonExpiredAsync` transitions expired `Active` leases to `Abandoned` and sets `send_status = Unknown` (the worker died while a provider call may have been in flight).
 2. **Abandoned idle rows:** unclaimed `Pending` or `Retrying` rows past `AbandonmentTimeout` or `ExpiresAt` transition to `Failed`.
+
+A failed sweep does not retry (`NoRetryFailurePolicy`): the next minute's occurrence sweeps the same rows.
 
 ### Delivery-status callbacks
 

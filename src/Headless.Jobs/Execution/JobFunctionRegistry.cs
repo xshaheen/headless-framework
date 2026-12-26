@@ -270,7 +270,10 @@ internal sealed record JobFunctionRegistry(
         }
     } = [];
 
-    /// <summary>The host's default failure policy; without one a failed run does not retry.</summary>
+    /// <summary>
+    /// The host's default failure policy, or no retries when the host sets none. Every registered job has its own entry
+    /// in <see cref="FailurePolicies"/>, so only a function this host does not register reads it.
+    /// </summary>
     public FailurePolicyDefinition DefaultFailurePolicy
     {
         get;

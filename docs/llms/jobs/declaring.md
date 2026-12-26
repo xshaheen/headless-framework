@@ -13,11 +13,24 @@ A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(ident
 
 ```csharp
 using Headless.Jobs;
+using Headless.Reliability;
 
 public sealed record ProcessOrderArgs(string OrderId);
 
+// What a failure does. A host does not start while a job has no policy.
+public sealed class OrdersFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy.Delayed(retries: 3, initialDelay: TimeSpan.FromMinutes(1), maxDelay: TimeSpan.FromMinutes(10));
+}
+
 // Recurring job without arguments: six cron fields, seconds first.
-[Job("reports.daily", Cron = "0 0 0 * * *", Priority = JobPriority.High)]
+[Job(
+    "reports.daily",
+    Cron = "0 0 0 * * *",
+    Priority = JobPriority.High,
+    FailurePolicy = typeof(NoRetryFailurePolicy)
+)]
 public sealed class DailyReportJob(IReportService reports) : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
@@ -25,7 +38,7 @@ public sealed class DailyReportJob(IReportService reports) : IJob
 }
 
 // Job with a typed argument, scheduled on demand.
-[Job("orders.process")]
+[Job("orders.process", FailurePolicy = typeof(OrdersFailurePolicy))]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArgs>
 {
     public async ValueTask ExecuteAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken) =>
@@ -81,7 +94,7 @@ The generator takes no configuration: the attributes are its only input.
 
 Add every generated module with `options.AddModule<TAssembly.JobsModule>()`, including the host's own assembly.
 
-A library or module that owns jobs contributes its generated module from its own `Add{Module}` entry point with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns:
+A library or module that owns jobs contributes its generated module from its own `Add{Module}` entry point with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
 
 ```csharp
 using Headless.Jobs;

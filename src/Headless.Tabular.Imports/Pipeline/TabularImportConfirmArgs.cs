@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 
 namespace Headless.Tabular;
 
@@ -15,7 +16,8 @@ public sealed record TabularImportConfirmArgs(string TenantId, string ImportId)
 }
 
 /// <summary>Headless background job that executes chunked commits for a confirmed tabular import.</summary>
-[Job("tabular.import-confirm")]
+// No retry: the lease is held per host, so a second attempt on the same host is not fenced from the first.
+[Job("tabular.import-confirm", FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IJob<TabularImportConfirmArgs>
 {
@@ -30,8 +32,11 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
     }
 }
 
-/// <summary>Recurring Headless background job that expires abandoned tabular import previews and deletes their blobs.</summary>
-[Job("tabular.import-sweep", Cron = "0 */15 * * * *")]
+/// <summary>
+/// Recurring Headless background job that expires abandoned tabular import previews and deletes their blobs. A failed
+/// sweep is not retried, because the next occurrence sweeps the same rows.
+/// </summary>
+[Job("tabular.import-sweep", Cron = "0 */15 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
