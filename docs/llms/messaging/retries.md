@@ -212,7 +212,7 @@ A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim 
 Handle unrecognized values in a `switch`: more reasons may be added.
 
 - **Once per stored message.** It fires after the terminal write lands, only on the node whose write landed. A racing replica that finds the row already terminal skips it (EventId 66 `SkippingOnTerminalAlreadyTerminal`). Host shutdown is not terminal.
-- **Tenant.** `TenantId` is the envelope's `headless-tenant-id` header. Missing, blank, or oversized resolves to `null`. With tenant propagation enabled, `ICurrentTenant` is also set for the callback.
+- **Tenant.** `TenantId` is the envelope's `headless-tenant-id` header. Missing, blank, oversized, or containing a control character resolves to `null`. With tenant propagation enabled, `ICurrentTenant` is also set for the callback.
 - **Log line.** Every terminal outcome logs EventId 4137 `MessageTerminal` at Error, with storage id, message id, type, reason, tenant, and retry count, whether or not a callback is set.
 - **Lifetime.** The callback is bounded by `RetryPolicy.OnTerminalTimeout` (default 30 seconds, at most 1 hour) on the back-off clock. A throw or timeout is logged and absorbed. A timed-out callback's token is cancelled. The token also fires on host shutdown.
 - **No stored row, no callback.** A `Direct` send is never stored, and a delivery whose deadline passed before admission is dropped. Neither fires `OnTerminal`. Watch `headless.messaging.send.expired` and the `expired` receive outcome instead.

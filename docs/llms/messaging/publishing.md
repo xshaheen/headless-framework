@@ -127,8 +127,8 @@ services.ConfigureMessaging(messaging =>
 
 ## Scheduling and revocation
 
-- **`Delay` and `ScheduledAt` are mutually exclusive one-shot schedules.** Both need storage, so they work on every durable publish, enlisted or not, and `Direct` rejects them before any side effect. A delay must be positive.
-- **`ScheduledAt` accepts past instants** and is stored in UTC at microsecond precision. Dispatch is best effort after that not-before instant, with no upper latency bound.
+- **`Delay` and `ScheduledAt` are mutually exclusive one-shot schedules.** Both need storage, so they work on every durable publish, enlisted or not, and `Direct` rejects them before any side effect. A delay must be positive; both resolve to UTC at microsecond precision (a delay below one microsecond counts as due now).
+- **`ScheduledAt` accepts past instants.** Dispatch is best effort after the resolved not-before instant, with no upper latency bound.
 - **Revoke with `IMessageRevoker.RevokeAsync`.** Keep `PublishReceipt.StorageId` and revoke after the publishing transaction commits. Outcomes:
   - `Revoked`: deletion won before the first dispatch attempt was reserved.
   - `NotFound`: no matching row in the configured storage.

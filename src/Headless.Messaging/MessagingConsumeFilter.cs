@@ -56,7 +56,7 @@ internal sealed class MessagingConsumeFilter
             return All;
         }
 
-        var registered = consumers.DistinctBy(x => x.ConsumerIdentity, StringComparer.Ordinal).ToArray();
+        var registered = consumers as IReadOnlyCollection<ConsumerMetadata> ?? consumers.ToArray();
         var consumed = new HashSet<string>(StringComparer.Ordinal);
         var unmatched = new List<string>();
         var everyInstanceOnly = new List<string>();

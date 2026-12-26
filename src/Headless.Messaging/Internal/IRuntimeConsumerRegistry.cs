@@ -21,6 +21,8 @@ internal interface IRuntimeConsumerRegistry
 
     bool Unregister(string subscriptionId);
 
+    bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null);
+
     bool TryGetInvoker(
         string messageName,
         string identity,
@@ -58,6 +60,11 @@ internal sealed class EmptyRuntimeConsumerRegistry : IRuntimeConsumerRegistry
         return false;
     }
 
+    public bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null)
+    {
+        return false;
+    }
+
     public bool TryGetInvoker(
         string messageName,
         string identity,
@@ -83,7 +90,8 @@ internal sealed record RuntimeConsumerRegistrationResult(
     string MessageName,
     string Identity,
     string HandlerId,
-    MessageLane Lane
+    MessageLane Lane,
+    RuntimeConsumerRegistration? ReplacedRegistration = null
 );
 
 internal sealed record RuntimeConsumerRegistration(
@@ -146,8 +154,9 @@ internal sealed class RuntimeConsumerRegistry(
             : options.Identity;
         var concurrency = Argument.IsPositive(options?.Concurrency ?? 1);
 
-        // Checked before the registration exists, so a transport without every-instance subscriptions rejects the
+        // Checked before the registration exists, so a transport without Bus or every-instance support rejects the
         // subscription before any consumer client, and so any broker object, is created for it.
+        capabilityGate?.EnsureDirectSupported(lane);
         if (everyInstance)
         {
             (
@@ -229,7 +238,8 @@ internal sealed class RuntimeConsumerRegistry(
                 messageName,
                 identity,
                 handlerId,
-                lane
+                lane,
+                ReplacedRegistration: existing
             );
         }
     }
@@ -249,6 +259,29 @@ internal sealed class RuntimeConsumerRegistry(
             }
 
             _PublishSnapshot(_registrations.Remove(existing));
+            return true;
+        }
+    }
+
+    public bool Rollback(string subscriptionId, RuntimeConsumerRegistration? replacedRegistration = null)
+    {
+        Argument.IsNotNullOrWhiteSpace(subscriptionId);
+
+        lock (_lock)
+        {
+            var current = _registrations.FirstOrDefault(x =>
+                string.Equals(x.SubscriptionId, subscriptionId, StringComparison.Ordinal)
+            );
+            if (current is null)
+            {
+                return false;
+            }
+
+            _PublishSnapshot(
+                replacedRegistration is not null
+                    ? _registrations.Replace(current, replacedRegistration)
+                    : _registrations.Remove(current)
+            );
             return true;
         }
     }

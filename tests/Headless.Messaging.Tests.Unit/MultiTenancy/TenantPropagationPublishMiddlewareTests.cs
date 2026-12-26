@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 
 namespace Tests.MultiTenancy;
 
@@ -204,6 +205,43 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
 
         // then
         context.Options.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("acme\t1")]
+    [InlineData("acme\r\n")]
+    public async Task should_drop_and_log_when_ambient_tenant_contains_control_character(string invalidTenantId)
+    {
+        // given
+        using var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Trace);
+            builder.AddProvider(logs);
+        });
+        var currentTenant = new TestCurrentTenant { Id = invalidTenantId };
+        var middleware = new TenantPropagationPublishMiddleware(
+            currentTenant,
+            loggerFactory.CreateLogger<TenantPropagationPublishMiddleware>()
+        );
+        var context = new PublishContext<Payload>(
+            new Payload("hello"),
+            MessageLane.Bus,
+            options: null,
+            defaultDeliveryMode: DeliveryMode.Durable,
+            now: DateTimeOffset.UnixEpoch,
+            cancellationToken: AbortToken
+        );
+
+        // when
+        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+
+        // then
+        context.Options.Should().BeNull();
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Id == 65).Subject;
+        warning.Level.Should().Be(LogLevel.Warning);
+        warning.Message.Should().Contain("control character").And.Contain(nameof(MessageOptions.TenantIdMaxLength));
+        warning.Rendered.Should().NotContain("acme");
     }
 
     [Fact]

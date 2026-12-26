@@ -92,6 +92,9 @@ internal sealed partial class ConsumerRegister(
     private readonly IMiddlewareDescriptorRegistry? _middlewareDescriptorRegistry =
         serviceProvider.GetService<IMiddlewareDescriptorRegistry>();
 
+    private readonly IRuntimeConsumerRegistry? _runtimeConsumers =
+        serviceProvider.GetService<IRuntimeConsumerRegistry>();
+
     private readonly string? _hostName = HostIdentity.GetInstanceHostname();
 
     private ResponderReplies? _responderReplies;
@@ -443,6 +446,9 @@ internal sealed partial class ConsumerRegister(
         await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // A wait that is cancelled just as the gate opens can still enter it, and the caller has withdrawn by then.
+            cancellationToken.ThrowIfCancellationRequested();
+
             await _ApplyTopologyChangeAsync().ConfigureAwait(false);
             await _DrainPendingWorkAsync().ConfigureAwait(false);
         }
@@ -1421,6 +1427,7 @@ internal sealed partial class ConsumerRegister(
     )
     {
         var shape = _GetGroupShape(subscriptionKey, descriptors);
+        var messageNames = descriptors.Select(static x => x.MessageName).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
         FrozenSet<string> circuitKeys = everyInstance
             ? []
             : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal);
@@ -1442,6 +1449,7 @@ internal sealed partial class ConsumerRegister(
                 SubscriptionName = handleName,
                 Shape = shape,
                 Connectivity = connectivity,
+                MessageNames = messageNames,
                 CircuitKeys = circuitKeys,
             };
 
@@ -2369,6 +2377,11 @@ internal sealed partial class ConsumerRegister(
         // The broker this subscription's clients report their sends and receives into; null reports into the default one.
         public TransportConnectivity? Connectivity { get; init; }
 
+        /// <summary>The message names this handle's clients were started for.</summary>
+        public FrozenSet<string> MessageNames { get; init; } = [];
+
+        public bool WasStartedFor(string messageName) => MessageNames.Contains(messageName);
+
         public FrozenSet<string> CircuitKeys { get; init; } = [];
         public ConcurrentBag<Task> ConsumerTasks { get; init; } = [];
 
@@ -2754,5 +2767,18 @@ internal static partial class ConsumerRegisterLog
         this ILogger logger,
         ResourceProvisioningException exception,
         string subscriptionName
+    );
+
+    [LoggerMessage(
+        EventId = 4164,
+        EventName = "DetachedSubscriptionDeliveryRejected",
+        Level = LogLevel.Debug,
+        Message = "Rejected message '{MessageId}' ({MessageName}) on subscription '{SubscriptionName}' because its runtime handler was detached while the client was stopping."
+    )]
+    internal static partial void DetachedSubscriptionDeliveryRejected(
+        this ILogger logger,
+        string? messageId,
+        string? messageName,
+        string? subscriptionName
     );
 }

@@ -369,6 +369,27 @@ public sealed class DeliveryDecisionResolverTests : TestBase
         decision.ScheduledAt.Should().Be(scheduledAt);
     }
 
+    [Theory]
+    [InlineData(4, 13, 10)]
+    [InlineData(0, 5, 0)]
+    public void should_normalize_delay_eligibility_to_microseconds(int nowSubTicks, int delayTicks, int expectedTicks)
+    {
+        var now = _Now.AddTicks(nowSubTicks);
+        var delay = TimeSpan.FromTicks(delayTicks);
+
+        var decision = DeliveryDecisionResolver.Resolve(
+            MessageLane.Bus,
+            DeliveryMode.Durable,
+            requireCoordination: false,
+            delay,
+            DeliveryCoordination.None,
+            now
+        );
+
+        decision.Delay.Should().Be(delay);
+        decision.PublishAt.Should().Be(_Now.AddTicks(expectedTicks));
+    }
+
     [Fact]
     public void should_reject_supplying_both_a_delay_and_an_absolute_schedule()
     {

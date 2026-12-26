@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tests.Helpers;
 
 #pragma warning disable IDE0060 // Remove unused parameter
 namespace Tests;
@@ -363,6 +364,49 @@ public sealed class RuntimeSubscriberTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Bus*Queue*");
+        runtimeRegistry.GetDescriptors().Should().BeEmpty("rejected subscriptions must not mutate the registry");
+        await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_refuse_runtime_subscription_on_queue_only_transport_and_leave_registry_empty()
+    {
+        // given — a transport that declares only the Queue lane (like Kafka)
+        var consumerRegister = Substitute.For<IConsumerRegister>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        TransportCapabilityOverrides.Replace(
+            services,
+            transportName: null,
+            MessagingProviderCapabilities.Transport(
+                "queue-only-test",
+                [MessageLane.Queue],
+                supportsIndependentLaneTopology: false
+            )
+        );
+        services.Replace(ServiceDescriptor.Singleton(consumerRegister));
+
+        await using var provider = services.BuildServiceProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+
+        // when
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    (_, _, _) => ValueTask.CompletedTask,
+                    new RuntimeSubscriptionOptions { HandlerId = "runtime.queue-only-check" },
+                    AbortToken
+                )
+                .AsTask();
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*queue-only-test*Bus*");
         runtimeRegistry.GetDescriptors().Should().BeEmpty("rejected subscriptions must not mutate the registry");
         await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
     }

@@ -38,7 +38,33 @@ internal sealed class RuntimeSubscriber(
             }
 
             methodMatcherCache.Invalidate();
-            await consumerRegister.OnTopologyChangedAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await consumerRegister.OnTopologyChangedAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                runtimeRegistry.Rollback(result.SubscriptionId!, result.ReplacedRegistration);
+                methodMatcherCache.Invalidate();
+
+                try
+                {
+                    await consumerRegister.OnTopologyChangedAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception rollbackException)
+                {
+                    logger.RuntimeSubscriptionRollbackFailed(
+                        rollbackException,
+                        result.SubscriptionId,
+                        result.MessageName,
+                        result.Identity,
+                        result.HandlerId
+                    );
+                }
+
+                throw;
+            }
+
             logger.RuntimeSubscriptionAttached(
                 result.SubscriptionId,
                 result.MessageName,
@@ -67,6 +93,8 @@ internal sealed class RuntimeSubscriber(
         await _mutationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var removed = runtimeRegistry.Unregister(subscriptionId);
             if (!removed)
             {
@@ -74,7 +102,9 @@ internal sealed class RuntimeSubscriber(
             }
 
             methodMatcherCache.Invalidate();
-            await consumerRegister.OnTopologyChangedAsync(cancellationToken).ConfigureAwait(false);
+            // Once the registration is removed, stopping the broker client must complete even if the caller's token
+            // cancels, so no client stays open pulling messages without a handler.
+            await consumerRegister.OnTopologyChangedAsync(CancellationToken.None).ConfigureAwait(false);
 
             logger.RuntimeSubscriptionDetached(subscriptionId);
             return true;
@@ -112,4 +142,18 @@ internal static partial class RuntimeSubscriberLog
         Message = "Detached runtime subscription {SubscriptionId}."
     )]
     internal static partial void RuntimeSubscriptionDetached(this ILogger logger, string subscriptionId);
+
+    [LoggerMessage(
+        EventId = 4163,
+        Level = LogLevel.Error,
+        Message = "Failed to roll back topology after runtime subscription {SubscriptionId} for messageName {MessageName}, identity {Identity}, handler {HandlerId} failed to attach."
+    )]
+    internal static partial void RuntimeSubscriptionRollbackFailed(
+        this ILogger logger,
+        Exception exception,
+        string? subscriptionId,
+        string messageName,
+        string identity,
+        string handlerId
+    );
 }

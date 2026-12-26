@@ -47,8 +47,8 @@ public sealed class TenantPropagationPublishMiddleware(
 
     /// <summary>
     /// Returns the ambient tenant a message may carry, or <see langword="null"/> when there is none. A blank tenant is
-    /// treated as absent, and one longer than <see cref="MessageOptions.TenantIdMaxLength"/> is dropped and logged rather
-    /// than failing the send, so a bad ambient source never blocks publishing.
+    /// treated as absent, and one longer than <see cref="MessageOptions.TenantIdMaxLength"/> or containing a control
+    /// character is dropped and logged rather than failing the send, so a bad ambient source never blocks publishing.
     /// </summary>
     private static string? _ResolveAmbientTenant(ICurrentTenant currentTenant, ILogger? logger)
     {
@@ -57,7 +57,7 @@ public sealed class TenantPropagationPublishMiddleware(
             return null;
         }
 
-        if (ambientTenantId.Length > MessageOptions.TenantIdMaxLength)
+        if (ambientTenantId.Length > MessageOptions.TenantIdMaxLength || Headers.HasControlCharacter(ambientTenantId))
         {
             logger?.AmbientTenantPropagationDropped(ambientTenantId.Length);
             return null;

@@ -125,6 +125,130 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
     }
 
     [Fact]
+    public async Task should_upgrade_existing_row_in_place_when_claimed_with_different_send_time_even_at_capacity()
+    {
+        // given — the row is queued at capacity with sub-microsecond ticks (like a hand-off before PostgreSQL truncation)
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
+        using var queue = new ScheduledMediumMessageQueue(timeProvider, capacity: 1);
+        var originalSendTime = timeProvider.GetUtcNow().AddMinutes(5).AddTicks(7).Ticks;
+        var truncatedClaimTime = timeProvider.GetUtcNow().AddMinutes(5).Ticks;
+
+        var handOff = _CreateMediumMessage(1);
+        var claimed = _CreateMediumMessage(1);
+        claimed.Lease = new RowLeaseSnapshot(
+            1,
+            RowLeaseState.Active,
+            timeProvider.GetUtcNow().AddMinutes(10),
+            "node-a",
+            0
+        );
+
+        queue.TryEnqueue(handOff, originalSendTime).Should().BeTrue();
+        queue.IsFull.Should().BeTrue();
+
+        // when — the same row is re-enqueued with a newer lease and a different send time while the queue is full
+        queue.TryEnqueue(claimed, truncatedClaimTime).Should().BeTrue();
+
+        // then — it replaces the queued entry in place without taking a second slot and dequeues at the new time
+        queue.Count.Should().Be(1);
+        queue.UnorderedItems.Should().ContainSingle().Which.Should().BeSameAs(claimed);
+
+        timeProvider.Advance(TimeSpan.FromMinutes(5));
+        await using var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
+        (await enumerator.MoveNextAsync()).Should().BeTrue();
+        enumerator.Current.Should().BeSameAs(claimed);
+        queue.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_wake_consumer_when_existing_row_moves_earlier_by_newer_lease_or_unleased_update()
+    {
+        // given
+        var timeProvider = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
+        using var queue = new ScheduledMediumMessageQueue(timeProvider, capacity: 1);
+        var now = timeProvider.GetUtcNow().Ticks;
+        var handOff = _CreateMediumMessage(1);
+        var dispatchedNow = _CreateMediumMessage(1);
+        dispatchedNow.Lease = new RowLeaseSnapshot(
+            1,
+            RowLeaseState.Active,
+            timeProvider.GetUtcNow().AddMinutes(10),
+            "node-a",
+            0
+        );
+
+        var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
+        var moveNextTask = enumerator.MoveNextAsync().AsTask();
+
+        queue.TryEnqueue(handOff, now + TimeSpan.FromSeconds(10).Ticks).Should().BeTrue();
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromSeconds(1), AbortToken);
+        moveNextTask.IsCompleted.Should().BeFalse();
+
+        // when — a newer lease moves the already-queued row forward (for example, dashboard Dispatch Now)
+        queue.TryEnqueue(dispatchedNow, now + TimeSpan.FromSeconds(2).Ticks).Should().BeTrue();
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromSeconds(1), AbortToken);
+        await moveNextTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then
+        enumerator.Current.Should().BeSameAs(dispatchedNow);
+        queue.Count.Should().Be(0);
+
+        // when — neither copy holds an active lease: an earlier time wins and wakes the consumer, a later time is ignored
+        var unleasedLate = _CreateMediumMessage(2);
+        var unleasedEarlier = _CreateMediumMessage(2);
+        var unleasedLater = _CreateMediumMessage(2);
+        var secondNow = timeProvider.GetUtcNow().Ticks;
+        var secondMoveNext = enumerator.MoveNextAsync().AsTask();
+
+        queue.TryEnqueue(unleasedLate, secondNow + TimeSpan.FromSeconds(10).Ticks).Should().BeTrue();
+        await timeProvider.WaitForTimerAsync(AbortToken);
+        queue.TryEnqueue(unleasedLater, secondNow + TimeSpan.FromSeconds(20).Ticks).Should().BeTrue();
+        queue.UnorderedItems.Should().ContainSingle().Which.Should().BeSameAs(unleasedLate);
+
+        queue.TryEnqueue(unleasedEarlier, secondNow + TimeSpan.FromSeconds(2).Ticks).Should().BeTrue();
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromSeconds(2), AbortToken);
+        await secondMoveNext.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        enumerator.Current.Should().BeSameAs(unleasedEarlier);
+        queue.Count.Should().Be(0);
+
+        await enumerator.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_keep_newer_lease_and_send_time_when_older_or_unleased_copy_arrives_with_earlier_time()
+    {
+        // given
+        var timeProvider = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 4, 1, 0, 0, 0, TimeSpan.Zero));
+        using var queue = new ScheduledMediumMessageQueue(timeProvider, capacity: 1);
+        var now = timeProvider.GetUtcNow();
+        var claimed = _CreateMediumMessage(1);
+        claimed.Lease = new RowLeaseSnapshot(2, RowLeaseState.Active, now.AddMinutes(20), "node-a", 0);
+        var olderClaim = _CreateMediumMessage(1);
+        olderClaim.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, now.AddMinutes(10), "node-a", 0);
+        var handOff = _CreateMediumMessage(1);
+
+        queue.TryEnqueue(claimed, now.AddMinutes(5).Ticks).Should().BeTrue();
+
+        // when
+        queue.TryEnqueue(olderClaim, now.AddMinutes(1).Ticks).Should().BeTrue();
+        queue.TryEnqueue(handOff, now.AddSeconds(10).Ticks).Should().BeTrue();
+
+        // then — the active higher-generation lease and its send time remain untouched
+        queue.Count.Should().Be(1);
+        queue.UnorderedItems.Should().ContainSingle().Which.Should().BeSameAs(claimed);
+
+        await using var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
+        var moveNextTask = enumerator.MoveNextAsync().AsTask();
+        await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromMinutes(2), AbortToken);
+        moveNextTask.IsCompleted.Should().BeFalse();
+
+        timeProvider.Advance(TimeSpan.FromMinutes(3));
+        await moveNextTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        enumerator.Current.Should().BeSameAs(claimed);
+    }
+
+    [Fact]
     public void should_reflect_all_enqueued_messages_without_removing_them_when_unordered_items()
     {
         // given
