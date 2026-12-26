@@ -321,7 +321,8 @@ public abstract record MessageOptions
         return hash.ToHashCode();
     }
 
-    private protected static bool HeadersEqual(IDictionary<string, string?>? left, IDictionary<string, string?>? right)
+    /// <summary>Compares two header sets by exact key and value, whatever comparer or order each one has.</summary>
+    internal static bool HeadersEqual(IDictionary<string, string?>? left, IDictionary<string, string?>? right)
     {
         if (ReferenceEquals(left, right))
         {

@@ -2,11 +2,15 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Tests.ClaimCheck;
 
 namespace Tests;
 
@@ -133,6 +137,72 @@ public sealed class SubscribeInvokerTests : TestBase
         Func<Task> act = async () =>
             _ = await _InvokeAsync<CancellableConsumer>(mediumMessage, cancellationToken: cts.Token);
 
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_wrap_unrelated_operation_canceled_exception_during_claimed_body_deserialization()
+    {
+        // given: a claimed message whose custom serializer throws an unrelated OperationCanceledException while the
+        // caller's token is not cancelled
+        var (mediumMessage, claimCheck) = await _CreateClaimedMediumMessageAsync("claim-unrelated-oce");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
+        );
+        services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
+        services.AddSingleton<IMessageClaimCheck>(claimCheck);
+        services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
+            new JsonUtf8Serializer(sp.GetRequiredService<IOptions<MessagingOptions>>()),
+            static _ => throw new OperationCanceledException("serializer internal timeout")
+        ));
+
+        await using var provider = services.BuildServiceProvider();
+        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var descriptor = _SelectDescriptor(provider);
+
+        // when
+        Func<Task> act = async () =>
+            _ = await invoker.InvokeAsync(new ConsumerContext(descriptor, mediumMessage), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessageDeserializationException>();
+    }
+
+    [Fact]
+    public async Task should_propagate_operation_canceled_exception_when_token_cancels_during_claimed_body_deserialization()
+    {
+        // given: a claimed message whose custom serializer observes cancellation via a linked token
+        var (mediumMessage, claimCheck) = await _CreateClaimedMediumMessageAsync("claim-cancelled-oce");
+        using var cts = new CancellationTokenSource();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
+        );
+        services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
+        services.AddSingleton<IMessageClaimCheck>(claimCheck);
+        services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
+            new JsonUtf8Serializer(sp.GetRequiredService<IOptions<MessagingOptions>>()),
+            token =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+                cts.Cancel();
+                linked.Token.ThrowIfCancellationRequested();
+                return ValueTask.FromException<Message>(new InvalidOperationException("unreachable"));
+            }
+        ));
+
+        await using var provider = services.BuildServiceProvider();
+        var invoker = provider.GetRequiredService<ISubscribeInvoker>();
+        var descriptor = _SelectDescriptor(provider);
+
+        // when
+        Func<Task> act = async () =>
+            _ = await invoker.InvokeAsync(new ConsumerContext(descriptor, mediumMessage), cts.Token);
+
+        // then
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
@@ -396,6 +466,71 @@ public sealed class SubscribeInvokerTests : TestBase
     // The host's own descriptor, so the invoker runs the consumer through the dispatch its declaration registered.
     private static ConsumerExecutorDescriptor _SelectDescriptor(IServiceProvider provider) =>
         provider.GetRequiredService<IConsumerServiceSelector>().SelectCandidates().Single();
+
+    private async Task<(MediumMessage Message, FakeMessageClaimCheck ClaimCheck)> _CreateClaimedMediumMessageAsync(
+        string payloadId
+    )
+    {
+        var claimCheck = new FakeMessageClaimCheck();
+        var bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new InvokerTestMessage(payloadId)));
+        var messageId = Guid.NewGuid().ToString();
+        var location = await claimCheck.StoreAsync(
+            new MessageClaimStoreContext
+            {
+                MessageName = _MessageName,
+                Lane = MessageLane.Bus,
+                MessageId = messageId,
+            },
+            bodyBytes,
+            AbortToken
+        );
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(bodyBytes));
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = messageId,
+            [Headers.MessageName] = _MessageName,
+            [Headers.ClaimCheck] = $"v1;length={bodyBytes.Length};sha256={sha256};location={location}",
+        };
+
+        var mediumMessage = new MediumMessage
+        {
+            StorageId = Guid.NewGuid(),
+            Origin = new Message(headers, value: null),
+            Content = string.Empty,
+            Lane = MessageLane.Bus,
+            Added = _FixedAdded,
+        };
+
+        return (mediumMessage, claimCheck);
+    }
+
+    private sealed class FaultingDeserializeSerializer(
+        IMessageSerializer inner,
+        Func<CancellationToken, ValueTask<Message>> onDeserialize
+    ) : IMessageSerializer
+    {
+        public string Serialize(Message message) => inner.Serialize(message);
+
+        public string Serialize(Message message, ReadOnlyMemory<byte> serializedValue) =>
+            inner.Serialize(message, serializedValue);
+
+        public ValueTask<TransportMessage> SerializeToTransportMessageAsync(
+            Message message,
+            CancellationToken cancellationToken = default
+        ) => inner.SerializeToTransportMessageAsync(message, cancellationToken);
+
+        public Message? Deserialize(string json) => inner.Deserialize(json);
+
+        public ValueTask<Message> DeserializeAsync(
+            TransportMessage transportMessage,
+            Type? valueType,
+            CancellationToken cancellationToken = default
+        ) => onDeserialize(cancellationToken);
+
+        public object? Deserialize(object value, Type valueType) => inner.Deserialize(value, valueType);
+
+        public bool IsJsonType(object jsonObject) => inner.IsJsonType(jsonObject);
+    }
 }
 
 // Test message and consumers

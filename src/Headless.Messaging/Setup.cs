@@ -408,8 +408,7 @@ public static class SetupMessaging
         BuildConsumerRegistry(provider, new ConsumerRegistry());
 
     /// <summary>
-    /// Folds the host's registrations into <paramref name="registry"/>, which may already hold consumers that no
-    /// declaration can express, such as a wildcard subscription, then freezes it.
+    /// Folds the host's registrations into <paramref name="registry"/> and freezes it.
     /// </summary>
     internal static ConsumerRegistry BuildConsumerRegistry(IServiceProvider provider, ConsumerRegistry registry)
     {
@@ -448,6 +447,7 @@ public static class SetupMessaging
             .ToArray();
         // Read from the descriptors recorded while configuring services, so the check needs no middleware instance.
         var middleware = provider.GetService<IMiddlewareDescriptorRegistry>()?.Descriptors ?? [];
+        var maxOpenDuration = provider.GetRequiredService<IOptions<CircuitBreakerOptions>>().Value.MaxOpenDuration;
         var consumeFilter = _RegisterConsumers(
             registrations,
             options,
@@ -455,7 +455,8 @@ public static class SetupMessaging
             controls,
             transportNames,
             middleware,
-            lanePolicy
+            lanePolicy,
+            maxOpenDuration
         );
         // Keep the name, version and lane policy for consumers and keyed sends, but don't advertise a default
         // announcement route to providers with no Bus. Their capability factories may themselves read this registry.
@@ -547,7 +548,8 @@ public static class SetupMessaging
         MessagingHostControls controls,
         IReadOnlyList<string> transportNames,
         IReadOnlyList<MiddlewareDescriptor> middleware,
-        MessageLanePolicy lanePolicy
+        MessageLanePolicy lanePolicy,
+        TimeSpan maxOpenDuration
     )
     {
         var registeredKeys =
@@ -671,6 +673,7 @@ public static class SetupMessaging
         _BindTransports(tuned, transportNames, errors);
         _RejectInvalidBatchConsumers(tuned, options.RetryPolicy.InitialDispatchGrace, errors);
         _RejectUnreachableConsumeMiddleware(tuned, middleware, errors);
+        _RejectOverlongOpenDurations(tuned, maxOpenDuration, errors);
         var circuitBreakerKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var consumer in tuned)
         {
@@ -696,6 +699,26 @@ public static class SetupMessaging
 
         // Resolved against every registered identity, so a filter never makes a message unpublishable.
         return MessagingConsumeFilter.Create(controls.ConsumeOnly, tuned);
+    }
+
+    private static void _RejectOverlongOpenDurations(
+        IReadOnlyList<ConsumerMetadata> consumers,
+        TimeSpan maxOpenDuration,
+        List<string> errors
+    )
+    {
+        // A Bus identity covering several messages has one entry per message but one circuit, so it is reported once.
+        foreach (var consumer in consumers.DistinctBy(static x => CircuitBreakerKeys.For(x), StringComparer.Ordinal))
+        {
+            if (consumer.CircuitBreakerOverride?.OpenDuration is { } openDuration && openDuration > maxOpenDuration)
+            {
+                errors.Add(
+                    $"Consumer '{consumer.ConsumerIdentity}' sets CircuitBreaker.OpenDuration ({openDuration}) greater "
+                        + $"than CircuitBreakerOptions.MaxOpenDuration ({maxOpenDuration}), which caps every open "
+                        + "duration. Raise MaxOpenDuration or lower the consumer's OpenDuration."
+                );
+            }
+        }
     }
 
     private static void _RejectExcludedLaneMiddleware(

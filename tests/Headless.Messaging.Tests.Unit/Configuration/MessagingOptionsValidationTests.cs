@@ -132,7 +132,7 @@ public sealed class MessagingOptionsValidationTests : TestBase
     {
         // given
         var options = _CreateBuilder();
-        var longTopic = new string('a', 256);
+        var longTopic = new string('a', 201);
 
         // when
         var act = () => options.WithMessageNameMapping<TestMessage>(longTopic);
@@ -140,7 +140,7 @@ public sealed class MessagingOptionsValidationTests : TestBase
         // then
         act.Should()
             .Throw<ArgumentException>()
-            .WithMessage("*exceeds maximum length of 255*")
+            .WithMessage("*exceeds maximum length of 200*")
             .WithParameterName("messageName");
     }
 
@@ -149,13 +149,32 @@ public sealed class MessagingOptionsValidationTests : TestBase
     {
         // given
         var options = _CreateBuilder();
-        var maxLengthTopic = new string('a', 255);
+        var maxLengthTopic = new string('a', 200);
 
         // when
         var result = options.WithMessageNameMapping<TestMessage>(maxLengthTopic);
 
         // then
         result.Should().BeSameAs(options);
+    }
+
+    [Theory]
+    [InlineData("orders.café")]
+    [InlineData("orders.طلب")]
+    [InlineData("orders.١٢٣")]
+    public void should_reject_non_ascii_letters_and_digits_in_topic_name(string messageName)
+    {
+        // given
+        var options = _CreateBuilder();
+
+        // when
+        var act = () => options.WithMessageNameMapping<TestMessage>(messageName);
+
+        // then
+        act.Should()
+            .Throw<ArgumentException>()
+            .WithMessage("*invalid character*")
+            .WithParameterName(nameof(messageName));
     }
 
     [Fact]

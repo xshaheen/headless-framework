@@ -252,6 +252,82 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         logs.Entries.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_evaluate_post_rate_limit_expiry_from_post_middleware_headers(bool middlewareAddsDeadline)
+    {
+        // given — one permit per 250ms window, spent by the first delivery; receive middleware either adds a
+        // DeliverBy header that expires during the rate-limit wait, or removes an expiring wire DeliverBy header
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var factory = new RecordingFactory();
+        var outcomes = new ConcurrentBag<string>();
+        using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
+        var deadlineOverride = new DeliverByMiddlewareState
+        {
+            Action = middlewareAddsDeadline
+                ? ctx =>
+                {
+                    if (string.Equals(ctx.MessageId, "throttled-1", StringComparison.Ordinal))
+                    {
+                        ctx.SetHeader(Headers.DeliverBy, clock.GetUtcNow().AddSeconds(1).ToString("O"));
+                    }
+                }
+                : ctx =>
+                {
+                    if (string.Equals(ctx.MessageId, "throttled-1", StringComparison.Ordinal))
+                    {
+                        ctx.RemoveHeader(Headers.DeliverBy);
+                    }
+                },
+        };
+
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services
+                .ConfigureMessaging(m =>
+                {
+                    m.AddModule<PriceCacheModule>();
+                    m.Tune(PriceCache.Identity, c =>
+                        c.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromMilliseconds(250)))
+                    );
+                })
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton(deadlineOverride);
+            new MessagingBuilder(services).AddReceiveMiddleware<DeliverByOverrideMiddleware>();
+        });
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        var probe = provider.GetRequiredService<EveryInstanceProbe>();
+        var client = factory.LatestClient(PriceCache.Identity);
+        var messageName = probe.Established[0].MessageNames[0];
+
+        // when
+        await client.DeliverAsync(
+            _PriceMessage("live-1", messageName, "sku-1", deliverBy: null),
+            RecordingClient.OutOfBandSender
+        );
+        var wireDeliverBy = middlewareAddsDeadline ? (DateTimeOffset?)null : clock.GetUtcNow().AddSeconds(1);
+        var throttled = client.DeliverAsync(
+            _PriceMessage("throttled-1", messageName, "sku-2", wireDeliverBy),
+            RecordingClient.OutOfBandSender
+        );
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await throttled;
+
+        // then
+        factory.Commits(PriceCache.Identity).Should().Be(2);
+        if (middlewareAddsDeadline)
+        {
+            probe.Consumed.Should().Equal("sku-1");
+            outcomes.Should().BeEquivalentTo(["succeeded", "dropped"]);
+        }
+        else
+        {
+            probe.Consumed.Should().Equal("sku-1", "sku-2");
+            outcomes.Should().BeEquivalentTo(["succeeded", "succeeded"]);
+        }
+    }
+
     [Fact]
     public async Task should_finish_startup_when_a_subscription_hook_never_returns()
     {
@@ -948,6 +1024,20 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         public IReadOnlyList<string> ReceivedWrites => [.. _calls.Where(_ReceivedWriteNames.Contains)];
 
         public void Record(string name) => _calls.Enqueue(name);
+    }
+
+    private sealed class DeliverByMiddlewareState
+    {
+        public required Action<ReceiveContext> Action { get; init; }
+    }
+
+    private sealed class DeliverByOverrideMiddleware(DeliverByMiddlewareState state) : IReceiveMiddleware
+    {
+        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        {
+            state.Action(context);
+            return next();
+        }
     }
 
     public class StorageRecorder : DispatchProxy

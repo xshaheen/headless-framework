@@ -56,7 +56,7 @@ internal sealed partial class RelationalDataStorage
     /// <summary>The length SQL Server binds for an unbounded text parameter (<c>nvarchar(max)</c>).</summary>
     private const int _Unbounded = -1;
 
-    private const int _NameMaxLength = 200;
+    private const int _NameMaxLength = MessageContractRules.MessageNameMaxLength;
     private const int _VersionMaxLength = 20;
     private const int _StatusMaxLength = 50;
 

@@ -59,7 +59,8 @@ public sealed class MessagingOptions
     /// </summary>
     /// <remarks>
     /// The framework adds the dot between the prefix and the name. The prefix follows the rules of a message name, so a
-    /// value with its own dot at the end, such as <c>prod.</c>, fails startup.
+    /// value with its own dot at the end, such as <c>prod.</c>, fails startup. The 200 characters a message name may
+    /// have include the prefix.
     /// </remarks>
     public string? MessageNamePrefix { get; set; }
 
@@ -538,7 +539,20 @@ public sealed class MessagingOptions
     {
         Argument.IsNotNullOrWhiteSpace(messageName);
 
-        return string.IsNullOrWhiteSpace(MessageNamePrefix) ? messageName : $"{MessageNamePrefix}.{messageName}";
+        var effectiveName = string.IsNullOrWhiteSpace(MessageNamePrefix)
+            ? messageName
+            : $"{MessageNamePrefix}.{messageName}";
+
+        // The prefix and the name each passed the name rules on their own, but storage keeps the joined name.
+        if (effectiveName.Length > MessageContractRules.MessageNameMaxLength)
+        {
+            throw new ArgumentException(
+                $"Message name '{effectiveName}' exceeds maximum length of {MessageContractRules.MessageNameMaxLength} characters, {nameof(MessageNamePrefix)} included.",
+                nameof(messageName)
+            );
+        }
+
+        return effectiveName;
     }
 
     internal static void ValidateMessageName(string messageName) =>
@@ -673,7 +687,7 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .Must(prefix => MessageContractRules.FindMessageNameError(prefix!) is null)
             .When(x => !string.IsNullOrWhiteSpace(x.MessageNamePrefix))
             .WithMessage(
-                "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 255 letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
+                "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 200 ASCII letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
             );
         RuleFor(x => x.ConsumerThreadCount)
             .InclusiveBetween(1, 1024)

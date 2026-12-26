@@ -154,6 +154,26 @@ public sealed class BusTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_send_a_message_whose_explicit_name_the_prefix_makes_too_long()
+    {
+        // given: 195 characters fit on their own, but "myapp." brings them to 201
+        await using var testTransport = new TestTransport();
+        var publisher = _CreateBus(testTransport, new MessagingOptions { MessageNamePrefix = "myapp" });
+
+        // when
+        var act = () =>
+            publisher.PublishAsync(
+                new TestMessage("test"),
+                new PublishOptions { DeliveryMode = DeliveryMode.Direct, MessageName = new string('a', 195) },
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*maximum length of 200*");
+        testTransport.SentMessages.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_throw_publisher_sent_failed_exception_on_transport_failure()
     {
         // given

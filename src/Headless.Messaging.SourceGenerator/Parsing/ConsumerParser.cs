@@ -70,19 +70,27 @@ internal static class ConsumerParser
         }
 
         ConsumerValidator.ValidateConsumeShape(
-            consumesMessages: messageTypes.Count > 0,
+            consumesMessages: messageTypes.Count > 0 || responders.Count > 0,
             consumesBatches: batchMessageTypes.Count > 0,
             classSymbol.Name,
             attributeLocation,
             diagnostics
         );
-        _ValidateResponders(lane, classSymbol, messageTypes, responders, attributeLocation, diagnostics);
+        _ValidateResponders(
+            lane,
+            classSymbol,
+            messageTypes,
+            batchMessageTypes,
+            responders,
+            attributeLocation,
+            diagnostics
+        );
 
         var handledTypes = messageTypes
             .Concat(batchMessageTypes)
             .Concat(responders.SelectMany(responder => new[] { responder.Request, responder.Response }))
             .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var messageType in handledTypes.Where(type => !GeneratedCodeAccessibility.IsAccessible(type)))
+        foreach (var messageType in handledTypes.Where(type => !_IsAccessibleToGeneratedCode(compilation, type)))
         {
             diagnostics.Add(
                 DiagnosticInfo.Create(
@@ -285,6 +293,7 @@ internal static class ConsumerParser
         ConsumerLane lane,
         INamedTypeSymbol classSymbol,
         List<ITypeSymbol> messageTypes,
+        List<ITypeSymbol> batchMessageTypes,
         List<(ITypeSymbol Request, ITypeSymbol Response)> responders,
         Location attributeLocation,
         List<DiagnosticInfo> diagnostics
@@ -302,7 +311,10 @@ internal static class ConsumerParser
             );
         }
 
-        var consumed = new HashSet<string>(messageTypes.Select(_Name), StringComparer.Ordinal);
+        var consumed = new HashSet<string>(
+            messageTypes.Concat(batchMessageTypes).Select(_Name),
+            StringComparer.Ordinal
+        );
         foreach (
             var request in responders
                 .Select(responder => _Name(responder.Request))
@@ -345,6 +357,35 @@ internal static class ConsumerParser
                     )
                 );
             }
+        }
+    }
+
+    private static bool _IsAccessibleToGeneratedCode(Compilation compilation, ITypeSymbol type)
+    {
+        switch (type)
+        {
+            case IArrayTypeSymbol array:
+                return _IsAccessibleToGeneratedCode(compilation, array.ElementType);
+            case INamedTypeSymbol named:
+                for (INamedTypeSymbol? current = named; current is not null; current = current.ContainingType)
+                {
+                    if (
+                        !GeneratedCodeAccessibility.IsAccessible(current)
+                        || !compilation.IsSymbolAccessibleWithin(current, compilation.Assembly)
+                    )
+                    {
+                        return false;
+                    }
+
+                    if (current.TypeArguments.Any(argument => !_IsAccessibleToGeneratedCode(compilation, argument)))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return false;
         }
     }
 

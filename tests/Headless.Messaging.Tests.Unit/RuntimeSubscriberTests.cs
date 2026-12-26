@@ -143,43 +143,28 @@ public sealed class RuntimeSubscriberTests : TestBase
         await replaced.DisposeAsync();
     }
 
-    [Fact]
-    public async Task should_refresh_wildcard_runtime_matchers_after_replacing_subscription()
+    [Theory]
+    [InlineData("runtime.*")]
+    [InlineData("runtime.#")]
+    [InlineData("runtime created")]
+    public async Task should_reject_invalid_runtime_subscription_message_names_before_registering(string messageName)
     {
         await using var provider = _CreateProvider();
         var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
-        var selector = provider.GetRequiredService<IConsumerServiceSelector>();
-        var firstHandler = provider.GetRequiredService<NamedRuntimeHandler>();
-        var secondHandler = provider.GetRequiredService<AlternateNamedRuntimeHandler>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
 
-        var first = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
-            firstHandler.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.*", Identity = "runtime.wildcard" },
-            AbortToken
-        );
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions { MessageName = messageName, Identity = "runtime.invalid" },
+                    AbortToken
+                )
+                .AsTask();
 
-        var initialMatch = selector.SelectBestCandidate("runtime.created", selector.SelectCandidates());
-        initialMatch.Should().NotBeNull();
-        initialMatch!.HandlerId.Should().Be(first.HandlerId);
-
-        var replaced = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
-            secondHandler.HandleAsync,
-            new RuntimeSubscriptionOptions
-            {
-                MessageName = "runtime.*",
-                Identity = "runtime.wildcard",
-                DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
-            },
-            AbortToken
-        );
-
-        var refreshedMatch = selector.SelectBestCandidate("runtime.created", selector.SelectCandidates());
-
-        refreshedMatch.Should().NotBeNull();
-        refreshedMatch!.HandlerId.Should().Be(replaced.HandlerId);
-
-        await first.DisposeAsync();
-        await replaced.DisposeAsync();
+        await act.Should().ThrowAsync<ArgumentException>();
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
     }
 
     [Fact]

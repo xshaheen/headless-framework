@@ -17,8 +17,8 @@ public interface IConsumerServiceSelector
     IReadOnlyList<ConsumerExecutorDescriptor> SelectCandidates();
 
     /// <summary>
-    /// Selects the best <see cref="ConsumerExecutorDescriptor"/> candidate from <paramref name="candidates"/>
-    /// for the supplied message name, honoring exact matches before wildcard patterns.
+    /// Selects the <see cref="ConsumerExecutorDescriptor"/> candidate from <paramref name="candidates"/>
+    /// whose message name matches <paramref name="key"/> (case-insensitive exact match).
     /// </summary>
     /// <param name="key">The message name (or exchange routing key) to match.</param>
     /// <param name="candidates">The candidate descriptors to match against.</param>

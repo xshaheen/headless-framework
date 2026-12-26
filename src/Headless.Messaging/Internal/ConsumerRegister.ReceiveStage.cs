@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -83,7 +84,7 @@ internal sealed partial class ConsumerRegister
                 .DeserializeAsync(effectiveTransport, executor.MessageType, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception deserializeEx)
+        catch (Exception deserializeEx) when (!RetryHelper.IsCancellation(deserializeEx, cancellationToken))
         {
             throw new MessageDeserializationException(
                 $"Failed to deserialize the message body for '{executor.MessageName}' into "
@@ -140,17 +141,8 @@ internal sealed partial class ConsumerRegister
         {
             // Zero-middleware fast path: identical to the pre-receive-ring behavior. The header
             // dictionary and body are the transport's own, exactly as before.
-            return new ReceiveRingOutcome(
-                ReceiveRingResult.Accepted,
-                Message: await innerReceive(
-                        transportMessage.Headers,
-                        transportMessage.Body,
-                        executor,
-                        hostShutdownToken
-                    )
-                    .ConfigureAwait(false),
-                Body: transportMessage.Body
-            );
+            return await _RunDirectInnerReceiveAsync(transportMessage, executor, innerReceive, hostShutdownToken)
+                .ConfigureAwait(false);
         }
 
         var context = new ReceiveContext(
@@ -225,7 +217,7 @@ internal sealed partial class ConsumerRegister
                 _logger.ReceivePostSuccessMiddlewareFailed(ex, middlewareType);
                 return;
             }
-            catch (OperationCanceledException ex) when (ex.CancellationToken == context.CancellationToken)
+            catch (OperationCanceledException ex) when (_IsReceiveCancelled(ex, context.CancellationToken))
             {
                 throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
             }
@@ -262,17 +254,8 @@ internal sealed partial class ConsumerRegister
             // Descriptors matched but every resolution came back empty (a registered service replaced
             // by a different implementation): degrade to the direct inner run rather than dropping
             // the delivery.
-            return new ReceiveRingOutcome(
-                ReceiveRingResult.Accepted,
-                Message: await innerReceive(
-                        transportMessage.Headers,
-                        transportMessage.Body,
-                        executor,
-                        hostShutdownToken
-                    )
-                    .ConfigureAwait(false),
-                Body: transportMessage.Body
-            );
+            return await _RunDirectInnerReceiveAsync(transportMessage, executor, innerReceive, hostShutdownToken)
+                .ConfigureAwait(false);
         }
 
         var outermostType = outermost.GetType();
@@ -281,7 +264,7 @@ internal sealed partial class ConsumerRegister
         {
             await next().ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (ex.CancellationToken == context.CancellationToken)
+        catch (OperationCanceledException ex) when (_IsReceiveCancelled(ex, context.CancellationToken))
         {
             return new ReceiveRingOutcome(
                 ReceiveRingResult.Cancelled,
@@ -405,6 +388,50 @@ internal sealed partial class ConsumerRegister
         }
 
         return $"data:{mediaType};truncated;base64," + receivedBody.Span[..limit].ToBase64();
+    }
+
+    private static async ValueTask<ReceiveRingOutcome> _RunDirectInnerReceiveAsync(
+        TransportMessage transportMessage,
+        ConsumerExecutorDescriptor executor,
+        Func<
+            IDictionary<string, string?>,
+            ReadOnlyMemory<byte>,
+            ConsumerExecutorDescriptor,
+            CancellationToken,
+            ValueTask<Message>
+        > innerReceive,
+        CancellationToken hostShutdownToken
+    )
+    {
+        try
+        {
+            return new ReceiveRingOutcome(
+                ReceiveRingResult.Accepted,
+                Message: await innerReceive(
+                        transportMessage.Headers,
+                        transportMessage.Body,
+                        executor,
+                        hostShutdownToken
+                    )
+                    .ConfigureAwait(false),
+                Body: transportMessage.Body
+            );
+        }
+        catch (OperationCanceledException ex) when (RetryHelper.IsCancellation(ex, hostShutdownToken))
+        {
+            return new ReceiveRingOutcome(ReceiveRingResult.Cancelled, Exception: ex);
+        }
+    }
+
+    /// <summary>
+    /// Tells a receive that was stopped from one that failed. An exception bound to the delivery's own token is a
+    /// middleware handing the delivery back, cancelled or not. Under a cancelled token any other one is the same stop,
+    /// because the component that threw it may have waited on a token linked to this one.
+    /// </summary>
+    private static bool _IsReceiveCancelled(OperationCanceledException exception, CancellationToken cancellationToken)
+    {
+        return exception.CancellationToken == cancellationToken
+            || RetryHelper.IsCancellation(exception, cancellationToken);
     }
 
     private static Dictionary<string, string?> _AsWritableHeaders(IReadOnlyDictionary<string, string?> headers)

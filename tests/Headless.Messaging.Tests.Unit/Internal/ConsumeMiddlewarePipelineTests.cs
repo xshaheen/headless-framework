@@ -110,6 +110,48 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_throw_when_token_cancels_after_consumer_completed_and_middleware_returns_normally()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddSingleton(cts);
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, CancelAfterNextConsumeMiddleware>();
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, RecordingConsumeMiddlewareA>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var act = async () =>
+            await pipeline.ExecuteAsync(_BuildConsumerContext(), new MiddlewarePayload("hi"), cts.Token);
+
+        // then
+        await act.Should().NotThrowAsync();
+        recorder.Calls.Should().Equal("A.before", "dispatcher", "A.after");
+    }
+
+    [Fact]
+    public async Task should_not_throw_when_inner_middleware_throws_oce_after_consumer_completed_and_outer_returns_normally()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddSingleton(cts);
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, RecordingConsumeMiddlewareA>();
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, MatchingOceAfterNextConsumeMiddleware>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var act = async () =>
+            await pipeline.ExecuteAsync(_BuildConsumerContext(), new MiddlewarePayload("hi"), cts.Token);
+
+        // then
+        await act.Should().NotThrowAsync();
+        recorder.Calls.Should().Equal("A.before", "dispatcher", "A.after");
+    }
+
+    [Fact]
     public async Task should_convert_pre_success_aggregate_with_matching_oce_to_oce()
     {
         // given
@@ -124,7 +166,9 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
             await pipeline.ExecuteAsync(_BuildConsumerContext(), new MiddlewarePayload("hi"), cts.Token);
 
         // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await act.Should().ThrowAsync<OperationCanceledException>())
+            .Which.InnerException.Should()
+            .BeOfType<AggregateException>();
     }
 
     [Fact]
@@ -273,6 +317,16 @@ internal sealed class MatchingOceAfterNextConsumeMiddleware(CancellationTokenSou
         await next();
         await source.CancelAsync();
         throw new OperationCanceledException(source.Token);
+    }
+}
+
+internal sealed class CancelAfterNextConsumeMiddleware(CancellationTokenSource source)
+    : IConsumeMiddleware<ConsumeContext>
+{
+    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    {
+        await next();
+        await source.CancelAsync();
     }
 }
 

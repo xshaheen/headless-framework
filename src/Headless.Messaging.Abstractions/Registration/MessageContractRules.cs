@@ -10,7 +10,10 @@ namespace Headless.Messaging;
 /// </summary>
 internal static class MessageContractRules
 {
-    /// <summary>Validates a logical message name: non-blank, at most 255 characters, letters, digits, dots, hyphens, and underscores.</summary>
+    /// <summary>The maximum length of a logical message name, matching the relational storage and inbox columns.</summary>
+    internal const int MessageNameMaxLength = 200;
+
+    /// <summary>Validates a logical message name: non-blank, at most 200 characters, ASCII letters, digits, dots, hyphens, and underscores.</summary>
     public static void ValidateMessageName(string messageName)
     {
         Argument.IsNotNullOrWhiteSpace(messageName);
@@ -26,11 +29,9 @@ internal static class MessageContractRules
     /// </summary>
     public static string? FindMessageNameError(string messageName)
     {
-        const int maxMessageNameLength = 255;
-
-        if (messageName.Length > maxMessageNameLength)
+        if (messageName.Length > MessageNameMaxLength)
         {
-            return $"Message name '{messageName}' exceeds maximum length of {maxMessageNameLength} characters.";
+            return $"Message name '{messageName}' exceeds maximum length of {MessageNameMaxLength} characters.";
         }
 
         if (
@@ -47,9 +48,9 @@ internal static class MessageContractRules
 
         foreach (var c in messageName)
         {
-            if (!char.IsLetterOrDigit(c) && c != '.' && c != '-' && c != '_')
+            if (!char.IsAsciiLetterOrDigit(c) && c != '.' && c != '-' && c != '_')
             {
-                return $"Message name '{messageName}' contains invalid character '{c}'. Only alphanumeric characters, dots, hyphens, and underscores are allowed.";
+                return $"Message name '{messageName}' contains invalid character '{c}'. Only ASCII alphanumeric characters, dots, hyphens, and underscores are allowed.";
             }
         }
 

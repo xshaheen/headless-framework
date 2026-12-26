@@ -377,10 +377,19 @@ internal static class ConsumerTuningApplier
     // Each limit can be set alone; the other keeps the Tune value, or the default.
     private static (int? MaxSize, TimeSpan? MaxWait) _ReadBatch(IConfigurationSection section, List<string> errors)
     {
+        var settings = section.GetChildren().ToArray();
+        if (settings.Length == 0 || section.Value is not null)
+        {
+            errors.Add(
+                $"Configuration '{section.Path}' must be a section containing at least one of MaxSize or MaxWait."
+            );
+            return (null, null);
+        }
+
         int? maxSize = null;
         TimeSpan? maxWait = null;
 
-        foreach (var setting in section.GetChildren())
+        foreach (var setting in settings)
         {
             if (string.Equals(setting.Key, "MaxSize", StringComparison.OrdinalIgnoreCase))
             {
@@ -429,7 +438,7 @@ internal static class ConsumerTuningApplier
     private static ConsumerRateLimit? _ReadRateLimit(IConfigurationSection section, List<string> errors)
     {
         var algorithms = section.GetChildren().ToArray();
-        if (algorithms.Length != 1)
+        if (algorithms.Length != 1 || section.Value is not null)
         {
             errors.Add(
                 $"Configuration '{section.Path}' must hold exactly one of FixedWindow or TokenBucket, such as "
@@ -545,9 +554,23 @@ internal static class ConsumerTuningApplier
     // Only the numbers are configurable: fail rules are code, so they always come from the resolved policy.
     private static FailurePolicyOverrides? _ReadFailurePolicy(IConfigurationSection section, List<string> errors)
     {
-        var settings = section.GetChildren().Select(setting => (setting.Key, setting.Path, setting.Value));
+        var settings = section.GetChildren().ToArray();
+        if (settings.Length == 0 || section.Value is not null)
+        {
+            errors.Add(
+                $"Configuration '{section.Path}' must be a section containing at least one of ImmediateRetries, "
+                    + "DelayedRetries, DelayedInitialDelay, or DelayedMaxDelay."
+            );
+            return null;
+        }
 
-        return FailurePolicyOverrides.TryParse(settings, errors, out var overrides) ? overrides : null;
+        return FailurePolicyOverrides.TryParse(
+            settings.Select(setting => (setting.Key, setting.Path, setting.Value)),
+            errors,
+            out var overrides
+        )
+            ? overrides
+            : null;
     }
 
     private static TimeSpan? _ReadInboxRetention(IConfigurationSection setting, List<string> errors)
@@ -577,10 +600,20 @@ internal static class ConsumerTuningApplier
         List<string> errors
     )
     {
+        var settings = section.GetChildren().ToArray();
+        if (settings.Length == 0 || section.Value is not null)
+        {
+            errors.Add(
+                $"Configuration '{section.Path}' must be a section containing at least one of Enabled, "
+                    + "FailureThreshold, or OpenDuration."
+            );
+            return null;
+        }
+
         var options = new ConsumerCircuitBreakerOptions();
         var valid = true;
 
-        foreach (var setting in section.GetChildren())
+        foreach (var setting in settings)
         {
             if (string.Equals(setting.Key, "Enabled", StringComparison.OrdinalIgnoreCase))
             {

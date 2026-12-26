@@ -293,7 +293,7 @@ A per-consumer circuit breaker pauses transport consumption when a dependency is
 - **States.** Closed, then Open (transport paused), then HalfOpen (one probe), then Closed (resume) or Open again. Open duration escalates exponentially on repeated trips and resets after consecutive successful close cycles.
 - **Only the probe decides HalfOpen.** A failure or success from a delivery admitted before the circuit opened neither reopens, escalates, nor closes it.
 - **Persisted retries share the circuit.** While Open, received retries of that consumer are deferred to the next probe time. In HalfOpen, one row or delivery owns the probe. The other claimed rows of that consumer keep their leases and become available again only when those leases expire. Healthy consumers in the same claimed batch dispatch first, so an open consumer cannot monopolize retry pickup.
-- **Force-open wins.** A resume already in flight cannot reopen a circuit that `ForceOpenAsync` or a later trip opened.
+- **Force-open wins.** A resume already in flight cannot reopen a circuit that `ForceOpenAsync` or a later trip opened. If `ResetAsync` fails while resuming the transport, it reopens the circuit with a fresh recovery timer and rethrows instead of leaving the consumer paused in `Closed`.
 - **Per process.** Each instance keeps its own circuit state. One replica can be open while others are closed.
 - **Every-instance consumers** have no circuit breaker. An override on one fails startup.
 
@@ -332,7 +332,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 });
 ```
 
-The same overrides bind from `Headless:Messaging:Consumers:{identity}:CircuitBreaker` (`Enabled`, `FailureThreshold`, `OpenDuration`); see [Host controls](consumers.md#host-controls). `IsTransientException` is code-only. Overrides for one identity do not merge: a later `CircuitBreaker(...)` call or configuration section replaces the earlier override and drops every value it set, including a code-set `IsTransientException`.
+The same overrides bind from `Headless:Messaging:Consumers:{identity}:CircuitBreaker` (`Enabled`, `FailureThreshold`, `OpenDuration`); see [Host controls](consumers.md#host-controls). `IsTransientException` is code-only. A per-consumer `OpenDuration` above the global `CircuitBreakerOptions.MaxOpenDuration` (240 seconds by default, at most 24 hours) fails startup, so raise the global maximum with it. Overrides for one identity do not merge: a later `CircuitBreaker(...)` call or configuration section replaces the earlier override and drops every value it set, including a code-set `IsTransientException`.
 
 ### Transient exceptions
 

@@ -5,6 +5,7 @@ using System.Text.Json;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -207,6 +208,113 @@ public sealed class NamedTransportRegistrationTests : TestBase
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage("*Responder 'orders.quote-desk' is bound to transport 'partner'*default transport only*");
+    }
+
+    [Fact]
+    public async Task should_reject_required_routing_affinity_on_a_named_transport_without_native_mapping()
+    {
+        // given — default transport supports native affinity for the route, while the named transport bound to a
+        // consumer of that message does not
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.AddModule<NamedTransportOrdersModule>();
+            messaging
+                .Message<NamedTransportOrderShipped>("orders.partner-shipped", MessageLanes.Bus)
+                .OnBus(bus => bus.RequireRoutingAffinity());
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport(_Partner).UseInMemory();
+            setup.Tune(_PartnerIdentity, consumer => consumer.Transport(_Partner));
+        });
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Transport(
+                "Mapped",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsIndependentLaneTopology: true,
+                [
+                    new MessagingRoutingAffinityRoute(
+                        MessageLane.Bus,
+                        "orders.partner-shipped",
+                        new MessagingRoutingAffinityMapping("native-key")
+                    ),
+                ],
+                supportsRequestReply: true
+            )
+        );
+        services.AddSingleton(Substitute.For<IBusTransport>());
+        services.AddSingleton(Substitute.For<IQueueTransport>());
+        services.AddSingleton(Substitute.For<IConsumerClientFactory>());
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(IProcessingServer))
+            {
+                services.RemoveAt(i);
+            }
+        }
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*affinity*unsupported*");
+    }
+
+    [Fact]
+    public async Task should_allow_required_routing_affinity_on_default_transport_when_named_transport_has_no_consumer_on_that_route()
+    {
+        // given — default transport supports native affinity for the route, and the named transport (without native
+        // affinity) has no consumer bound to it
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.AddModule<NamedTransportOrdersModule>();
+            messaging
+                .Message<NamedTransportOrderShipped>("orders.partner-shipped", MessageLanes.Bus)
+                .OnBus(bus => bus.RequireRoutingAffinity());
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddTransport(_Partner).UseInMemory();
+        });
+        services.AddMessagingProviderCapabilities(
+            MessagingProviderCapabilities.Transport(
+                "Mapped",
+                [MessageLane.Bus, MessageLane.Queue],
+                supportsIndependentLaneTopology: true,
+                [
+                    new MessagingRoutingAffinityRoute(
+                        MessageLane.Bus,
+                        "orders.partner-shipped",
+                        new MessagingRoutingAffinityMapping("native-key")
+                    ),
+                ],
+                supportsRequestReply: true
+            )
+        );
+        services.AddSingleton(Substitute.For<IBusTransport>());
+        services.AddSingleton(Substitute.For<IQueueTransport>());
+        services.AddSingleton(Substitute.For<IConsumerClientFactory>());
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            if (services[i].ServiceType == typeof(IProcessingServer))
+            {
+                services.RemoveAt(i);
+            }
+        }
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     [Fact]

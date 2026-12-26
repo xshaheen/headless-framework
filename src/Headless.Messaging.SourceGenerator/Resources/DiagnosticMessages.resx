@@ -52,7 +52,7 @@
     <value>Consumer class or message type is inaccessible to generated code</value>
   </data>
   <data name="InaccessibleConsumerMessage" xml:space="preserve">
-    <value>The type '{0}' used by consumer class '{1}' must be public or internal, like every type that contains it, and must not be file-local</value>
+    <value>The type '{0}' used by consumer class '{1}' must be public or internal to this assembly, like every type that contains it, and must not be file-local</value>
   </data>
   <data name="AbstractOrGenericConsumerTitle" xml:space="preserve">
     <value>Abstract or generic consumer class</value>
@@ -82,7 +82,7 @@
     <value>Consumer and responder for one message</value>
   </data>
   <data name="ConsumerAndResponderForOneMessageMessage" xml:space="preserve">
-    <value>The consumer class '{0}' implements both IConsume&lt;{1}&gt; and IRespond&lt;{1}, TResponse&gt;; a message has one handler, so implement only IRespond&lt;{1}, TResponse&gt; to answer it</value>
+    <value>The consumer class '{0}' implements both IConsume&lt;{1}&gt; (or IConsumeBatch&lt;{1}&gt;) and IRespond&lt;{1}, TResponse&gt;; a message has one handler, so implement only IRespond&lt;{1}, TResponse&gt; to answer it</value>
   </data>
   <data name="MultipleResponseTypesTitle" xml:space="preserve">
     <value>One request answered with several response types</value>
@@ -97,9 +97,9 @@
     <value>This call expects '{2}' for '{0}', but the responders this project can see answer '{0}' with {1}; the call fails with ResponseContractMismatchException unless '{2}' is registered under the same message contract as the response</value>
   </data>
   <data name="MixedConsumeAndConsumeBatchTitle" xml:space="preserve">
-    <value>Consumer class implements both IConsume&lt;T&gt; and IConsumeBatch&lt;T&gt;</value>
+    <value>Consumer class mixes single-message handling and IConsumeBatch&lt;T&gt;</value>
   </data>
   <data name="MixedConsumeAndConsumeBatchMessage" xml:space="preserve">
-    <value>The consumer class '{0}' implements both IConsume&lt;T&gt; and IConsumeBatch&lt;T&gt;; a consumer identity handles either one message or one batch per call, because its concurrency, circuit breaker, and rate limiter apply to the identity as a whole, so move the batch handling to its own class with its own identity</value>
+    <value>The consumer class '{0}' mixes single-message handling (IConsume&lt;T&gt; or IRespond&lt;TRequest, TResponse&gt;) with IConsumeBatch&lt;T&gt;; a consumer identity handles either one message or one batch per call, because its concurrency, circuit breaker, and rate limiter apply to the identity as a whole, so move the batch handling to its own class with its own identity</value>
   </data>
 </root>

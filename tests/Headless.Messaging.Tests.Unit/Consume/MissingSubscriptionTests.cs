@@ -282,24 +282,23 @@ public sealed class MissingSubscriptionTests : TestBase
     }
 
     [Fact]
-    public async Task should_run_a_stored_message_on_a_wildcard_subscription_that_matches_its_name()
+    public async Task should_not_run_a_stored_message_on_a_subscription_whose_name_is_only_a_prefix_of_its_name()
     {
-        // given
+        // given: a stored message and a subscription with the same identity whose name is only a prefix of it
         var probe = new PipelineProbe();
         await using var host = await PipelineHosts.StartAsync(probe, AbortToken);
         await _StoreAsync(host, "m-1", _Identity);
-        await using var subscription = await _SubscribeAsync(host, probe, _Identity, "tests.pipeline.*");
+        await using var subscription = await _SubscribeAsync(host, probe, _Identity, "tests.pipeline");
 
         // when
         await host.RunRetryPickupAsync(_PastGrace, AbortToken);
 
-        // then
-        probe.Completions("m-1").Should().Be(1);
-        (await host.ReceivedRowsAsync(AbortToken))
-            .Should()
-            .ContainSingle()
-            .Which.StatusName.Should()
-            .Be(StatusName.Succeeded);
+        // then: the row does not run on the prefix subscription and keeps waiting for its own
+        probe.Attempts("m-1").Should().Be(0);
+        var waiting = (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle().Subject;
+        waiting.StatusName.Should().Be(StatusName.Scheduled);
+        waiting.Retries.Should().Be(0);
+        waiting.LockedUntil.Should().BeNull();
     }
 
     [Theory]

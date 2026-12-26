@@ -113,8 +113,8 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
 - **Migrating from `Message<T>(name, version)`.** Pass the message's actual lane (`MessageLanes.Bus` for broadcast events, `MessageLanes.Queue` for commands, work items, and request/reply, or `MessageLanes.Both` for shared dual-lane contracts). Remove host `RestrictTo<T>` calls that only existed to exclude the unused lane of a single-lane contract. Keep `RestrictTo<T>` only when narrowing a shared `MessageLanes.Both` contract on a specific host.
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
 - `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
-- Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
-- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. Consumer identities are never prefixed.
+- Explicit names (contract names and `PublishOptions.MessageName`) go through one validator: at most 200 characters, ASCII letters, digits, dots, hyphens, and underscores, with no leading, trailing, or consecutive dots. Invalid names are rejected before publish.
+- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. The 200 characters include the prefix. Consumer identities are never prefixed.
 
 ### Restricting a contract to one lane
 
@@ -191,7 +191,7 @@ Inbox retention bounds duplicate suppression. While a message's inbox row is ret
 - `Batch:MaxSize` (1 to 1000) and `Batch:MaxWait`, a positive `TimeSpan` such as `00:00:01`. Set either one alone, and the other keeps its `Tune` value or default. Only a batch consumer accepts them.
 - `Transport`, the name of a [named transport](transports.md#named-transports).
 
-The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
+The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an empty or scalar `CircuitBreaker`, `FailurePolicy`, `RateLimit`, or `Batch` section, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
 
 ```json
 {
@@ -266,7 +266,7 @@ A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The hos
 
 ### Write a batch consumer
 
-1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` beside them ([HM015](../messaging.md#hm015)).
+1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` or `IRespond<TRequest, TResponse>` beside them ([HM015](../messaging.md#hm015)).
 2. Read each message from `context.Messages`. Write everything once, after the loop.
 3. Call `context.Fail(message, exception)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
 4. Tune the limits by identity on the host.
@@ -414,7 +414,7 @@ Startup collects every refusal and throws one `InvalidOperationException` that s
 | `Batch(...)`, `UseBatchMiddleware<T>()`, or `Batch:*` configuration on a consumer that does not implement `IConsumeBatch<T>` | `... gives consumer '{identity}' batch settings, but it handles one message at a time` |
 | `Batch:MaxSize` outside 1 to 1000, a `Batch:MaxWait` that is not a positive duration, or another key under `Batch` | `Configuration '{path}' must be ...` or `... is not a batch setting` |
 
-Within one class, the build already fails for `IConsume<T>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
+Within one class, the build already fails for `IConsume<T>` or `IRespond<TRequest, TResponse>` beside `IConsumeBatch<T>` ([HM015](../messaging.md#hm015)).
 
 ### What cannot batch
 
@@ -468,7 +468,7 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 
 `IRuntimeSubscriber.SubscribeAsync<T>(handler, options)` attaches a delegate to the Bus lane after startup. Use it for ephemeral, broker-attached handlers. Runtime handlers share scoped DI, middleware, diagnostics, retry, and correlation with class consumers.
 
-- `RuntimeSubscriptionOptions` carries `Identity` (the consumer identity and Bus subscription name, derived from `HandlerId` when omitted), `HandlerId` (defaults to `{DeclaringType}|{Method}|{Message}`; required for anonymous delegates), `MessageName`, `Concurrency`, `EveryInstance`, and `DuplicateBehavior` (`RuntimeSubscriptionDuplicateBehavior.Reject` by default, or `Ignore` or `Replace`). A duplicate runtime subscription throws unless you opt out.
+- `RuntimeSubscriptionOptions` carries `Identity` (the consumer identity and Bus subscription name, derived from `HandlerId` when omitted), `HandlerId` (defaults to `{DeclaringType}|{Method}|{Message}`; required for anonymous delegates), `MessageName` (an exact name that follows the message name rules; patterns such as `orders.*` are refused), `Concurrency`, `EveryInstance`, and `DuplicateBehavior` (`RuntimeSubscriptionDuplicateBehavior.Reject` by default, or `Ignore` or `Replace`). A duplicate runtime subscription throws unless you opt out.
 - The returned `RuntimeSubscriptionHandle` exposes `Identity`, `HandlerId`, `MessageName`, `SubscriptionId`, and `IsAttached`. Dispose it to unsubscribe. An attempt that already started finishes on the handler it started with, so keep what the delegate captured usable until then. A later immediate retry does not run the detached handler: it waits for a subscription like any stored message.
 - A competing runtime subscription retries by the host's `DefaultFailurePolicy`. It keeps no inbox record, so a broker redelivery of a message it already stored finds the stored row: a due row runs again as its next attempt, keeping its retry count, and a row whose retry, circuit deferral, or dispatch grace is still ahead is left to retry pickup.
 - Only a host with the subscription attached runs its stored messages. When none has it, they wait without spending a retry and end `Failed` after `MissingSubscriptionTimeout` (24 hours by default). See [Messages waiting for a runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription).

@@ -363,7 +363,13 @@ internal sealed partial class ConsumerRegister
                 if (
                     executor is not null
                     && !receiveRejectIsPolicy
-                    && await _IsAdmittedRedeliveryAsync(message, name, consumerIdentity, lane, hostShutdownToken)
+                    && await _IsAdmittedRedeliveryAsync(
+                            message,
+                            executor.MessageName,
+                            consumerIdentity,
+                            lane,
+                            hostShutdownToken
+                        )
                         .ConfigureAwait(false)
                 )
                 {
@@ -560,6 +566,10 @@ internal sealed partial class ConsumerRegister
                     _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                     consumeOutcomeRecorded = true;
 
+                    // Settlement is must-complete: never abandon a commit on host shutdown.
+                    await client.CommitAsync(sender, CancellationToken.None).ConfigureAwait(false);
+                    transportSettled = true;
+
                     // The executor releases the HalfOpen probe with this epoch; without it the
                     // release is a no-op and the probe slot stays held on this path.
                     runtimeMessage.ProbeEpoch = admissionEpoch;
@@ -567,9 +577,6 @@ internal sealed partial class ConsumerRegister
                         .EnqueueToExecute(runtimeMessage, executor, CancellationToken.None)
                         .ConfigureAwait(false);
                     probeOutcomeTransferred = true;
-
-                    await client.CommitAsync(sender, CancellationToken.None).ConfigureAwait(false);
-                    transportSettled = true;
                     return;
                 }
 
@@ -578,7 +585,7 @@ internal sealed partial class ConsumerRegister
                 var admission = await _AdmitWithRetryAsync(
                         () =>
                             _storage.AdmitReceivedMessageAsync(
-                                name,
+                                executor.MessageName,
                                 consumerIdentity,
                                 contractVersion,
                                 new MediumMessage

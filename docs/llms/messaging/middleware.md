@@ -74,7 +74,7 @@ builder.Services.ConfigureMessaging(m => m.Tune("orders.projection", c => c.UseM
 
 `AddHeadlessMessaging(...)` returns the `MessagingBuilder` that registers middleware:
 
-- `AddBusPublishMiddleware<T>()` and `AddBusConsumeMiddleware<T>()` run on every Bus publish or consume. `AddQueuePublishMiddleware<T>()` and `AddQueueConsumeMiddleware<T>()` do the same on the Queue lane. Register a type through both to run it on both lanes.
+- `AddBusPublishMiddleware<T>()` and `AddBusConsumeMiddleware<T>()` run on every Bus publish or consume. `AddQueuePublishMiddleware<T>()` and `AddQueueConsumeMiddleware<T>()` do the same on the Queue lane. `T` implements `IPublishMiddleware<PublishContext>` or `IConsumeMiddleware<ConsumeContext>`; for a typed context use `AddPublishMiddlewareFor` or `AddConsumeMiddlewareFor`. Register a type through both to run it on both lanes.
 - A builder registration runs only on its lane. Middleware added straight into DI as `IPublishMiddleware<PublishContext>` or `IConsumeMiddleware<ConsumeContext>`, without the builder, runs on both lanes.
 - `AddReceiveMiddleware<T>()` runs on both lanes for every consumer.
 - `AddPublishMiddlewareFor<TMiddleware, TMessage>(lane)`, `AddReceiveMiddlewareFor<TMiddleware, TMessage>(lane)`, and `AddConsumeMiddlewareFor<TMiddleware, TMessage>(lane)` run for one message type on one lane.
@@ -85,7 +85,7 @@ builder.Services.ConfigureMessaging(m => m.Tune("orders.projection", c => c.UseM
 ### Guarantees
 
 - An exception thrown after `next()` succeeded is logged and suppressed, so the publish or consume is not retried twice.
-- An `OperationCanceledException` for `context.CancellationToken` is never swallowed. After a middleware returns normally, the pipeline throws if that token is cancelled.
+- Before `next()` succeeds, an `OperationCanceledException` for `context.CancellationToken` is never swallowed, and the pipeline throws if a middleware returns normally while that token is cancelled. Once `next()` has succeeded, a cancelled token does not cause the pipeline to throw, so finished work is kept.
 - **Swapping the cancellation token.** A middleware that creates its own token calls `context.SetCancellationToken(...)` before `await next()`. Downstream middleware re-reads `context.CancellationToken` at each await instead of capturing it once.
 
 ### Publish context

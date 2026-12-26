@@ -12,7 +12,7 @@ internal static class InboxAdmissionValidation
         long generation
     )
     {
-        _ValidateInboxIdentity(name, 200, nameof(name));
+        _ValidateInboxIdentity(name, MessageContractRules.MessageNameMaxLength, nameof(name));
         _ValidateInboxIdentity(consumerIdentity, ConsumerMetadata.ConsumerIdentityMaxLength, nameof(consumerIdentity));
         _ValidateInboxIdentity(contractVersion, 100, nameof(contractVersion));
         _ValidateInboxIdentity(message.Origin.Id, MessageOptions.MessageIdMaxLength, "message.Origin.Id");

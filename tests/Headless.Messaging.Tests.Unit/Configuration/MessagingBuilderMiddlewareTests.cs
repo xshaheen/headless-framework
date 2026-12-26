@@ -292,6 +292,30 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
         recorder.Calls.Should().Equal("A.before", "inner", "A.after");
     }
 
+    [Theory]
+    [InlineData(nameof(MessagingBuilder.AddBusPublishMiddleware), typeof(TypedPublishMiddleware))]
+    [InlineData(nameof(MessagingBuilder.AddQueuePublishMiddleware), typeof(TypedPublishMiddleware))]
+    [InlineData(nameof(MessagingBuilder.AddBusConsumeMiddleware), typeof(TypedConsumeMiddleware))]
+    [InlineData(nameof(MessagingBuilder.AddQueueConsumeMiddleware), typeof(TypedConsumeMiddleware))]
+    public void should_constrain_lane_wide_middleware_methods_to_untyped_context(
+        string methodName,
+        Type typedMiddlewareType
+    )
+    {
+        // given
+        var method = typeof(MessagingBuilder).GetMethod(
+            methodName,
+            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        );
+        method.Should().NotBeNull();
+
+        // when
+        var act = () => method!.MakeGenericMethod(typedMiddlewareType);
+
+        // then
+        act.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public void should_not_expose_legacy_filter_surface()
     {

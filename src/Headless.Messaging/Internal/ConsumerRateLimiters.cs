@@ -258,7 +258,7 @@ internal sealed class ConsumerRateLimiters : IDisposable
                         _queued = null;
 
                         // A permit spends itself, as in the waiting path, so each lease is released at once.
-                        using var queuedLease = granted.Result;
+                        using var queuedLease = granted.GetAwaiter().GetResult();
                         if (queuedLease.IsAcquired)
                         {
                             return true;
@@ -272,7 +272,22 @@ internal sealed class ConsumerRateLimiters : IDisposable
                     }
 
                     // No cancellation: the acquisition outlives this call, and ends with the limiter's disposal.
-                    _queued = Limiter.AcquireAsync(1, CancellationToken.None).AsTask();
+                    var queued = Limiter.AcquireAsync(1, CancellationToken.None);
+                    if (queued.IsCompleted)
+                    {
+                        // Observe synchronous completion or disposal faults here rather than stashing a faulted task.
+                        using var queuedLease = queued.GetAwaiter().GetResult();
+                        return queuedLease.IsAcquired;
+                    }
+
+                    var pending = queued.AsTask();
+                    _ = pending.ContinueWith(
+                        static task => _ = task.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                    _queued = pending;
                 }
                 catch (ObjectDisposedException)
                 {

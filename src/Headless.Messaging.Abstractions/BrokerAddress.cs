@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -22,8 +24,11 @@ public readonly struct BrokerAddress : IEquatable<BrokerAddress>
     /// <param name="address">
     /// A combined address string in the format "BrokerName$Endpoint" (e.g., "RabbitMQ$localhost:5672").
     /// </param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="address"/> is <see langword="null"/>.</exception>
     public BrokerAddress(string address)
     {
+        Argument.IsNotNull(address);
+
         var separatorIndex = address.IndexOf('$', StringComparison.Ordinal);
 
         if (separatorIndex >= 0)
@@ -56,13 +61,7 @@ public readonly struct BrokerAddress : IEquatable<BrokerAddress>
     /// </exception>
     public BrokerAddress(string? name, string? endpoint)
     {
-        if (name?.Contains('$', StringComparison.Ordinal) == true)
-        {
-            throw new ArgumentException(
-                "BrokerAddress.Name must not contain the reserved '$' separator.",
-                nameof(name)
-            );
-        }
+        _ValidateName(name, nameof(name));
 
         Name = name ?? string.Empty;
         Endpoint = endpoint ?? string.Empty;
@@ -71,12 +70,35 @@ public readonly struct BrokerAddress : IEquatable<BrokerAddress>
     /// <summary>
     /// Gets the broker type name (e.g., "RabbitMQ", "Kafka", "AzureServiceBus").
     /// </summary>
-    public string Name { get; init; }
+    /// <exception cref="ArgumentException">
+    /// Thrown when the assigned value contains the reserved '$' separator.
+    /// </exception>
+    public string Name
+    {
+        get;
+        init
+        {
+            _ValidateName(value, nameof(value));
+            field = value ?? string.Empty;
+        }
+    }
 
     /// <summary>
     /// Gets the network endpoint or connection address of the broker.
     /// </summary>
-    public string Endpoint { get; init; }
+    public string Endpoint
+    {
+        get;
+        init => field = value ?? string.Empty;
+    }
+
+    private static void _ValidateName(string? name, string paramName)
+    {
+        if (name?.Contains('$', StringComparison.Ordinal) == true)
+        {
+            throw new ArgumentException("BrokerAddress.Name must not contain the reserved '$' separator.", paramName);
+        }
+    }
 
     /// <summary>
     /// Returns the string representation of the broker address in the format "Name$Endpoint".

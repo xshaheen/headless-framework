@@ -166,6 +166,65 @@ public sealed class ConsumerTuningDurableSettingsTests : TestBase
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
+    [Fact]
+    public void should_reject_tuned_circuit_breaker_open_duration_greater_than_global_max_open_duration()
+    {
+        // given — default global MaxOpenDuration is 240s; per-consumer override asks for 10m
+        using var provider = _BuildProvider(setup =>
+            setup.Tune(_Ledger, consumer => consumer.CircuitBreaker(cb => cb.OpenDuration = TimeSpan.FromMinutes(10)))
+        );
+
+        // when
+        var act = () => _LedgerConsumers(provider);
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*OpenDuration*MaxOpenDuration*");
+    }
+
+    [Fact]
+    public void should_accept_tuned_circuit_breaker_open_duration_up_to_a_raised_global_max_open_duration()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+        {
+            setup.Options.CircuitBreaker.MaxOpenDuration = TimeSpan.FromMinutes(10);
+            setup.Tune(_Ledger, consumer => consumer.CircuitBreaker(cb => cb.OpenDuration = TimeSpan.FromMinutes(10)));
+        });
+
+        // when
+        var consumers = _LedgerConsumers(provider);
+
+        // then
+        consumers
+            .Should()
+            .NotBeEmpty()
+            .And.OnlyContain(x => x.CircuitBreakerOverride!.OpenDuration == TimeSpan.FromMinutes(10));
+    }
+
+    [Fact]
+    public void should_reject_configured_circuit_breaker_open_duration_greater_than_global_max_open_duration()
+    {
+        // given
+        using var provider = _BuildProvider(configureServices: services =>
+            services.AddSingleton<IConfiguration>(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(
+                        new Dictionary<string, string?>(StringComparer.Ordinal)
+                        {
+                            [$"Headless:Messaging:Consumers:{_Ledger}:CircuitBreaker:OpenDuration"] = "00:10:00",
+                        }
+                    )
+                    .Build()
+            )
+        );
+
+        // when
+        var act = () => _LedgerConsumers(provider);
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*OpenDuration*MaxOpenDuration*");
+    }
+
     private static List<ConsumerMetadata> _LedgerConsumers(IServiceProvider provider) =>
         [
             .. provider

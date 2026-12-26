@@ -144,6 +144,70 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_throw_when_token_cancels_after_inner_publish_completed_and_middleware_returns_normally()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddSingleton(cts);
+        services.AddScoped<IPublishMiddleware<PublishContext>, CancelAfterNextPublishMiddleware>();
+        services.AddScoped<IPublishMiddleware<PublishContext>, RecordingPublishMiddlewareA>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var act = async () =>
+            await pipeline.ExecuteAsync(
+                new MiddlewarePayload("hi"),
+                MessageLane.Bus,
+                options: null,
+                _DirectDecision,
+                innerPublish: (_, _) =>
+                {
+                    recorder.Record("inner");
+                    return Task.CompletedTask;
+                },
+                cancellationToken: cts.Token
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+        recorder.Calls.Should().Equal("A.before", "inner", "A.after");
+    }
+
+    [Fact]
+    public async Task should_not_throw_when_inner_middleware_throws_oce_after_inner_publish_completed_and_outer_returns_normally()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddSingleton(cts);
+        services.AddScoped<IPublishMiddleware<PublishContext>, RecordingPublishMiddlewareA>();
+        services.AddScoped<IPublishMiddleware<PublishContext>, MatchingOceAfterNextPublishMiddleware>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var act = async () =>
+            await pipeline.ExecuteAsync(
+                new MiddlewarePayload("hi"),
+                MessageLane.Bus,
+                options: null,
+                _DirectDecision,
+                innerPublish: (_, _) =>
+                {
+                    recorder.Record("inner");
+                    return Task.CompletedTask;
+                },
+                cancellationToken: cts.Token
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+        recorder.Calls.Should().Equal("A.before", "inner", "A.after");
+    }
+
+    [Fact]
     public async Task should_convert_pre_success_aggregate_with_matching_oce_to_oce()
     {
         // given
@@ -165,7 +229,9 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
             );
 
         // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await act.Should().ThrowAsync<OperationCanceledException>())
+            .Which.InnerException.Should()
+            .BeOfType<AggregateException>();
     }
 
     [Fact]
@@ -680,6 +746,16 @@ internal sealed class MixedAggregateAfterNextPublishMiddleware(CancellationToken
             new InvalidOperationException("diagnostic sibling"),
             new OperationCanceledException(source.Token)
         );
+    }
+}
+
+internal sealed class CancelAfterNextPublishMiddleware(CancellationTokenSource source)
+    : IPublishMiddleware<PublishContext>
+{
+    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    {
+        await next();
+        await source.CancelAsync();
     }
 }
 
