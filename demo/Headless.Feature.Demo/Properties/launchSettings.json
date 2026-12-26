@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "Headless.Feature.Demo": {
+      "commandName": "Project",
+      "applicationUrl": "http://localhost:5180",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

@@ -401,6 +401,13 @@
         <Project Path="src/Headless.Jobs.EntityFramework.SqlServer/Headless.Jobs.EntityFramework.SqlServer.csproj" />
         <Project Path="src/Headless.Jobs.Testing/Headless.Jobs.Testing.csproj" />
     </Folder>
+    <Folder Name="/Feature.Demo/">
+        <Project Path="demo/Headless.Feature.Demo.Orders/Headless.Feature.Demo.Orders.csproj" />
+        <Project Path="demo/Headless.Feature.Demo/Headless.Feature.Demo.csproj" />
+    </Folder>
+    <Folder Name="/Feature.Demo/Tests/">
+        <Project Path="tests/Headless.Feature.Demo.Tests.Integration/Headless.Feature.Demo.Tests.Integration.csproj" />
+    </Folder>
     <Folder Name="/Sandboxes/">
         <Project Path="sandboxes/Headless.Dashboards.Sandbox/Headless.Dashboards.Sandbox.csproj" />
     </Folder>
