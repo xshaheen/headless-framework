@@ -115,6 +115,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
                 || !ReferenceEquals(_original.Transaction, Transaction)
                 || Connection.State != ConnectionState.Open
                 || !ReferenceEquals(Transaction.Connection, Connection)
+                || IsTransactionCompleted
             )
             {
                 throw new InvalidOperationException(

@@ -382,6 +382,146 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         maxRunning.Should().Be(1);
     }
 
+    [Fact]
+    public async Task drain_after_cancel_executions_still_runs_accepted_work_and_completes_wait()
+    {
+        var workerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdInitialWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateCalls = 0;
+        var restartedSawCancelled = false;
+
+        await using var scheduler = new JobsTaskScheduler(
+            maxConcurrency: 1,
+            TimeProvider.System,
+            workerStartGate: (_, ct) =>
+            {
+                if (Interlocked.Increment(ref gateCalls) == 1)
+                {
+                    workerEntered.TrySetResult();
+                    return holdInitialWorker.Task.WaitAsync(ct);
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    Volatile.Write(ref restartedSawCancelled, true);
+                }
+
+                return Task.CompletedTask;
+            }
+        );
+
+        await workerEntered.Task.Bounded(_Timeout);
+
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await scheduler.QueueAsync(
+            _ =>
+            {
+                ran.TrySetResult();
+                return Task.CompletedTask;
+            },
+            JobPriority.Normal,
+            AbortToken
+        );
+
+        scheduler.BeginDrain();
+        await scheduler.CancelExecutionsAsync();
+
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+        ran.Task.IsCompletedSuccessfully.Should().BeTrue();
+        Volatile.Read(ref restartedSawCancelled).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task begin_drain_runs_parked_items_without_releasing_unheld_gate_permits()
+    {
+        using var gate = new SemaphoreSlim(0, 1);
+
+        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 2, TimeProvider.System);
+        var ranCount = 0;
+
+        for (var i = 0; i < 3; i++)
+        {
+            await scheduler.QueueAsync(
+                _ =>
+                {
+                    Interlocked.Increment(ref ranCount);
+                    return Task.CompletedTask;
+                },
+                JobPriority.Normal,
+                AbortToken,
+                AbortToken,
+                gate
+            );
+        }
+
+        await Eventually.UntilAsync(() => scheduler.ParkedTasks == 3, _Timeout, cancellationToken: AbortToken);
+
+        scheduler.BeginDrain();
+
+        (await scheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+        Volatile.Read(ref ranCount).Should().Be(3);
+        scheduler.ParkedTasks.Should().Be(0);
+        gate.CurrentCount.Should().Be(0, "drained items never acquired a permit and must not release one");
+        gate.Release();
+        gate.CurrentCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task idle_worker_retirement_ignores_backward_wall_clock_jumps()
+    {
+        var clock = new WallClockJumpableFakeTimeProvider(new DateTimeOffset(2026, 7, 24, 10, 0, 0, TimeSpan.Zero));
+        await using var scheduler = new JobsTaskScheduler(
+            maxConcurrency: 2,
+            clock,
+            idleWorkerTimeout: TimeSpan.FromSeconds(10)
+        );
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+
+        for (var i = 0; i < 2; i++)
+        {
+            await scheduler.QueueAsync(
+                async _ =>
+                {
+                    Interlocked.Increment(ref started);
+                    await release.Task.Bounded();
+                },
+                JobPriority.Normal,
+                AbortToken
+            );
+        }
+
+        await Eventually.UntilAsync(() => Volatile.Read(ref started) == 2, _Timeout, cancellationToken: AbortToken);
+        scheduler.ActiveWorkers.Should().Be(2);
+
+        clock.JumpWallClock(TimeSpan.FromHours(-2));
+        release.SetResult();
+        (await scheduler.WaitForRunningTasksAsync(_Timeout)).Should().BeTrue();
+
+        // Advance monotonic time in bounded steps well below the 2-hour wall-clock jump so a worker that arms its
+        // idle timer after the first advance is still woken deterministically.
+        var advances = 0;
+        await Eventually.UntilAsync(
+            () =>
+            {
+                if (scheduler.ActiveWorkers == 1)
+                {
+                    return true;
+                }
+
+                if (advances < 10)
+                {
+                    advances++;
+                    clock.Advance(TimeSpan.FromSeconds(11));
+                }
+
+                return scheduler.ActiveWorkers == 1;
+            },
+            _Timeout,
+            cancellationToken: AbortToken
+        );
+    }
+
     private static void _SetMax(ref int target, int value)
     {
         int current;

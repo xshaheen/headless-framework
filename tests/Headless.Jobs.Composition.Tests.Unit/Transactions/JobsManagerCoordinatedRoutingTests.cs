@@ -1009,9 +1009,15 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     public async Task keyed_replace_and_cancel_each_enqueue_one_schedule_changed_signal()
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
+        var supersededId = Guid.NewGuid();
         var runId = Guid.NewGuid();
         sut.Writer.WriteKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
-            .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle));
+            .ReturnsForAnyArgs(
+                new KeyedJobWriteResult(
+                    new JobScheduleResult(JobScheduleDisposition.Replaced, runId, 2, JobStatus.Idle),
+                    supersededId
+                )
+            );
         sut.Writer.CancelKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
             .ReturnsForAnyArgs(new JobScheduleResult(JobScheduleDisposition.Cancelled, runId, 2, JobStatus.Cancelled));
         var restarts = 0;
@@ -1629,6 +1635,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // case, which the enlisted receiver refuses.
         DeadRelational,
 
+        // An owned unit of work whose connection is still Open and still referenced by Transaction.Connection
+        // (matching Npgsql after a direct commit/rollback), while IsTransactionCompleted is true.
+        CompletedTransactionRelational,
+
         // An observed-mode unit of work over a live transaction someone else commits — the shape the EF save
         // pipeline enlists its own save in.
         ObservedRelational,
@@ -1716,6 +1726,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 unitOfWorkFactory,
                 ConnectionState.Closed
             ),
+            CoordinatorMode.CompletedTransactionRelational => _OpenRelationalProbe(
+                unitOfWorkServices,
+                unitOfWorkFactory,
+                ConnectionState.Open,
+                isTransactionCompleted: true
+            ),
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
         };
 
@@ -1764,6 +1780,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             Dispatcher = dispatcher,
             Coordinator = coordinator,
             Manager = manager,
+            Registry = _registry,
             Logger = logger,
             Signals = signals,
             SignalsLogger = signalsLogger,
@@ -1773,7 +1790,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     private static UnitOfWorkProbe _OpenRelationalProbe(
         ServiceProvider services,
         IUnitOfWorkFactory factory,
-        ConnectionState connectionState
+        ConnectionState connectionState,
+        bool isTransactionCompleted = false
     )
     {
         return new UnitOfWorkProbe(
@@ -1782,7 +1800,10 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 factory.BeginAsync(
                     _ =>
                         ValueTask.FromResult<IUnitOfWorkResource>(
-                            new FakeRelationalResource(_CreateTransaction(connectionState))
+                            new FakeRelationalResource(
+                                _CreateTransaction(connectionState),
+                                isTransactionCompleted: isTransactionCompleted
+                            )
                         ),
                     cancellationToken: default
                 )
@@ -1938,12 +1959,23 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public required IJobsDispatcher Dispatcher { get; init; }
         public required UnitOfWorkProbe? Coordinator { get; init; }
         public required JobsManager<TimeJobEntity, CronJobEntity> Manager { get; init; }
+        public required JobFunctionRegistry Registry { get; init; }
         public required CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> Logger { get; init; }
         public required JobsPostCommitSignalService Signals { get; init; }
         public required CapturingLogger<JobsPostCommitSignalService> SignalsLogger { get; init; }
 
         // The facade over the singleton core, bound to THIS test's coordinator — the enlisted shape `unit.Jobs`
         // builds in production — or to no unit at all, which is the injected autonomous receiver.
+        public IJobScheduler Jobs =>
+            new UnitOfWorkJobsFeature<TimeJobEntity, CronJobEntity>(
+                Manager,
+                Registry,
+                Substitute.For<IInternalJobManager>(),
+                Scheduler,
+                new JobsRequestSerializationOptions(),
+                JobSchedulingPolicies.Empty
+            ).Bind(Coordinator!);
+
         public ITimeJobManager<TimeJobEntity> Time =>
             new JobsManagerFacade<TimeJobEntity, CronJobEntity>(Manager, Coordinator);
 
@@ -1974,8 +2006,11 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         public override void Rollback() => throw new NotSupportedException();
     }
 
-    private sealed class FakeRelationalResource(DbTransaction transaction, bool isOwned = true)
-        : IRelationalUnitOfWorkResource
+    private sealed class FakeRelationalResource(
+        DbTransaction transaction,
+        bool isOwned = true,
+        bool isTransactionCompleted = false
+    ) : IRelationalUnitOfWorkResource
     {
         public DbConnection Connection => Transaction.Connection!;
 
@@ -1983,7 +2018,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         public bool IsOwned => isOwned;
 
-        public bool IsTransactionCompleted => false;
+        public bool IsTransactionCompleted => isTransactionCompleted;
 
         public ValueTask CommitAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
 

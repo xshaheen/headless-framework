@@ -1824,7 +1824,7 @@ public sealed record CoordinatedFacadeRequest(Guid Id, string Value);
 /// The class the plain coordinated registration names, so scheduling code can address that job without arguments by
 /// its type.
 /// </summary>
-internal sealed class CoordinatedJob : IJob
+public sealed class CoordinatedJob : IJob
 {
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 }
@@ -1839,7 +1839,7 @@ internal static class CoordinatedEnqueueJobs
 #pragma warning restore IDE0060
 }
 
-internal sealed class JobsScheduleMiddlewareProbe
+public sealed class JobsScheduleMiddlewareProbe
 {
     public int Calls { get; private set; }
 

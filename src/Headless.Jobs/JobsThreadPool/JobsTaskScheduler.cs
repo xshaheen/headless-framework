@@ -288,17 +288,25 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         }
     }
 
-    // Returns true when the caller now holds the gate's permit. Otherwise the item is parked and the permit is handed
-    // to it by _ReleaseGate. Acquire-or-park and release-or-hand-off share one lock so a release can never slip
-    // between a failed acquire and the park, and parked items keep their arrival order.
-    private bool _TryAcquireGateOrPark(WorkItem workItem)
+    // Returns true when the item may run immediately — either holding the gate's permit, or without its gate while
+    // draining (draining work only hands its row back and needs no permit). Otherwise the item is parked and the
+    // permit is handed to it by _ReleaseGate. Acquire-or-park, release-or-hand-off, and drain share one lock so a
+    // release or drain can never slip between a failed acquire and the park, and parked items keep their arrival order.
+    private bool _TryAcquireGateOrPark(WorkItem workItem, out WorkItem executableItem)
     {
         var gate = workItem.Gate!;
 
         lock (_parkLock)
         {
+            if (_isDraining)
+            {
+                executableItem = workItem.WithoutGate();
+                return true;
+            }
+
             if (gate.Wait(0))
             {
+                executableItem = workItem;
                 return true;
             }
 
@@ -321,6 +329,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                     }
 
                     Interlocked.Decrement(ref _totalQueuedTasks);
+                    executableItem = default;
                     return false;
                 }
 
@@ -334,6 +343,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             _parkedCount++;
         }
 
+        executableItem = default;
         return false;
     }
 
@@ -426,7 +436,11 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         lock (_workerSlotsLock)
         {
-            if (_shutdownCts.IsCancellationRequested || _disposed || _activeWorkers >= _maxConcurrency)
+            if (
+                (_shutdownCts.IsCancellationRequested && !_isDraining)
+                || _disposed
+                || _activeWorkers >= _maxConcurrency
+            )
             {
                 return;
             }
@@ -483,7 +497,11 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         {
             if (_workerStartGate is not null)
             {
-                await _workerStartGate(workerId, _shutdownCts.Token).ConfigureAwait(false);
+                var gateToken =
+                    _isDraining && _shutdownCts.IsCancellationRequested && !_disposed
+                        ? CancellationToken.None
+                        : _shutdownCts.Token;
+                await _workerStartGate(workerId, gateToken).ConfigureAwait(false);
             }
 
             retired = await _WorkerLoopCoreAsync(workerId).ConfigureAwait(false);
@@ -545,7 +563,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                 restartWorker =
                     !permanentlyDegraded
                     && _totalQueuedTasks > 0
-                    && !_shutdownCts.IsCancellationRequested
+                    && (!_shutdownCts.IsCancellationRequested || _isDraining)
                     && !_disposed;
             }
 
@@ -572,7 +590,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     // Returns true when the worker retired idle, holding a retirement reservation the caller releases.
     private async Task<bool> _WorkerLoopCoreAsync(int workerId)
     {
-        var lastWorkTime = _timeProvider.GetUtcNow().UtcDateTime;
+        var lastWorkTimestamp = _timeProvider.GetTimestamp();
         var localQueue = _workerQueues[workerId];
         var consecutiveStealFailures = 0;
 
@@ -596,9 +614,13 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
             if (foundWork)
             {
-                lastWorkTime = _timeProvider.GetUtcNow().UtcDateTime;
+                lastWorkTimestamp = _timeProvider.GetTimestamp();
 
-                if (workItem.Gate is not null && !workItem.HoldsPermit && !_TryAcquireGateOrPark(workItem))
+                if (
+                    workItem.Gate is not null
+                    && !workItem.HoldsPermit
+                    && !_TryAcquireGateOrPark(workItem, out workItem)
+                )
                 {
                     // Parked behind a full gate: the slot stays free for other functions' work.
                     continue;
@@ -614,7 +636,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                 }
 
                 // No work found - check if we should exit
-                if (_timeProvider.GetUtcNow().UtcDateTime - lastWorkTime > _idleWorkerTimeout)
+                if (_timeProvider.GetElapsedTime(lastWorkTimestamp) > _idleWorkerTimeout)
                 {
                     // Check ALL queues for any remaining work before exiting
                     var anyWorkRemaining = false;
@@ -634,12 +656,12 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                     }
 
                     // Reset timer if we need to stay
-                    lastWorkTime = _timeProvider.GetUtcNow().UtcDateTime;
+                    lastWorkTimestamp = _timeProvider.GetTimestamp();
                 }
 
                 if (consecutiveStealFailures > 3)
                 {
-                    await _WaitForWorkAsync(lastWorkTime).ConfigureAwait(false);
+                    await _WaitForWorkAsync(lastWorkTimestamp).ConfigureAwait(false);
                 }
                 else
                 {
@@ -669,7 +691,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     // Parks the idle worker until an enqueue signals it or the idle timeout is due, so an idle host does not wake.
     // The timeout still matters: it is how a spare worker notices it may retire, and the last worker re-evaluates
     // on the same cadence.
-    private async Task _WaitForWorkAsync(DateTime lastWorkTime)
+    private async Task _WaitForWorkAsync(long lastWorkTimestamp)
     {
         Interlocked.Increment(ref _idleWaiters);
 
@@ -682,7 +704,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                 return;
             }
 
-            var remaining = _idleWorkerTimeout - (_timeProvider.GetUtcNow().UtcDateTime - lastWorkTime);
+            var remaining = _idleWorkerTimeout - _timeProvider.GetElapsedTime(lastWorkTimestamp);
             var timeout = remaining + TimeSpan.FromMilliseconds(1);
             timeout = timeout < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : timeout;
             timeout = timeout > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : timeout;
@@ -694,9 +716,11 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             {
                 await _workSignal.WaitAsync(linked.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!_shutdownCts.IsCancellationRequested)
+            catch (OperationCanceledException)
+                when (!_shutdownCts.IsCancellationRequested || (_isDraining && !_disposed))
             {
-                // Idle timeout elapsed; the loop decides whether to retire.
+                // Idle timeout elapsed, or shutdown cancelled executions during a drain; the loop checks for queued
+                // work and exits once the queues are empty.
             }
         }
         finally
@@ -982,8 +1006,37 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     /// </summary>
     public void BeginDrain()
     {
-        _isDraining = true;
-        _isFrozen = true;
+        List<WorkItem>? drained = null;
+
+        lock (_parkLock)
+        {
+            _isDraining = true;
+            _isFrozen = true;
+
+            if (_parked.Count > 0)
+            {
+                drained = [.. _parked.Values.SelectMany(static queue => queue)];
+
+                _parked.Clear();
+                _parkedClaims.Clear();
+                _parkedCount = 0;
+            }
+        }
+
+        if (drained is null)
+        {
+            return;
+        }
+
+        foreach (var item in drained)
+        {
+            // Keep Gate on the re-queued item so Resume() can still enforce it if the drain ends before dequeue;
+            // _totalQueuedTasks already counts parked items.
+            _IncrementQueuedPriority(item.Priority);
+            _workerQueues[_GetNextQueueIndex()].Enqueue(item, item.Priority);
+            _EnsureWorkerAvailable();
+            _SignalWork();
+        }
     }
 
     /// <summary>

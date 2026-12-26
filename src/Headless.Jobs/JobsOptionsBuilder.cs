@@ -1199,7 +1199,16 @@ public sealed class SchedulerOptionsBuilder
     {
         if (LeaseRenewalInterval is not { } interval)
         {
-            return TimeSpan.FromTicks(LeaseDuration.Ticks / 3);
+            var derived = TimeSpan.FromTicks(LeaseDuration.Ticks / 3);
+            if (derived <= TimeSpan.Zero)
+            {
+                throw new InvalidOperationException(
+                    $"SchedulerOptionsBuilder.LeaseDuration ({LeaseDuration}) is too short to derive a positive "
+                        + "lease renewal interval."
+                );
+            }
+
+            return derived;
         }
 
         if (interval <= TimeSpan.Zero)

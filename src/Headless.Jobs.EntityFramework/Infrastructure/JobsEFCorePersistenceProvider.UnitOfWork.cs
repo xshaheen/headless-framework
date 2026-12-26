@@ -33,7 +33,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         var connection = relationalResource.Connection;
         var transaction = relationalResource.Transaction;
-        if (connection.State != ConnectionState.Open || !ReferenceEquals(transaction.Connection, connection))
+        if (
+            connection.State != ConnectionState.Open
+            || !ReferenceEquals(transaction.Connection, connection)
+            || relationalResource.IsTransactionCompleted
+        )
         {
             throw new InvalidOperationException(
                 "Atomic Jobs enlistment requires the exact live, open caller connection and its active transaction."
@@ -81,7 +85,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteKeyedTimeJobAsync(
+    async Task<KeyedJobWriteResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteKeyedTimeJobAsync(
         JobKey key,
         TTimeJob job,
         long? expectedGeneration,
@@ -90,14 +94,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
-        var result = await _WithSavepointAsync(
+        var writeResult = await _WithSavepointAsync(
                 context,
                 "keyed Jobs operation",
                 () => _ScheduleKeyedAsync(context, key, job, expectedGeneration, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return result with { IsProvisional = true };
+        return writeResult with { Result = writeResult.Result with { IsProvisional = true } };
     }
 
     async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.CancelKeyedTimeJobAsync(

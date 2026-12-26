@@ -35,6 +35,11 @@ internal readonly struct WorkItem(
         return new WorkItem(Work, UserToken, Gate, Priority, holdsPermit: true, claim: Claim);
     }
 
+    public WorkItem WithoutGate()
+    {
+        return new WorkItem(Work, UserToken, gate: null, Priority, holdsPermit: false, claim: Claim);
+    }
+
     public bool Equals(WorkItem other)
     {
         return ReferenceEquals(Work, other.Work) && UserToken.Equals(other.UserToken);
