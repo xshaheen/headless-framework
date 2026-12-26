@@ -18,6 +18,8 @@ using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
+#pragma warning disable HF2010 // The tests commit a rival save on purpose while a unit is open, to prove how the two meet.
+
 /// <summary>
 /// <c>unit.Settings</c> on every raw-ADO settings provider: a write commits or rolls back with the caller's unit, the
 /// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an

@@ -29,8 +29,19 @@ internal static class UnitScope
         "OnFailed",
     ];
 
+    private const string _RequiredUnitMember = "GetRequiredUnitOfWork";
+    private const string _ContextUnitMember = "UnitOfWork";
+
+    /// <summary>The contexts that carry a consumer's unit. Each has the two members named above.</summary>
+    private static readonly HashSet<string> _ConsumerContexts =
+    [
+        with(StringComparer.Ordinal),
+        "Headless.Messaging.ConsumeContext",
+        "Headless.Messaging.ConsumeBatchContext",
+    ];
+
     /// <summary>Returns the innermost eligible unit at <paramref name="call"/>, or <see langword="null"/> when none is.</summary>
-    public static ISymbol? Find(
+    public static UnitInScope? Find(
         SemanticModel model,
         InvocationExpressionSyntax call,
         INamedTypeSymbol unitOfWorkType,
@@ -38,30 +49,47 @@ internal static class UnitScope
     )
     {
         var position = call.SpanStart;
-        ISymbol? chosen = null;
+        UnitInScope? chosen = null;
         var chosenPosition = -1;
 
         foreach (var symbol in model.LookupSymbols(position))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (
-                _UnitDeclaration(symbol, unitOfWorkType, cancellationToken) is not { } declaration
-                || declaration.SpanStart <= chosenPosition
-            )
+            if (_Declaration(symbol, unitOfWorkType, cancellationToken) is not { } declaration)
             {
                 continue;
             }
 
-            if (_IsEligible(model, call, symbol, declaration, unitOfWorkType, cancellationToken))
+            if (declaration.SpanStart <= chosenPosition)
             {
-                chosen = symbol;
+                continue;
+            }
+
+            var text = IsUnitOfWork(_TypeOf(symbol)!, unitOfWorkType)
+                ? _HeldUnit(model, call, symbol, declaration, unitOfWorkType, cancellationToken)
+                : _ConsumerUnit(model, call, symbol, declaration, unitOfWorkType, cancellationToken);
+
+            if (text is not null)
+            {
+                chosen = new UnitInScope(text);
                 chosenPosition = declaration.SpanStart;
             }
         }
 
         return chosen;
     }
+
+    /// <summary>
+    /// Whether a statement that runs on every path to <paramref name="call"/> has already completed, rolled back, or
+    /// disposed <paramref name="unit"/>.
+    /// </summary>
+    public static bool IsEndedBefore(
+        SemanticModel model,
+        InvocationExpressionSyntax call,
+        ISymbol unit,
+        CancellationToken cancellationToken
+    ) => _EndedBefore(call, expression => _IsReferenceTo(model, expression, unit, cancellationToken));
 
     /// <summary>Whether <paramref name="type"/> is <c>IUnitOfWork</c>, whatever its nullable annotation.</summary>
     public static bool IsUnitOfWork(ITypeSymbol type, INamedTypeSymbol unitOfWorkType) =>
@@ -70,26 +98,48 @@ internal static class UnitScope
             unitOfWorkType
         );
 
-    /// <summary>The declaration of a unit-of-work local or parameter, or <see langword="null"/> when the symbol is not one.</summary>
-    private static SyntaxNode? _UnitDeclaration(
+    private static bool _IsConsumerContext(ITypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (_ConsumerContexts.Contains(current.ToDisplayString()))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ITypeSymbol? _TypeOf(ISymbol symbol) =>
+        symbol switch
+        {
+            ILocalSymbol local => local.Type,
+            // An out parameter is unassigned on entry, and a primary-constructor parameter is type state, like a field.
+            IParameterSymbol { RefKind: not RefKind.Out } parameter when !_IsPrimaryConstructorParameter(parameter) =>
+                parameter.Type,
+            _ => null,
+        };
+
+    /// <summary>
+    /// The declaration of a local or parameter that holds a unit of work, or of a parameter that holds a consumer's
+    /// context; <see langword="null"/> for any other symbol.
+    /// </summary>
+    private static SyntaxNode? _Declaration(
         ISymbol symbol,
         INamedTypeSymbol unitOfWorkType,
         CancellationToken cancellationToken
     )
     {
-        var isUnit = symbol switch
-        {
-            ILocalSymbol local => IsUnitOfWork(local.Type, unitOfWorkType),
-            // An out parameter is unassigned on entry, and a primary-constructor parameter is type state, like a field.
-            IParameterSymbol { RefKind: not RefKind.Out } parameter => IsUnitOfWork(parameter.Type, unitOfWorkType)
-                && !_IsPrimaryConstructorParameter(parameter),
-            _ => false,
-        };
+        var holdsUnit =
+            _TypeOf(symbol) is { } type
+            && (IsUnitOfWork(type, unitOfWorkType) || (symbol is IParameterSymbol && _IsConsumerContext(type)));
 
-        return isUnit ? symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) : null;
+        return holdsUnit ? symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) : null;
     }
 
-    private static bool _IsEligible(
+    /// <summary>The name of a local or parameter whose unit the call can still write through.</summary>
+    private static string? _HeldUnit(
         SemanticModel model,
         InvocationExpressionSyntax call,
         ISymbol unit,
@@ -101,35 +151,114 @@ internal static class UnitScope
         // LookupSymbols returns every local of the enclosing block, including one declared after the call.
         if (unit is ILocalSymbol && declaration.Span.End > call.SpanStart)
         {
-            return false;
+            return null;
         }
 
-        if (_CrossesBoundary(model, call, declaration, unitOfWorkType, cancellationToken))
+        // The syntactic checks run before data-flow analysis, which costs more.
+        if (
+            _CrossesBoundary(model, call, declaration, unitOfWorkType, cancellationToken)
+            || _IsMock(model, declaration, cancellationToken)
+            || IsEndedBefore(model, call, unit, cancellationToken)
+            || (unit is ILocalSymbol && !_IsDefinitelyAssigned(model, call, declaration, unit))
+        )
         {
-            return false;
+            return null;
         }
 
-        // The syntactic completion check runs before data-flow analysis, which costs more.
-        if (_CompletedBefore(model, call, unit, cancellationToken))
+        // None means nullable analysis is off at the call and cannot tell, so the unit counts.
+        return _FlowState(model, call, unit.Name) is NullableFlowState.NotNull or NullableFlowState.None
+            ? unit.Name
+            : null;
+    }
+
+    /// <summary>Whether a mocking library made the unit, as in <c>var unit = Substitute.For&lt;IUnitOfWork&gt;()</c>.</summary>
+    private static bool _IsMock(SemanticModel model, SyntaxNode declaration, CancellationToken cancellationToken) =>
+        declaration is VariableDeclaratorSyntax { Initializer.Value: { } value }
+        && Mocks.Declares(model.GetSymbolInfo(value, cancellationToken).Symbol);
+
+    /// <summary>
+    /// The expression that reads a consumer's unit from its context, when the code proves the delivery has one. The
+    /// consumer's type cannot prove it: the host's inbox guarantee, the storage, and every-instance delivery decide
+    /// whether a delivery opens a unit. The code proves it where it has checked <c>context.UnitOfWork</c> for null, or
+    /// where it calls <c>context.GetRequiredUnitOfWork()</c>, which throws without one.
+    /// </summary>
+    private static string? _ConsumerUnit(
+        SemanticModel model,
+        InvocationExpressionSyntax call,
+        ISymbol context,
+        SyntaxNode declaration,
+        INamedTypeSymbol unitOfWorkType,
+        CancellationToken cancellationToken
+    )
+    {
+        // The consumer can end its unit through any name it gave it, so ending any unit counts.
+        if (
+            _CrossesBoundary(model, call, declaration, unitOfWorkType, cancellationToken)
+            || _EndedBefore(call, expression =>
+                model.GetTypeInfo(expression, cancellationToken).Type is { } type && IsUnitOfWork(type, unitOfWorkType)
+            )
+        )
         {
-            return false;
+            return null;
         }
 
-        if (unit is ILocalSymbol && !_IsDefinitelyAssigned(model, call, declaration, unit))
+        var property = context.Name + "." + _ContextUnitMember;
+
+        // Unlike a held unit, a context is no proof by itself, so a flow state that cannot tell does not count.
+        if (_FlowState(model, call, property) is NullableFlowState.NotNull)
         {
-            return false;
+            return property;
         }
 
-        var flowState = model
+        return _RequiresUnit(model, call, context, cancellationToken)
+            ? context.Name + "." + _RequiredUnitMember + "()"
+            : null;
+    }
+
+    private static NullableFlowState _FlowState(SemanticModel model, SyntaxNode position, string expression) =>
+        model
             .GetSpeculativeTypeInfo(
-                call.SpanStart,
-                SyntaxFactory.IdentifierName(unit.Name),
+                position.SpanStart,
+                SyntaxFactory.ParseExpression(expression),
                 SpeculativeBindingOption.BindAsExpression
             )
             .Nullability.FlowState;
 
-        // None means nullable analysis is off at the call and cannot tell, so the unit counts.
-        return flowState is NullableFlowState.NotNull or NullableFlowState.None;
+    /// <summary>
+    /// Whether a statement on the same path as the call asks <paramref name="context"/> for its required unit, before the
+    /// call or after it.
+    /// </summary>
+    private static bool _RequiresUnit(
+        SemanticModel model,
+        InvocationExpressionSyntax call,
+        ISymbol context,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var ancestor in call.AncestorsAndSelf())
+        {
+            if (ControlFlow.IsMember(ancestor))
+            {
+                return false;
+            }
+
+            var asked = (ControlFlow.StatementsOf(ancestor) ?? []).Any(statement =>
+                ControlFlow
+                    .CallsThatRan(statement)
+                    .Any(candidate =>
+                        candidate.Expression
+                            is MemberAccessExpressionSyntax { Name.Identifier.ValueText: _RequiredUnitMember } access
+                        && _IsReferenceTo(model, access.Expression, context, cancellationToken)
+                    )
+            );
+
+            if (asked)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -157,7 +286,7 @@ internal static class UnitScope
                 return false;
             }
 
-            if (_IsStatic(ancestor) || _IsCompletionCallback(model, ancestor, unitOfWorkType, cancellationToken))
+            if (_IsStatic(ancestor) || IsCompletionCallback(model, ancestor, unitOfWorkType, cancellationToken))
             {
                 return true;
             }
@@ -174,7 +303,7 @@ internal static class UnitScope
             _ => false,
         };
 
-    private static bool _IsCompletionCallback(
+    public static bool IsCompletionCallback(
         SemanticModel model,
         SyntaxNode function,
         INamedTypeSymbol unitOfWorkType,
@@ -183,23 +312,16 @@ internal static class UnitScope
     {
         if (function is AnonymousFunctionExpressionSyntax)
         {
-            // A cast or parentheses around the lambda, as in unit.OnCompleted((Func<ValueTask>)(async () => ...)),
-            // still passes it straight to the registration.
-            var outer = function.Parent;
+            var target = UnitOfWorkBlock.TargetOf(function);
 
-            while (outer is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+            if (target is ArgumentSyntax argument)
             {
-                outer = outer.Parent;
-            }
-
-            if (outer is ArgumentSyntax argument)
-            {
-                return _IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken);
+                return IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken);
             }
 
             // A lambda stored in a local first, as in var notify = async () => ...; unit.OnCompleted(notify), is a
             // callback when that local is what gets registered.
-            return outer is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+            return target is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
                 && model.GetDeclaredSymbol(declarator, cancellationToken) is ILocalSymbol delegateLocal
                 && _IsRegisteredByName(
                     model,
@@ -243,7 +365,7 @@ internal static class UnitScope
                     model.GetSymbolInfo(identifier, cancellationToken).Symbol,
                     symbol
                 )
-                && _IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken)
+                && IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken)
             )
             {
                 return true;
@@ -261,7 +383,7 @@ internal static class UnitScope
         node.Ancestors().FirstOrDefault(ancestor => ancestor is MemberDeclarationSyntax and not GlobalStatementSyntax)
         ?? node.SyntaxTree.GetRoot();
 
-    private static bool _IsCallbackRegistration(
+    public static bool IsCallbackRegistration(
         SemanticModel model,
         ArgumentSyntax argument,
         INamedTypeSymbol unitOfWorkType,
@@ -318,51 +440,32 @@ internal static class UnitScope
     }
 
     /// <summary>
-    /// Whether a statement that runs on every path to the call has already completed, rolled back, or disposed the unit.
-    /// Only statements that sit directly in a block enclosing the call count; a rollback inside an early-exit branch
-    /// leaves the unit live on the path that reaches the call. The walk continues out of a lambda, because its body
-    /// cannot run before the lambda is created, but stops at a local function, which can be called from anywhere.
+    /// Whether a statement that runs on every path to the call has already ended the unit. Only statements that sit
+    /// directly in a block enclosing the call count; a rollback inside an early-exit branch leaves the unit live on the
+    /// path that reaches the call. The walk continues out of a lambda, because its body cannot run before the lambda is
+    /// created, but stops at a local function, which can be called from anywhere.
     /// </summary>
-    private static bool _CompletedBefore(
-        SemanticModel model,
-        InvocationExpressionSyntax call,
-        ISymbol unit,
-        CancellationToken cancellationToken
-    )
+    private static bool _EndedBefore(InvocationExpressionSyntax call, Func<ExpressionSyntax, bool> isUnit)
     {
         SyntaxNode current = call;
 
         foreach (var ancestor in call.Ancestors())
         {
-            if (ancestor is LocalFunctionStatementSyntax or (MemberDeclarationSyntax and not GlobalStatementSyntax))
+            if (ancestor is LocalFunctionStatementSyntax || ControlFlow.IsMember(ancestor))
             {
                 return false;
             }
 
-            IEnumerable<StatementSyntax>? siblings = ancestor switch
+            foreach (var statement in ControlFlow.StatementsOf(ancestor) ?? [])
             {
-                BlockSyntax block => block.Statements,
-                SwitchSectionSyntax section => section.Statements,
-                // Top-level statements are global statements of the file, not a block.
-                CompilationUnitSyntax root => root
-                    .Members.OfType<GlobalStatementSyntax>()
-                    .Select(global => global.Statement),
-                _ => null,
-            };
-
-            if (siblings is not null)
-            {
-                foreach (var statement in siblings)
+                if (statement.SpanStart >= current.SpanStart)
                 {
-                    if (statement.SpanStart >= current.SpanStart)
-                    {
-                        break;
-                    }
+                    break;
+                }
 
-                    if (_IsCompletionStatement(model, statement, unit, cancellationToken))
-                    {
-                        return true;
-                    }
+                if (_Ends(statement, isUnit))
+                {
+                    return true;
                 }
             }
 
@@ -372,40 +475,111 @@ internal static class UnitScope
         return false;
     }
 
-    private static bool _IsCompletionStatement(
-        SemanticModel model,
-        StatementSyntax statement,
-        ISymbol unit,
-        CancellationToken cancellationToken
-    )
+    /// <summary>
+    /// Whether the unit has ended wherever code after <paramref name="statement"/> runs: every branch ends it or leaves,
+    /// as in <c>if (saved) { await unit.CompleteAsync(); } else { await unit.RollbackAsync(); }</c>.
+    /// </summary>
+    private static bool _Ends(StatementSyntax statement, Func<ExpressionSyntax, bool> isUnit) =>
+        statement switch
+        {
+            ExpressionStatementSyntax { Expression: var expression } => _Ends(expression, isUnit),
+            LocalDeclarationStatementSyntax local => local.Declaration.Variables.Any(variable =>
+                variable.Initializer is { Value: var value } && _Ends(value, isUnit)
+            ),
+            BlockSyntax block => block.Statements.Any(inner => _Ends(inner, isUnit)),
+            IfStatementSyntax { Else: { } @else } branch => _EndsOrExits(branch.Statement, isUnit)
+                && _EndsOrExits(@else.Statement, isUnit),
+            SwitchStatementSyntax @switch => @switch.Sections.Any(_IsDefault)
+                && @switch.Sections.All(section => _Ends(section, isUnit)),
+            TryStatementSyntax attempt => (attempt.Finally is { Block: var last } && _Ends(last, isUnit))
+                || (
+                    _Ends(attempt.Block, isUnit) && attempt.Catches.All(handler => _EndsOrExits(handler.Block, isUnit))
+                ),
+            UsingStatementSyntax @using => (@using.Expression is { } resource && isUnit(resource))
+                || _Ends(@using.Statement, isUnit),
+            LockStatementSyntax @lock => _Ends(@lock.Statement, isUnit),
+            _ => false,
+        };
+
+    private static bool _EndsOrExits(StatementSyntax statement, Func<ExpressionSyntax, bool> isUnit) =>
+        ControlFlow.Exits(statement) || _Ends(statement, isUnit);
+
+    /// <summary>
+    /// Whether a switch section ends the unit before it leaves the switch. A <see langword="break"/> leaves the switch and not the
+    /// method, so it is no exit, and one that sits deeper in the section can skip the statement that ends the unit.
+    /// </summary>
+    private static bool _Ends(SwitchSectionSyntax section, Func<ExpressionSyntax, bool> isUnit)
     {
-        if (statement is not ExpressionStatementSyntax { Expression: var expression })
-        {
-            return false;
-        }
+        var statements = section.Statements.SelectMany(statement =>
+            statement is BlockSyntax block ? (IEnumerable<StatementSyntax>)block.Statements : [statement]
+        );
 
-        if (expression is AwaitExpressionSyntax awaited)
+        foreach (var statement in statements)
         {
-            expression = awaited.Expression;
-        }
-
-        if (
-            expression is InvocationExpressionSyntax
+            if (_Ends(statement, isUnit))
             {
-                Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } configureAwait,
+                return true;
             }
-        )
-        {
-            expression = configureAwait.Expression;
+
+            if (_BreaksSwitch(statement))
+            {
+                return false;
+            }
+
+            if (ControlFlow.Exits(statement))
+            {
+                return true;
+            }
         }
 
-        return expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax memberAccess }
-            && _CompletionMembers.Contains(memberAccess.Name.Identifier.ValueText)
-            && SymbolEqualityComparer.Default.Equals(
-                model.GetSymbolInfo(memberAccess.Expression, cancellationToken).Symbol,
-                unit
-            );
+        return false;
     }
+
+    private static bool _IsDefault(SwitchSectionSyntax section) =>
+        section.Labels.Any(label => label.IsKind(SyntaxKind.DefaultSwitchLabel));
+
+    private static bool _BreaksSwitch(StatementSyntax statement) =>
+        statement
+            .DescendantNodesAndSelf(node =>
+                !ControlFlow.IsFunction(node)
+                && node
+                    is not (
+                        SwitchStatementSyntax
+                        or WhileStatementSyntax
+                        or DoStatementSyntax
+                        or ForStatementSyntax
+                        or CommonForEachStatementSyntax
+                    )
+            )
+            .Any(node => node is BreakStatementSyntax);
+
+    private static bool _Ends(ExpressionSyntax expression, Func<ExpressionSyntax, bool> isUnit) =>
+        expression switch
+        {
+            AwaitExpressionSyntax awaited => _Ends(awaited.Expression, isUnit),
+            ParenthesizedExpressionSyntax parenthesized => _Ends(parenthesized.Expression, isUnit),
+            AssignmentExpressionSyntax assignment => _Ends(assignment.Right, isUnit),
+            ConditionalExpressionSyntax conditional => _Ends(conditional.WhenTrue, isUnit)
+                && _Ends(conditional.WhenFalse, isUnit),
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access } => access
+                .Name
+                .Identifier
+                .ValueText
+                is "ConfigureAwait"
+                ? _Ends(access.Expression, isUnit)
+                : _CompletionMembers.Contains(access.Name.Identifier.ValueText) && isUnit(access.Expression),
+            _ => false,
+        };
+
+    private static bool _IsReferenceTo(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        ISymbol symbol,
+        CancellationToken cancellationToken
+    ) =>
+        expression is IdentifierNameSyntax identifier
+        && string.Equals(identifier.Identifier.ValueText, symbol.Name, StringComparison.Ordinal)
+        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier, cancellationToken).Symbol, symbol);
 
     private static bool _IsPrimaryConstructorParameter(IParameterSymbol parameter) =>
         parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Constructor } constructor

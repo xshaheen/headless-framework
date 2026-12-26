@@ -300,7 +300,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-A manager write inside a unit still commits alone; with `Headless.UnitOfWork.Analyzers` referenced, [HF2010](diagnostics.md#hf2010) reports it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) fails the build on it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 - **Which unit joins.** A unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw-ADO unit (`RunAsync(connection, …)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Permissions` also throws `InvalidOperationException` when `AddHeadlessPermissions` was not called.
 - **After commit.** The cache entries and `PermissionGrantChangedMessage` follow the commit, under the tenant that made the write. A rolled-back unit does neither.

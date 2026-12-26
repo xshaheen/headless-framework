@@ -4,11 +4,12 @@ using System.Reflection;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork.Analyzers;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tests;
 
 /// <summary>
-/// Keeps every rule consistent: text comes from resources and the rule is a suggestion by default. Release tracking
+/// Keeps every rule consistent: text comes from resources and the rule fails the build by default. Release tracking
 /// of IDs and severities is enforced separately at build time.
 /// </summary>
 public sealed class DiagnosticDescriptorMetadataTests : TestBase
@@ -22,9 +23,26 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         _Descriptors()
             .Select(descriptor => descriptor.Id)
             .Should()
-            .BeEquivalentTo(["HF2001", "HF2002", "HF2003", "HF2004", "HF2005", "HF2006", "HF2008", "HF2010"]);
-        new AutonomousReceiverAnalyzer()
-            .SupportedDiagnostics.Concat(new TrackedContextAnalyzer().SupportedDiagnostics)
+            .BeEquivalentTo([
+                "HF2001",
+                "HF2002",
+                "HF2003",
+                "HF2004",
+                "HF2005",
+                "HF2006",
+                "HF2007",
+                "HF2008",
+                "HF2009",
+                "HF2010",
+            ]);
+        new DiagnosticAnalyzer[]
+        {
+            new AutonomousReceiverAnalyzer(),
+            new SendInsideBlockAnalyzer(),
+            new EnqueueAfterBlockAnalyzer(),
+            new TrackedContextAnalyzer(),
+        }
+            .SelectMany(analyzer => analyzer.SupportedDiagnostics)
             .Select(descriptor => descriptor.Id)
             .Should()
             .BeEquivalentTo(_Descriptors().Select(descriptor => descriptor.Id));
@@ -32,7 +50,7 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
 
     [Theory]
     [MemberData(nameof(DiagnosticIds))]
-    public void should_read_text_from_resources_and_default_to_a_suggestion(string id)
+    public void should_read_text_from_resources_and_fail_the_build_by_default(string id)
     {
         var descriptor = _Descriptor(id);
 
@@ -55,7 +73,14 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
             .NotBeNullOrWhiteSpace()
             .And.NotEndWith("Description");
         descriptor.Category.Should().Be("Headless.UnitOfWork.Analyzers");
-        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Info);
+        // The tracked-context rule reads which path may run, so it warns; every other rule names a call that is there.
+        descriptor
+            .DefaultSeverity.Should()
+            .Be(
+                string.Equals(id, "HF2006", StringComparison.Ordinal)
+                    ? DiagnosticSeverity.Warning
+                    : DiagnosticSeverity.Error
+            );
         descriptor.IsEnabledByDefault.Should().BeTrue();
     }
 

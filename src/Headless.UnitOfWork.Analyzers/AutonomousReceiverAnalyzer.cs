@@ -16,11 +16,11 @@ namespace Headless.UnitOfWork.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 {
-    /// <summary>Diagnostic property holding the name of the unit of work in scope.</summary>
+    /// <summary>Diagnostic property holding the expression that reads the unit of work in scope, such as <c>unit</c>.</summary>
     internal const string UnitProperty = "Unit";
 
     /// <summary>
-    /// Diagnostic property holding the enlisted receiver to write after <c>unit.</c>, such as <c>Outbox</c>. Present only
+    /// Diagnostic property holding the enlisted receiver to write after the unit and a dot, such as <c>Outbox</c>. Present only
     /// when the rewritten call binds, so the code fix offers itself exactly when the swap is one-to-one.
     /// </summary>
     internal const string ReceiverProperty = "Receiver";
@@ -30,8 +30,6 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
     /// <c>SetAsync</c> for <c>SetAndCommitAsync</c>.
     /// </summary>
     internal const string MemberProperty = "Member";
-
-    private const string _UnitOfWorkMetadataName = "Headless.UnitOfWork.IUnitOfWork";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [.. ReceiverRule.All.Select(rule => rule.Descriptor).Distinct()];
@@ -45,7 +43,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
     private static void _OnCompilationStart(CompilationStartAnalysisContext context)
     {
-        var unitOfWorkType = context.Compilation.GetTypeByMetadataName(_UnitOfWorkMetadataName);
+        var unitOfWorkType = context.Compilation.GetTypeByMetadataName(UnitOfWorkBlock.UnitOfWorkMetadataName);
 
         if (unitOfWorkType is null)
         {
@@ -95,7 +93,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         if (
             !memberNames.Contains(invocation.TargetMethod.Name)
             || invocation.Syntax is not InvocationExpressionSyntax syntax
-            || InvocationShape.ExtendedType(invocation.TargetMethod) is not INamedTypeSymbol extendedType
+            || ExtendedMember.TypeOf(invocation.TargetMethod) is not INamedTypeSymbol extendedType
         )
         {
             return;
@@ -103,7 +101,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
         var match = _Match(rules, invocation.TargetMethod.Name, extendedType);
 
-        if (match is null || invocation.SemanticModel is not { } model)
+        if (match is null || invocation.SemanticModel is not { } model || Mocks.IsSetupOrCheck(invocation))
         {
             return;
         }
@@ -121,7 +119,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
         if (rule.Accessor is not { } accessor)
         {
-            context.ReportDiagnostic(Diagnostic.Create(rule.Descriptor, syntax.GetLocation(), unit.Name, member));
+            context.ReportDiagnostic(Diagnostic.Create(rule.Descriptor, syntax.GetLocation(), unit.Text, member));
             return;
         }
 
@@ -129,7 +127,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         var enlistedMember = ReceiverRule.EnlistedMember(member);
         var isRenamed = !string.Equals(enlistedMember, member, StringComparison.Ordinal);
         var properties = ImmutableDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
-        properties[UnitProperty] = unit.Name;
+        properties[UnitProperty] = unit.Text;
 
         if (match.Enlisted is { } enlisted && _CanRewrite(rule, enlisted, enlistedMember, extendedType, model, syntax))
         {
@@ -146,8 +144,8 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
                 rule.Descriptor,
                 syntax.GetLocation(),
                 properties.ToImmutable(),
-                unit.Name,
-                unit.Name + "." + receiverDisplay + (isRenamed ? "." + enlistedMember : string.Empty)
+                unit.Text,
+                unit.Text + "." + receiverDisplay + (isRenamed ? "." + enlistedMember : string.Empty)
             )
         );
     }

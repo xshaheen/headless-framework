@@ -139,10 +139,12 @@ A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type 
 
 ### Build rules
 
-The package adds analyzers to every C# project that reaches it, through any number of packages, once each. All of them report errors. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
+The package adds analyzers to every C# project that reaches it, through any number of packages, once each. All of them report errors, except HF2006, which warns. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
 
 - [HE004](diagnostics.md#he004): a Minimal API handler returns a raw `Result`.
 - [HE006](diagnostics.md#he006) and [HE007](diagnostics.md#he007): an endpoint group is mapped by hand, or under a condition that does not leave it out.
+- [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005) and [HF2007](diagnostics.md#hf2007)–[HF2010](diagnostics.md#hf2010): a write, a send, or an enqueue that [leaves the unit of work](unit-of-work.md#build-errors-for-a-write-that-leaves-the-unit).
+- [HF2006](diagnostics.md#hf2006): a unit of work that would begin on a context already tracking entities.
 - [HF3001](diagnostics.md#hf3001) and [HF3002](diagnostics.md#hf3002): a result or a send response that nobody reads.
 - [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
 - [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, or definition key that is not declared once.

@@ -17,7 +17,6 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     : TestBase,
         IClassFixture<AnalyzerDeliveryTests.PackageFeed>
 {
-    private const string _AnalyzerFileName = "Headless.Analyzers.dll";
     private const string _GeneratorFileName = "Headless.Modules.SourceGenerator.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
     private const string _DocsProject = "src/Headless.Docs/Headless.Docs.csproj";
@@ -26,6 +25,14 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     private const string _PrimitivesAbstractionsProject =
         "src/Headless.Generator.Primitives.Abstractions/Headless.Generator.Primitives.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
+
+    // What every project gets, whether or not it asks for a module.
+    private static readonly string[] _AnalyzerFileNames =
+    [
+        "Headless.Analyzers.dll",
+        "Headless.UnitOfWork.Analyzers.dll",
+        "Headless.UnitOfWork.Analyzers.CodeFixes.dll",
+    ];
 
     // The jobs contracts and every package they bring.
     private static readonly string[] _JobsProjects =
@@ -51,7 +58,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         entries
             .Where(name => name.StartsWith("tools/", StringComparison.Ordinal))
             .Should()
-            .BeEquivalentTo($"tools/roslyn/{_AnalyzerFileName}", $"tools/roslyn/{_GeneratorFileName}");
+            .BeEquivalentTo(_AnalyzerFileNames.Append(_GeneratorFileName).Select(name => $"tools/roslyn/{name}"));
         entries.Should().NotContain(name => name.StartsWith("analyzers/", StringComparison.Ordinal));
     }
 
@@ -68,7 +75,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         (await _GetAnalyzersAsync(project, "ResolveLockFileAnalyzers", AbortToken))
             .Should()
-            .BeEquivalentTo(_AnalyzerFileName, _GeneratorFileName);
+            .BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
     }
 
     [Fact]
@@ -92,6 +99,29 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         build.ExitCode.Should().NotBe(0);
         build.Output.ToString().Should().Contain("error HF3002");
+    }
+
+    [Fact]
+    public async Task should_fail_the_build_of_a_consumer_that_cancels_a_job_on_its_own_inside_a_unit()
+    {
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+
+            public sealed class CancelOrder(IJobScheduler scheduler)
+            {
+                public Task HandleAsync(IUnitOfWork unit, Guid reminderId) => scheduler.CancelAsync(reminderId);
+            }
+            """;
+        var project = await feed.WriteProjectAsync("Consumer", ["Headless.Jobs.Abstractions"], source, AbortToken);
+
+        // A plain build with no .editorconfig, and no warning about the assembly that holds only code fixes.
+        var build = await _RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        build.ExitCode.Should().NotBe(0);
+        build.Output.ToString().Should().Contain("error HF2008").And.NotContain("warning ");
     }
 
     [Fact]
@@ -239,7 +269,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             "-p:BuildProjectReferences=false"
         );
 
-        analyzers.Should().Equal(_AnalyzerFileName);
+        analyzers.Should().BeEquivalentTo(_AnalyzerFileNames);
     }
 
     [Fact]
@@ -275,7 +305,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             $"-p:GenerateHeadlessAppModule={property}"
         );
 
-        analyzers.Should().BeEquivalentTo(_AnalyzerFileName, _GeneratorFileName);
+        analyzers.Should().BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
     }
 
     private static async Task<IReadOnlyList<string>> _GetAnalyzersAsync(

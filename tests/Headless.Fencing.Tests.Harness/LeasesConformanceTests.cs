@@ -407,7 +407,9 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             {
                 await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
+#pragma warning disable HF2004 // The rival grant runs outside the unit on purpose, to wait on the row that the unit holds.
                 pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
+#pragma warning restore HF2004
                 var first = await Task.WhenAny(
                     pending,
                     // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
@@ -439,7 +441,9 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
             async unit =>
             {
                 enlisted = await unit.Leases.GrantAsync(kind, resource, ShortDuration, AbortToken);
+#pragma warning disable HF2004 // The rival grant runs outside the unit on purpose, to wait on the row that the unit holds.
                 pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
+#pragma warning restore HF2004
 
                 // Held open past the enlisted lease's expiry, so the waiter takes it over once the unit commits.
                 // real-wait: the enlisted lease must expire on the database's own clock while the waiter stays blocked behind its row lock, which no other connection can age and no event reports

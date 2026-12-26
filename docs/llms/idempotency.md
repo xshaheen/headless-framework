@@ -150,7 +150,7 @@ Enlisted calls (`unit.Idempotency.*`) follow the same rules as `unit.Leases` and
 
 `unit.Idempotency.FenceAsync` takes the record row with an update-intent lock held until the unit ends, then refuses with `StaleAdmissionException` unless the record is still pending at the admission's generation with a live lease by the database clock. A concurrent admission of the key waits on that row and then sees the unit's committed outcome.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2005](diagnostics.md#hf2005) reports an `IIdempotentOperations` admit, complete, set-recovery-point, tag, replace, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Idempotency`. The cache provider refuses every `unit.Idempotency` call and SQLite refuses enlisted admission, so a host on those providers sets `dotnet_diagnostic.HF2005.severity = none` rather than applying the fix.
+[HF2005](diagnostics.md#hf2005) reports an `IIdempotentOperations` admit, complete, set-recovery-point, tag, replace, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Idempotency`. The cache provider refuses every `unit.Idempotency` call and SQLite refuses enlisted admission, so a host on those providers sets `dotnet_diagnostic.HF2005.severity = none` rather than applying the fix.
 
 ## HTTP composition
 

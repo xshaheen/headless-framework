@@ -19,8 +19,8 @@ namespace Headless.UnitOfWork.Analyzers.CodeFixes;
 /// </summary>
 /// <remarks>
 /// The analyzer decides whether a call is one-to-one and records the unit, receiver, and renamed member in the
-/// diagnostic's properties; this assembly only rewrites. It carries the rule IDs and property names as literals because it does not reference
-/// the analyzer assembly: the analyzer packs this assembly, so a reference back would be a cycle.
+/// diagnostic's properties; this assembly only rewrites. It carries the rule IDs and property names as literals, because an
+/// editor loads it on its own and it references no assembly but Roslyn's.
 /// </remarks>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(EnlistedReceiverCodeFixProvider)), Shared]
 public sealed class EnlistedReceiverCodeFixProvider : CodeFixProvider

@@ -173,8 +173,10 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
                 async (unit, _) =>
                 {
                     // when
+#pragma warning disable HF2001 // The test sends through the injected publishers on purpose, to prove that they apply the restriction too.
                     var keyedBus = () => partnerBus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
                     var keyedQueue = () => partnerQueue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+#pragma warning restore HF2001
                     var enlistedBus = () =>
                         unit.Outbox.PublishAsync(
                             new QueueOnlyWorker("w1"),

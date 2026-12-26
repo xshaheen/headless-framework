@@ -755,7 +755,6 @@ Unit of work صريح: تشغّل شغل الـ business كـ block جوه `RunA
 | [Headless.UnitOfWork.Abstractions](src/Headless.UnitOfWork.Abstractions/README.md) | الـ contracts بتاعة الـ unit of work: `IUnitOfWorkFactory` (singleton)، `IUnitOfWork`، `IUnitOfWorkResource`، `IUnitOfWorkFeature` (من غير dependencies) |
 | [Headless.UnitOfWork](src/Headless.UnitOfWork/README.md) | الـ singleton factory والـ engine وتسجيل `AddUnitOfWork()` |
 | [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | Provider للـ EF Core: `RunAsync(db, ...)` / `Enlist(db, tx)` |
-| [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers و code fixes بتنبّه لأي write autonomous بيحصل والـ unit of work موجود، وبتقولك الـ enlisted receiver اللي تستخدمه (زي `unit.Outbox` أو `unit.Jobs` أو `unit.Settings`)، أو تنقل الـ call بعد الـ unit لو ملهوش مقابل، وبتنبّه كمان لو الـ unit بدأت على `DbContext` ممكن يكون بيعمل track لـ entities |
 
 الـ providers بتاعة الـ ADO الخام (`NpgsqlConnection` و `SqlConnection` و `SqliteConnection`) موجودة في الـ `Headless.Sql.*` package المقابلة؛ شوف [SQL](#sql).
 

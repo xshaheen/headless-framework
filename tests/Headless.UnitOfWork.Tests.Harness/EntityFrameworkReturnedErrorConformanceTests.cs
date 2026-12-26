@@ -62,6 +62,7 @@ public abstract class EntityFrameworkReturnedErrorConformanceTests(
             },
             AbortToken
         );
+#pragma warning disable HF2006 // The first block is always refused, and the test proves that the refusal leaves the context empty.
         await factory.RunAsync(
             db,
             async (_, ct) =>
@@ -71,6 +72,7 @@ public abstract class EntityFrameworkReturnedErrorConformanceTests(
             },
             AbortToken
         );
+#pragma warning restore HF2006
 
         (await _ReadNamesAsync(db)).Should().Equal("second");
     }

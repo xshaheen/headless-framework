@@ -67,6 +67,38 @@ public sealed class HF2001OutboxCodeFixTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(
+        "await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new OrderPlaced(2), ct);",
+        "context.GetRequiredUnitOfWork()"
+    )]
+    [InlineData("if (context.UnitOfWork is null) { return; }", "context.UnitOfWork")]
+    public async Task should_write_through_the_consumer_context_that_proves_the_unit(string proof, string unit)
+    {
+        var fixedSource = await AnalyzerHarness.FixAsync(
+            $$"""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Messaging;
+            using Headless.UnitOfWork;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Consumer(IBus bus) : IConsume<OrderPlaced>
+            {
+                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)
+                {
+                    {{proof}}
+                    await bus.PublishAsync(new OrderPlaced(1), ct);
+                }
+            }
+            """,
+            AbortToken
+        );
+
+        fixedSource.Should().Contain($"await {unit}.Outbox.PublishAsync(new OrderPlaced(1), ct);");
+    }
+
     [Fact]
     public async Task should_offer_no_fix_for_an_overload_the_outbox_lacks()
     {

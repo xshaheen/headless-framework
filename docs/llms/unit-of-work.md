@@ -1,6 +1,6 @@
 ---
 domain: Unit of Work
-packages: UnitOfWork.Abstractions, UnitOfWork, UnitOfWork.EntityFramework, UnitOfWork.Analyzers
+packages: UnitOfWork.Abstractions, UnitOfWork, UnitOfWork.EntityFramework
 ---
 
 # Unit of Work
@@ -66,7 +66,7 @@ await scheduler.CancelAsync(previousReminderId, cancellationToken);
 
 - Inject `IUnitOfWorkFactory` anywhere. It is a singleton with no scope-bound state, so a hosted service or another singleton depends on it directly, with no `IServiceScopeFactory`. `IBus`, `IQueue`, `IJobScheduler`, and the Jobs managers are also singletons, and all of them are autonomous.
 - To enlist a write, call it on the handle: `unit.Outbox.PublishAsync(...)`, `unit.Jobs.ScheduleAsync(...)`, `unit.TimeJobs<T>().AddAsync(...)`. The injected publishers and schedulers never enlist, whatever scope they came from. Read the accessors at each call site; each binds once per unit. An accessor read on a unit that already completed, failed, or rolled back throws, and a binding kept past that point throws on its next use, before anything is stored.
-- To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules report the call and name the enlisted receiver, or say that the operation has none and must move after the unit, and a code fix rewrites the one-to-one calls. HF2006 reports a `RunAsync(db, …)` that would begin on a context the same method already left tracking entities. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
+- The build fails on an injected call made while you hold a unit, on a send inside a block, and on an enqueue after it. The error names the enlisted receiver, or says that the operation has none and must move after the unit, and a code fix rewrites the one-to-one calls. See [Build errors for a write that leaves the unit](#build-errors-for-a-write-that-leaves-the-unit). A `RunAsync(db, …)` on a context that the same method may already have left tracking entities is a build warning, [HF2006](diagnostics.md#hf2006).
 - To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `Enlist` in a callee to "get one": on a context or connection that already carries a live unit, `Enlist` throws and names the join.
 - To fail a block, return a failed `Result` or `Result<T>`, or throw. Both roll back everything the block wrote. See [Return an error from a block](#return-an-error-from-a-block).
 - To keep a write and still answer with an error (a failed attempt, a payment outcome, a recovery point), return the outcome as a plain value, let the block commit, and turn it into an error after `RunAsync` returns. A block that writes the row and then returns the error loses the row.
@@ -928,38 +928,41 @@ dotnet add package Headless.Sql.Sqlite
 
 ---
 
-## Headless.UnitOfWork.Analyzers
+## Build errors for a write that leaves the unit
 
-Roslyn analyzers that report a write made through an autonomous service while a unit of work is in scope, and name the enlisted receiver on that unit. For an operation with no enlisted form, they ask you to move the call after the unit. A code fix rewrites the call where the enlisted call is one-to-one. One more rule, [HF2006](diagnostics.md#hf2006), reports a unit of work that begins on a context that may already track entities, which throws at run time.
+The build of every project that references a Headless package with these rules fails when a write or a send escapes the unit of work. There is nothing to install: the analyzers arrive with `Headless.Checks`, which every unit-of-work package brings. One more rule, HF2006, warns about a unit that would begin on a context already tracking entities.
 
-### Setup
+| Rule | Reports |
+|---|---|
+| [HF2001](diagnostics.md#hf2001)–[HF2005](diagnostics.md#hf2005), [HF2010](diagnostics.md#hf2010) | A write through an injected service while a unit is in scope. The message names the enlisted receiver, and a code fix rewrites the call where the two are one-to-one. |
+| [HF2006](diagnostics.md#hf2006) | A unit that would begin on a context that may already track entities, which throws at run time. |
+| [HF2007](diagnostics.md#hf2007) | An email, SMS, or push send, or an HTTP write, inside a block that owns a transaction. |
+| [HF2008](diagnostics.md#hf2008) | A job operation that has no transactional form, while a unit is in scope. |
+| [HF2009](diagnostics.md#hf2009) | A message or a job enqueued after the block, where a stopped process loses it. |
 
-```bash
-dotnet add package Headless.UnitOfWork.Analyzers
-```
-
-The package is a development dependency: it adds analyzers to the project that references it and flows to no consumer. It needs Roslyn 5.12 or later, the compiler in the .NET 11 SDK or Visual Studio 2026 18.12 or later, which a `net11.0` application already builds with.
-
-**Verify:** add `dotnet_diagnostic.HF2001.severity = warning` to `.editorconfig` and call `IBus.PublishAsync` inside a `RunAsync(db, (unit, ct) => …)` block. The build reports HF2001.
+**Verify:** call `IBus.PublishAsync` inside a `RunAsync(db, (unit, ct) => …)` block. The build fails with HF2001.
 
 ### When a unit is in scope
 
-Every rule except HF2006 reports a call only when an `IUnitOfWork` local or parameter is visible at the call:
+HF2001–HF2005, HF2008, and HF2010 report a call only when the code at the call shows a unit:
 
-- The unit is a lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or the handle `factory.Enlist(db, transaction)` returns. A unit captured from an enclosing method or lambda counts at any depth.
+- An `IUnitOfWork` lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or the handle `factory.Enlist(db, transaction)` returns. A unit captured from an enclosing method or lambda counts at any depth.
 - The unit is declared before the call and definitely assigned there.
 - The compiler's nullable flow state for the unit at the call is not-null. `db.UnitOfWork()`, `connection.UnitOfWork()`, and `context.UnitOfWork` return `IUnitOfWork?`, so the call counts only after a check such as `if (unit is null) return;`, `?? throw`, or `is { } unit`. `context.GetRequiredUnitOfWork()` returns `IUnitOfWork` and needs none. Where nullable analysis is off, the unit counts.
+- A consumer that keeps no unit in a local counts where it shows that it has one: after a null check of `context.UnitOfWork`, or anywhere in a method that calls `context.GetRequiredUnitOfWork()` on the same path.
 - Inside a callback passed to `OnCompleted` or `OnFailed` (a lambda, or a local function passed as a method group), a unit declared outside the callback does not count: the callback runs after the transaction ends, where the autonomous call is correct and the enlisted receiver refuses the write.
 - Inside a `static` lambda or local function, an outer unit does not count.
-- After a statement that always runs before the call and completes, rolls back, or disposes the unit, the unit does not count. A rollback inside an early-exit branch (`if (!valid) { await unit.RollbackAsync(); return; }`) leaves the unit live on the path that reaches the call, so the call is still reported.
+- After a statement that always runs before the call and completes, rolls back, or disposes the unit, the unit does not count. An `if` with an `else`, a `switch` with a `default`, and a `try` count when each branch ends the unit or leaves the method. A rollback inside an early-exit branch (`if (!valid) { await unit.RollbackAsync(); return; }`) leaves the unit live on the path that reaches the call, so the call is still reported.
 - Fields, properties, and primary-constructor parameters are not units in scope.
+- A local that NSubstitute, Moq, or FakeItEasy made, such as `Substitute.For<IUnitOfWork>()`, does not count. No rule reports a call that sets up or verifies a mock, such as `queue.Received(1).EnqueueAsync(...)`.
 - When several units are eligible, the message names the one declared last.
 
 ### Known limits
 
-- A unit completed in one branch and rolled back in the other (`if (ok) await unit.CompleteAsync(); else await unit.RollbackAsync();`) still counts after the `if`. Do not apply the fix there; suppress the call with a reason.
+- **A consumer that never mentions its unit is not reported.** `IConsume<T>` does not say whether a delivery has a unit: the host's inbox guarantee, the message storage, and every-instance delivery decide it. Call `context.GetRequiredUnitOfWork()` in a consumer that depends on the unit. It throws where there is none, and the rules then cover the whole method.
 - A unit declared as a `foreach` iteration variable is not counted, so calls in the loop body are not reported.
 - A local function declared before the unit cannot capture it, so a call inside it is not reported even when the function runs later.
+- HF2007 and HF2009 see the block and the method around it, not a method they call.
 - The analyzer cannot see provider topology. Where a provider refuses enlistment, the enlisted receiver throws: the cache idempotency provider refuses every `unit.Idempotency` call, SQLite idempotency refuses enlisted admission, and `unit.Outbox` refuses a unit on a different database from the messaging storage. On such a host, do not apply the fix: set that rule's severity to `none`, or suppress the call with a reason.
 - HF2006 reads one method at a time. It does not see entities that a caller, a repository, or a helper method left tracked, so the run-time check still decides.
 - HF2006 follows a context held in a local, a parameter, or a field or property of the current instance, and is silent while any unit is in scope, because the block may join it. It cannot see a unit your caller holds, or a context set to `NoTracking` by default: suppress the call with a reason there.
@@ -967,17 +970,11 @@ Every rule except HF2006 reports a call only when an `IUnitOfWork` local or para
 
 ### Severity and suppression
 
-Every rule is a suggestion by default, because some autonomous calls inside a unit are correct: a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. HF2006 is one too, because the path that tracks may never reach the call. Raise each rule on its own in `.editorconfig`:
+Every rule is an error by default, except HF2006. That one is a warning, because the path that tracks may never reach the call. Some autonomous calls inside a unit are correct, such as a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. Keep each one with an inline reason: `#pragma warning disable HF2001 // The alert must go out even when the order rolls back.` No attribute or option marks a call site or a message type as autonomous: the receiver at the call site is the declaration.
+
+Where a rule does not fit a whole host, change it by ID in `.editorconfig`:
 
 ```ini
 [*.cs]
-dotnet_diagnostic.HF2001.severity = error
-dotnet_diagnostic.HF2002.severity = warning
-dotnet_diagnostic.HF2003.severity = suggestion
+dotnet_diagnostic.HF2005.severity = none
 ```
-
-Keep a deliberate autonomous call with an inline reason, for example `#pragma warning disable HF2001 // The alert must go out even when the order rolls back.`. No attribute or option marks a call site or a message type as autonomous: the receiver at the call site is the declaration.
-
-### Diagnostics
-
-The analyzers report `HF2001`–`HF2006`, `HF2008`, and `HF2010` in category `Headless.UnitOfWork.Analyzers`, at `info` severity by default. `HF2006` flags a unit that begins on a context that may already track entities, and each other rule flags a call that commits alone while a unit of work is in scope. [Headless diagnostics](diagnostics.md#hf2001) explains each one with the fix and when to suppress it.
