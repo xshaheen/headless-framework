@@ -35,6 +35,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     private const string _Permission = "Users.Create";
     private static readonly Permission _PermissionKey = new(_Permission);
     private const string _OtherPermission = "Users.Delete";
+    private static readonly Permission _OtherPermissionKey = new(_OtherPermission);
     private static readonly string[] _Group = [_Permission, _OtherPermission];
 
     private readonly IBus _bus = Substitute.For<IBus>();
@@ -120,6 +121,71 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await store.IsGrantedAsync("Users.Create", "Role", "admin", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Undefined);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit(
+        bool entityFramework
+    )
+    {
+        // given scopes with a stored value for the writes that remove one
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<IPermissionManager>());
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when
+        await fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async (unit, cancellationToken) =>
+            {
+                await _WriteScopesAsync(unit.Permissions, cancellationToken);
+
+                // then nothing is announced while the unit is open
+                _bus.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
+
+        // and the commit stores every write and announces each one
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(12);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<IPermissionManager>());
+        var before = await _ReadScopesAsync(host);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the block throws after its last write
+        var act = async () =>
+            await fixture.RunUnitOfWorkAsync(
+                host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async (unit, cancellationToken) =>
+                {
+                    await _WriteScopesAsync(unit.Permissions, cancellationToken);
+                    throw new TimeoutException("The block failed.");
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        (await _ReadScopesAsync(host)).Should().Equal(before).And.HaveCount(8);
+        _bus.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -1175,6 +1241,84 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     private static Task<VersionedPermissionGrants> _ReadGroupAsync(IPermissionManager manager)
     {
         return manager.GetVersionedAsync([.. _Group.Select(Permission.FromRuntimeName)], "Role", "admin", AbortToken);
+    }
+
+    private static readonly string[] _ScopeWrites =
+    [
+        "grant",
+        "grant-all",
+        "revoke",
+        "revoke-all",
+        "unset",
+        "unset-all",
+    ];
+
+    /// <summary>What <see cref="_WriteScopesAsync"/> leaves over <see cref="_SeedScopesAsync"/>, in reading order.</summary>
+    private static readonly string[] _ScopesAfterWrites =
+    [
+        "user-grant Users.Create=True",
+        "user-grant-all Users.Create=True",
+        "user-grant-all Users.Delete=True",
+        "user-revoke Users.Create=False",
+        "user-revoke-all Users.Create=False",
+        "user-revoke-all Users.Delete=False",
+        "user-unset Users.Delete=True",
+        "role-grant Users.Create=True",
+        "role-grant-all Users.Create=True",
+        "role-grant-all Users.Delete=True",
+        "role-revoke Users.Create=False",
+        "role-revoke-all Users.Create=False",
+        "role-revoke-all Users.Delete=False",
+        "role-unset Users.Delete=True",
+    ];
+
+    private static async Task _SeedScopesAsync(IPermissionManager manager)
+    {
+        Permission[] both = [_PermissionKey, _OtherPermissionKey];
+        await manager.GrantToUserAndCommitAsync(both, "user-unset", AbortToken);
+        await manager.GrantToUserAndCommitAsync(both, "user-unset-all", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(both, "role-unset", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(both, "role-unset-all", AbortToken);
+    }
+
+    /// <summary>Calls each write that names its scope once, every one on a scope of its own.</summary>
+    private static async Task _WriteScopesAsync(UnitOfWorkPermissions permissions, CancellationToken cancellationToken)
+    {
+        Permission[] both = [_PermissionKey, _OtherPermissionKey];
+
+        await permissions.GrantToUserAsync(_PermissionKey, "user-grant", cancellationToken);
+        await permissions.GrantToUserAsync(both, "user-grant-all", cancellationToken);
+        await permissions.RevokeFromUserAsync(_PermissionKey, "user-revoke", cancellationToken);
+        await permissions.RevokeFromUserAsync(both, "user-revoke-all", cancellationToken);
+        await permissions.UnsetForUserAsync(_PermissionKey, "user-unset", cancellationToken);
+        await permissions.UnsetForUserAsync(both, "user-unset-all", cancellationToken);
+
+        await permissions.GrantToRoleAsync(_PermissionKey, "role-grant", cancellationToken);
+        await permissions.GrantToRoleAsync(both, "role-grant-all", cancellationToken);
+        await permissions.RevokeFromRoleAsync(_PermissionKey, "role-revoke", cancellationToken);
+        await permissions.RevokeFromRoleAsync(both, "role-revoke-all", cancellationToken);
+        await permissions.UnsetForRoleAsync(_PermissionKey, "role-unset", cancellationToken);
+        await permissions.UnsetForRoleAsync(both, "role-unset-all", cancellationToken);
+    }
+
+    private static async Task<List<string>> _ReadScopesAsync(IHost host)
+    {
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        List<string> rows = [];
+
+        foreach (var providerName in new[] { PermissionGrantProviderNames.User, PermissionGrantProviderNames.Role })
+        {
+            foreach (var write in _ScopeWrites)
+            {
+                var key = $"{providerName.ToLowerInvariant()}-{write}";
+                var records = await repository.GetListAsync(providerName, key, AbortToken);
+                rows.AddRange(
+                    records.OrderBy(x => x.Name, StringComparer.Ordinal).Select(x => $"{key} {x.Name}={x.IsGranted}")
+                );
+            }
+        }
+
+        return rows;
     }
 
     private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)

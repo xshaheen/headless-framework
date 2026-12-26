@@ -155,7 +155,14 @@ public sealed class PermissionMessageContractTests : TestBase
         var unit = Substitute.For<IUnitOfWork>();
         await provider
             .GetRequiredService<IUnitOfWorkPermissions>()
-            .SetAsync(unit, "Orders.Create", PermissionGrantProviderNames.Role, "admin", isGranted: true, AbortToken);
+            .SetAsync(
+                unit,
+                Permission.FromRuntimeName("Orders.Create"),
+                PermissionGrantProviderNames.Role,
+                "admin",
+                isGranted: true,
+                AbortToken
+            );
 
         await provider.GetRequiredService<IDynamicPermissionDefinitionStore>().SaveAsync(AbortToken);
 

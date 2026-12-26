@@ -164,8 +164,9 @@ public static class TenantFeatureManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return featureManager.GrantAndCommitAsync(
+            return featureManager.SetAndCommitAsync(
                 feature,
+                value: true,
                 FeatureValueProviderNames.Tenant,
                 tenantId,
                 cancellationToken
@@ -186,8 +187,8 @@ public static class TenantFeatureManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return featureManager.GrantAndCommitAsync(
-                features,
+            return featureManager.SetAndCommitAsync(
+                FeatureManagerExtensions.ToStoredValues(features, isGranted: true),
                 FeatureValueProviderNames.Tenant,
                 tenantId,
                 cancellationToken
@@ -207,8 +208,9 @@ public static class TenantFeatureManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return featureManager.RevokeAndCommitAsync(
+            return featureManager.SetAndCommitAsync(
                 feature,
+                value: false,
                 FeatureValueProviderNames.Tenant,
                 tenantId,
                 cancellationToken
@@ -229,8 +231,8 @@ public static class TenantFeatureManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return featureManager.RevokeAndCommitAsync(
-                features,
+            return featureManager.SetAndCommitAsync(
+                FeatureManagerExtensions.ToStoredValues(features, isGranted: false),
                 FeatureValueProviderNames.Tenant,
                 tenantId,
                 cancellationToken

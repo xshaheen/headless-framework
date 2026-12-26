@@ -13,7 +13,7 @@ namespace Headless.Features;
 /// </para>
 /// <para>
 /// Feature values are stored as text: a string as it is, and every other type as JSON. The typed <c>GetAsync</c>,
-/// <c>SetAndCommitAsync</c>, <c>IsEnabledAsync</c>, <c>GrantAndCommitAsync</c>, and <c>RevokeAndCommitAsync</c> extensions convert them.
+/// <c>SetAndCommitAsync</c>, <c>IsEnabledAsync</c>, and scoped <c>GrantTo</c>/<c>RevokeFrom</c> extensions convert them.
 /// </para>
 /// </remarks>
 public interface IFeatureManager
@@ -178,7 +178,7 @@ public interface IFeatureManager
     /// </param>
     /// <param name="providerName">The provider that will store the values.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="GetVersionedAsync"/>.</param>
-    /// <param name="version">The <see cref="VersionedFeatureValues.Version"/> the caller read.</param>
+    /// <param name="expectedVersion">The <see cref="VersionedFeatureValues.Version"/> the caller read.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// The check and the write run in one transaction that locks the provider and key against every other write. Of two
@@ -187,9 +187,9 @@ public interface IFeatureManager
     /// computed inside the transaction.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
+    /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="expectedVersion"/> is empty or white space.</exception>
     /// <exception cref="Headless.Primitives.VersionMismatchException">
-    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
+    /// The group changed after <paramref name="expectedVersion"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
     /// with error code <c>g:feature_version_mismatch</c>, also raised when the names differ from the ones read). The
     /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
     /// <c>If-Match</c> tag, and to 409 otherwise.
@@ -204,7 +204,7 @@ public interface IFeatureManager
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     );
 

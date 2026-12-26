@@ -1,16 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Context;
 
 namespace Headless.Permissions;
 
 /// <summary>
 /// Convenience helpers over <see cref="IPermissionManager"/>: boolean grant checks and the common
-/// User/Role grant operations. The <c>Set</c>/<c>Grant</c>/<c>Revoke</c> helpers delegate to
+/// User/Role grant operations. The <c>Grant</c>/<c>Revoke</c> helpers delegate to
 /// <see cref="IPermissionManager.SetAndCommitAsync(Permission, string, string, bool, CancellationToken)"/> and therefore
 /// surface its <see cref="Headless.Primitives.ConflictException"/> for undefined or disabled permissions and
 /// unknown providers. The <c>Unset</c> helpers accept a permission that is no longer defined, so an
-/// application can remove the grant of a permission it retired.
+/// application can remove the grant of a permission it retired. A write helper throws
+/// <see cref="ArgumentNullException"/> for a <see langword="null"/> user id or role name.
 /// </summary>
 public static class PermissionManagerExtensions
 {
@@ -52,42 +54,6 @@ public static class PermissionManagerExtensions
         return result;
     }
 
-    /// <summary>Grants or prohibits a permission for a specific user (sets the <see cref="PermissionGrantProviderNames.User"/> grant).</summary>
-    public static Task SetToUserAndCommitAsync(
-        this IPermissionManager permissionManager,
-        Permission permission,
-        string userId,
-        bool isGranted,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return permissionManager.SetAndCommitAsync(
-            permission,
-            PermissionGrantProviderNames.User,
-            userId,
-            isGranted,
-            cancellationToken
-        );
-    }
-
-    /// <summary>Grants or prohibits several permissions for a specific user as one all-or-nothing batch.</summary>
-    public static Task SetToUserAndCommitAsync(
-        this IPermissionManager permissionManager,
-        IReadOnlyCollection<Permission> permissions,
-        string userId,
-        bool isGranted,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return permissionManager.SetAndCommitAsync(
-            permissions,
-            PermissionGrantProviderNames.User,
-            userId,
-            isGranted,
-            cancellationToken
-        );
-    }
-
     /// <summary>Grants a permission to a specific user.</summary>
     public static Task GrantToUserAndCommitAsync(
         this IPermissionManager permissionManager,
@@ -96,6 +62,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.SetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.User,
@@ -113,6 +81,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.SetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.User,
@@ -133,6 +103,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.SetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.User,
@@ -153,47 +125,13 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.SetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.User,
             userId,
             isGranted: false,
-            cancellationToken
-        );
-    }
-
-    /// <summary>Grants or prohibits a permission for a specific role (sets the <see cref="PermissionGrantProviderNames.Role"/> grant).</summary>
-    public static Task SetToRoleAndCommitAsync(
-        this IPermissionManager permissionManager,
-        Permission permission,
-        string roleName,
-        bool isGranted,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return permissionManager.SetAndCommitAsync(
-            permission,
-            PermissionGrantProviderNames.Role,
-            roleName,
-            isGranted,
-            cancellationToken
-        );
-    }
-
-    /// <summary>Grants or prohibits several permissions for a specific role as one all-or-nothing batch.</summary>
-    public static Task SetToRoleAndCommitAsync(
-        this IPermissionManager permissionManager,
-        IReadOnlyCollection<Permission> permissions,
-        string roleName,
-        bool isGranted,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return permissionManager.SetAndCommitAsync(
-            permissions,
-            PermissionGrantProviderNames.Role,
-            roleName,
-            isGranted,
             cancellationToken
         );
     }
@@ -206,6 +144,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.SetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.Role,
@@ -223,6 +163,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.SetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.Role,
@@ -243,6 +185,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.SetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.Role,
@@ -263,6 +207,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.SetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.Role,
@@ -283,6 +229,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.UnsetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.User,
@@ -302,6 +250,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return permissionManager.UnsetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.User,
@@ -321,6 +271,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.UnsetAndCommitAsync(
             permission,
             PermissionGrantProviderNames.Role,
@@ -340,6 +292,8 @@ public static class PermissionManagerExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return permissionManager.UnsetAndCommitAsync(
             permissions,
             PermissionGrantProviderNames.Role,

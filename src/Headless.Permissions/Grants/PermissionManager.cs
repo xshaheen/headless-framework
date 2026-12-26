@@ -174,12 +174,12 @@ internal sealed class PermissionManager(
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(grants);
-        Argument.IsNotNullOrWhiteSpace(version);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
 
         var (provider, permissions) = await _ResolveAsync([.. grants.Keys], providerName, cancellationToken)
             .ConfigureAwait(false);
@@ -194,7 +194,7 @@ internal sealed class PermissionManager(
         try
         {
             committedVersion = await provider
-                .SetVersionedAsync(writes, providerKey, version, cancellationToken)
+                .SetVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (DBConcurrencyException exception)
@@ -325,7 +325,7 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task SetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -333,21 +333,22 @@ internal sealed class PermissionManager(
     )
     {
         Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(permission);
 
-        var (provider, permission) = await _ResolveAsync(permissionName, providerName, cancellationToken)
+        var (provider, definition) = await _ResolveAsync(permission.Name, providerName, cancellationToken)
             .ConfigureAwait(false);
 
         await _Enlistable(provider)
-            .SetEnlistedAsync(unitOfWork, [permission], providerKey, isGranted, cancellationToken)
+            .SetEnlistedAsync(unitOfWork, [definition], providerKey, isGranted, cancellationToken)
             .ConfigureAwait(false);
 
-        _PublishChangedAfterCommit(unitOfWork, [permissionName], providerName, providerKey);
+        _PublishChangedAfterCommit(unitOfWork, [permission.Name], providerName, providerKey);
     }
 
     /// <inheritdoc/>
     public async Task SetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -356,7 +357,7 @@ internal sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var (provider, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
+        var (provider, definedPermissions) = await _ResolveAsync(_Names(permissions), providerName, cancellationToken)
             .ConfigureAwait(false);
 
         await _Enlistable(provider)
@@ -414,19 +415,20 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(permission);
 
-        var provider = await _EnsureUnsettableAsync([permissionName], providerName, providerKey, cancellationToken)
+        var provider = await _EnsureUnsettableAsync([permission.Name], providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         var removedNames = await _Enlistable(provider)
-            .UnsetEnlistedAsync(unitOfWork, [permissionName], providerKey, cancellationToken)
+            .UnsetEnlistedAsync(unitOfWork, [permission.Name], providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
@@ -435,7 +437,7 @@ internal sealed class PermissionManager(
     /// <inheritdoc/>
     public async Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -443,7 +445,7 @@ internal sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        Argument.IsNotNull(permissionNames);
+        var permissionNames = _Names(permissions);
 
         var provider = await _EnsureUnsettableAsync(permissionNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
@@ -592,7 +594,7 @@ internal sealed class PermissionManager(
     /// retired, while a defined one keeps the checks a write has. The provider must still be registered.
     /// </summary>
     private async Task<IPermissionGrantProvider> _EnsureUnsettableAsync(
-        IReadOnlyCollection<string> permissionNames,
+        string[] permissionNames,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken
@@ -611,10 +613,10 @@ internal sealed class PermissionManager(
             Argument.IsPortableKey(permissionName, paramName: nameof(permissionNames));
         }
 
-        if (permissionNames.Count == 1)
+        if (permissionNames.Length == 1)
         {
             var permission = await definitionManager
-                .FindAsync(permissionNames.First(), cancellationToken)
+                .FindAsync(permissionNames[0], cancellationToken)
                 .ConfigureAwait(false);
 
             if (permission is not null)

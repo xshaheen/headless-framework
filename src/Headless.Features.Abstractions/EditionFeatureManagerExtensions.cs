@@ -169,8 +169,9 @@ public static class EditionFeatureManagerExtensions
         {
             Argument.IsNotNull(editionId);
 
-            return featureManager.GrantAndCommitAsync(
+            return featureManager.SetAndCommitAsync(
                 feature,
+                value: true,
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken
@@ -191,8 +192,8 @@ public static class EditionFeatureManagerExtensions
         {
             Argument.IsNotNull(editionId);
 
-            return featureManager.GrantAndCommitAsync(
-                features,
+            return featureManager.SetAndCommitAsync(
+                FeatureManagerExtensions.ToStoredValues(features, isGranted: true),
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken
@@ -212,8 +213,9 @@ public static class EditionFeatureManagerExtensions
         {
             Argument.IsNotNull(editionId);
 
-            return featureManager.RevokeAndCommitAsync(
+            return featureManager.SetAndCommitAsync(
                 feature,
+                value: false,
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken
@@ -234,8 +236,8 @@ public static class EditionFeatureManagerExtensions
         {
             Argument.IsNotNull(editionId);
 
-            return featureManager.RevokeAndCommitAsync(
-                features,
+            return featureManager.SetAndCommitAsync(
+                FeatureManagerExtensions.ToStoredValues(features, isGranted: false),
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken

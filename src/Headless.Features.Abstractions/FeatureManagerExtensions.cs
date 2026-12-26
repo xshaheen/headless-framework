@@ -274,100 +274,6 @@ public static class FeatureManagerExtensions
             return featureManager.SetAndCommitAsync(values, providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Grants a feature by setting its value to <c>"true"</c> for the given provider and key.</summary>
-        /// <param name="feature">The feature to change.</param>
-        /// <param name="providerName">The provider to write the value to.</param>
-        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="feature"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task GrantAndCommitAsync(
-            Feature<bool> feature,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return featureManager.SetAndCommitAsync(feature, value: true, providerName, providerKey, cancellationToken);
-        }
-
-        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key.</summary>
-        /// <param name="features">The features to grant. Duplicate names fold into one entry.</param>
-        /// <param name="providerName">The provider to write the values to.</param>
-        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="features"/>, any element of <paramref name="features"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task GrantAndCommitAsync(
-            IReadOnlyCollection<Feature<bool>> features,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Argument.IsNotNull(features);
-
-            var values = new Dictionary<string, string?>(features.Count, StringComparer.Ordinal);
-
-            foreach (var feature in features)
-            {
-                Argument.IsNotNull(feature);
-                values[feature.Name] = "true";
-            }
-
-            return featureManager.SetAndCommitAsync(values, providerName, providerKey, cancellationToken);
-        }
-
-        /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key.</summary>
-        /// <param name="feature">The feature to change.</param>
-        /// <param name="providerName">The provider to write the value to.</param>
-        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="feature"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task RevokeAndCommitAsync(
-            Feature<bool> feature,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return featureManager.SetAndCommitAsync(
-                feature,
-                value: false,
-                providerName,
-                providerKey,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key.</summary>
-        /// <param name="features">The features to revoke. Duplicate names fold into one entry.</param>
-        /// <param name="providerName">The provider to write the values to.</param>
-        /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="features"/>, any element of <paramref name="features"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
-        public Task RevokeAndCommitAsync(
-            IReadOnlyCollection<Feature<bool>> features,
-            string providerName,
-            string providerKey,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Argument.IsNotNull(features);
-
-            var values = new Dictionary<string, string?>(features.Count, StringComparer.Ordinal);
-
-            foreach (var feature in features)
-            {
-                Argument.IsNotNull(feature);
-                values[feature.Name] = "false";
-            }
-
-            return featureManager.SetAndCommitAsync(values, providerName, providerKey, cancellationToken);
-        }
-
         internal async Task<T> ReadTypedAsync<T>(
             Feature<T> feature,
             string? providerName,
@@ -416,5 +322,27 @@ public static class FeatureManagerExtensions
     private static string[] _Names(IReadOnlyCollection<Feature<bool>> features)
     {
         return [.. features.Select(feature => feature.Name)];
+    }
+
+    /// <summary>
+    /// Returns the stored text of one on/off state for every feature of <paramref name="features"/>, for the grant and
+    /// revoke helpers of the manager and of the unit of work.
+    /// </summary>
+    internal static Dictionary<string, string?> ToStoredValues(
+        IReadOnlyCollection<Feature<bool>> features,
+        bool isGranted
+    )
+    {
+        Argument.IsNotNull(features);
+
+        var values = new Dictionary<string, string?>(features.Count, StringComparer.Ordinal);
+
+        foreach (var feature in features)
+        {
+            Argument.IsNotNull(feature);
+            values[feature.Name] = isGranted ? "true" : "false";
+        }
+
+        return values;
     }
 }

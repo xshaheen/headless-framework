@@ -103,25 +103,23 @@ public sealed class PermissionManagerExtensionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_set_grant_revoke_and_unset_batch_for_user()
+    public async Task should_grant_revoke_and_unset_batch_for_user()
     {
         // given
         Permission[] permissions = [_View, _Edit];
         const string userId = "user-123";
 
         // when
-        await _permissionManager.SetToUserAndCommitAsync(permissions, userId, isGranted: true, AbortToken);
-        await _permissionManager.SetToUserAndCommitAsync(permissions, userId, isGranted: false, AbortToken);
         await _permissionManager.GrantToUserAndCommitAsync(permissions, userId, AbortToken);
         await _permissionManager.RevokeFromUserAndCommitAsync(permissions, userId, AbortToken);
         await _permissionManager.UnsetForUserAndCommitAsync(permissions, userId, AbortToken);
 
         // then
         await _permissionManager
-            .Received(2)
+            .Received(1)
             .SetAndCommitAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: true, AbortToken);
         await _permissionManager
-            .Received(2)
+            .Received(1)
             .SetAndCommitAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
         await _permissionManager
             .Received(1)
@@ -129,28 +127,56 @@ public sealed class PermissionManagerExtensionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_set_grant_revoke_and_unset_batch_for_role()
+    public async Task should_grant_revoke_and_unset_batch_for_role()
     {
         // given
         Permission[] permissions = [_View, _Edit];
         const string roleName = "Admin";
 
         // when
-        await _permissionManager.SetToRoleAndCommitAsync(permissions, roleName, isGranted: true, AbortToken);
-        await _permissionManager.SetToRoleAndCommitAsync(permissions, roleName, isGranted: false, AbortToken);
         await _permissionManager.GrantToRoleAndCommitAsync(permissions, roleName, AbortToken);
         await _permissionManager.RevokeFromRoleAndCommitAsync(permissions, roleName, AbortToken);
         await _permissionManager.UnsetForRoleAndCommitAsync(permissions, roleName, AbortToken);
 
         // then
         await _permissionManager
-            .Received(2)
+            .Received(1)
             .SetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: true, AbortToken);
         await _permissionManager
-            .Received(2)
+            .Received(1)
             .SetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: false, AbortToken);
         await _permissionManager
             .Received(1)
             .UnsetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_null_user_id_or_role_name()
+    {
+        // given
+        Permission[] permissions = [_View];
+        Func<Task>[] writes =
+        [
+            () => _permissionManager.GrantToUserAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.GrantToUserAndCommitAsync(permissions, null!, AbortToken),
+            () => _permissionManager.RevokeFromUserAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.RevokeFromUserAndCommitAsync(permissions, null!, AbortToken),
+            () => _permissionManager.UnsetForUserAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.UnsetForUserAndCommitAsync(permissions, null!, AbortToken),
+            () => _permissionManager.GrantToRoleAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.GrantToRoleAndCommitAsync(permissions, null!, AbortToken),
+            () => _permissionManager.RevokeFromRoleAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.RevokeFromRoleAndCommitAsync(permissions, null!, AbortToken),
+            () => _permissionManager.UnsetForRoleAndCommitAsync(_View, null!, AbortToken),
+            () => _permissionManager.UnsetForRoleAndCommitAsync(permissions, null!, AbortToken),
+        ];
+
+        // when & then
+        foreach (var write in writes)
+        {
+            await write.Should().ThrowAsync<ArgumentNullException>();
+        }
+
+        _permissionManager.ReceivedCalls().Should().BeEmpty();
     }
 }

@@ -130,7 +130,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     )
     {

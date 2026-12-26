@@ -150,6 +150,7 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task SetForTenantAsync<T>(
         Feature<T> feature,
         T value,
@@ -157,7 +158,39 @@ public sealed class UnitOfWorkFeatures
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(feature, value, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>Removes the value stored for a tenant inside the bound unit's transaction, so it inherits again.</summary>
+    /// <param name="feature">The feature to clear.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task UnsetForTenantAsync(Feature feature, string tenantId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(tenantId);
+
+        return UnsetAsync(feature, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>Writes several feature values for a tenant inside the bound unit's transaction, as one batch.</summary>
+    /// <param name="values">The feature names and their stored text; a <see langword="null" /> value clears the value.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task SetAllForTenantAsync(
+        IReadOnlyDictionary<string, string?> values,
+        string tenantId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(tenantId);
+
+        return SetAsync(values, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Enables a feature for a tenant inside the bound unit's transaction, storing <c>"true"</c>.</summary>
@@ -165,13 +198,40 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task GrantToTenantAsync(
         Feature<bool> feature,
         string tenantId,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(feature, value: true, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Enables several features for a tenant inside the bound unit's transaction, storing <c>"true"</c> for each.
+    /// </summary>
+    /// <param name="features">The features to change. Duplicate names fold into one entry.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="features" />, any element of it, or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task GrantToTenantAsync(
+        IReadOnlyCollection<Feature<bool>> features,
+        string tenantId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(tenantId);
+
+        return SetAsync(
+            FeatureManagerExtensions.ToStoredValues(features, isGranted: true),
+            FeatureValueProviderNames.Tenant,
+            tenantId,
+            cancellationToken
+        );
     }
 
     /// <summary>Disables a feature for a tenant inside the bound unit's transaction, storing <c>"false"</c>.</summary>
@@ -179,13 +239,52 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task RevokeFromTenantAsync(
         Feature<bool> feature,
         string tenantId,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(feature, value: false, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Disables several features for a tenant inside the bound unit's transaction, storing <c>"false"</c> for each.
+    /// </summary>
+    /// <param name="features">The features to change. Duplicate names fold into one entry.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="features" />, any element of it, or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task RevokeFromTenantAsync(
+        IReadOnlyCollection<Feature<bool>> features,
+        string tenantId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(tenantId);
+
+        return SetAsync(
+            FeatureManagerExtensions.ToStoredValues(features, isGranted: false),
+            FeatureValueProviderNames.Tenant,
+            tenantId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Deletes every value stored for a tenant inside the bound unit's transaction.</summary>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task DeleteForTenantAsync(string tenantId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(tenantId);
+
+        return DeleteAsync(FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Writes a feature value for an edition inside the bound unit's transaction.</summary>
@@ -195,6 +294,7 @@ public sealed class UnitOfWorkFeatures
     /// <param name="editionId">The edition id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="editionId" /> is <see langword="null" />.</exception>
     public Task SetForEditionAsync<T>(
         Feature<T> feature,
         T value,
@@ -202,7 +302,133 @@ public sealed class UnitOfWorkFeatures
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(editionId);
+
         return SetAsync(feature, value, FeatureValueProviderNames.Edition, editionId, cancellationToken);
+    }
+
+    /// <summary>Removes the value stored for an edition inside the bound unit's transaction, so it inherits again.</summary>
+    /// <param name="feature">The feature to clear.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task UnsetForEditionAsync(Feature feature, string editionId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(editionId);
+
+        return UnsetAsync(feature, FeatureValueProviderNames.Edition, editionId, cancellationToken);
+    }
+
+    /// <summary>Writes several feature values for an edition inside the bound unit's transaction, as one batch.</summary>
+    /// <param name="values">The feature names and their stored text; a <see langword="null" /> value clears the value.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values" /> or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task SetAllForEditionAsync(
+        IReadOnlyDictionary<string, string?> values,
+        string editionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(editionId);
+
+        return SetAsync(values, FeatureValueProviderNames.Edition, editionId, cancellationToken);
+    }
+
+    /// <summary>Enables a feature for an edition inside the bound unit's transaction, storing <c>"true"</c>.</summary>
+    /// <param name="feature">The feature to change.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task GrantToEditionAsync(
+        Feature<bool> feature,
+        string editionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(editionId);
+
+        return SetAsync(feature, value: true, FeatureValueProviderNames.Edition, editionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Enables several features for an edition inside the bound unit's transaction, storing <c>"true"</c> for each.
+    /// </summary>
+    /// <param name="features">The features to change. Duplicate names fold into one entry.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="features" />, any element of it, or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task GrantToEditionAsync(
+        IReadOnlyCollection<Feature<bool>> features,
+        string editionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(editionId);
+
+        return SetAsync(
+            FeatureManagerExtensions.ToStoredValues(features, isGranted: true),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Disables a feature for an edition inside the bound unit's transaction, storing <c>"false"</c>.</summary>
+    /// <param name="feature">The feature to change.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="feature" /> or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task RevokeFromEditionAsync(
+        Feature<bool> feature,
+        string editionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(editionId);
+
+        return SetAsync(feature, value: false, FeatureValueProviderNames.Edition, editionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Disables several features for an edition inside the bound unit's transaction, storing <c>"false"</c> for each.
+    /// </summary>
+    /// <param name="features">The features to change. Duplicate names fold into one entry.</param>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="features" />, any element of it, or <paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task RevokeFromEditionAsync(
+        IReadOnlyCollection<Feature<bool>> features,
+        string editionId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(editionId);
+
+        return SetAsync(
+            FeatureManagerExtensions.ToStoredValues(features, isGranted: false),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Deletes every value stored for an edition inside the bound unit's transaction.</summary>
+    /// <param name="editionId">The edition id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="editionId" /> is <see langword="null" />.</exception>
+    public Task DeleteForEditionAsync(string editionId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(editionId);
+
+        return DeleteAsync(FeatureValueProviderNames.Edition, editionId, cancellationToken);
     }
 
     /// <summary>Deletes every value stored for one provider scope inside the bound unit's transaction.</summary>
