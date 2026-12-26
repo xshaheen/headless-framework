@@ -2,6 +2,7 @@
 
 using System.Security.Claims;
 using System.Text.Json;
+using Headless.Api;
 using Headless.Authentication.AspNetCore;
 using Headless.Authentication.Internal;
 using Headless.Checks;
@@ -64,7 +65,13 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
     extension<TBuilder>(TBuilder builder)
         where TBuilder : IEndpointConventionBuilder
     {
-        /// <summary>Requires the caller's session to satisfy the specified step-up assurance, methods, and freshness.</summary>
+        /// <summary>
+        /// Requires the caller's session to satisfy the specified step-up assurance, methods, and freshness.
+        /// </summary>
+        /// <remarks>
+        /// It adds to the policy the endpoint names, or to the app's default policy when it names none. The fallback policy
+        /// does not apply.
+        /// </remarks>
         public TBuilder RequireStepUp(
             AssuranceLevel minimumAssurance = AssuranceLevel.Aal2,
             TimeSpan? maxAge = null,
@@ -74,17 +81,27 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
         {
             Argument.IsNotNull(builder);
 
-            return builder.RequireAuthorization(policy =>
-                policy.RequireStepUp(minimumAssurance, maxAge, requireAllMethods, requiredMethods)
-            );
+            var policy = new AuthorizationPolicyBuilder()
+                .RequireStepUp(minimumAssurance, maxAge, requireAllMethods, requiredMethods)
+                .Build();
+
+            return builder.RequireBesidePolicy(policy.Requirements);
         }
 
-        /// <summary>Rejects callers acting through an impersonation session (carrying an RFC 8693 <c>act</c> claim).</summary>
+        /// <summary>
+        /// Rejects callers acting through an impersonation session (carrying an RFC 8693 <c>act</c> claim).
+        /// </summary>
+        /// <remarks>
+        /// It adds to the policy the endpoint names, or to the app's default policy when it names none. The fallback policy
+        /// does not apply.
+        /// </remarks>
         public TBuilder RequireNonImpersonatedSession()
         {
             Argument.IsNotNull(builder);
 
-            return builder.RequireAuthorization(static policy => policy.RequireNonImpersonatedSession());
+            var policy = new AuthorizationPolicyBuilder().RequireNonImpersonatedSession().Build();
+
+            return builder.RequireBesidePolicy(policy.Requirements);
         }
 
         /// <summary>

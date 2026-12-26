@@ -657,6 +657,12 @@ app.MapPost("/admin/payouts", handler)
     .RequireNonImpersonatedSession();
 ```
 
+Which policy applies beside the two conventions:
+
+- **The endpoint names no policy:** the app's `DefaultPolicy`, so a requirement in it, such as a `TenantRequirement`, still holds.
+- **The endpoint names one,** with `RequireAuthorization("StaffOnly")` or `RequireAuthorization(policy => ...)`: that policy alone. Put a `TenantRequirement` in it when the endpoint needs a tenant.
+- **`FallbackPolicy` never applies,** because the endpoint has authorization data of its own. The attributes below add none, so on an action without `[Authorize]` the fallback policy applies and `DefaultPolicy` does not.
+
 On MVC controllers or actions:
 
 ```csharp
