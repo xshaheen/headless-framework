@@ -177,8 +177,9 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         _SetSnapshots((owner, NodeLivenessState.Dead));
         await using var heldRow = await _HoldRowAsync(provider, rows, published);
 
-        // when
+        // when: the bridge's reclaim waits for the held row
         await _StartBridgeAsync(provider);
+        await heldRow.WaitUntilWaitedForAsync(AbortToken);
 
         // then: the held row holds back neither the rest of its table nor the other table
         await _AssertRetriableAsync(storage, otherRows, expected: true, "only the held row waits");
@@ -196,15 +197,17 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     [InlineData(false)]
     public virtual async Task should_reclaim_a_dead_owners_row_that_stays_held_past_the_command_timeout(bool published)
     {
-        // given: a dead owner's row in an open transaction that outlasts the command timeout of the store
-        var (provider, storage) = await _StartPrimaryStackAsync(commandTimeout: TimeSpan.FromSeconds(1));
+        // given: a dead owner's row in an open transaction that outlasts the command timeout of the host that reclaims it.
+        // Only that host has the short timeout, so a slow database can't fail the test's own commands.
+        var (provider, storage) = await _StartPrimaryStackAsync();
         var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
         _SetSnapshots((owner, NodeLivenessState.Dead));
         await using var heldRow = await _HoldRowAsync(provider, rows, published);
+        var (reclaimingHost, _) = await _BuildStackAsync(sharedStorage: null, commandTimeout: TimeSpan.FromSeconds(1));
 
         // when: the bridge gives up on the row at least once. It reads the snapshot once per pass, and a pass that waits
         // for the row ends only with the command timeout.
-        await _StartBridgeAsync(provider);
+        await _StartBridgeAsync(reclaimingHost);
         await heldRow.WaitUntilWaitedForAsync(AbortToken);
         await Membership.WaitForSnapshotReadsAsync(Membership.SnapshotReads + 1, AbortToken);
 
@@ -453,11 +456,9 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         return (doomedIdentity, survivorProvider, survivorStorage, rows);
     }
 
-    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _StartPrimaryStackAsync(
-        TimeSpan? commandTimeout = null
-    )
+    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _StartPrimaryStackAsync()
     {
-        var stack = await _BuildStackAsync(sharedStorage: null, commandTimeout);
+        var stack = await _BuildStackAsync(sharedStorage: null);
         await ResetStorageAsync(stack.Storage);
         return stack;
     }
