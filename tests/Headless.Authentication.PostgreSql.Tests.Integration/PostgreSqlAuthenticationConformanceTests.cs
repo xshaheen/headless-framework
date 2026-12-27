@@ -36,6 +36,43 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
         await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
+        // Seed representative active rows and ANALYZE so PostgreSQL plans against realistic table statistics rather
+        // than an empty 0-row table where arbitrary partial indexes tie on cost with a Join Filter.
+        var sessions = dialect.Qualify("headless", host.SessionsTable);
+        var challenges = dialect.Qualify("headless", host.ChallengesTable);
+        var seedSql = $"""
+            INSERT INTO {sessions} (
+                session_id, realm, subject_id, lifetime_class, allow_refresh, session_salt, key_id,
+                generation, created_at, idle_expires_at, absolute_expires_at, revoked_at, factor_proofs_json
+            )
+            SELECT
+                gen_random_uuid(), 'default', 'user-' || g, 0, true, E'\\x01020304', 'k1',
+                1, now(), now() + interval '30 days', now() + interval '60 days',
+                CASE WHEN g % 4 = 0 THEN now() ELSE NULL END, '[]'
+            FROM generate_series(1, 200) AS g;
+
+            INSERT INTO {challenges} (
+                challenge_id, purpose, target, secret_hash, key_id, attempts, max_attempts,
+                created_at, expires_at, consumed_at, revoked_at
+            )
+            SELECT
+                gen_random_uuid(), 'login', 'user-' || g, E'\\x01020304', 'k1', 0, 5,
+                now(), now() + interval '30 days',
+                CASE WHEN g % 4 = 0 THEN now() ELSE NULL END,
+                CASE WHEN g % 4 = 1 THEN now() ELSE NULL END
+            FROM generate_series(1, 200) AS g;
+
+            ANALYZE {sessions};
+            ANALYZE {challenges};
+            """;
+
+#pragma warning disable CA2100 // Test-generated table names from fixture.
+        await using (var seed = new NpgsqlCommand(seedSql, connection))
+#pragma warning restore CA2100
+        {
+            await seed.ExecuteNonQueryAsync(AbortToken);
+        }
+
         await using (var off = new NpgsqlCommand("SET enable_seqscan = off;", connection))
         {
             await off.ExecuteNonQueryAsync(AbortToken);
