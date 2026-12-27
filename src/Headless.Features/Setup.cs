@@ -50,9 +50,9 @@ public static class SetupFeatures
         public IServiceCollection AddFeatureDefinitionProvider<T>()
             where T : class, IFeatureDefinitionProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<FeatureManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
+            services.Configure<FeatureManagementProvidersOptions>(options => options.DefinitionProviders.TryAdd<T>());
 
             return services;
         }
@@ -69,15 +69,9 @@ public static class SetupFeatures
         public IServiceCollection AddFeatureValueProvider<T>()
             where T : class, IFeatureValueReadProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<FeatureManagementProvidersOptions>(options =>
-            {
-                if (!options.ValueProviders.Contains<T>())
-                {
-                    options.ValueProviders.Add<T>();
-                }
-            });
+            services.Configure<FeatureManagementProvidersOptions>(options => options.ValueProviders.TryAdd<T>());
 
             return services;
         }
@@ -103,7 +97,8 @@ public static class SetupFeatures
         /// <returns>The <see cref="IServiceCollection"/> to allow chaining.</returns>
         /// <exception cref="InvalidOperationException">
         /// <typeparamref name="T"/> and <typeparamref name="THigher"/> are the same type; or, when the feature options
-        /// are first resolved, <typeparamref name="THigher"/> is not in the value provider chain.
+        /// are first resolved, <typeparamref name="THigher"/> is not in the value provider chain or the relative
+        /// placements form a cycle.
         /// </exception>
         public IServiceCollection AddFeatureValueProviderBelow<T, THigher>()
             where T : class, IFeatureValueReadProvider
@@ -116,24 +111,17 @@ public static class SetupFeatures
                 );
             }
 
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.PostConfigure<FeatureManagementProvidersOptions>(options =>
-            {
-                var providers = options.ValueProviders;
-
-                if (!providers.Contains<THigher>())
-                {
-                    throw new InvalidOperationException(
-                        $"Cannot place feature value provider {typeof(T).FullName} below {typeof(THigher).FullName}, "
-                            + "which is not in the feature value provider chain."
-                    );
-                }
-
-                // The list runs lowest priority first, so the provider's slot is the anchor's current index.
-                providers.Remove<T>();
-                providers.Insert(providers.IndexOf(typeof(THigher)), typeof(T));
-            });
+            services.Configure<FeatureManagementProvidersOptions>(options =>
+                options.RelativePlacements.Add((typeof(T), typeof(THigher)))
+            );
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IPostConfigureOptions<FeatureManagementProvidersOptions>,
+                    FeatureValueProviderOrderPostConfigure
+                >()
+            );
 
             return services;
         }
@@ -154,10 +142,11 @@ public static class SetupFeatures
     )
     {
         // Register the management core as part of storage setup so AddHeadlessFeatures is the
-        // single entry point. Guarded on IFeatureManager so a repeated AddHeadlessFeatures stays
-        // safe (no duplicate value providers from the non-idempotent registrations in _AddCore).
-        if (!serviceCollection.Any(static s => s.ServiceType == typeof(IFeatureManager)))
+        // single entry point. Guarded on a private marker so a repeated AddHeadlessFeatures stays
+        // safe without skipping core setup when the app pre-registers its own replaceable services.
+        if (!serviceCollection.Any(static s => s.ServiceType == typeof(FeaturesCoreRegistration)))
         {
+            serviceCollection.AddSingleton<FeaturesCoreRegistration>();
             serviceCollection.Configure<FeatureManagementOptions, FeatureManagementOptionsValidator>(_ => { });
             _AddCore(serviceCollection);
         }
@@ -178,7 +167,91 @@ public static class SetupFeatures
         return new HeadlessFeaturesBuilder(serviceCollection);
     }
 
+    private sealed class FeaturesCoreRegistration;
+
     private sealed record FeaturesStorageProviderRegistration(string Provider);
+
+    private sealed class FeatureValueProviderOrderPostConfigure
+        : IPostConfigureOptions<FeatureManagementProvidersOptions>
+    {
+        public void PostConfigure(string? name, FeatureManagementProvidersOptions options)
+        {
+            var placements = options.RelativePlacements;
+
+            if (placements.Count == 0)
+            {
+                return;
+            }
+
+            var providers = options.ValueProviders;
+            var latestIndexByProvider = new Dictionary<Type, int>(placements.Count);
+
+            for (var i = 0; i < placements.Count; i++)
+            {
+                latestIndexByProvider[placements[i].Provider] = i;
+            }
+
+            var pending = new List<(Type Provider, Type Higher)>(latestIndexByProvider.Count);
+
+            for (var i = 0; i < placements.Count; i++)
+            {
+                if (latestIndexByProvider[placements[i].Provider] == i)
+                {
+                    pending.Add(placements[i]);
+                }
+            }
+
+            while (pending.Count > 0)
+            {
+                var pendingProviders = new HashSet<Type>(pending.Count);
+
+                foreach (var (provider, _) in pending)
+                {
+                    pendingProviders.Add(provider);
+                }
+
+                var progressed = false;
+
+                for (var i = 0; i < pending.Count; )
+                {
+                    var (provider, higher) = pending[i];
+
+                    if (pendingProviders.Contains(higher) || !providers.Contains(higher))
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    // The list runs lowest priority first, so the provider's slot is the anchor's current index.
+                    providers.Remove(provider);
+                    providers.Insert(providers.IndexOf(higher), provider);
+                    pending.RemoveAt(i);
+                    pendingProviders.Remove(provider);
+                    progressed = true;
+                }
+
+                if (!progressed)
+                {
+                    foreach (var (provider, higher) in pending)
+                    {
+                        if (!pendingProviders.Contains(higher) && !providers.Contains(higher))
+                        {
+                            throw new InvalidOperationException(
+                                $"Cannot place feature value provider {provider.FullName} below {higher.FullName}, "
+                                    + "which is not in the feature value provider chain."
+                            );
+                        }
+                    }
+
+                    var (cycleProvider, cycleHigher) = pending[0];
+                    throw new InvalidOperationException(
+                        $"Cannot place feature value provider {cycleProvider.FullName} below {cycleHigher.FullName} "
+                            + "because the relative placements form a cycle."
+                    );
+                }
+            }
+        }
+    }
 
     private static IServiceCollection _AddCore(IServiceCollection services)
     {

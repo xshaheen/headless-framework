@@ -523,6 +523,53 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
     }
 
+    [Fact]
+    public async Task should_ignore_edition_claims_on_unauthenticated_identities()
+    {
+        // given an unauthenticated identity carrying a forged edition claim and a resolver returning the tenant's real edition
+        var unauthenticated = new ClaimsPrincipal(
+            new ClaimsIdentity([
+                new Claim(UserClaimTypes.TenantId, _Tenant),
+                new Claim(UserClaimTypes.EditionId, "pro"),
+            ])
+        );
+        _principalAccessor.Principal.Returns(unauthenticated);
+        _resolver.GetEditionIdAsync(_Tenant, AbortToken).Returns("basic");
+        var sut = _CreateManager(_resolver);
+
+        // when
+        using var scope = _currentTenant.Change(_Tenant);
+        var value = await sut.GetAsync(_Feature, cancellationToken: AbortToken);
+
+        // then the unauthenticated claim is ignored and the resolver supplies the real edition
+        value.Value.Should().Be("10");
+        value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+        await _resolver.Received(1).GetEditionIdAsync(_Tenant, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_ignore_unauthenticated_identity_when_principal_also_has_authenticated_identity()
+    {
+        // given a principal whose first identity is unauthenticated with "pro" and second identity is authenticated with "basic"
+        var principal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.EditionId, "pro")]),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, _Tenant), new Claim(UserClaimTypes.EditionId, "basic")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(principal);
+        var sut = _CreateManager(editionResolver: null);
+
+        // when
+        using var scope = _currentTenant.Change(_Tenant);
+        var value = await sut.GetAsync(_Feature, cancellationToken: AbortToken);
+
+        // then only the authenticated identity's edition is used
+        value.Value.Should().Be("10");
+        value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+    }
+
     private FeatureManager _CreateManager(
         ITenantEditionResolver? editionResolver,
         IFeatureValueStore? store = null,

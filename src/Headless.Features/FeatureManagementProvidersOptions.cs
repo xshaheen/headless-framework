@@ -44,6 +44,9 @@ public sealed class FeatureManagementProvidersOptions
     /// </summary>
     public HashSet<string> DeletedFeatureGroups { get; } = [];
 
+    /// <summary>Relative provider placements registered via <c>AddFeatureValueProviderBelow</c>.</summary>
+    internal List<(Type Provider, Type Higher)> RelativePlacements { get; } = [];
+
     private static TypeList<IFeatureValueReadProvider> _CreateBuiltInChain()
     {
         var providers = new TypeList<IFeatureValueReadProvider>();

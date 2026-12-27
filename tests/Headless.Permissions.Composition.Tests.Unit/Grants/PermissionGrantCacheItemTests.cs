@@ -19,20 +19,38 @@ public sealed class PermissionGrantCacheItemTests : TestBase
         var cacheKey = PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey);
 
         // then
-        cacheKey.Should().Be("permissions:provider:RoleProvider:admin,name:Users.Create");
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(cacheKey).Should().Be(name);
     }
 
     [Fact]
     public void should_extract_permission_name_from_key()
     {
         // given
-        const string cacheKey = "permissions:provider:RoleProvider:admin,name:Users.Create";
+        var cacheKey = PermissionGrantCacheItem.CalculateCacheKey("Users.Create", "RoleProvider", "admin");
 
         // when
         var permissionName = PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(cacheKey);
 
         // then
         permissionName.Should().Be("Users.Create");
+    }
+
+    [Fact]
+    public void should_distinguish_null_empty_and_delimiter_bearing_cache_keys()
+    {
+        // when
+        var nullKey = PermissionGrantCacheItem.CalculateCacheKey("Users.Create", "Role", null);
+        var emptyKey = PermissionGrantCacheItem.CalculateCacheKey("Users.Create", "Role", "");
+        var first = PermissionGrantCacheItem.CalculateCacheKey("Y", "Role", "r1,name:X");
+        var second = PermissionGrantCacheItem.CalculateCacheKey("X,name:Y", "Role", "r1");
+
+        // then
+        nullKey.Should().NotBe(emptyKey);
+        first.Should().NotBe(second);
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(nullKey).Should().Be("Users.Create");
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(emptyKey).Should().Be("Users.Create");
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(first).Should().Be("Y");
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault(second).Should().Be("X,name:Y");
     }
 
     [Fact]

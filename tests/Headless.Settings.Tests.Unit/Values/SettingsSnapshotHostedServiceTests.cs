@@ -93,6 +93,36 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_cap_the_first_initial_load_retry_delay_at_a_sub_second_backstop()
+    {
+        // given a 200ms backstop (below the 1s default initial retry delay) and a failing first load
+        var clock = new EarlyWakeTimeProvider(firstWake: null);
+        var entry = new FakeEntry(TimeSpan.FromMilliseconds(200)) { FailedLoads = 1 };
+        using var sut = new SettingsSnapshotHostedService(
+            [entry],
+            clock,
+            NullLogger<SettingsSnapshotHostedService>.Instance
+        );
+        await sut.StartAsync(AbortToken);
+
+        try
+        {
+            // when the first load fails and schedules the retry timer
+            var scheduledDelay = await clock.WaitForRawTimerAsync(AbortToken);
+
+            // then the first retry delay is capped at the 200ms backstop (+10% jitter), not ~1s
+            scheduledDelay.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(220));
+            clock.Advance(scheduledDelay + TimeSpan.FromMilliseconds(1));
+            await Eventually.UntilAsync(() => entry.IsLoaded, cancellationToken: AbortToken);
+            entry.Loads.Should().Be(2);
+        }
+        finally
+        {
+            await sut.StopAsync(AbortToken);
+        }
+    }
+
+    [Fact]
     public async Task should_re_read_after_the_backstop_interval()
     {
         // given
@@ -292,10 +322,11 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         await act.Should().NotThrowAsync();
     }
 
-    // create-timer: fires the first timer early and bounds clock reads
-    private sealed class EarlyWakeTimeProvider(TimeSpan firstWake) : FakeTimeProvider
+    // create-timer: optionally fires the first timer early and bounds clock reads
+    private sealed class EarlyWakeTimeProvider(TimeSpan? firstWake) : FakeTimeProvider
     {
         private readonly Channel<TimeSpan> _timers = Channel.CreateUnbounded<TimeSpan>();
+        private readonly Channel<TimeSpan> _rawTimers = Channel.CreateUnbounded<TimeSpan>();
         private int _clockReads;
         private bool _firstTimer = true;
 
@@ -308,6 +339,7 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
                     "The snapshot worker kept reading the clock without waiting."
                 );
                 _timers.Writer.TryComplete(exception);
+                _rawTimers.Writer.TryComplete(exception);
                 throw exception;
             }
 
@@ -316,17 +348,21 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            var delay = _firstTimer ? firstWake : dueTime;
+            var delay = _firstTimer && firstWake is { } overrideWake ? overrideWake : dueTime;
             _firstTimer = false;
 
             var timer = base.CreateTimer(callback, state, delay, period);
             _timers.Writer.TryWrite(delay);
+            _rawTimers.Writer.TryWrite(dueTime);
 
             return timer;
         }
 
         public ValueTask<TimeSpan> WaitForTimerAsync(CancellationToken cancellationToken) =>
             _timers.Reader.ReadAsync(cancellationToken);
+
+        public ValueTask<TimeSpan> WaitForRawTimerAsync(CancellationToken cancellationToken) =>
+            _rawTimers.Reader.ReadAsync(cancellationToken);
     }
 
     private sealed class FakeEntry(TimeSpan backstop) : ISettingsSnapshotEntry

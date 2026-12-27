@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Settings;
 
@@ -42,9 +43,9 @@ public static class SetupSettings
         public IServiceCollection AddSettingDefinitionProvider<T>()
             where T : class, ISettingDefinitionProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<SettingManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
+            services.Configure<SettingManagementProvidersOptions>(options => options.DefinitionProviders.TryAdd<T>());
 
             return services;
         }
@@ -60,15 +61,9 @@ public static class SetupSettings
         public IServiceCollection AddSettingValueProvider<T>()
             where T : class, ISettingValueReadProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<SettingManagementProvidersOptions>(options =>
-            {
-                if (!options.ValueProviders.Contains<T>())
-                {
-                    options.ValueProviders.Add<T>();
-                }
-            });
+            services.Configure<SettingManagementProvidersOptions>(options => options.ValueProviders.TryAdd<T>());
 
             return services;
         }
@@ -94,7 +89,8 @@ public static class SetupSettings
         /// <returns>The service collection for further registration.</returns>
         /// <exception cref="InvalidOperationException">
         /// <typeparamref name="T"/> and <typeparamref name="THigher"/> are the same type; or, when the settings options
-        /// are first resolved, <typeparamref name="THigher"/> is not in the value provider chain.
+        /// are first resolved, <typeparamref name="THigher"/> is not in the value provider chain or the relative
+        /// placements form a cycle.
         /// </exception>
         public IServiceCollection AddSettingValueProviderBelow<T, THigher>()
             where T : class, ISettingValueReadProvider
@@ -107,24 +103,17 @@ public static class SetupSettings
                 );
             }
 
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.PostConfigure<SettingManagementProvidersOptions>(options =>
-            {
-                var providers = options.ValueProviders;
-
-                if (!providers.Contains<THigher>())
-                {
-                    throw new InvalidOperationException(
-                        $"Cannot place setting value provider {typeof(T).FullName} below {typeof(THigher).FullName}, "
-                            + "which is not in the setting value provider chain."
-                    );
-                }
-
-                // The list runs lowest priority first, so the provider's slot is the anchor's current index.
-                providers.Remove<T>();
-                providers.Insert(providers.IndexOf(typeof(THigher)), typeof(T));
-            });
+            services.Configure<SettingManagementProvidersOptions>(options =>
+                options.RelativePlacements.Add((typeof(T), typeof(THigher)))
+            );
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<
+                    IPostConfigureOptions<SettingManagementProvidersOptions>,
+                    SettingValueProviderOrderPostConfigure
+                >()
+            );
 
             return services;
         }
@@ -213,11 +202,11 @@ public static class SetupSettings
     )
     {
         // Register the management core as part of storage setup so AddHeadlessSettings is the
-        // single entry point. Guarded on ISettingManager so a repeated AddHeadlessSettings stays
-        // safe (no duplicate value providers from the non-idempotent TypeList registrations in
-        // _AddCore).
-        if (!serviceCollection.Any(static s => s.ServiceType == typeof(ISettingManager)))
+        // single entry point. Guarded on a private marker so a repeated AddHeadlessSettings stays
+        // safe without skipping core setup when the app pre-registers its own replaceable services.
+        if (!serviceCollection.Any(static s => s.ServiceType == typeof(SettingsCoreRegistration)))
         {
+            serviceCollection.AddSingleton<SettingsCoreRegistration>();
             serviceCollection.Configure<SettingManagementOptions, SettingManagementOptionsValidator>(_ => { });
             _AddCore(serviceCollection);
         }
@@ -335,5 +324,89 @@ public static class SetupSettings
             StorageJsonOptions = StorageJson.ForHost(sp),
         };
 
+    private sealed class SettingsCoreRegistration;
+
     private sealed record SettingsStorageProviderRegistration(string Provider);
+
+    private sealed class SettingValueProviderOrderPostConfigure
+        : IPostConfigureOptions<SettingManagementProvidersOptions>
+    {
+        public void PostConfigure(string? name, SettingManagementProvidersOptions options)
+        {
+            var placements = options.RelativePlacements;
+
+            if (placements.Count == 0)
+            {
+                return;
+            }
+
+            var providers = options.ValueProviders;
+            var latestIndexByProvider = new Dictionary<Type, int>(placements.Count);
+
+            for (var i = 0; i < placements.Count; i++)
+            {
+                latestIndexByProvider[placements[i].Provider] = i;
+            }
+
+            var pending = new List<(Type Provider, Type Higher)>(latestIndexByProvider.Count);
+
+            for (var i = 0; i < placements.Count; i++)
+            {
+                if (latestIndexByProvider[placements[i].Provider] == i)
+                {
+                    pending.Add(placements[i]);
+                }
+            }
+
+            while (pending.Count > 0)
+            {
+                var pendingProviders = new HashSet<Type>(pending.Count);
+
+                foreach (var (provider, _) in pending)
+                {
+                    pendingProviders.Add(provider);
+                }
+
+                var progressed = false;
+
+                for (var i = 0; i < pending.Count; )
+                {
+                    var (provider, higher) = pending[i];
+
+                    if (pendingProviders.Contains(higher) || !providers.Contains(higher))
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    // The list runs lowest priority first, so the provider's slot is the anchor's current index.
+                    providers.Remove(provider);
+                    providers.Insert(providers.IndexOf(higher), provider);
+                    pending.RemoveAt(i);
+                    pendingProviders.Remove(provider);
+                    progressed = true;
+                }
+
+                if (!progressed)
+                {
+                    foreach (var (provider, higher) in pending)
+                    {
+                        if (!pendingProviders.Contains(higher) && !providers.Contains(higher))
+                        {
+                            throw new InvalidOperationException(
+                                $"Cannot place setting value provider {provider.FullName} below {higher.FullName}, "
+                                    + "which is not in the setting value provider chain."
+                            );
+                        }
+                    }
+
+                    var (cycleProvider, cycleHigher) = pending[0];
+                    throw new InvalidOperationException(
+                        $"Cannot place setting value provider {cycleProvider.FullName} below {cycleHigher.FullName} "
+                            + "because the relative placements form a cycle."
+                    );
+                }
+            }
+        }
+    }
 }

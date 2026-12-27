@@ -92,6 +92,47 @@ public sealed class FeatureValueProviderChainTests
         act.Should().Throw<InvalidOperationException>();
     }
 
+    [Fact]
+    public void should_resolve_chained_below_providers_registered_before_their_anchor()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
+        services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // then - lowest priority first: Tier below Plan, Plan below Tenant
+        _ValueProviders(serviceProvider)
+            .Should()
+            .Equal(
+                typeof(DefaultValueFeatureValueProvider),
+                typeof(EditionFeatureValueProvider),
+                typeof(TierFeatureValueProvider),
+                typeof(PlanFeatureValueProvider),
+                typeof(TenantFeatureValueProvider)
+            );
+    }
+
+    [Fact]
+    public void should_throw_on_cyclic_below_provider_registrations()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
+        services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TierFeatureValueProvider>();
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _ValueProviders(serviceProvider);
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*cycle*");
+    }
+
     private static List<Type> _ValueProviders(IServiceProvider serviceProvider)
     {
         return
@@ -133,6 +174,8 @@ public sealed class FeatureValueProviderChainTests
     }
 
     private sealed class PlanFeatureValueProvider() : NullFeatureValueProvider("Plan");
+
+    private sealed class TierFeatureValueProvider() : NullFeatureValueProvider("Tier");
 
     private sealed class UnregisteredFeatureValueProvider() : NullFeatureValueProvider("Unregistered");
 

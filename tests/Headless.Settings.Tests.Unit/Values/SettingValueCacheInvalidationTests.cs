@@ -166,6 +166,25 @@ public sealed class SettingValueCacheInvalidationTests : TestBase
         _afterCommit.Clear();
     }
 
+    [Fact]
+    public void should_distinguish_null_empty_and_delimiter_bearing_setting_cache_keys()
+    {
+        // when
+        var nullKey = SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", null);
+        var emptyKey = SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "");
+        var first = SettingValueCacheItem.CalculateCacheKey("Y", "Tenant", "t1,name:X");
+        var second = SettingValueCacheItem.CalculateCacheKey("X,name:Y", "Tenant", "t1");
+
+        // then
+        nullKey.Should().NotBe(emptyKey);
+        first.Should().NotBe(second);
+        SettingValueCacheItem.GetSettingNameFromCacheKey(nullKey).Should().Be("Theme");
+        SettingValueCacheItem.GetSettingNameFromCacheKey(emptyKey).Should().Be("Theme");
+        SettingValueCacheItem.GetSettingNameFromCacheKey(first).Should().Be("Y");
+        SettingValueCacheItem.GetSettingNameFromCacheKey(second).Should().Be("X,name:Y");
+        SettingValueCacheItem.GetSettingNameFromCacheKey("invalid").Should().BeNull();
+    }
+
     private static string _CacheKey(string name)
     {
         return SettingValueCacheItem.CalculateCacheKey(name, _Provider, _Key);

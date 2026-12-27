@@ -20,7 +20,7 @@ public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProp
 
     internal PermissionDefinition(string name, string? displayName = null, bool isEnabled = true)
     {
-        Name = Argument.IsNotNull(name);
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? name;
         IsEnabled = isEnabled;
         Providers = [];
@@ -36,7 +36,7 @@ public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProp
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>

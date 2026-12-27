@@ -48,7 +48,7 @@ public sealed class FeatureDefinition : ICanAddChildFeature, IHasExtraProperties
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Display description of the feature.</summary>

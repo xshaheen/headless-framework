@@ -33,7 +33,7 @@ public sealed class EditionFeatureValueProvider(
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
-    private protected override bool RequiresProviderKey => true;
+    internal override bool RequiresProviderKey => true;
 
     private protected override string MissingProviderKeyMessage =>
         "No edition is active for the current scope. Pass the edition id as the provider key.";
@@ -107,15 +107,40 @@ public sealed class EditionFeatureValueProvider(
     private bool _TryResolveCurrentEdition(string? tenantId, out string? editionId)
     {
         var principal = principalAccessor?.Principal;
-        var principalDescribesTenant =
-            principal?.Identity is not null
-            && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))
-            && (
-                principal.GetTenantId() is not { } claimTenant
-                || string.Equals(claimTenant, tenantId, StringComparison.Ordinal)
-            );
+        editionId = null;
 
-        editionId = principalDescribesTenant ? principal!.GetEditionId() : null;
+        if (
+            principal is not null
+            && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))
+        )
+        {
+            string? authenticatedTenant = null;
+            string? authenticatedEdition = null;
+            var hasAuthenticatedIdentity = false;
+
+            foreach (var identity in principal.Identities)
+            {
+                if (!identity.IsAuthenticated)
+                {
+                    continue;
+                }
+
+                hasAuthenticatedIdentity = true;
+                authenticatedTenant ??= identity.GetTenantId();
+                authenticatedEdition ??= identity.GetEditionId();
+            }
+
+            if (
+                hasAuthenticatedIdentity
+                && (
+                    authenticatedTenant is null
+                    || string.Equals(authenticatedTenant, tenantId, StringComparison.Ordinal)
+                )
+            )
+            {
+                editionId = authenticatedEdition;
+            }
+        }
 
         return editionId is not null || tenantId is null || editionResolver is null;
     }

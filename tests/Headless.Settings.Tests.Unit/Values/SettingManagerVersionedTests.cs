@@ -160,6 +160,51 @@ public sealed class SettingManagerVersionedTests : TestBase
     }
 
     [Fact]
+    public async Task should_clear_encrypted_setting_without_decrypting_existing_ciphertext_when_versioned_value_is_null()
+    {
+        // given an encrypted setting whose stored ciphertext can no longer be decrypted (e.g. shredded key)
+        var definition = new SettingDefinition("App.Theme", isEncrypted: true);
+        _definitionManager.FindAsync("App.Theme", AbortToken).Returns(definition);
+        _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store)]);
+        _store
+            .GetAllVersionedAsync(Arg.Any<HashSet<string>>(), "Store", "t1", AbortToken)
+            .Returns(new VersionedSettingValues([new SettingValue("App.Theme", "corrupt-ciphertext")], "current"));
+        _encryptionService
+            .DecryptAsync(definition, "corrupt-ciphertext", "Store", "t1", AbortToken)
+            .ThrowsAsync(Error.Conflict(new DefaultSettingErrorsDescriptor().DecryptionFailed("App.Theme")));
+        _store
+            .SetAllVersionedAsync(Arg.Any<IReadOnlyDictionary<string, string?>>(), "Store", "t1", "current", AbortToken)
+            .Returns("cleared-version");
+
+        // when
+        var result = await _sut.SetVersionedAsync(
+            _Values(null),
+            "Store",
+            "t1",
+            "current",
+            cancellationToken: AbortToken
+        );
+
+        // then clearing writes null without calling DecryptAsync or EncryptAsync
+        result.Should().Be("cleared-version");
+        await _encryptionService
+            .DidNotReceiveWithAnyArgs()
+            .DecryptAsync(default!, default, default!, default, AbortToken);
+        await _encryptionService
+            .DidNotReceiveWithAnyArgs()
+            .EncryptAsync(default!, default, default!, default, AbortToken);
+        await _store
+            .Received(1)
+            .SetAllVersionedAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(values => values["App.Theme"] == null),
+                "Store",
+                "t1",
+                "current",
+                AbortToken
+            );
+    }
+
+    [Fact]
     public async Task should_refuse_a_versioned_save_when_two_providers_share_the_name()
     {
         // given — a version covers one store, so a name shared by two writable providers has no single version

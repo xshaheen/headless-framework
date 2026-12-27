@@ -1004,6 +1004,11 @@ internal sealed class FeatureManager(
             else
             {
                 resolvedKey = await storeProvider.ResolveProviderKeyAsync(pk, cancellationToken).ConfigureAwait(false);
+
+                if (resolvedKey is null && storeProvider.RequiresProviderKey)
+                {
+                    continue;
+                }
             }
 
             sharedStore = store;

@@ -19,4 +19,25 @@ public sealed class SettingDefinitionTests
         definition.DisplayName.Should().Be("App.Theme");
         setNull.Should().Throw<ArgumentNullException>();
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_empty_or_whitespace_name_and_display_name(string invalid)
+    {
+        // given
+        var definition = new SettingDefinition("App.Theme");
+
+        // when
+        var createOptions = () => new SettingDefinitionCreateOptions { Name = invalid };
+        var createDefinition = () => new SettingDefinition(invalid);
+        var createWithBlankDisplayName = () => new SettingDefinition("App.Theme", displayName: invalid);
+        var setDisplayName = () => definition.DisplayName = invalid;
+
+        // then
+        createOptions.Should().Throw<ArgumentException>();
+        createDefinition.Should().Throw<ArgumentException>();
+        createWithBlankDisplayName.Should().Throw<ArgumentException>();
+        setDisplayName.Should().Throw<ArgumentException>();
+    }
 }

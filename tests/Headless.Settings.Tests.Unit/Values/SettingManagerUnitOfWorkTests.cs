@@ -38,7 +38,9 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         var hostIdentity = Substitute.For<IHostIdentityAccessor>();
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
+        _writer.StoresEncryptedValues.Returns(true);
         _fallback.Name.Returns(_Fallback);
+        _fallback.StoresEncryptedValues.Returns(true);
         _valueProviderManager.Providers.Returns([_writer, _fallback]);
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
 

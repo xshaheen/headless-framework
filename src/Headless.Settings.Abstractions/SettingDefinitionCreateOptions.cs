@@ -9,10 +9,11 @@ public sealed class SettingDefinitionCreateOptions
 {
     /// <summary>Gets the unique setting name.</summary>
     /// <exception cref="ArgumentNullException">The initialized value is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The initialized value is empty or consists only of white-space characters.</exception>
     public required string Name
     {
         get;
-        init => field = Argument.IsNotNull(value);
+        init => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Gets the optional default value used when no provider supplies a value.</summary>
