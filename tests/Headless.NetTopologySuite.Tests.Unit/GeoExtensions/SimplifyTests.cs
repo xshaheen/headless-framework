@@ -115,6 +115,118 @@ public sealed class SimplifyTests
     }
 
     [Fact]
+    public void should_orient_repaired_geometry_ccw_when_simplify_geometry()
+    {
+        // given - self-intersecting bowtie and a collection containing a CW polygon with CCW hole
+        Geometry bowtie = Factory.CreatePolygon([
+            new Coordinate(0, 0),
+            new Coordinate(1, 1),
+            new Coordinate(1, 0),
+            new Coordinate(0, 1),
+            new Coordinate(0, 0),
+        ]);
+        Geometry collection = Factory.CreateGeometryCollection([
+            _CreateCwPolygonWithCcwHole(),
+            Factory.CreatePoint(new Coordinate(5, 5)),
+        ]);
+
+        // when
+        var simplifiedBowtie = bowtie.Simplify();
+        var simplifiedCollection = collection.Simplify();
+
+        // then
+        simplifiedBowtie.IsValid.Should().BeTrue();
+        var bowtiePolygons = simplifiedBowtie.GetPolygonsOrEmpty().Cast<Polygon>().ToArray();
+        bowtiePolygons.Should().NotBeEmpty();
+        foreach (var polygon in bowtiePolygons)
+        {
+            Orientation.IsCCW(polygon.Shell.CoordinateSequence).Should().BeTrue();
+        }
+
+        simplifiedCollection.IsValid.Should().BeTrue();
+        var collectionPolygon = simplifiedCollection
+            .GetPolygonsOrEmpty()
+            .Cast<Polygon>()
+            .Should()
+            .ContainSingle()
+            .Which;
+        Orientation.IsCCW(collectionPolygon.Shell.CoordinateSequence).Should().BeTrue();
+        collectionPolygon.Holes.Should().ContainSingle();
+        Orientation.IsCCW(collectionPolygon.Holes[0].CoordinateSequence).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_throw_argument_exception_when_simplify_geometry_collapses_to_empty()
+    {
+        // given - degenerate collinear polygon that collapses to empty on repair
+        Geometry collinear = Factory.CreatePolygon([
+            new Coordinate(0, 0),
+            new Coordinate(1, 0),
+            new Coordinate(2, 0),
+            new Coordinate(1, 0),
+            new Coordinate(0, 0),
+        ]);
+
+        // when
+        var act = () => collinear.Simplify();
+
+        // then
+        act.Should().ThrowExactly<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_when_simplify_polygon_collapses_to_empty()
+    {
+        // given - degenerate collinear polygon that collapses to empty on repair
+        var collinear = Factory.CreatePolygon([
+            new Coordinate(0, 0),
+            new Coordinate(1, 0),
+            new Coordinate(2, 0),
+            new Coordinate(1, 0),
+            new Coordinate(0, 0),
+        ]);
+
+        // when
+        var act = () => collinear.Simplify();
+
+        // then
+        act.Should().ThrowExactly<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void should_orient_shell_ccw_and_holes_cw_after_repair_when_simplify_polygon()
+    {
+        // given - invalid polygon with a spike and a hole
+        var shell = Factory.CreateLinearRing([
+            new Coordinate(0, 0),
+            new Coordinate(10, 0),
+            new Coordinate(10, 10),
+            new Coordinate(5, 10),
+            new Coordinate(5, 12),
+            new Coordinate(5, 10),
+            new Coordinate(0, 10),
+            new Coordinate(0, 0),
+        ]);
+        var hole = Factory.CreateLinearRing([
+            new Coordinate(2, 2),
+            new Coordinate(8, 2),
+            new Coordinate(8, 8),
+            new Coordinate(2, 8),
+            new Coordinate(2, 2),
+        ]);
+        var polygon = Factory.CreatePolygon(shell, [hole]);
+
+        // when
+        var simplified = polygon.Simplify();
+
+        // then
+        simplified.IsValid.Should().BeTrue();
+        Orientation.IsCCW(simplified.Shell.CoordinateSequence).Should().BeTrue();
+        simplified.Holes.Should().ContainSingle();
+        Orientation.IsCCW(simplified.Holes[0].CoordinateSequence).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_return_empty_unchanged_when_simplify_multipolygon()
     {
         // given
@@ -125,6 +237,25 @@ public sealed class SimplifyTests
 
         // then
         ((object)result).Should().BeSameAs(empty);
+    }
+
+    private static Polygon _CreateCwPolygonWithCcwHole()
+    {
+        var shell = Factory.CreateLinearRing([
+            new Coordinate(0, 0),
+            new Coordinate(0, 10),
+            new Coordinate(10, 10),
+            new Coordinate(10, 0),
+            new Coordinate(0, 0),
+        ]);
+        var hole = Factory.CreateLinearRing([
+            new Coordinate(2, 2),
+            new Coordinate(8, 2),
+            new Coordinate(8, 8),
+            new Coordinate(2, 8),
+            new Coordinate(2, 2),
+        ]);
+        return Factory.CreatePolygon(shell, [hole]);
     }
 
     private static Polygon _CreateComplexPolygon()

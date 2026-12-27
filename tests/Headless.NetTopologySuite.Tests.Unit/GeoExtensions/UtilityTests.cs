@@ -97,6 +97,69 @@ public sealed class UtilityTests
         result.Should().BeFalse();
     }
 
+    [Fact]
+    public void should_return_true_for_collection_with_multilinestring_when_contains_empties()
+    {
+        var polygon = _CreateSquare();
+        var multiLine = Factory.CreateMultiLineString([
+            Factory.CreateLineString([new Coordinate(0, 0), new Coordinate(1, 1)]),
+        ]);
+        var collection = Factory.CreateGeometryCollection([polygon, multiLine]);
+
+        var result = collection.ContainsEmpties();
+
+        result.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_return_true_for_collection_with_multipoint_when_contains_empties()
+    {
+        var polygon = _CreateSquare();
+        var multiPoint = Factory.CreateMultiPoint([Factory.CreatePoint(new Coordinate(0, 0))]);
+        var collection = Factory.CreateGeometryCollection([polygon, multiPoint]);
+
+        var result = collection.ContainsEmpties();
+
+        result.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_return_true_for_nested_collection_with_point_line_or_empty_when_contains_empties()
+    {
+        var polygon = _CreateSquare();
+        var nestedWithPoint = Factory.CreateGeometryCollection([
+            polygon,
+            Factory.CreateGeometryCollection([Factory.CreatePoint(new Coordinate(0, 0))]),
+        ]);
+        var nestedWithLine = Factory.CreateGeometryCollection([
+            polygon,
+            Factory.CreateGeometryCollection([Factory.CreateLineString([new Coordinate(0, 0), new Coordinate(1, 1)])]),
+        ]);
+        var nestedWithEmpty = Factory.CreateGeometryCollection([
+            polygon,
+            Factory.CreateGeometryCollection([Factory.CreatePolygon()]),
+        ]);
+
+        nestedWithPoint.ContainsEmpties().Should().BeTrue();
+        nestedWithLine.ContainsEmpties().Should().BeTrue();
+        nestedWithEmpty.ContainsEmpties().Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_return_false_for_nested_collection_of_valid_polygons_when_contains_empties()
+    {
+        var polygon = _CreateSquare();
+        var nested = Factory.CreateGeometryCollection([
+            polygon,
+            Factory.CreateGeometryCollection([polygon]),
+            Factory.CreateMultiPolygon([polygon]),
+        ]);
+
+        var result = nested.ContainsEmpties();
+
+        result.Should().BeFalse();
+    }
+
     #endregion
 
     #region CreateExpandBy
@@ -126,6 +189,60 @@ public sealed class UtilityTests
         result.MaxX.Should().Be(envelope.MaxX + factor);
         result.MinY.Should().Be(envelope.MinY - factor);
         result.MaxY.Should().Be(envelope.MaxY + factor);
+    }
+
+    [Fact]
+    public void should_keep_null_envelope_null_when_create_expand_by()
+    {
+        var envelope = new Envelope();
+
+        var expanded = envelope.CreateExpandBy(5);
+        var zeroExpanded = envelope.CreateExpandBy(0);
+
+        expanded.IsNull.Should().BeTrue();
+        expanded.Should().NotBeSameAs(envelope);
+        zeroExpanded.IsNull.Should().BeTrue();
+        envelope.IsNull.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_collapse_to_null_when_shrunk_past_zero_in_create_expand_by()
+    {
+        var envelope = new Envelope(0, 10, 0, 10);
+
+        var result = envelope.CreateExpandBy(-6);
+
+        result.IsNull.Should().BeTrue();
+        envelope.MinX.Should().Be(0);
+        envelope.MaxX.Should().Be(10);
+        envelope.MinY.Should().Be(0);
+        envelope.MaxY.Should().Be(10);
+    }
+
+    [Fact]
+    public void should_shrink_without_mutating_source_when_distance_is_negative_within_bounds()
+    {
+        var envelope = new Envelope(0, 10, 0, 10);
+
+        var shrunk = envelope.CreateExpandBy(-2);
+        var point = envelope.CreateExpandBy(-5);
+
+        shrunk.IsNull.Should().BeFalse();
+        shrunk.MinX.Should().Be(2);
+        shrunk.MaxX.Should().Be(8);
+        shrunk.MinY.Should().Be(2);
+        shrunk.MaxY.Should().Be(8);
+
+        point.IsNull.Should().BeFalse();
+        point.MinX.Should().Be(5);
+        point.MaxX.Should().Be(5);
+        point.MinY.Should().Be(5);
+        point.MaxY.Should().Be(5);
+
+        envelope.MinX.Should().Be(0);
+        envelope.MaxX.Should().Be(10);
+        envelope.MinY.Should().Be(0);
+        envelope.MaxY.Should().Be(10);
     }
 
     #endregion

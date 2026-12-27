@@ -1357,7 +1357,9 @@ var simplified = polygon.Simplify(GeoConstants.Around1MDegrees);
 
 ### Design and runtime behavior
 
-- **Operations:** `PermissiveIntersection()`, `PermissiveUnion()`, `ComputeOverlap()`, `EnsureIsOrientedCounterClockwise()`, `Simplify()` (topology-preserving), `SanitizeForSqlGeography()`, plus point and polygon creation helpers, coordinate range validation, and feature collection conversion.
+- **Operations:** `PermissiveIntersection()`, `PermissiveUnion()`, `ComputeOverlap()`, `EnsureIsOrientedCounterClockwise()`, `Fix()`, `Simplify()` (topology-preserving), `SanitizeForSqlGeography()`, plus point and polygon creation helpers, coordinate range validation, envelope expansion (`CreateExpandBy()`), empty/lower-dimensional inspection (`ContainsEmpties()`), and feature collection conversion.
+- **Repair and orientation:** `SanitizeForSqlGeography()`, `Fix()`, and `Simplify()` repair invalid geometries before orienting polygonal rings for SQL Server `geography` (exterior counter-clockwise, holes clockwise), across polygons, multi-polygons, and geometry collections. When repair collapses a non-empty geometry to empty, `SanitizeForSqlGeography()`, `Simplify(Polygon)`, and `Simplify(MultiPolygon)` throw `InvalidOperationException`, while `Fix()` and `Simplify(Geometry)` throw `ArgumentException`.
+- **Envelopes and collections:** `CreateExpandBy(distance)` delegates to `Envelope.ExpandBy(distance)` on a copy without mutating the source envelope, keeping null envelopes null and collapsing envelopes shrunk past zero to null. `ContainsEmpties()` recurses into nested collections, `MultiPoint`, and `MultiLineString`.
 - **Constants:** `GeoConstants.GoogleMapsSrid` (4326), the latitude and longitude bounds, precision models (`UltraPrecision`, `HighPrecision`, `SqlServerGeographyPrecision`, `StreetLevelPrecision`), and simplification tolerances (`Around11CmDegrees`, `Around1MDegrees`, `Around111MDegrees`).
 - The extensions live in `HeadlessGeometryExtensions` in the `NetTopologySuite.Geometries` namespace. For a static call, write `HeadlessGeometryExtensions.SanitizeForSqlGeography(polygon)`.
 
