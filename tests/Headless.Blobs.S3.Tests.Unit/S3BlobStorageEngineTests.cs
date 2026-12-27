@@ -71,7 +71,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
             );
     }
 
-    private static DeleteObjectsResponse _BuildDeleteResponse(
+    private static Task<DeleteObjectsResponse> _BuildDeleteResult(
         DeleteObjectsRequest request,
         string errorCode,
         string errorMessage,
@@ -88,14 +88,16 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         if (succeedOnRetryOnly && keys.TrueForAll(static k => k.StartsWith("fail-", StringComparison.Ordinal)))
         {
-            return new DeleteObjectsResponse
-            {
-                HttpStatusCode = HttpStatusCode.OK,
-                DeletedObjects = keys.ConvertAll(static k => new DeletedObject { Key = k }),
-            };
+            return Task.FromResult(
+                new DeleteObjectsResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    DeletedObjects = keys.ConvertAll(static k => new DeletedObject { Key = k }),
+                }
+            );
         }
 
-        return new DeleteObjectsResponse
+        var response = new DeleteObjectsResponse
         {
             HttpStatusCode = HttpStatusCode.OK,
             DeletedObjects =
@@ -114,6 +116,10 @@ public sealed class S3BlobStorageEngineTests : TestBase
                     }),
             ],
         };
+
+        return response.DeleteErrors.Count > 0
+            ? Task.FromException<DeleteObjectsResponse>(new DeleteObjectsException(response))
+            : Task.FromResult(response);
     }
 
     private void _ArrangeMoveCopy()
@@ -308,8 +314,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
             .Returns(ci =>
             {
                 var keys = ci.Arg<DeleteObjectsRequest>().Objects.ConvertAll(static item => item.Key);
-
-                return new DeleteObjectsResponse
+                var response = new DeleteObjectsResponse
                 {
                     HttpStatusCode = HttpStatusCode.OK,
                     DeletedObjects =
@@ -328,6 +333,8 @@ public sealed class S3BlobStorageEngineTests : TestBase
                             }),
                     ],
                 };
+
+                return Task.FromException<DeleteObjectsResponse>(new DeleteObjectsException(response));
             });
 
         var sut = _CreateSut();
@@ -391,13 +398,11 @@ public sealed class S3BlobStorageEngineTests : TestBase
         _ArrangeListKeys("ok-0", "ok-1", "ok-2", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-                Task.FromResult(
-                    _BuildDeleteResponse(
-                        ci.Arg<DeleteObjectsRequest>(),
-                        "InternalError",
-                        "transient",
-                        succeedOnRetryOnly: true
-                    )
+                _BuildDeleteResult(
+                    ci.Arg<DeleteObjectsRequest>(),
+                    "InternalError",
+                    "transient",
+                    succeedOnRetryOnly: true
                 )
             );
 
@@ -414,9 +419,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
     {
         _ArrangeListKeys("ok-0", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
-            .Returns(ci =>
-                Task.FromResult(_BuildDeleteResponse(ci.Arg<DeleteObjectsRequest>(), "AccessDenied", "persistent"))
-            );
+            .Returns(ci => _BuildDeleteResult(ci.Arg<DeleteObjectsRequest>(), "AccessDenied", "persistent"));
 
         var sut = _CreateSut();
 

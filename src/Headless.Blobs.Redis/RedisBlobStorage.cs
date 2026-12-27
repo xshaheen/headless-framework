@@ -462,13 +462,12 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
     {
         Argument.IsNotNullOrWhiteSpace(container);
         Argument.IsNotNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (paths.Count == 0)
         {
             return [];
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
 
         var items = paths.AsIReadOnlyList();
         var results = new BlobBulkResult[items.Count];
@@ -629,6 +628,8 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (srcBlobsHash, srcInfoHash, srcKey) = _Resolve(source);
         var (dstBlobsHash, dstInfoHash, dstKey) = _Resolve(destination);
 
@@ -689,6 +690,8 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (srcBlobsHash, srcInfoHash, srcKey) = _Resolve(source);
         var (dstBlobsHash, dstInfoHash, dstKey) = _Resolve(destination);
 

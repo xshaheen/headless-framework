@@ -338,6 +338,8 @@ internal sealed partial class SshBlobStorage(
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Move is a non-atomic copy-then-delete (folds L4) that rejects an occupied destination: an existing
         // destination is never overwritten (Move returns false), and the source is removed only after the copy
         // succeeds. The metadata sidecar moves with the blob (CopyAsync copies it, DeleteAsync removes the

@@ -75,6 +75,23 @@ public abstract class BlobStorageTestsBase : TestBase
     /// </summary>
     protected virtual bool SupportsBulkDeleteAbsentReporting => true;
 
+    /// <summary>
+    /// Whether this test backend can make deleting a single blob fail while leaving sibling blobs deletable. Backends
+    /// that support this override to <see langword="true"/> and implement <see cref="RefuseBlobDeleteAsync"/>.
+    /// </summary>
+    protected virtual bool SupportsRefusedBlobDelete => false;
+
+    /// <summary>
+    /// Makes deleting <paramref name="location"/> fail on the backend until the returned handle is disposed.
+    /// </summary>
+    protected virtual ValueTask<IAsyncDisposable> RefuseBlobDeleteAsync(
+        BlobLocation location,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("Override RefuseBlobDeleteAsync when SupportsRefusedBlobDelete is true.");
+    }
+
     /// <summary>Builds a <see cref="BlobLocation"/> in <see cref="ContainerName"/> from the given path segments.</summary>
     private BlobLocation _Loc(params string[] segments) => new(ContainerName, segments);
 
@@ -456,6 +473,51 @@ public abstract class BlobStorageTestsBase : TestBase
 
         var remaining = await storage.GetBlobsListAsync(Container);
         remaining.Should().ContainSingle().Which.BlobKey.Should().Be("keep/a.txt");
+    }
+
+    [Fact]
+    public virtual async Task delete_all_tries_every_blob_and_reports_the_refused_one()
+    {
+        Assert.SkipUnless(
+            SupportsRefusedBlobDelete,
+            "The test backend cannot refuse deleting a single blob while leaving sibling blobs deletable."
+        );
+
+        await using var storage = GetStorage();
+        await ResetAsync(storage);
+
+        // Place the refused blob on the first page (page size 2) inside its own directory so directory-mode refusals
+        // leave the other blobs deletable.
+        var refused = _Loc("partial", "01-locked", "refused.txt");
+        BlobLocation[] deletable =
+        [
+            _Loc("partial", "00-ok.txt"),
+            _Loc("partial", "02-ok.txt"),
+            _Loc("partial", "03-ok.txt"),
+            _Loc("partial", "04-ok.txt"),
+        ];
+
+        await _UploadAllAsync(
+            storage,
+            (deletable[0], "0"),
+            (refused, "locked"),
+            (deletable[1], "2"),
+            (deletable[2], "3"),
+            (deletable[3], "4")
+        );
+
+        await using (await RefuseBlobDeleteAsync(refused, AbortToken))
+        {
+            var act = () =>
+                storage.DeleteAllAsync(new BlobQuery(ContainerName, "partial/", pageSize: 2), AbortToken).AsTask();
+
+            var assertion = await act.Should().ThrowAsync<AggregateException>();
+            assertion.Which.InnerExceptions.Should().ContainSingle();
+            await _AssertExistenceAsync(storage, present: [refused], absent: deletable);
+        }
+
+        // Release the lock and verify cleanup succeeds.
+        (await storage.DeleteAsync(refused, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -968,6 +1030,41 @@ public abstract class BlobStorageTestsBase : TestBase
         foreach (var (operation, action) in operations)
         {
             await action.Should().NotThrowAsync("{0} on a missing container should not throw", operation);
+        }
+    }
+
+    [Fact]
+    public virtual async Task operations_throw_operation_canceled_when_token_is_already_cancelled()
+    {
+        await using var storage = GetStorage();
+        await ResetAsync(storage);
+
+        var existing = _Loc("cancel", "existing.txt");
+        var occupied = _Loc("cancel", "occupied.txt");
+        var missing = _Loc("cancel", "missing.txt");
+        var missingContainer = "missing-" + Guid.NewGuid().ToString("N");
+
+        await _UploadAllAsync(storage, (existing, "existing"), (occupied, "occupied"));
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var cancelled = cts.Token;
+
+        (string Operation, Func<Task> Action)[] operations = [("UploadAsync", async () =>
+            {
+                await using var stream = new MemoryStream("x"u8.ToArray());
+                await storage.UploadAsync(missing, stream, cancellationToken: cancelled);
+            }), ("BulkUploadAsync (non-empty)", async () =>
+            {
+                await using var stream = new MemoryStream("x"u8.ToArray());
+                _ = await storage.BulkUploadAsync(ContainerName, [new("cancel/bulk.txt", stream)], cancelled);
+            }), ("BulkUploadAsync (empty)", async () => _ = await storage.BulkUploadAsync(ContainerName, [], cancelled)), ("DeleteAsync", async () => _ = await storage.DeleteAsync(existing, cancelled)), ("BulkDeleteAsync (non-empty)", async () => _ = await storage.BulkDeleteAsync(ContainerName, ["cancel/existing.txt"], cancelled)), ("BulkDeleteAsync (empty)", async () => _ = await storage.BulkDeleteAsync(ContainerName, [], cancelled)), ("DeleteAllAsync", async () => _ = await storage.DeleteAllAsync(Container, cancelled)), ("DeleteAllAsync (missing container)", async () => _ = await storage.DeleteAllAsync(new BlobQuery(missingContainer), cancelled)), ("CopyAsync", async () => _ = await storage.CopyAsync(existing, missing, cancelled)), ("CopyAsync (self)", async () => _ = await storage.CopyAsync(existing, existing, cancelled)), ("MoveAsync", async () => _ = await storage.MoveAsync(existing, missing, cancelled)), ("MoveAsync (occupied)", async () => _ = await storage.MoveAsync(existing, occupied, cancelled)), ("MoveAsync (self)", async () => _ = await storage.MoveAsync(existing, existing, cancelled)), ("ExistsAsync", async () => _ = await storage.ExistsAsync(existing, cancelled)), ("OpenReadStreamAsync", async () => _ = await storage.OpenReadStreamAsync(existing, cancelled)), ("GetBlobInfoAsync (existing)", async () => _ = await storage.GetBlobInfoAsync(existing, cancelled)), ("GetBlobInfoAsync (missing)", async () => _ = await storage.GetBlobInfoAsync(missing, cancelled)), ("ListAsync", async () => _ = await storage.ListAsync(Container, cancelled)), ("ListAsync (missing container)", async () => _ = await storage.ListAsync(new BlobQuery(missingContainer), cancelled))];
+
+        foreach (var (operation, action) in operations)
+        {
+            await action
+                .Should()
+                .ThrowAsync<OperationCanceledException>("{0} must honor an already-cancelled token", operation);
         }
     }
 

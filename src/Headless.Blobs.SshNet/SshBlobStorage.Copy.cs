@@ -12,6 +12,8 @@ internal sealed partial class SshBlobStorage
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (sourcePath, sourceSidecar) = _ResolvePaths(source);
         var (destPath, destSidecar) = _ResolvePaths(destination);
 

@@ -2,11 +2,13 @@
 
 using FluentValidation;
 
-namespace Headless.Blobs.S3;
+namespace Headless.Blobs;
 
 internal static class ContainerNameValidation
 {
-    /// <summary>Accepts <see langword="null"/>, and otherwise a name the provider's normalizer resolves to a bucket.</summary>
+    /// <summary>
+    /// Accepts <see langword="null"/>, and otherwise a name the provider's normalizer resolves to a container.
+    /// </summary>
     public static IRuleBuilderOptions<T, string?> MustBeValidOptionalContainerName<T>(
         this IRuleBuilder<T, string?> ruleBuilder,
         IBlobNamingNormalizer normalizer

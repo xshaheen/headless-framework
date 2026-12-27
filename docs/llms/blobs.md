@@ -726,7 +726,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 });
 ```
 
-Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing client fails when the store is first resolved, not at startup.
+Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing client fails when the store is first resolved, not at startup. When supplied, `clientFactory` runs once per store and the resulting client is shared by `IBlobStorage`, `IBlobContainerManager`, and the readiness health check.
 
 **Verify:** the readiness health check `blobs-azure` (default store) or `blobs-azure-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy`; `dotnet MyApp.dll check` runs it before a rollout ([Health checks](utilities.md#health-checks)). Invalid options fail the host start with `OptionsValidationException`.
 
@@ -739,7 +739,7 @@ Canonical section `Headless:Blobs:Azure` (`AzureStorageOptions.SectionPath`; nam
 | `ContainerPublicAccessType` | `PublicAccessType.None` | Access type `EnsureContainerAsync` applies when it creates a container. |
 | `CacheControl` | `max-age=7776000, must-revalidate` | `Cache-Control` set on uploaded blobs (90 days). |
 | `MaxBulkParallelism` | `10` | Parallel requests in bulk uploads. |
-| `HealthCheckContainerName` | `null` | When set, the health check reads this container's properties instead of listing containers. |
+| `HealthCheckContainerName` | `null` | When set, the health check reads this normalized container's properties instead of listing containers. |
 
 ### Design and runtime behavior
 

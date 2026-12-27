@@ -558,6 +558,7 @@ internal class S3BlobStorage(
     {
         Argument.IsNotNullOrWhiteSpace(container);
         Argument.IsNotNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (paths.Count == 0)
         {
@@ -648,10 +649,16 @@ internal class S3BlobStorage(
 
                 try
                 {
-                    var response = await s3.DeleteObjectsAsync(request, cancellationToken).ConfigureAwait(false);
-                    var errors = (response.DeleteErrors ?? [])
-                        .Where(static error => error.Key is not null)
-                        .ToDictionary(static error => error.Key!, StringComparer.Ordinal);
+                    var response = await _DeleteObjectsAsync(request, cancellationToken).ConfigureAwait(false);
+                    Dictionary<string, DeleteError> errors = [with(StringComparer.Ordinal)];
+
+                    foreach (var error in response.DeleteErrors ?? [])
+                    {
+                        if (error.Key is not null)
+                        {
+                            errors.TryAdd(error.Key, error);
+                        }
+                    }
 
                     foreach (var entry in chunk)
                     {
@@ -695,7 +702,7 @@ internal class S3BlobStorage(
             MaxKeys = query.PageSize,
         };
 
-        var errors = new List<DeleteError>();
+        List<Exception>? failures = null;
         var count = 0;
 
         ListObjectsV2Response listResponse;
@@ -708,7 +715,7 @@ internal class S3BlobStorage(
             }
             catch (AmazonS3Exception e) when (e.StatusCode is HttpStatusCode.NotFound)
             {
-                return count; // A missing bucket means there is nothing to delete.
+                break; // A missing bucket means there is nothing to delete.
             }
 
             // Paginate via the native S3 continuation token.
@@ -733,43 +740,72 @@ internal class S3BlobStorage(
 
             _logger.LogDeletingFiles(keys.Length, prefix);
 
-            var deleteResponse = await s3.DeleteObjectsAsync(deleteRequest, cancellationToken).ConfigureAwait(false);
+            DeleteObjectsResponse deleteResponse;
 
-            if (deleteResponse.DeleteErrors?.Count > 0)
+            try
+            {
+                deleteResponse = await _DeleteObjectsAsync(deleteRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                (failures ??= []).Add(e);
+
+                continue;
+            }
+
+            var pageDeleted = deleteResponse.DeletedObjects?.Count ?? 0;
+            count += pageDeleted;
+
+            if (deleteResponse.DeleteErrors is { Count: > 0 } pageErrors)
             {
                 // Retry the failed keys once, then surface anything still failing.
-                var retryObjects = deleteResponse.DeleteErrors.ConvertAll(e => new KeyVersion { Key = e.Key });
-                var retryRequest = new DeleteObjectsRequest { BucketName = bucket, Objects = retryObjects };
-
-                var retryResponse = await s3.DeleteObjectsAsync(retryRequest, cancellationToken).ConfigureAwait(false);
-
-                // Objects deleted only on retry must be counted too; the contract returns the number actually deleted.
-                count += retryResponse.DeletedObjects?.Count ?? 0;
-
-                if (retryResponse.DeleteErrors?.Count > 0)
+                var retryObjects = pageErrors.ConvertAll(static e => new KeyVersion { Key = e.Key });
+                var retryRequest = new DeleteObjectsRequest
                 {
-                    errors.AddRange(retryResponse.DeleteErrors);
+                    BucketName = bucket,
+                    Objects = retryObjects,
+                    Quiet = false,
+                };
+
+                try
+                {
+                    var retryResponse = await _DeleteObjectsAsync(retryRequest, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    // Objects deleted on retry must be counted too; the contract returns the actual deleted count.
+                    var retryDeleted = retryResponse.DeletedObjects?.Count ?? 0;
+                    pageDeleted += retryDeleted;
+                    count += retryDeleted;
+
+                    if (retryResponse.DeleteErrors is { Count: > 0 } retryErrors)
+                    {
+                        failures ??= [];
+
+                        foreach (var error in retryErrors)
+                        {
+                            failures.Add(_ToDeleteAllException(error));
+                        }
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // If the retry request fails as a whole, keep the first response's per-key errors as the failures.
+                    failures ??= [];
+
+                    foreach (var error in pageErrors)
+                    {
+                        failures.Add(_ToDeleteAllException(error));
+                    }
                 }
             }
 
-            _logger.LogDeletedFiles(deleteResponse.DeletedObjects?.Count ?? 0, prefix);
-
-            count += deleteResponse.DeletedObjects?.Count ?? 0;
+            _logger.LogDeletedFiles(pageDeleted, prefix);
         } while (listResponse.IsTruncated is true);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (errors.Count > 0)
+        if (failures is { Count: > 0 })
         {
-            // S3 reports per-key failures as DeleteError records, not exceptions; wrap each into an exception naming
-            // the key/code/message so the uniform "attempt all, aggregate per-entry failures" contract holds.
-            var failures = errors.ConvertAll(static error =>
-                (Exception)
-                    new InvalidOperationException(
-                        $"Unable to delete S3 object \"{error.Key}\": {error.Code} {error.Message}"
-                    )
-            );
-
             throw new AggregateException($"DeleteAllAsync failed for {failures.Count} blob(s).", failures);
         }
 
@@ -777,6 +813,26 @@ internal class S3BlobStorage(
 
         return count;
     }
+
+    // AWSSDK.S3 throws DeleteObjectsException whenever the XML DeleteResult carries any <Error> entry, even though
+    // other keys in the same batch were deleted; exception.Response holds both DeletedObjects and DeleteErrors.
+    private async Task<DeleteObjectsResponse> _DeleteObjectsAsync(
+        DeleteObjectsRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await s3.DeleteObjectsAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DeleteObjectsException e) when (e.Response is not null)
+        {
+            return e.Response;
+        }
+    }
+
+    private static InvalidOperationException _ToDeleteAllException(DeleteError error) =>
+        new($"Unable to delete S3 object \"{error.Key}\": {error.Code} {error.Message}");
 
     #endregion
 
@@ -788,6 +844,8 @@ internal class S3BlobStorage(
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (oldBucket, oldKey) = BlobLocationResolver.Resolve(source, normalizer);
         var (newBucket, newKey) = BlobLocationResolver.Resolve(destination, normalizer);
 
@@ -1061,6 +1119,8 @@ internal class S3BlobStorage(
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (sourceBucket, sourceKey) = BlobLocationResolver.Resolve(source, normalizer);
         var (destinationBucket, destinationKey) = BlobLocationResolver.Resolve(destination, normalizer);
 
