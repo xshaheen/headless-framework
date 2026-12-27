@@ -348,7 +348,11 @@ SQLite has no row locks, no `SKIP LOCKED`, no advisory locks, no schemas, and no
 - **Case-insensitive match.** `LikeIgnoringCase` ignores case for ASCII letters only, so `É` does not match `é`.
 - **Reads.** A plain read takes no write lock and returns the last committed rows. Under the default rollback journal, it can wait for the moment a writer commits.
 
-**Use WAL journal mode.** Run `PRAGMA journal_mode=WAL;` once on the database file. The setting is stored in the file, so later connections inherit it. In WAL mode, readers read the last committed state while a writer commits, instead of blocking during each commit. That helps every read outside a store transaction, such as the Idempotency peek. Writers stay serialized. Trade-offs:
+**Use WAL journal mode.** Run `PRAGMA journal_mode=WAL;` once on the database file. The setting is stored in the file, so later connections inherit it. In WAL mode, readers read the last committed state while a writer commits, instead of blocking during each commit. That helps every read outside a store transaction, such as the Idempotency peek. Writers stay serialized.
+
+In the default rollback-journal mode, a commit waits for every read in progress on the file, for up to the `Default Timeout`. An EF Core `SaveChangesAsync` that writes one row outside a transaction is the exception. With `Microsoft.Data.Sqlite` 11.0.0 or 11.0.1, it can report success and store nothing while another connection reads the file. If you cannot use WAL mode, begin a transaction for such a save.
+
+WAL mode has these trade-offs:
 
 - SQLite keeps two more files beside the database, `<file>-wal` and `<file>-shm`. Back up and move all three together, or checkpoint first with `PRAGMA wal_checkpoint(TRUNCATE);`.
 - WAL uses shared memory, so every process must run on the host that holds the file. SQLite locking already requires that.
