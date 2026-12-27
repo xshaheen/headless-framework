@@ -4,8 +4,10 @@ using System.Data;
 using Headless;
 using Headless.Caching;
 using Headless.Features;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 
@@ -16,6 +18,7 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
     private const string _Provider = "Tenant";
     private const string _Key = "tenant-a";
 
+    private readonly IFeatureDefinitionManager _definitionManager = Substitute.For<IFeatureDefinitionManager>();
     private readonly IFeatureValueRecordRepository _repository = Substitute.For<IFeatureValueRecordRepository>();
     private readonly ICache _cache = Substitute.For<ICache>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
@@ -27,6 +30,7 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(_ => Guid.NewGuid());
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
+        _definitionManager.GetFeaturesAsync(Arg.Any<CancellationToken>()).Returns([]);
 
         // After the commit the store reads the written names back and inserts them into an empty cache.
         _cache
@@ -45,7 +49,7 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
             .Returns(call => ValueTask.FromResult(call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count));
 
         _sut = new FeatureValueStore(
-            Substitute.For<IFeatureDefinitionManager>(),
+            _definitionManager,
             _repository,
             guidGenerator,
             _cache,
@@ -241,17 +245,115 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_register_nothing_when_an_enlisted_delete_finds_no_values()
+    public async Task should_settle_cache_after_commit_without_deleting_when_an_enlisted_delete_finds_no_values()
     {
         // given
+        _definitionManager.GetFeaturesAsync(Arg.Any<CancellationToken>()).Returns([new FeatureDefinition("A")]);
         _repository.GetListEnlistedAsync(_unit, _Provider, _Key, AbortToken).Returns([]);
 
-        // when
+        // when the delete finds no rows and the unit is never completed
         var removed = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
 
-        // then
+        // then nothing is deleted in storage, one post-commit callback is registered, and the cache stays untouched
         removed.Should().BeEmpty();
-        _afterCommit.Should().BeEmpty();
+        _afterCommit.Should().ContainSingle();
+        await _repository
+            .DidNotReceiveWithAnyArgs()
+            .SaveEnlistedAsync(default!, default!, default!, default!, AbortToken);
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_repair_stale_cache_when_enlisted_delete_is_retried_after_cache_outage()
+    {
+        // given defined features A (with a DB row) and B (stale in cache), and a cache outage on the first unit
+        var rows = new Dictionary<string, FeatureValueRecord>(StringComparer.Ordinal)
+        {
+            ["A"] = new(Guid.NewGuid(), "A", "1", _Provider, _Key),
+        };
+        _definitionManager
+            .GetFeaturesAsync(Arg.Any<CancellationToken>())
+            .Returns([new FeatureDefinition("A"), new FeatureDefinition("B")]);
+        _repository
+            .GetListEnlistedAsync(_unit, _Provider, _Key, Arg.Any<CancellationToken>())
+            .Returns(_ => [.. rows.Values]);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, _Key, Arg.Any<CancellationToken>())
+            .Returns(call => [.. rows.Values.Where(x => call.ArgAt<HashSet<string>>(0).Contains(x.Name))]);
+        _repository
+            .WhenForAnyArgs(x => x.SaveEnlistedAsync(default!, default!, default!, default!, AbortToken))
+            .Do(call =>
+            {
+                foreach (var deleted in call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(3))
+                {
+                    rows.Remove(deleted.Name);
+                }
+            });
+
+        var entries = new Dictionary<string, FeatureValueCacheItem>(StringComparer.Ordinal)
+        {
+            [_CacheKey("A")] = new("1"),
+            [_CacheKey("B")] = new("stale"),
+        };
+        var outage = true;
+        _WireRetryableCache(entries, () => outage);
+
+        // when the first unit deletes while the cache is down and commits
+        var firstRemoved = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+        firstRemoved.Should().Equal("A");
+        _cache.ReceivedCalls().Should().BeEmpty();
+        await _CommitAsync();
+
+        rows.Should().BeEmpty();
+        firstRemoved.Should().Equal("A");
+        entries[_CacheKey("A")].Value.Should().Be("1");
+        entries[_CacheKey("B")].Value.Should().Be("stale");
+
+        // and after recovery a second unit repeats the delete and finds no rows
+        outage = false;
+        _afterCommit.Clear();
+        var secondRemoved = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+        secondRemoved.Should().BeEmpty();
+        await _CommitAsync();
+
+        // then both values read as absent and the returned list was not mutated after commit
+        secondRemoved.Should().BeEmpty();
+        (await _sut.GetOrDefaultAsync("A", _Provider, _Key, AbortToken)).Should().BeNull();
+        (await _sut.GetOrDefaultAsync("B", _Provider, _Key, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_log_check_warning_and_not_throw_when_post_commit_delete_check_fails()
+    {
+        // given an empty enlisted delete whose post-commit definition lookup fails
+        _repository.GetListEnlistedAsync(_unit, _Provider, _Key, AbortToken).Returns([]);
+        _definitionManager
+            .GetFeaturesAsync(Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("catalog down"));
+        var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.AddProvider(logs)
+        );
+        var sut = new FeatureValueStore(
+            _definitionManager,
+            _repository,
+            Substitute.For<IGuidGenerator>(),
+            _cache,
+            loggerFactory.CreateLogger<FeatureValueStore>()
+        );
+        await sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+
+        // when the unit commits
+        var act = _CommitAsync;
+
+        // then it does not throw and logs the cache-check warning event
+        await act.Should().NotThrowAsync();
+        logs.Entries.Should()
+            .Contain(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.EventId.Id == 3
+                && entry.EventId.Name == "FailedToCheckFeatureCacheAfterDelete"
+            );
     }
 
     [Fact]
@@ -305,6 +407,110 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
     private static string _CacheKey(string name)
     {
         return FeatureValueCacheItem.CalculateCacheKey(name, _Provider, _Key);
+    }
+
+    private void _WireRetryableCache(Dictionary<string, FeatureValueCacheItem> entries, Func<bool> isOutage)
+    {
+        _cache
+            .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var result = new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal);
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    result[key] = entries.TryGetValue(key, out var item)
+                        ? new CacheValue<FeatureValueCacheItem>(item, hasValue: true)
+                        : CacheValue<FeatureValueCacheItem>.NoValue;
+                }
+
+                return ValueTask.FromResult<IDictionary<string, CacheValue<FeatureValueCacheItem>>>(result);
+            });
+        _cache
+            .GetAsync<FeatureValueCacheItem>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var key = call.ArgAt<string>(0);
+                return ValueTask.FromResult(
+                    entries.TryGetValue(key, out var item)
+                        ? new CacheValue<FeatureValueCacheItem>(item, hasValue: true)
+                        : CacheValue<FeatureValueCacheItem>.NoValue
+                );
+            });
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, FeatureValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var inserted = 0;
+                foreach (var (key, item) in call.Arg<IDictionary<string, FeatureValueCacheItem>>())
+                {
+                    if (entries.TryAdd(key, item))
+                    {
+                        inserted++;
+                    }
+                }
+
+                return ValueTask.FromResult(inserted);
+            });
+        _cache
+            .TryReplaceIfEqualAsync(
+                Arg.Any<string>(),
+                Arg.Any<FeatureValueCacheItem>(),
+                Arg.Any<FeatureValueCacheItem>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var key = call.ArgAt<string>(0);
+                var expected = call.ArgAt<FeatureValueCacheItem>(1);
+                var replacement = call.ArgAt<FeatureValueCacheItem>(2);
+                if (!entries.TryGetValue(key, out var current) || !Equals(current, expected))
+                {
+                    return ValueTask.FromResult(false);
+                }
+
+                entries[key] = replacement;
+                return ValueTask.FromResult(true);
+            });
+        _cache
+            .RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var removed = 0;
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    if (entries.Remove(key))
+                    {
+                        removed++;
+                    }
+                }
+
+                return ValueTask.FromResult(removed);
+            });
     }
 
     private async Task _CommitAsync()

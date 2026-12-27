@@ -397,18 +397,16 @@ internal sealed class PermissionGrantStore(
             .GetListAsync(distinctNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (grants.Count == 0)
+        if (grants.Count > 0)
         {
-            return [];
+            await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
         }
 
-        await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+        // Sync every requested name even when no rows exist, so retrying an unset whose earlier cache update failed
+        // clears stale cached statuses.
+        await _SyncCacheAfterWriteAsync(distinctNames, providerName, providerKey).ConfigureAwait(false);
 
-        var removedNames = grants.ConvertAll(x => x.Name);
-
-        await _SyncCacheAfterWriteAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
-
-        return removedNames;
+        return grants.ConvertAll(x => x.Name);
     }
 
     public async Task<IReadOnlyList<string>> DeleteAsync(
@@ -420,17 +418,19 @@ internal sealed class PermissionGrantStore(
         _EnsureKey(providerName, providerKey);
 
         var grants = await _repository.GetListAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false);
-
-        if (grants.Count == 0)
-        {
-            return [];
-        }
-
-        await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
-
         var names = grants.ConvertAll(x => x.Name);
 
-        await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+        if (grants.Count > 0)
+        {
+            await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+
+            // The delete is durable, so a caller that stops waiting must not leave its statuses cached.
+            cancellationToken = CancellationToken.None;
+            await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+        }
+
+        await _SettleEntriesWithoutRowAsync(names, providerName, providerKey, definitions: null, cancellationToken)
+            .ConfigureAwait(false);
 
         return names;
     }
@@ -452,7 +452,7 @@ internal sealed class PermissionGrantStore(
             .GetListAsync(providerName, distinctKeys, cancellationToken)
             .ConfigureAwait(false);
 
-        return await _DeleteGroupedAsync(grants, providerName, cancellationToken).ConfigureAwait(false);
+        return await _DeleteGroupedAsync(grants, providerName, distinctKeys, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
@@ -469,7 +469,8 @@ internal sealed class PermissionGrantStore(
             .GetListByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
             .ConfigureAwait(false);
 
-        return await _DeleteGroupedAsync(grants, providerName, cancellationToken).ConfigureAwait(false);
+        return await _DeleteGroupedAsync(grants, providerName, settleKeys: null, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<VersionedPermissionGrants> GetVersionedAsync(
@@ -710,17 +711,14 @@ internal sealed class PermissionGrantStore(
             .GetListEnlistedAsync(unitOfWork, distinctNames, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (grants.Count == 0)
+        if (grants.Count > 0)
         {
-            return [];
+            await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
         }
 
-        await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
+        _SyncCacheAfterCommit(unitOfWork, distinctNames, providerName, providerKey);
 
-        var removedNames = grants.ConvertAll(x => x.Name);
-        _SyncCacheAfterCommit(unitOfWork, removedNames, providerName, providerKey);
-
-        return removedNames;
+        return grants.ConvertAll(x => x.Name);
     }
 
     public async Task<IReadOnlyList<string>> DeleteEnlistedAsync(
@@ -737,15 +735,34 @@ internal sealed class PermissionGrantStore(
             .GetListEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (grants.Count == 0)
+        if (grants.Count > 0)
         {
-            return [];
+            await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
         }
 
-        await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
-
         var names = grants.ConvertAll(x => x.Name);
-        _SyncCacheAfterCommit(unitOfWork, names, providerName, providerKey);
+        var tenantId = currentTenant.Id;
+        var tenantName = currentTenant.Name;
+
+        unitOfWork.OnCompleted(async () =>
+        {
+            using (currentTenant.Change(tenantId, tenantName))
+            {
+                if (names.Count > 0)
+                {
+                    await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+                }
+
+                await _SettleEntriesWithoutRowAsync(
+                        names,
+                        providerName,
+                        providerKey,
+                        definitions: null,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+        });
 
         return names;
     }
@@ -764,7 +781,7 @@ internal sealed class PermissionGrantStore(
             .GetListEnlistedAsync(unitOfWork, providerName, distinctKeys, cancellationToken)
             .ConfigureAwait(false);
 
-        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, cancellationToken)
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, distinctKeys, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -784,7 +801,7 @@ internal sealed class PermissionGrantStore(
             .GetListByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
             .ConfigureAwait(false);
 
-        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, cancellationToken)
+        return await _DeleteGroupedEnlistedAsync(unitOfWork, grants, providerName, settleKeys: null, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -840,21 +857,48 @@ internal sealed class PermissionGrantStore(
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> _DeleteGroupedAsync(
         List<PermissionGrantRecord> grants,
         string providerName,
+        IReadOnlyCollection<string>? settleKeys,
         CancellationToken cancellationToken
     )
     {
         var removedByKey = _GroupRemovedNames(grants);
+        var keysToSettle = settleKeys ?? (IReadOnlyCollection<string>)removedByKey.Keys;
 
-        if (grants.Count == 0)
+        if (grants.Count > 0)
+        {
+            await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+
+            // The delete is durable, so a caller that stops waiting must not leave its statuses cached.
+            cancellationToken = CancellationToken.None;
+        }
+
+        if (keysToSettle.Count == 0)
         {
             return removedByKey;
         }
 
-        await _repository.DeleteManyAsync(grants, cancellationToken).ConfigureAwait(false);
+        var definitions = await _TryGetPermissionsForSettlementAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (var (providerKey, names) in removedByKey)
+        foreach (var providerKey in keysToSettle)
         {
-            await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+            var removedNames = removedByKey.TryGetValue(providerKey, out var names) ? names : [];
+
+            if (removedNames.Count > 0)
+            {
+                await _SyncCacheAfterWriteAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
+            }
+
+            if (definitions is not null)
+            {
+                await _SettleEntriesWithoutRowAsync(
+                        removedNames,
+                        providerName,
+                        providerKey,
+                        definitions,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
         }
 
         return removedByKey;
@@ -864,17 +908,22 @@ internal sealed class PermissionGrantStore(
         IUnitOfWork unitOfWork,
         List<PermissionGrantRecord> grants,
         string providerName,
+        IReadOnlyCollection<string>? settleKeys,
         CancellationToken cancellationToken
     )
     {
         var removedByKey = _GroupRemovedNames(grants);
+        var keysToSettle = settleKeys ?? (IReadOnlyCollection<string>)removedByKey.Keys;
 
-        if (grants.Count == 0)
+        if (grants.Count > 0)
+        {
+            await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (keysToSettle.Count == 0)
         {
             return removedByKey;
         }
-
-        await _repository.DeleteManyEnlistedAsync(unitOfWork, grants, cancellationToken).ConfigureAwait(false);
 
         var tenantId = currentTenant.Id;
         var tenantName = currentTenant.Name;
@@ -883,24 +932,158 @@ internal sealed class PermissionGrantStore(
         {
             using (currentTenant.Change(tenantId, tenantName))
             {
-                foreach (var (providerKey, names) in removedByKey)
+                var definitions = await _TryGetPermissionsForSettlementAsync(CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                foreach (var providerKey in keysToSettle)
                 {
-                    await PermissionGrantCacheInvalidation
-                        .SyncOrRemoveAsync(
-                            cache,
-                            _repository,
-                            names,
-                            providerName,
-                            providerKey,
-                            _cacheExpiration,
-                            logger
-                        )
-                        .ConfigureAwait(false);
+                    var removedNames = removedByKey.TryGetValue(providerKey, out var names) ? names : [];
+
+                    if (removedNames.Count > 0)
+                    {
+                        await _SyncCacheAfterWriteAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
+                    }
+
+                    if (definitions is not null)
+                    {
+                        await _SettleEntriesWithoutRowAsync(
+                                removedNames,
+                                providerName,
+                                providerKey,
+                                definitions,
+                                CancellationToken.None
+                            )
+                            .ConfigureAwait(false);
+                    }
                 }
             }
         });
 
         return removedByKey;
+    }
+
+    private async Task<IReadOnlyList<PermissionDefinition>?> _TryGetPermissionsForSettlementAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await permissionDefinitionManager.GetPermissionsAsync(cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Cache settlement faults are logged and never fail a durable delete.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToCheckGrantCacheAfterDelete(exception);
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Finishes an earlier scope delete that committed but could not reach the cache: syncs every defined permission
+    /// outside <paramref name="settledNames"/> that still holds a status in cache, and fills absent entries as
+    /// undefined in one bulk write so a hybrid cache with an unreachable or populated shared tier is also settled.
+    /// Faults are logged and the affected entries removed, never thrown.
+    /// </summary>
+    private async Task _SettleEntriesWithoutRowAsync(
+        IReadOnlyCollection<string> settledNames,
+        string providerName,
+        string providerKey,
+        IReadOnlyList<PermissionDefinition>? definitions,
+        CancellationToken cancellationToken
+    )
+    {
+        definitions ??= await _TryGetPermissionsForSettlementAsync(cancellationToken).ConfigureAwait(false);
+
+        if (definitions is null || definitions.Count == 0)
+        {
+            return;
+        }
+
+        var keys = definitions
+            .Select(static definition => definition.Name)
+            .Except(settledNames, StringComparer.Ordinal)
+            .ToDictionary(
+                name => PermissionGrantCacheItem.CalculateCacheKey(name, providerName, providerKey),
+                StringComparer.Ordinal
+            );
+
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        IDictionary<string, CacheValue<PermissionGrantCacheItem>> entries;
+
+        try
+        {
+            entries = await cache.GetAllAsync(keys.Keys, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Cache settlement faults are logged and never fail a durable delete.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToInvalidateGrantCache(exception, keys.Count);
+            await PermissionGrantCacheInvalidation
+                .RemoveAsync(cache, [.. keys.Values], providerName, providerKey, logger)
+                .ConfigureAwait(false);
+
+            return;
+        }
+
+        var staleNames = new List<string>();
+        var missingNames = new List<string>();
+        var emptyItems = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal);
+
+        foreach (var (key, name) in keys)
+        {
+            if (!entries.TryGetValue(key, out var entry) || !entry.HasValue)
+            {
+                missingNames.Add(name);
+                emptyItems[key] = new PermissionGrantCacheItem(isGranted: null);
+            }
+            else if (entry.Value?.IsGranted is not null)
+            {
+                staleNames.Add(name);
+            }
+        }
+
+        if (staleNames.Count > 0)
+        {
+            await _SyncCacheAfterWriteAsync(staleNames, providerName, providerKey).ConfigureAwait(false);
+        }
+
+        if (missingNames.Count == 0)
+        {
+            return;
+        }
+
+        int filled;
+
+        try
+        {
+            filled = await PermissionGrantCacheInvalidation
+                .FillAbsentAsync(cache, emptyItems, _cacheExpiration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Cache settlement faults are logged and never fail a durable delete.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            logger.LogFailedToInvalidateGrantCache(exception, missingNames.Count);
+            await PermissionGrantCacheInvalidation
+                .RemoveAsync(cache, missingNames, providerName, providerKey, logger)
+                .ConfigureAwait(false);
+
+            return;
+        }
+
+        if (filled < missingNames.Count)
+        {
+            // The shared tier holds an entry the read missed, or refused the write.
+            await _SyncCacheAfterWriteAsync(missingNames, providerName, providerKey).ConfigureAwait(false);
+        }
     }
 
     private static Dictionary<string, IReadOnlyList<string>> _GroupRemovedNames(List<PermissionGrantRecord> grants)

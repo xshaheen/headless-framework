@@ -404,6 +404,241 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         }
     }
 
+    [Fact]
+    public async Task should_delete_idempotently_when_rows_are_already_gone_and_report_only_stored_deletes_to_interceptor()
+    {
+        // given three stored grants
+        await using var owner = await CreateOwnerAsync();
+        var first = _Grant("Users.Create");
+        var second = _Grant("Users.Edit");
+        var third = _Grant("Users.Delete");
+        await Repository.InsertManyAsync([first, second, third], AbortToken);
+
+        // when deleting the first row twice, then deleting a batch where the first is already gone
+        ClearObservedDeletedEntities();
+        await Repository.DeleteManyAsync([first], AbortToken);
+        await Repository.DeleteManyAsync([first], AbortToken);
+        await Repository.DeleteManyAsync([first, second], AbortToken);
+
+        // and deleting a batch in an enlisted unit where one row is already gone and one remains
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            await Repository.DeleteManyEnlistedAsync(unit, [second, third], AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then every row is gone and the SaveChangesInterceptor observed each real delete exactly once
+        (await Repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
+        ObservedDeletedEntities
+            .OfType<PermissionGrantRecord>()
+            .Select(static x => x.Id)
+            .Should()
+            .Equal(first.Id, second.Id, third.Id);
+    }
+
+    [Fact]
+    public async Task should_delete_more_than_one_chunk_of_grants_when_some_rows_are_already_gone()
+    {
+        // given 600 grants (exceeds one 500-id delete chunk) with one already deleted
+        await using var owner = await CreateOwnerAsync();
+        var grants = Enumerable.Range(0, 600).Select(i => _Grant($"Perm.{i}")).ToList();
+        await Repository.InsertManyAsync(grants, AbortToken);
+        await Repository.DeleteManyAsync([grants[0]], AbortToken);
+        ClearObservedDeletedEntities();
+
+        // when deleting the full stale list
+        await Repository.DeleteManyAsync(grants, AbortToken);
+
+        // then all remaining 599 rows are removed and observed as Deleted
+        (await Repository.GetListAsync("Role", "admin", AbortToken)).Should().BeEmpty();
+        ObservedDeletedEntities.OfType<PermissionGrantRecord>().Should().HaveCount(599);
+    }
+
+    [Fact]
+    public async Task should_refuse_non_portable_keys_and_tenant_id_before_running_sql()
+    {
+        // given
+        await using var owner = await CreateOwnerAsync();
+        var currentTenant = Services.GetRequiredService<ICurrentTenant>();
+        var stored = _Grant("Users.Create");
+        await Repository.InsertAsync(stored, AbortToken);
+
+        await using var unit = await Factory.BeginAsync(owner, AbortToken);
+        var validBatch = _Grant("Users.Delete");
+        var paddedRecord = new PermissionGrantRecord(Guid.NewGuid(), "Users.Edit", "Role", "admin ", isGranted: true);
+
+        // when / then: read members refuse padded keys with matching parameter names
+        await FluentActions
+            .Awaiting(() => Repository.FindAsync("Users.Create", "Role ", "admin", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerName");
+        await FluentActions
+            .Awaiting(() => Repository.FindAsync("Users.Create", "Role", "admin ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListAsync("Role", "admin ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListAsync(["Users.Create"], "Role", "admin ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListAsync(["Users.Create"], "Role", ["admin "], AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKeys");
+        await FluentActions
+            .Awaiting(() =>
+                Repository.GetListAsync(["Users.Create"], "Role", (IReadOnlyCollection<string>)null!, AbortToken)
+            )
+            .Should()
+            .ThrowExactlyAsync<ArgumentNullException>()
+            .WithParameterName("providerKeys");
+        await FluentActions
+            .Awaiting(() => Repository.GetListEnlistedAsync(unit, "Role", "admin ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListEnlistedAsync(unit, ["Users.Create"], "Role", "admin ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.InsertManyEnlistedAsync(unit, [validBatch, paddedRecord], AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(() => Repository.SaveIfVersionAsync(["Users.Create"], "Role", "admin ", "v1", [], [], AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() =>
+                Repository.SaveIfVersionEnlistedAsync(
+                    unit,
+                    ["Users.Create"],
+                    "Role",
+                    "admin ",
+                    "v1",
+                    [],
+                    [],
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+
+        using (currentTenant.Change("tenant-a "))
+        {
+            await FluentActions
+                .Awaiting(() => Repository.FindAsync("Users.Create", "Role", "admin", AbortToken))
+                .Should()
+                .ThrowExactlyAsync<ArgumentException>()
+                .WithParameterName("tenantId");
+            await FluentActions
+                .Awaiting(() => Repository.GetListAsync("Role", ["admin"], AbortToken))
+                .Should()
+                .ThrowExactlyAsync<ArgumentException>()
+                .WithParameterName("tenantId");
+            await FluentActions
+                .Awaiting(() => Repository.GetListByProviderKeyPrefixAsync("Role", "adm", AbortToken))
+                .Should()
+                .ThrowExactlyAsync<ArgumentException>()
+                .WithParameterName("tenantId");
+            await FluentActions
+                .Awaiting(() => Repository.DeleteManyEnlistedAsync(unit, [stored], AbortToken))
+                .Should()
+                .ThrowExactlyAsync<ArgumentException>()
+                .WithParameterName("tenantId");
+        }
+
+        await unit.CompleteAsync(AbortToken);
+        (await Repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(stored.Id);
+    }
+
+    [Fact]
+    public async Task should_validate_unit_and_keep_observed_unit_retryable_on_empty_enlisted_batches()
+    {
+        // given a completed unit and an observed unit
+        await using var owner = await CreateOwnerAsync();
+        var otherTenantRecord = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            "Users.Create",
+            "Role",
+            "admin",
+            isGranted: true,
+            tenantId: "other-tenant"
+        );
+
+        await using var completedUnit = await Factory.BeginAsync(owner, AbortToken);
+        await completedUnit.CompleteAsync(AbortToken);
+
+        // when / then: completed unit is refused even on empty or non-owned batches
+        await ((Func<Task>)(() => Repository.DeleteManyEnlistedAsync(completedUnit, [], AbortToken)))
+            .Should()
+            .ThrowAsync<InvalidOperationException>();
+        await ((Func<Task>)(() => Repository.DeleteManyEnlistedAsync(completedUnit, [otherTenantRecord], AbortToken)))
+            .Should()
+            .ThrowAsync<InvalidOperationException>();
+        await ((Func<Task>)(() => Repository.InsertManyEnlistedAsync(completedUnit, [], AbortToken)))
+            .Should()
+            .ThrowAsync<InvalidOperationException>();
+
+        // and an observed unit stays retryable when empty batches write nothing
+        await using var transaction = await owner.Database.BeginTransactionAsync(AbortToken);
+        await using var observedUnit = Factory.Enlist(owner, transaction);
+
+        await Repository.InsertManyEnlistedAsync(observedUnit, [], AbortToken);
+        await Repository.DeleteManyEnlistedAsync(observedUnit, [], AbortToken);
+        await Repository.DeleteManyEnlistedAsync(observedUnit, [otherTenantRecord], AbortToken);
+
+        observedUnit.IsRetryPrevented.Should().BeFalse();
+
+        // and RelationalPermissionGrantRepository keeps observed units retryable on empty batches too
+        var dialect = Substitute.For<Headless.Sql.ISqlDialect>();
+        dialect.ConnectionType.Returns(typeof(SqliteConnection));
+        dialect.TransactionType.Returns(typeof(SqliteTransaction));
+        dialect
+            .CreateConnection(Arg.Any<string>())
+            .Returns(_ => new SqliteConnection(owner.Database.GetConnectionString()));
+        dialect.Quote(Arg.Any<string>()).Returns(call => call.Arg<string>());
+        dialect.InList(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<Headless.Sql.SqlColumnType>()).Returns("1 = 1");
+
+        var storageOptions = new PermissionsStorageOptions();
+        var relationalOptions = new TestRelationalPermissionsOptions
+        {
+            ConnectionString = owner.Database.GetConnectionString()!,
+        };
+        var tables = new RelationalPermissionsTables(dialect, storageOptions);
+        var relational = new RelationalPermissionGrantRepository(
+            tables,
+            relationalOptions,
+            Services,
+            TimeProvider.System
+        );
+
+        await relational.InsertManyEnlistedAsync(observedUnit, [], AbortToken);
+        await relational.DeleteManyEnlistedAsync(observedUnit, [], AbortToken);
+        await relational.DeleteManyEnlistedAsync(observedUnit, [otherTenantRecord], AbortToken);
+
+        observedUnit.IsRetryPrevented.Should().BeFalse();
+
+        await transaction.CommitAsync(AbortToken);
+        await observedUnit.CompleteAsync(AbortToken);
+    }
+
     private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, bool? Value)[] values)
     {
         return _Store()
@@ -471,6 +706,8 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
 
         return written;
     }
+
+    private sealed class TestRelationalPermissionsOptions : RelationalPermissionsOptions;
 
     public sealed class GrantsDbContext(DbContextOptions<GrantsDbContext> options) : DbContext(options)
     {

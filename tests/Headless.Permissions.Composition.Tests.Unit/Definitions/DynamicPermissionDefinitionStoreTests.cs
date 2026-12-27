@@ -178,6 +178,39 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_refresh_cache_after_expiration_even_when_wall_clock_steps_backward()
+    {
+        // given
+        const string permissionName = "Dynamic.Permission";
+        var groupRecord = _CreateGroupRecord("TestGroup");
+        var permissionRecord = _CreatePermissionRecord(permissionName, "TestGroup");
+        var innerClock = new FakeTimeProvider();
+        var shiftingClock = new WallClockShiftingTimeProvider(innerClock);
+
+        _cache
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true), new CacheValue<string>("stamp-2", true));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([groupRecord]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([permissionRecord]);
+
+        using var sut = _CreateStoreWithProviders(new PermissionManagementProvidersOptions(), clock: shiftingClock);
+
+        await sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // Step wall clock back by an hour while monotonic time advances past the cache expiration.
+        shiftingClock.ShiftWallClock(TimeSpan.FromHours(-1));
+        innerClock.Advance(_options.DynamicDefinitionsMemoryCacheExpiration + TimeSpan.FromSeconds(1));
+
+        // when
+        await sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // then
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task should_deserialize_permission_properties_correctly()
     {
         // given
@@ -711,7 +744,8 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
 
     private DynamicPermissionDefinitionStore _CreateStoreWithProviders(
         PermissionManagementProvidersOptions providersOptions,
-        ILogger<DynamicPermissionDefinitionStore>? logger = null
+        ILogger<DynamicPermissionDefinitionStore>? logger = null,
+        TimeProvider? clock = null
     )
     {
         var guidGenerator = Substitute.For<IGuidGenerator>();
@@ -729,9 +763,25 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
             application,
             Options.Create(_options),
             Options.Create(providersOptions),
-            _timeProvider,
+            clock ?? _timeProvider,
             logger: logger
         );
+    }
+
+    private sealed class WallClockShiftingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private long _wallClockOffsetTicks;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override DateTimeOffset GetUtcNow() =>
+            inner.GetUtcNow().AddTicks(Interlocked.Read(ref _wallClockOffsetTicks));
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public void ShiftWallClock(TimeSpan shift) => Interlocked.Add(ref _wallClockOffsetTicks, shift.Ticks);
     }
 
     #endregion

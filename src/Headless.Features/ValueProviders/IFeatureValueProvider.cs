@@ -17,6 +17,10 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <param name="value">The new value to store.</param>
     /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// This provider requires a provider key (for example an edition write), <paramref name="providerKey"/> is
+    /// <see langword="null"/>, and no scope key is active.
+    /// </exception>
     Task SetAsync(
         FeatureDefinition feature,
         string value,
@@ -28,12 +32,20 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <param name="feature">The feature definition whose value should be cleared.</param>
     /// <param name="providerKey">An optional key that qualifies the scope.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// This provider requires a provider key (for example an edition write), <paramref name="providerKey"/> is
+    /// <see langword="null"/>, and no scope key is active.
+    /// </exception>
     Task ClearAsync(FeatureDefinition feature, string? providerKey, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes every value this provider stores under <paramref name="providerKey"/> as one operation.</summary>
     /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// This provider requires a provider key (for example an edition write), <paramref name="providerKey"/> is
+    /// <see langword="null"/>, and no scope key is active.
+    /// </exception>
     Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken = default);
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
@@ -46,6 +58,10 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <param name="values">The values to write, each paired with its definition. A <see langword="null"/> value clears the feature.</param>
     /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// This provider requires a provider key (for example an edition write), <paramref name="providerKey"/> is
+    /// <see langword="null"/>, and no scope key is active.
+    /// </exception>
     async Task SetAllAsync(
         IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,
         string? providerKey,
@@ -92,6 +108,10 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <param name="expectedVersion">The version <see cref="GetAllVersionedAsync"/> returned.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="System.Data.DBConcurrencyException">The group changed after the version was read.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This provider requires a provider key (for example an edition write), <paramref name="providerKey"/> is
+    /// <see langword="null"/>, and no scope key is active.
+    /// </exception>
     /// <exception cref="NotSupportedException">This provider cannot version its values.</exception>
     Task<string> SetAllVersionedAsync(
         IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,

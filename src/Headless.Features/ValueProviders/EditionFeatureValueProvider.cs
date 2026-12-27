@@ -34,6 +34,11 @@ public sealed class EditionFeatureValueProvider(
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    private protected override bool RequiresProviderKey => true;
+
+    private protected override string MissingProviderKeyMessage =>
+        "No edition is active for the current scope. Pass the edition id as the provider key.";
+
     /// <summary>
     /// Returns the feature value for the ambient tenant's edition. Returns <see langword="null"/> when no edition
     /// resolves for it.

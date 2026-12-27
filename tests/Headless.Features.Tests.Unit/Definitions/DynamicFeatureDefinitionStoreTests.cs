@@ -222,6 +222,38 @@ public sealed class DynamicFeatureDefinitionStoreTests : TestBase
         warning.Message.Should().Contain("Billing.Child").And.Contain("Billing.DeletedParent");
     }
 
+    [Fact]
+    public async Task should_refresh_cache_after_expiration_even_when_wall_clock_steps_backward()
+    {
+        // given
+        const string featureName = "Billing.Export";
+        var group = _Group("Billing");
+        var feature = _Feature("Billing", featureName);
+        var innerClock = new FakeTimeProvider();
+        var shiftingClock = new WallClockShiftingTimeProvider(innerClock);
+
+        _cache
+            .GetAsync<string>(_options.CommonFeaturesUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true), new CacheValue<string>("stamp-2", true));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([group]);
+        _repository.GetFeaturesListAsync(Arg.Any<CancellationToken>()).Returns([feature]);
+
+        using var sut = _CreateStore(clock: shiftingClock);
+
+        await sut.GetOrDefaultAsync(featureName, AbortToken);
+
+        shiftingClock.ShiftWallClock(TimeSpan.FromHours(-1));
+        innerClock.Advance(_options.DynamicDefinitionsMemoryCacheExpiration + TimeSpan.FromSeconds(1));
+
+        // when
+        await sut.GetOrDefaultAsync(featureName, AbortToken);
+
+        // then
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonFeaturesUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
     private void _SetupSave(
         List<FeatureGroupDefinitionRecord> declaredGroups,
         List<FeatureDefinitionRecord> declaredFeatures,
@@ -246,7 +278,8 @@ public sealed class DynamicFeatureDefinitionStoreTests : TestBase
 
     private DynamicFeatureDefinitionStore _CreateStore(
         FeatureManagementProvidersOptions? providers = null,
-        ILogger<DynamicFeatureDefinitionStore>? logger = null
+        ILogger<DynamicFeatureDefinitionStore>? logger = null,
+        TimeProvider? clock = null
     )
     {
         var guidGenerator = Substitute.For<IGuidGenerator>();
@@ -264,9 +297,25 @@ public sealed class DynamicFeatureDefinitionStoreTests : TestBase
             application,
             Options.Create(_options),
             Options.Create(providers ?? new FeatureManagementProvidersOptions()),
-            _timeProvider,
+            clock ?? _timeProvider,
             logger
         );
+    }
+
+    private sealed class WallClockShiftingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private long _wallClockOffsetTicks;
+
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override DateTimeOffset GetUtcNow() =>
+            inner.GetUtcNow().AddTicks(Interlocked.Read(ref _wallClockOffsetTicks));
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public void ShiftWallClock(TimeSpan shift) => Interlocked.Add(ref _wallClockOffsetTicks, shift.Ticks);
     }
 
     private static FeatureGroupDefinitionRecord _Group(string name) => new(Guid.NewGuid(), name, name);

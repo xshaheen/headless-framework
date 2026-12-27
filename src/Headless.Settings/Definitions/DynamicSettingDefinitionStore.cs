@@ -90,8 +90,9 @@ internal sealed class DynamicSettingDefinitionStore(
 
     #region Get Helpers
 
+    private const long _NeverCheckedTimestamp = long.MinValue;
     private string? _cacheStamp;
-    private DateTimeOffset? _lastCheckTime;
+    private long _lastCheckTimestamp = _NeverCheckedTimestamp;
     private readonly SemaphoreSlim _syncSemaphore = new(1, 1);
     private volatile Dictionary<string, SettingDefinition> _memoryCache = [with(StringComparer.Ordinal)];
     private volatile IReadOnlyList<SettingDefinition> _settingListCache = [];
@@ -107,14 +108,15 @@ internal sealed class DynamicSettingDefinitionStore(
 
         if (string.Equals(cacheStamp, _cacheStamp, StringComparison.Ordinal))
         {
-            _lastCheckTime = timeProvider.GetUtcNow();
+            Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
 
             return;
         }
 
         await _UpdateInMemoryCacheAsync(cancellationToken).ConfigureAwait(false);
         _cacheStamp = cacheStamp;
-        _lastCheckTime = timeProvider.GetUtcNow();
+        // Release-publish after the cache swaps so lock-free readers observing the fresh timestamp see the new caches.
+        Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
     }
 
     private async Task<string> _GetOrSetDistributedCacheStampAsync(CancellationToken cancellationToken)
@@ -173,14 +175,17 @@ internal sealed class DynamicSettingDefinitionStore(
 
     private bool _IsUpdateMemoryCacheRequired()
     {
-        if (_lastCheckTime is null)
+        var lastCheckTimestamp = Volatile.Read(ref _lastCheckTimestamp);
+
+        if (lastCheckTimestamp == _NeverCheckedTimestamp)
         {
             return true;
         }
 
-        var elapsedSinceLastCheck = timeProvider.GetUtcNow().Subtract(_lastCheckTime.Value);
+        var elapsedSinceLastCheck = timeProvider.GetElapsedTime(lastCheckTimestamp);
 
-        return elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
+        return elapsedSinceLastCheck < TimeSpan.Zero
+            || elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
     }
 
     public void Dispose()

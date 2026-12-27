@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using AwesomeAssertions;
 using Headless.Checks;
 using Microsoft.AspNetCore.Authorization;
@@ -342,16 +343,39 @@ public static class EndpointPermissionAssertions
             levels.Insert(0, type.GetCustomAttributes(inherit: false));
         }
 
+        var controllerLevel = levels.Count - 1;
         var baseMethod = action.MethodInfo.GetBaseDefinition();
+        var methodLevels = new List<object[]>();
 
-        if (baseMethod != action.MethodInfo)
+        if (baseMethod == action.MethodInfo)
         {
-            levels.Add(baseMethod.GetCustomAttributes(inherit: false));
+            methodLevels.Add(action.MethodInfo.GetCustomAttributes(inherit: false));
+        }
+        else
+        {
+            const BindingFlags flags =
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+            for (var type = action.MethodInfo.DeclaringType; type is not null; type = type.BaseType)
+            {
+                foreach (var candidate in type.GetMethods(flags))
+                {
+                    if (_HasSameBaseDefinition(candidate, baseMethod))
+                    {
+                        methodLevels.Insert(0, candidate.GetCustomAttributes(inherit: false));
+                        break;
+                    }
+                }
+
+                if (type == baseMethod.DeclaringType)
+                {
+                    break;
+                }
+            }
         }
 
-        levels.Add(action.MethodInfo.GetCustomAttributes(inherit: false));
+        levels.AddRange(methodLevels);
 
-        var controllerLevel = levels.Count - (baseMethod != action.MethodInfo ? 3 : 2);
         var ranks = new int[attributes.Length];
         var previous = controllerLevel;
 
@@ -372,6 +396,18 @@ public static class EndpointPermissionAssertions
         }
 
         return Enumerable.Range(0, attributes.Length).OrderBy(i => ranks[i]).Select(i => attributes[i]);
+    }
+
+    private static bool _HasSameBaseDefinition(MethodInfo candidate, MethodInfo baseMethod)
+    {
+        var candidateBase = candidate.GetBaseDefinition();
+
+        return candidateBase == baseMethod
+            || (
+                candidateBase.MetadataToken == baseMethod.MetadataToken
+                && candidateBase.Module == baseMethod.Module
+                && candidateBase.DeclaringType == baseMethod.DeclaringType
+            );
     }
 
     private static string _Describe(Endpoint endpoint)

@@ -989,8 +989,9 @@ internal sealed class FeatureManager(
 
             if (storeProvider is EditionFeatureValueProvider edition)
             {
-                // Resolving an unknown edition can fail or perform I/O even when the tenant value is cached.
-                if (!edition.TryResolveLocalKey(pk, out resolvedKey))
+                // Resolving an unknown edition can fail or perform I/O even when the tenant value is cached,
+                // and a null resolved key has no edition entry in storage or cache.
+                if (!edition.TryResolveLocalKey(pk, out resolvedKey) || resolvedKey is null)
                 {
                     continue;
                 }

@@ -8,6 +8,7 @@ using Headless.Settings;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using Tests.Fakes;
 
 namespace Tests.Definitions;
 
@@ -263,8 +264,49 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
         await _repository.Received(2).GetListAsync(Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_refresh_cache_after_expiration_even_when_wall_clock_steps_backward()
+    {
+        // given
+        const string settingName = "App.Theme";
+        var record = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            settingName,
+            settingName,
+            null,
+            "dark",
+            null,
+            false,
+            true,
+            false
+        );
+        var innerClock = new FakeTimeProvider();
+        var shiftingClock = new WallClockShiftingTimeProvider(innerClock);
+
+        _cache
+            .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true), new CacheValue<string>("stamp-2", true));
+        _repository.GetListAsync(Arg.Any<CancellationToken>()).Returns([record]);
+        _serializer.Deserialize(record).Returns(new SettingDefinition(settingName, defaultValue: "dark"));
+
+        using var sut = _CreateStore(clock: shiftingClock);
+
+        await sut.GetOrDefaultAsync(settingName, AbortToken);
+
+        shiftingClock.ShiftWallClock(TimeSpan.FromHours(-1));
+        innerClock.Advance(_options.DynamicDefinitionsMemoryCacheExpiration + TimeSpan.FromSeconds(1));
+
+        // when
+        await sut.GetOrDefaultAsync(settingName, AbortToken);
+
+        // then
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
     private DynamicSettingDefinitionStore _CreateStore(
-        FakeTimeProvider? clock = null,
+        TimeProvider? clock = null,
         SettingManagementProvidersOptions? providers = null
     )
     {

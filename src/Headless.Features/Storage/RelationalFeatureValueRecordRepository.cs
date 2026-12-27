@@ -730,20 +730,11 @@ internal sealed class RelationalFeatureValueRecordRepository(
         });
     }
 
-    private static void _ValidateScope(string? providerName, string? providerKey)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsPortableKey(providerKey);
-    }
+    private static void _ValidateScope(string? providerName, string? providerKey) =>
+        FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
-    private static void _ValidateInsertedScopes(IReadOnlyCollection<FeatureValueRecord> inserted)
-    {
-        // Validate the whole batch before its first write so a caller-owned unit cannot keep a partial insert.
-        foreach (var record in inserted)
-        {
-            _ValidateScope(record.ProviderName, record.ProviderKey);
-        }
-    }
+    private static void _ValidateInsertedScopes(IReadOnlyCollection<FeatureValueRecord> inserted) =>
+        FeatureValueScopeValidation.ValidateInsertedScopes(inserted);
 
     private void _AddScope(DbCommand command, string providerName, string? providerKey)
     {

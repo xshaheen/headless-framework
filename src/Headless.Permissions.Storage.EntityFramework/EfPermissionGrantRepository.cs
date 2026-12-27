@@ -100,10 +100,12 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .OrderBy(x => x.Id)
                         .FirstOrDefaultAsync(
                             s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
@@ -121,10 +123,12 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
                         .ToListAsync(ct),
                 cancellationToken
@@ -139,14 +143,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNull(providerKeys);
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
+        var tenantId = PermissionGrantScopeValidation.ValidateProviderKeysScope(
+            providerName,
+            providerKeys,
+            currentTenant.Id
+        );
 
         if (providerKeys.Count == 0)
         {
@@ -156,7 +157,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
                         .ToListAsync(ct),
                 cancellationToken
@@ -174,15 +175,17 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
-        Argument.IsPortableKey(providerKeyPrefix);
+        var tenantId = PermissionGrantScopeValidation.ValidatePrefixScope(
+            providerName,
+            providerKeyPrefix,
+            currentTenant.Id
+        );
 
         var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .Where(s =>
                             s.ProviderName == providerName
                             && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
@@ -204,10 +207,17 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .Where(s =>
                             names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
                         )
@@ -228,10 +238,21 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
+            providerName,
+            providerKeys,
+            currentTenant.Id
+        );
+
+        if (names.Count == 0 || providerKeys.Count == 0)
+        {
+            return [];
+        }
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
-                    _Grants(db)
+                    _Grants(db, tenantId)
                         .Where(s =>
                             names.Contains(s.Name)
                             && s.ProviderName == providerName
@@ -245,7 +266,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 
     public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
     {
-        return _SaveAsync([permissionGrant], [], cancellationToken);
+        return InsertManyAsync([permissionGrant], cancellationToken);
     }
 
     public Task InsertManyAsync(
@@ -253,9 +274,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        var grants = permissionGrants as IReadOnlyCollection<PermissionGrantRecord> ?? [.. permissionGrants];
-
-        return _SaveAsync(grants, [], cancellationToken);
+        return _SaveAsync(
+            PermissionGrantScopeValidation.Materialize(permissionGrants, cancellationToken),
+            [],
+            cancellationToken
+        );
     }
 
     /// <summary>Deletes the grant record when it belongs to the current tenant; another tenant's record is left alone.</summary>
@@ -272,7 +295,13 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        return _SaveAsync([], _OwnedByCurrentTenant(permissionGrants), cancellationToken);
+        return permissionGrants.Count == 0
+            ? Task.CompletedTask
+            : _SaveAsync(
+                [],
+                _OwnedBy(PermissionGrantScopeValidation.ValidateTenantId(currentTenant.Id), permissionGrants),
+                cancellationToken
+            );
     }
 
     /// <summary>
@@ -285,11 +314,17 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        return _SaveAsync(inserted, _OwnedByCurrentTenant(deleted), cancellationToken);
+        var records = PermissionGrantScopeValidation.Materialize(inserted, cancellationToken);
+        var owned =
+            deleted.Count == 0
+                ? []
+                : _OwnedBy(PermissionGrantScopeValidation.ValidateTenantId(currentTenant.Id), deleted);
+
+        return _SaveAsync(records, owned, cancellationToken);
     }
 
     private async Task _SaveAsync(
-        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> inserted,
         List<PermissionGrantRecord> deleted,
         CancellationToken cancellationToken
     )
@@ -321,7 +356,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         Argument.IsNotNullOrEmpty(names);
         Argument.IsNotNull(expectedVersion);
-        var owned = _OwnedByCurrentTenant(deleted);
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+        var records = PermissionGrantScopeValidation.Materialize(inserted, cancellationToken);
+        var owned = _OwnedBy(tenantId, deleted);
         await using var strategyContext = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = strategyContext.Database.CreateExecutionStrategy();
 
@@ -350,10 +387,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                                             names,
                                             providerName,
                                             providerKey,
+                                            tenantId,
                                             expectedVersion,
-                                            inserted,
+                                            records,
                                             owned,
-                                            holdScope: inserted.Count != 0 || owned.Count != 0,
+                                            holdScope: records.Count != 0 || owned.Count != 0,
                                             ct
                                         )
                                         .ConfigureAwait(false);
@@ -380,7 +418,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                     PermissionGrantVersion.Compute(
                         providerName,
                         providerKey,
-                        currentTenant.Id,
+                        tenantId,
                         names,
                         await GetListAsync(names, providerName, providerKey, ct).ConfigureAwait(false)
                     ),
@@ -391,7 +429,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             .ConfigureAwait(false);
 
         // The write committed, so a cache fault is logged and its entries removed, never reported as a failed save.
-        await _WriteCacheAsync(inserted, owned).ConfigureAwait(false);
+        await _WriteCacheAsync(records, owned).ConfigureAwait(false);
 
         return committedVersion;
     }
@@ -403,13 +441,17 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
             _Owner,
             _Operation,
             (db, ct) =>
-                _Grants(db).Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey).ToListAsync(ct),
+                _Grants(db, tenantId)
+                    .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
+                    .ToListAsync(ct),
             cancellationToken
         );
     }
@@ -421,14 +463,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNull(providerKeys);
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
+        var tenantId = PermissionGrantScopeValidation.ValidateProviderKeysScope(
+            providerName,
+            providerKeys,
+            currentTenant.Id
+        );
 
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
@@ -438,7 +477,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             (db, ct) =>
                 providerKeys.Count == 0
                     ? Task.FromResult(new List<PermissionGrantRecord>())
-                    : _Grants(db)
+                    : _Grants(db, tenantId)
                         .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
                         .ToListAsync(ct),
             cancellationToken
@@ -452,9 +491,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
-        Argument.IsPortableKey(providerKeyPrefix);
+        var tenantId = PermissionGrantScopeValidation.ValidatePrefixScope(
+            providerName,
+            providerKeyPrefix,
+            currentTenant.Id
+        );
 
         var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
 
@@ -464,7 +505,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             _Owner,
             _Operation,
             (db, ct) =>
-                _Grants(db)
+                _Grants(db, tenantId)
                     .Where(s =>
                         s.ProviderName == providerName
                         && EF.Functions.Like(s.ProviderKey, pattern, SqlLikePattern.EscapeCharacter)
@@ -482,17 +523,21 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
             _Owner,
             _Operation,
             (db, ct) =>
-                _Grants(db)
-                    .Where(s =>
-                        names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
-                    )
-                    .ToListAsync(ct),
+                names.Count == 0
+                    ? Task.FromResult(new List<PermissionGrantRecord>())
+                    : _Grants(db, tenantId)
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
             cancellationToken
         );
     }
@@ -503,7 +548,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        var grants = permissionGrants as IReadOnlyCollection<PermissionGrantRecord> ?? [.. permissionGrants];
+        var grants = PermissionGrantScopeValidation.Materialize(permissionGrants, cancellationToken);
 
         await EntityFrameworkEnlistment
             .RunAsync(
@@ -513,6 +558,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 _Operation,
                 (db, ct) =>
                 {
+                    if (grants.Count == 0)
+                    {
+                        return Task.FromResult(0);
+                    }
+
                     _PreventRetryWhenObserved(unitOfWork);
 
                     return _WriteAsync(db, grants, [], ct);
@@ -521,7 +571,10 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        _WriteCacheAfterCommit(unitOfWork, grants, []);
+        if (grants.Count != 0)
+        {
+            _WriteCacheAfterCommit(unitOfWork, grants, []);
+        }
     }
 
     public async Task DeleteManyEnlistedAsync(
@@ -530,12 +583,10 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        var owned = _OwnedByCurrentTenant(permissionGrants);
-
-        if (owned.Count == 0)
-        {
-            return;
-        }
+        var owned =
+            permissionGrants.Count == 0
+                ? []
+                : _OwnedBy(PermissionGrantScopeValidation.ValidateTenantId(currentTenant.Id), permissionGrants);
 
         await EntityFrameworkEnlistment
             .RunAsync(
@@ -545,6 +596,11 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 _Operation,
                 (db, ct) =>
                 {
+                    if (owned.Count == 0)
+                    {
+                        return Task.FromResult(0);
+                    }
+
                     _PreventRetryWhenObserved(unitOfWork);
 
                     return _WriteAsync(db, [], owned, ct);
@@ -553,7 +609,10 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        _WriteCacheAfterCommit(unitOfWork, [], owned);
+        if (owned.Count != 0)
+        {
+            _WriteCacheAfterCommit(unitOfWork, [], owned);
+        }
     }
 
     public async Task<string> SaveIfVersionEnlistedAsync(
@@ -569,7 +628,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     {
         Argument.IsNotNullOrEmpty(names);
         Argument.IsNotNull(expectedVersion);
-        var owned = _OwnedByCurrentTenant(deleted);
+        var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
+        var records = PermissionGrantScopeValidation.Materialize(inserted, cancellationToken);
+        var owned = _OwnedBy(tenantId, deleted);
 
         var version = await EntityFrameworkEnlistment
             .RunAsync(
@@ -590,8 +651,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                         names,
                         providerName,
                         providerKey,
+                        tenantId,
                         expectedVersion,
-                        inserted,
+                        records,
                         owned,
                         holdScope: true,
                         ct
@@ -601,7 +663,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        _WriteCacheAfterCommit(unitOfWork, inserted, owned);
+        _WriteCacheAfterCommit(unitOfWork, records, owned);
 
         return version;
     }
@@ -688,21 +750,26 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     private IDisposable? _EnterCacheTenant(string? tenantId) =>
         string.Equals(currentTenant.Id, tenantId, StringComparison.Ordinal) ? null : currentTenant.Change(tenantId);
 
-    /// <summary>The grant rows of the current tenant only; a null tenant selects the host's rows.</summary>
-    private IQueryable<PermissionGrantRecord> _Grants(TContext db)
+    /// <summary>The grant rows of <paramref name="tenantId"/> only; a null tenant selects the host's rows.</summary>
+    private static IQueryable<PermissionGrantRecord> _Grants(TContext db, string? tenantId, bool tracking = false)
     {
-        var tenantId = currentTenant.Id;
-        var grants = db.Set<PermissionGrantRecord>().AsNoTracking();
+        IQueryable<PermissionGrantRecord> grants = db.Set<PermissionGrantRecord>();
+
+        if (!tracking)
+        {
+            grants = grants.AsNoTracking();
+        }
 
         // Two shapes instead of one null-safe comparison: each matches one of the filtered unique indexes, and neither
         // depends on the context's null-comparison semantics.
         return tenantId is null ? grants.Where(x => x.TenantId == null) : grants.Where(x => x.TenantId == tenantId);
     }
 
-    private List<PermissionGrantRecord> _OwnedByCurrentTenant(IEnumerable<PermissionGrantRecord> permissionGrants)
+    private static List<PermissionGrantRecord> _OwnedBy(
+        string? tenantId,
+        IEnumerable<PermissionGrantRecord> permissionGrants
+    )
     {
-        var tenantId = currentTenant.Id;
-
         return [.. permissionGrants.Where(x => string.Equals(x.TenantId, tenantId, StringComparison.Ordinal))];
     }
 
@@ -719,7 +786,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         var scopes = inserted.Concat(deleted).Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
         await EfScopeHold.TakeAsync<PermissionGrantScope>(db, scopes, cancellationToken).ConfigureAwait(false);
 
-        return await _SaveChangesAsync(db, inserted, deleted, cancellationToken).ConfigureAwait(false);
+        return await _SaveChangesAsync(db, inserted, deleted, removeOnlyStored: true, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Tracks and saves the records, inside the host-write bypass when they are host records.</summary>
@@ -727,6 +795,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         TContext db,
         IReadOnlyCollection<PermissionGrantRecord> inserted,
         IReadOnlyCollection<PermissionGrantRecord> deleted,
+        bool removeOnlyStored,
         CancellationToken cancellationToken
     )
     {
@@ -736,7 +805,24 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         {
             // EF orders a delete before an insert that reuses its unique key.
             var set = db.Set<PermissionGrantRecord>();
-            set.RemoveRange(deleted);
+
+            if (removeOnlyStored)
+            {
+                var tenantId = currentTenant.Id;
+                await EfStoreDelete
+                    .RemoveStoredAsync(
+                        db,
+                        deleted.Select(static x => x.Id),
+                        chunk => _Grants(db, tenantId, tracking: true).Where(x => chunk.Contains(x.Id)),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                set.RemoveRange(deleted);
+            }
+
             set.AddRange(inserted);
 
             return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -753,15 +839,15 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         IReadOnlyCollection<string> names,
         string providerName,
         string providerKey,
+        string? tenantId,
         string expectedVersion,
-        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> inserted,
         List<PermissionGrantRecord> deleted,
         bool holdScope,
         CancellationToken cancellationToken
     )
     {
-        var tenantId = currentTenant.Id;
-        var group = _Grants(db)
+        var group = _Grants(db, tenantId)
             .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey);
 
         if (holdScope)
@@ -798,7 +884,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             return expectedVersion;
         }
 
-        await _SaveChangesAsync(db, inserted, deleted, cancellationToken).ConfigureAwait(false);
+        await _SaveChangesAsync(db, inserted, deleted, removeOnlyStored: false, cancellationToken)
+            .ConfigureAwait(false);
 
         // Read the resulting rows inside the transaction, not through a later GET that could observe another save.
         return PermissionGrantVersion.Compute(
