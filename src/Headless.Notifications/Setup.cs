@@ -77,6 +77,8 @@ public static class SetupNotifications
             services.TryAddSingleton<INotificationCallbackProcessor, NotificationCallbackProcessor>();
             services.TryAddSingleton<INotificationAbandonmentSweeper, NotificationAbandonmentSweeper>();
             services.TryAddSingleton<INotificationLedgerInspector, NotificationLedgerInspector>();
+            services.TryAddSingleton<INotificationLedgerRetention, NotificationLedgerRetention>();
+            services.AddRetentionTarget<NotificationLedgerRetentionTarget>();
 
             // Built-in channel senders (Email, SMS, Push). Applications can override or add custom channels via
             // AddChannelSender<TSender>(); NotificationSendExecutor lets the last registration per channel win.

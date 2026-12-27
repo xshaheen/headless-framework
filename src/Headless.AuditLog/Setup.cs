@@ -37,8 +37,11 @@ public static class SetupAuditLog
         internal IServiceCollection AddHeadlessAuditLog(Action<AuditLogOptions>? configure = null)
         {
             services.AddOptions<AuditLogOptions, AuditLogOptionsValidator>();
+            services.AddOptions<AuditLogRetentionOptions, AuditLogRetentionOptionsValidator>();
             services.AddMetrics();
             services.TryAddSingleton<AuditLogMetrics>();
+            services.TryAddSingleton(TimeProvider.System);
+            services.AddRetentionTarget<AuditLogRetentionTarget>();
 
             if (configure is not null)
             {

@@ -14,7 +14,7 @@ namespace Tests;
 /// Cross-provider conformance suite for <see cref="INotificationLedgerStore"/> and
 /// <see cref="INotificationLedgerInspector"/> across InMemory, PostgreSQL, and SQL Server.
 /// </summary>
-public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixture) : TestBase
+public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, INotificationLedgerFixture
 {
     protected TFixture Fixture { get; } = fixture;

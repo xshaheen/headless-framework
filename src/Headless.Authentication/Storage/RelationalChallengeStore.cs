@@ -42,7 +42,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly string _isExpiredSql;
     private readonly string _findLatestByTargetWithTenantSql;
     private readonly string _findLatestByTargetAllTenantsSql;
-    private readonly string _purgeSql;
+    private readonly string[] _purgeArmSqls;
+    private int _purgeArmOffset;
 
     public RelationalChallengeStore(
         ISqlDialect dialect,
@@ -231,16 +232,50 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             + $"ORDER BY CASE WHEN {activePredicate} THEN 0 ELSE 1 END ASC, {c.CreatedAt} DESC "
             + $"{dialect.Limit("Limit")};";
 
+        // Three single-predicate arms so every arm seeks its own timestamp index (expires_at, consumed_at, or
+        // revoked_at), and consumed/revoked challenges inside ConsumedRetention are never deleted early by expires_at.
         var cutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        _purgeSql = dialect.Render(
+        PurgeExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
-                $"{c.ExpiresAt} <= {cutoff} OR ({c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}) OR ({c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff})",
+                $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL AND {c.ExpiresAt} <= {cutoff}",
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
         );
+        PurgeConsumedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        PurgeRevokedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        _purgeArmSqls = [PurgeExpiredSql, PurgeConsumedSql, PurgeRevokedSql];
     }
+
+    internal string PurgeExpiredSql { get; }
+
+    internal string PurgeConsumedSql { get; }
+
+    internal string PurgeRevokedSql { get; }
 
     public Task<ChallengeRecord> CreateAsync(ChallengeStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -729,10 +764,27 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             "auth.challenge.purge",
             async (connection, transaction, ct) =>
             {
-                await using var command = _Command(connection, transaction, _purgeSql);
-                _dialect.AddDuration(command, "Retention", consumedRetention);
-                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                var deleted = 0;
+                var startArm = (int)(
+                    (uint)(Interlocked.Increment(ref _purgeArmOffset) - 1) % (uint)_purgeArmSqls.Length
+                );
+
+                for (var i = 0; i < _purgeArmSqls.Length; i++)
+                {
+                    var remaining = batchSize - deleted;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    var sql = _purgeArmSqls[(startArm + i) % _purgeArmSqls.Length];
+                    await using var command = _Command(connection, transaction, sql);
+                    _dialect.AddDuration(command, "Retention", consumedRetention);
+                    _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);
+                    deleted += await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                return deleted;
             },
             cancellationToken
         );

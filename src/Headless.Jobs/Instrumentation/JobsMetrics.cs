@@ -124,6 +124,18 @@ internal sealed class JobsMetrics
     /// <summary>Unmatched early workflow signal replies that expired before any wait claimed them.</summary>
     internal const string UnmatchedSignalRepliesExpiredName = "headless.jobs.signals.early_replies.expired";
 
+    /// <summary>Finished job, cron occurrence, and workflow rows deleted by retention sweeps.</summary>
+    internal const string RetentionDeletedName = "headless.jobs.retention.deleted";
+
+    /// <summary>Kind of job row deleted by retention: <c>time_job</c>, <c>cron_occurrence</c>, or <c>workflow</c>.</summary>
+    internal const string TagRetentionKind = "headless.jobs.retention.kind";
+
+    internal const string RetentionKindTimeJob = "time_job";
+
+    internal const string RetentionKindCronOccurrence = "cron_occurrence";
+
+    internal const string RetentionKindWorkflow = "workflow";
+
     /// <summary>
     /// The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, <c>cancelled</c>, <c>compensated</c>, or
     /// <c>resolved</c>.
@@ -228,6 +240,7 @@ internal sealed class JobsMetrics
     private readonly Counter<long> _workflowCompletions;
     private readonly Counter<long> _workflowRetries;
     private readonly Counter<long> _unmatchedSignalRepliesExpired;
+    private readonly Counter<long> _retentionDeleted;
 
     private JobsMetrics(Meter meter)
     {
@@ -293,6 +306,11 @@ internal sealed class JobsMetrics
             UnmatchedSignalRepliesExpiredName,
             unit: "{reply}",
             description: "Unmatched early workflow signal replies that expired before any wait claimed them."
+        );
+        _retentionDeleted = meter.CreateCounter<long>(
+            RetentionDeletedName,
+            unit: "{row}",
+            description: "Finished time jobs, cron occurrences, and workflows deleted by retention sweeps, by kind."
         );
         _fingerprintSweepDeferred = meter.CreateCounter<long>(
             FingerprintSweepDeferredName,
@@ -499,6 +517,16 @@ internal sealed class JobsMetrics
         }
 
         _unmatchedSignalRepliesExpired.Add(count);
+    }
+
+    internal void RetentionDeleted(string kind, int count)
+    {
+        if (count <= 0 || !_retentionDeleted.Enabled)
+        {
+            return;
+        }
+
+        _retentionDeleted.Add(count, new TagList { { TagRetentionKind, kind } });
     }
 
     internal void WorkflowCompleted(JobsFunctionTagBound functions, string rootFunction, JobWorkflowStatus status)

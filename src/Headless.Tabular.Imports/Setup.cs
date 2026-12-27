@@ -66,6 +66,8 @@ public static class SetupHeadlessTabularImports
             services.TryAddSingleton<ITabularImportPipeline, TabularImportPipeline>();
             services.TryAddSingleton<ITabularImportInspector, TabularImportInspector>();
             services.TryAddSingleton<ITabularImportSweeper, TabularImportSweeper>();
+            services.TryAddSingleton<ITabularImportRetention, TabularImportRetention>();
+            services.AddRetentionTarget<TabularImportRetentionTarget>();
 
             // When Jobs owns the recurring sweep, avoid running a duplicate in-process timer by default unless the
             // caller explicitly sets SweepInterval.

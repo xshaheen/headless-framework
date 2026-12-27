@@ -12,6 +12,8 @@
     <InternalsVisibleTo Include="Headless.Authentication.SqlServer" />
     <InternalsVisibleTo Include="Headless.Authentication.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Authentication.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Authentication.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Authentication.SqlServer.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FluentValidation" />

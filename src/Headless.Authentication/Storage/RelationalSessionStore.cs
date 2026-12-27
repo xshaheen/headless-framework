@@ -40,7 +40,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     private readonly string _revokeSingleSql;
     private readonly string _updateFactorProofsSql;
     private readonly string _updateScopeSql;
-    private readonly string _purgeSql;
+    private readonly string[] _purgeArmSqls;
+    private int _purgeArmOffset;
 
     public RelationalSessionStore(
         ISqlDialect dialect,
@@ -228,19 +229,50 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             )
         );
 
-        // Retain both revoked and expired sessions for `Retention` before purging so session history UIs work.
+        // Three single-predicate arms so every arm seeks its own timestamp index (idle, absolute, or revoked) without
+        // scanning the table, and revoked sessions inside RevokedRetention are never deleted early by expiry arms.
         var retentionCutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        var expiredAtExpr =
-            $"CASE WHEN {c.IdleExpiresAt} < {c.AbsoluteExpiresAt} THEN {c.IdleExpiresAt} ELSE {c.AbsoluteExpiresAt} END";
-        _purgeSql = dialect.Render(
+        PurgeIdleExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.SessionId],
-                $"({expiredAtExpr} <= {retentionCutoff}) OR ({c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {retentionCutoff})",
+                $"{c.RevokedAt} IS NULL AND {c.IdleExpiresAt} <= {retentionCutoff}",
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
         );
+        PurgeAbsoluteExpiredSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.SessionId],
+                $"{c.RevokedAt} IS NULL AND {c.AbsoluteExpiresAt} <= {retentionCutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        PurgeRevokedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.SessionId],
+                $"{c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {retentionCutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        _purgeArmSqls = [PurgeIdleExpiredSql, PurgeAbsoluteExpiredSql, PurgeRevokedSql];
     }
+
+    internal string PurgeIdleExpiredSql { get; }
+
+    internal string PurgeAbsoluteExpiredSql { get; }
+
+    internal string PurgeRevokedSql { get; }
 
     public Task<SessionStoreRecord> CreateAsync(SessionStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -1114,10 +1146,27 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             "auth.session.purge",
             async (connection, transaction, ct) =>
             {
-                await using var command = _Command(connection, transaction, _purgeSql);
-                _dialect.AddDuration(command, "Retention", retention);
-                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                var deleted = 0;
+                var startArm = (int)(
+                    (uint)(Interlocked.Increment(ref _purgeArmOffset) - 1) % (uint)_purgeArmSqls.Length
+                );
+
+                for (var i = 0; i < _purgeArmSqls.Length; i++)
+                {
+                    var remaining = batchSize - deleted;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    var sql = _purgeArmSqls[(startArm + i) % _purgeArmSqls.Length];
+                    await using var command = _Command(connection, transaction, sql);
+                    _dialect.AddDuration(command, "Retention", retention);
+                    _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);
+                    deleted += await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                return deleted;
             },
             cancellationToken
         );

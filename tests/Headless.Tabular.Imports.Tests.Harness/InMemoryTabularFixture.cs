@@ -36,6 +36,16 @@ public sealed class InMemoryTabularFixture : ITabularImportFixture
         return Task.CompletedTask;
     }
 
+    public Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    )
+    {
+        TimeProvider.Advance(by);
+        return Task.CompletedTask;
+    }
+
     public DbConnection? CreateConnection() => null;
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

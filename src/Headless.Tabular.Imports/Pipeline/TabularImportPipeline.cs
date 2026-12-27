@@ -655,4 +655,11 @@ internal static partial class TabularLog
         Message = "Background tabular import expiry sweep failed."
     )]
     public static partial void BackgroundSweepFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 8105,
+        Level = LogLevel.Warning,
+        Message = "Tabular import retention skipped {FailedCount} run(s) whose staged blob could not be deleted; they will retry on the next pass."
+    )]
+    public static partial void RetentionBlobDeletesFailed(ILogger logger, int failedCount);
 }

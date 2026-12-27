@@ -55,19 +55,22 @@ internal static class RelationalAuditLogStorage
             )
         );
 
+        var storageTag = provider.Provider switch
+        {
+            StorageProvider.PostgreSql => AuditLogMetrics.StoragePostgreSql,
+            StorageProvider.SqlServer => AuditLogMetrics.StorageSqlServer,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(provider),
+                provider.Provider,
+                "Unknown storage provider."
+            ),
+        };
+
+        services.TryAddSingleton(new RelationalAuditLogStorageKind(storageTag));
         services.TryAddSingleton(sp => new RelationalAuditLogWriter(
             sp.GetRequiredService<RelationalAuditLogTable>(),
             sp.GetRequiredService<AuditLogMetrics>(),
-            provider.Provider switch
-            {
-                StorageProvider.PostgreSql => AuditLogMetrics.StoragePostgreSql,
-                StorageProvider.SqlServer => AuditLogMetrics.StorageSqlServer,
-                _ => throw new ArgumentOutOfRangeException(
-                    nameof(provider),
-                    provider.Provider,
-                    "Unknown storage provider."
-                ),
-            }
+            storageTag
         ));
         services.TryAddSingleton<RelationalAuditLogEnlistment>();
         services.AddStartupValidator<RelationalAuditLogEnlistmentStartupValidator>();
@@ -83,6 +86,9 @@ internal static class RelationalAuditLogStorage
             )
         );
         services.TryAddSingleton(typeof(IAuditLogRetention<>), typeof(RelationalAuditLogRetention<>));
+        services.TryAddSingleton<IAuditLogRetentionExecutor>(sp => new AuditLogRetentionExecutor<object>(
+            sp.GetRequiredService<IAuditLogRetention<object>>()
+        ));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<ICurrentTenant, NullCurrentTenant>();
         services.TryAddSingleton<ICurrentUser, NullCurrentUser>();

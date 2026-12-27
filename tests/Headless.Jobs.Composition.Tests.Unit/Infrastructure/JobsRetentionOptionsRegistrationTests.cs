@@ -81,6 +81,50 @@ public sealed class JobsRetentionOptionsRegistrationTests
         cronFailed.Should().Throw<OptionsValidationException>();
     }
 
+    [Theory]
+    [InlineData(0, 20)]
+    [InlineData(4_001, 20)]
+    [InlineData(500, 0)]
+    [InlineData(500, 1_001)]
+    public void batch_bounds_outside_the_supported_range_are_rejected(int batchSize, int maxBatches)
+    {
+        var act = () =>
+            _Resolve(jobs =>
+                jobs.ConfigureRetention(r =>
+                {
+                    r.BatchSize = batchSize;
+                    r.MaxBatchesPerRun = maxBatches;
+                })
+            );
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a cron")]
+    [InlineData("* * * * *")]
+    public void invalid_schedule_cron_is_rejected_when_retention_job_is_enabled(string cron)
+    {
+        var act = () => _Resolve(jobs => jobs.ConfigureRetention(r => r.ScheduleCron = cron));
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void invalid_schedule_cron_is_ignored_when_retention_job_is_disabled()
+    {
+        var options = _Resolve(jobs =>
+            jobs.ConfigureRetention(r =>
+            {
+                r.EnableRetentionJob = false;
+                r.ScheduleCron = "not a cron";
+            })
+        );
+
+        options.EnableRetentionJob.Should().BeFalse();
+    }
+
     private static IConfiguration _Section(params (string Key, string Value)[] values)
     {
         return new ConfigurationBuilder()

@@ -36,7 +36,12 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
 /// Recurring Headless background job that expires abandoned tabular import previews and deletes their blobs. A failed
 /// sweep is not retried, because the next occurrence sweeps the same rows.
 /// </summary>
-[Job("tabular.import-sweep", Cron = "0 */15 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
+[Job(
+    "tabular.import-sweep",
+    Cron = "0 */15 * * * *",
+    OnOverlap = CronOverlapPolicy.Skip,
+    FailurePolicy = typeof(NoRetryFailurePolicy)
+)]
 internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)

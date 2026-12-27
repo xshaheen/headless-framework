@@ -51,11 +51,14 @@ public static class SetupFencing
             services.TryAddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
             services.AddOrReplaceFallbackSingleton<ICurrentTenant, NullCurrentTenant, CurrentTenant>();
 
+            services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<LeaseRequestResolver>();
             services.TryAddSingleton<LeaseTakeoverAlerts>();
             services.TryAddSingleton<IFencedLeases, FencedLeases>();
             services.TryAddSingleton<IFencedLeaseInspector, FencedLeaseInspector>();
             services.TryAddSingleton<IUnitOfWorkLeases, UnitOfWorkLeasesFeature>();
+            services.TryAddSingleton<FencingRetentionCursor>();
+            services.AddRetentionTarget<FencingRetentionTarget>();
 
             foreach (var extension in setup.Extensions)
             {

@@ -35,7 +35,7 @@
             },
             "PurgeBatchSize": {
               "type": "integer",
-              "description": "Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. A purge run repeats batches until one comes back short. Default: 1000.",
+              "description": "Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. Backed by Retention.BatchSize. Default: 1,000. Range: 1 to 4,000.",
               "default": 1000
             },
             "PurgeInterval": {
@@ -44,8 +44,31 @@
                 "null"
               ],
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how often the retention purge deletes records past their retention whose lease is no longer live. null disables the purge, for hosts that run it elsewhere or keep records forever. Default: 1 hour.",
+              "description": "Gets or sets how often the built-in retention background service deletes records past their retention whose lease is no longer live. null disables the background service, for hosts that keep records forever or delegate scheduled purging to UseRetentionRunner / external retention run. Default: 1 hour.",
               "default": "01:00:00"
+            },
+            "Retention": {
+              "type": "object",
+              "description": "Gets the bounded-batch draining limits for background and on-demand idempotency retention passes. BatchSize defaults to 1,000 and stays synchronized with PurgeBatchSize.",
+              "properties": {
+                "BatchSize": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of idempotency records deleted in a single database batch. Defaults to 1,000. Range: 1 to 4,000.",
+                  "default": 1000
+                },
+                "MaxBatchesPerRun": {
+                  "type": "integer",
+                  "description": "Gets or sets the maximum number of consecutive batches executed in one retention pass. Defaults to 20. Range: 1 to 1,000.",
+                  "default": 20
+                },
+                "MaxRunDuration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Gets or sets the soft monotonic time budget for one retention pass before yielding until the next scheduled pass. Defaults to 30 seconds. Range: greater than zero up to 10 minutes.",
+                  "default": "00:00:30"
+                }
+              },
+              "additionalProperties": false
             },
             "Storage": {
               "type": "object",
@@ -58,6 +81,11 @@
                 }
               },
               "additionalProperties": false
+            },
+            "UseRetentionRunner": {
+              "type": "boolean",
+              "description": "Gets or sets whether scheduled RunAllAsync passes (such as the headless.retention cron job or bare retention run) own idempotency retention instead of the built-in PurgeInterval background loop. When true, the background loop stays idle and the idempotency.records retention target is enabled (for stores that delete records). When false (default), setting PurgeInterval to null disables scheduled purging completely so records are kept until manually purged via retention run --target idempotency.records.",
+              "default": false
             }
           },
           "additionalProperties": false

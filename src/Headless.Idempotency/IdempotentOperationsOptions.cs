@@ -2,8 +2,11 @@
 
 using FluentValidation;
 using Headless.ConfigurationSchema;
+using Headless.Hosting;
 
 namespace Headless.Idempotency;
+
+#pragma warning disable MA0048 // Companion options and validators live together by repository convention.
 
 /// <summary>Defaults for admissions and the schedule of the retention purge.</summary>
 [PublicAPI]
@@ -40,17 +43,74 @@ public sealed class IdempotentOperationsOptions
     public TimeSpan MaximumLeaseDuration { get; set; } = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// Gets or sets how often the retention purge deletes records past their retention whose lease is no longer live.
-    /// <see langword="null" /> disables the purge, for hosts that run it elsewhere or keep
-    /// records forever. Default: 1 hour.
+    /// Gets or sets how often the built-in retention background service deletes records past their retention whose
+    /// lease is no longer live. <see langword="null" /> disables the background service, for hosts that keep records
+    /// forever or delegate scheduled purging to <see cref="UseRetentionRunner" /> / external <c>retention run</c>.
+    /// Default: 1 hour.
     /// </summary>
     public TimeSpan? PurgeInterval { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. A purge run
-    /// repeats batches until one comes back short. Default: 1000.
+    /// Gets or sets whether scheduled <see cref="IRetentionRunner.RunAllAsync" /> passes (such as the
+    /// <c>headless.retention</c> cron job or bare <c>retention run</c>) own idempotency retention instead of the
+    /// built-in <see cref="PurgeInterval" /> background loop. When <see langword="true" />, the background loop stays
+    /// idle and the <c>idempotency.records</c> retention target is enabled (for stores that delete records). When
+    /// <see langword="false" /> (default), setting <see cref="PurgeInterval" /> to <see langword="null" /> disables
+    /// scheduled purging completely so records are kept until manually purged via
+    /// <c>retention run --target idempotency.records</c>.
     /// </summary>
-    public int PurgeBatchSize { get; set; } = 1000;
+    public bool UseRetentionRunner { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. Backed by
+    /// <see cref="Retention" /><c>.BatchSize</c>. Default: 1,000. Range: 1 to 4,000.
+    /// </summary>
+    public int PurgeBatchSize
+    {
+        get => Retention.BatchSize;
+        set => Retention.BatchSize = value;
+    }
+
+    /// <summary>
+    /// Gets the bounded-batch draining limits for background and on-demand idempotency retention passes.
+    /// <see cref="IdempotencyRetentionOptions.BatchSize" /> defaults to 1,000 and stays synchronized with
+    /// <see cref="PurgeBatchSize" />.
+    /// </summary>
+    public IdempotencyRetentionOptions Retention { get; } = new();
+}
+
+/// <summary>Bounded-batch draining limits for idempotency record retention passes.</summary>
+[PublicAPI]
+public sealed class IdempotencyRetentionOptions
+{
+    /// <summary>Default maximum idempotency records deleted in a single database batch (1,000).</summary>
+    public const int DefaultBatchSize = 1_000;
+
+    /// <summary>
+    /// Gets or sets the maximum number of idempotency records deleted in a single database batch. Defaults to 1,000.
+    /// Range: 1 to 4,000.
+    /// </summary>
+    public int BatchSize { get; set; } = DefaultBatchSize;
+
+    /// <summary>
+    /// Gets or sets the maximum number of consecutive batches executed in one retention pass. Defaults to 20. Range: 1
+    /// to 1,000.
+    /// </summary>
+    public int MaxBatchesPerRun { get; set; } = RetentionBatchOptions.DefaultMaxBatchesPerRun;
+
+    /// <summary>
+    /// Gets or sets the soft monotonic time budget for one retention pass before yielding until the next scheduled
+    /// pass. Defaults to 30 seconds. Range: greater than zero up to 10 minutes.
+    /// </summary>
+    public TimeSpan MaxRunDuration { get; set; } = RetentionBatchOptions.DefaultMaxRunDuration;
+
+    internal RetentionBatchOptions ToBatchOptions() =>
+        new()
+        {
+            BatchSize = BatchSize,
+            MaxBatchesPerRun = MaxBatchesPerRun,
+            MaxRunDuration = MaxRunDuration,
+        };
 }
 
 internal sealed class IdempotentOperationsOptionsValidator : AbstractValidator<IdempotentOperationsOptions>
@@ -64,6 +124,19 @@ internal sealed class IdempotentOperationsOptionsValidator : AbstractValidator<I
             .GreaterThanOrEqualTo(x => x.MinimumLeaseDuration)
             .LessThanOrEqualTo(x => x.MaximumLeaseDuration);
         RuleFor(x => x.PurgeInterval).GreaterThan(TimeSpan.Zero).When(x => x.PurgeInterval is not null);
-        RuleFor(x => x.PurgeBatchSize).GreaterThan(0);
+        RuleFor(x => x.PurgeBatchSize).InclusiveBetween(1, RetentionBatchOptions.MaxBatchSize);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new IdempotencyRetentionOptionsValidator());
+    }
+}
+
+internal sealed class IdempotencyRetentionOptionsValidator : AbstractValidator<IdempotencyRetentionOptions>
+{
+    public IdempotencyRetentionOptionsValidator()
+    {
+        RuleFor(x => x.BatchSize).InclusiveBetween(1, RetentionBatchOptions.MaxBatchSize);
+        RuleFor(x => x.MaxBatchesPerRun).InclusiveBetween(1, RetentionBatchOptions.MaxBatchesPerRunLimit);
+        RuleFor(x => x.MaxRunDuration)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRunDurationLimit);
     }
 }

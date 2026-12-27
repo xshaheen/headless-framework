@@ -184,7 +184,15 @@ public sealed record SqlDeleteBatch(
     IReadOnlyList<string> KeyColumns,
     string Filter,
     string BatchSizeParameter
-);
+)
+{
+    /// <summary>
+    /// Gets whether SQL Server must reach the rows by seeking an index instead of scanning the table. Set it only when
+    /// <see cref="Filter" /> compares the leading key column of an index with a value, because SQL Server refuses the
+    /// statement (error 8622) when no index can serve it. PostgreSQL and SQLite ignore it.
+    /// </summary>
+    public bool Seek { get; init; }
+}
 
 /// <summary>
 /// Inserts the keyed row, or, when it exists and <see cref="Guard" /> allows, updates it, as one statement that never
@@ -307,7 +315,15 @@ public sealed record SqlLockBatch(
     string Filter,
     IReadOnlyList<string> OrderBy,
     string BatchSizeParameter
-);
+)
+{
+    /// <summary>
+    /// Gets whether SQL Server must reach the rows by seeking an index instead of scanning the table. Set it only when
+    /// <see cref="Filter" /> compares the leading key column of an index with a value, because SQL Server refuses the
+    /// statement (error 8622) when no index can serve it. PostgreSQL and SQLite ignore it.
+    /// </summary>
+    public bool Seek { get; init; }
+}
 
 /// <summary>
 /// Takes an exclusive lock on each of one or more application-defined resource names until the transaction ends,

@@ -534,6 +534,12 @@
           "Headless.Primitives": "[1.0.0, )"
         }
       },
+      "headless.coordination.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
+      },
       "headless.extensions": {
         "type": "Project",
         "dependencies": {
@@ -607,6 +613,7 @@
         "dependencies": {
           "FluentValidation": "[12.2.0, )",
           "Headless.Checks": "[1.0.0, )",
+          "Headless.Coordination.Abstractions": "[1.0.0, )",
           "Headless.Fencing.Sql": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
           "Headless.Idempotency.Abstractions": "[1.0.0, )",

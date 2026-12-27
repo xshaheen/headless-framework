@@ -202,7 +202,18 @@ Every provider truncates string fields to the column limit before it writes, wit
 
 ### Retention and append-only storage
 
-`IAuditLogRetention<TContext>.PurgeAsync(olderThan, limit, ct)` deletes up to `limit` entries whose `CreatedAt` is more than `olderThan` before the registered `TimeProvider`'s now, oldest first, in one transaction, and returns the count. Call it from a scheduled job and repeat while it returns `limit`. A non-positive `olderThan` or `limit` throws `ArgumentOutOfRangeException`. Every storage package registers it.
+`IAuditLogRetention<TContext>.PurgeAsync(olderThan, limit, ct)` deletes up to `limit` entries whose `CreatedAt` is more than `olderThan` before the registered `TimeProvider`'s now, oldest first, in one transaction, returns the count, emits `headless.audit_log.rows.purged` (`{row}`, tagged with `headless.audit_log.storage`) on the `Headless.AuditLog` meter, and writes a count-only Information log when rows are deleted. A non-positive `olderThan` or `limit` throws `ArgumentOutOfRangeException`. Every storage package registers it.
+
+For scheduled purging without writing a custom job wrapper, configure `AuditLogRetentionOptions` (`Headless:AuditLog:Retention`) through `setup.ConfigureRetention()` (canonical section), `ConfigureRetention(IConfiguration)`, `ConfigureRetention(Action<AuditLogRetentionOptions>)`, or `ConfigureRetention(Action<AuditLogRetentionOptions, IServiceProvider>)`:
+
+| `AuditLogRetentionOptions` | Default | Range / Rules |
+| --- | --- | --- |
+| `Window` | `null` (disabled) | Positive, up to `36,500` days. Must be `>= AuditLogStorageOptions.MinimumRetention` when both are set, or startup validation fails. When using PostgreSQL `AuditLogPurgeAuthority.Owner`, add a clock-skew buffer above `MinimumRetention` because the purge cutoff uses `TimeProvider` while the database function checks `pg_catalog.now()`. |
+| `BatchSize` | `500` | `1..4_000` |
+| `MaxBatchesPerRun` | `20` | `1..1_000` |
+| `MaxRunDuration` | 30 seconds | `(0, 10m]` |
+
+`AddHeadlessAuditLog` registers the `IRetentionTarget` named `audit_log`. It stays disabled while `Window` is `null` so compliance data is never deleted unless explicitly opted in. When `Window` is configured, `headless.retention` (with `Headless.Jobs`) or `dotnet MyApp.dll retention run --target audit_log` drains expired rows in bounded batches through the primary configured storage's `IAuditLogRetention<TContext>`.
 
 An append-only table refuses every change to a written row except that purge:
 

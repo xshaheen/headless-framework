@@ -19,6 +19,8 @@ internal sealed class AuditLogMetrics
 {
     internal const string RowsWrittenName = "headless.audit_log.rows.written";
 
+    internal const string RowsPurgedName = "headless.audit_log.rows.purged";
+
     /// <summary>Which storage wrote the rows: <c>postgresql</c>, <c>sqlserver</c>, or <c>entity_framework</c>.</summary>
     internal const string TagStorage = "headless.audit_log.storage";
 
@@ -29,6 +31,7 @@ internal sealed class AuditLogMetrics
     internal const string StorageEntityFramework = "entity_framework";
 
     private readonly Counter<long> _rowsWritten;
+    private readonly Counter<long> _rowsPurged;
 
     public AuditLogMetrics(IMeterFactory meterFactory)
     {
@@ -41,6 +44,11 @@ internal sealed class AuditLogMetrics
             unit: "{row}",
             description: "Audit rows committed, by storage kind. Rows written into a transaction begun outside a unit "
                 + "of work are not counted, because their commit is not observable."
+        );
+        _rowsPurged = meter.CreateCounter<long>(
+            RowsPurgedName,
+            unit: "{row}",
+            description: "Audit rows purged by retention, by storage kind."
         );
     }
 
@@ -58,6 +66,17 @@ internal sealed class AuditLogMetrics
         }
 
         _rowsWritten.Add(count, new KeyValuePair<string, object?>(TagStorage, storage));
+    }
+
+    /// <summary>Counts rows purged by retention.</summary>
+    public void RowsPurged(string storage, int count)
+    {
+        if (count <= 0 || !_rowsPurged.Enabled)
+        {
+            return;
+        }
+
+        _rowsPurged.Add(count, new KeyValuePair<string, object?>(TagStorage, storage));
     }
 
     /// <summary>

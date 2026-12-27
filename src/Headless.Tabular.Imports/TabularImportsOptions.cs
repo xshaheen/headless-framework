@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.ConfigurationSchema;
+using Headless.Hosting;
 
 namespace Headless.Tabular;
 
@@ -53,6 +54,15 @@ public sealed class TabularImportsOptions
 
     /// <summary>Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: <see langword="false" />.</summary>
     public bool DeleteStagedBlobOnComplete { get; set; }
+
+    /// <summary>
+    /// Opt-in row-level retention policy for terminal import runs (<see cref="TabularImportStatus.Completed" />,
+    /// <see cref="TabularImportStatus.Failed" />, <see cref="TabularImportStatus.Expired" />, and
+    /// <see cref="TabularImportStatus.Cancelled" />) and their child row results. Defaults to
+    /// <see cref="RetentionPolicyOptions.Window" /> = <see langword="null" /> (disabled; rows are kept indefinitely).
+    /// Once terminal runs are purged, their <c>ContentSha256</c> history is no longer retained for duplicate detection.
+    /// </summary>
+    public RetentionPolicyOptions Retention { get; } = new();
 }
 
 internal sealed class TabularImportsOptionsValidator : AbstractValidator<TabularImportsOptions>
@@ -80,5 +90,6 @@ internal sealed class TabularImportsOptionsValidator : AbstractValidator<Tabular
             .Must(static interval => interval is null || interval.Value > TimeSpan.Zero)
             .WithMessage("SweepInterval must be positive when set.");
         RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 5_000);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
     }
 }

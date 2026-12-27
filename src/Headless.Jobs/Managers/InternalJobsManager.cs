@@ -3155,25 +3155,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     }
 
     public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
-        TimeSpan? succeededRetention,
-        TimeSpan? failedRetention,
-        TimeSpan? cronOccurrenceSucceededRetention,
-        TimeSpan? cronOccurrenceFailedRetention,
+        FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     )
     {
-        return persistenceProvider.PurgeFinishedJobsAsync(
-            new FinishedJobPurgeRequest
-            {
-                SucceededRetention = succeededRetention,
-                FailedRetention = failedRetention,
-                CronOccurrenceSucceededRetention = cronOccurrenceSucceededRetention,
-                CronOccurrenceFailedRetention = cronOccurrenceFailedRetention,
-                MaxBatchSize = JobValueLimits.DefaultFinishedJobPurgeBatchSize,
-                MaxBatches = JobValueLimits.DefaultFinishedJobPurgeMaxBatches,
-            },
-            cancellationToken
-        );
+        Argument.IsNotNull(request);
+
+        return persistenceProvider.PurgeFinishedJobsAsync(request, cancellationToken);
     }
 
     public Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken = default)

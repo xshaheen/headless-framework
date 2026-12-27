@@ -11,6 +11,8 @@
     <InternalsVisibleTo Include="Headless.Tabular.Imports.SqlServer" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.SqlServer.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FluentValidation" />

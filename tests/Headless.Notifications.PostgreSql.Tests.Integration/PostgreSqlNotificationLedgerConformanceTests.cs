@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
@@ -113,6 +115,42 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);
         (await inspector.GetByIdAsync(rolledBackSendId, AbortToken)).Should().BeNull();
         (await _CountOutboxMessagesAsync(publishedTable, rolledBackSendId)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_use_filtered_retention_index_in_postgresql_query_plan()
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using var disableSeqScan = new NpgsqlCommand("SET enable_seqscan = off;", connection);
+        await disableSeqScan.ExecuteNonQueryAsync(AbortToken);
+
+        var table = $"\"{HeadlessStorageDefaults.Schema}\".notification_sends";
+        var sent = (short)NotificationSendStatus.Sent;
+        var failed = (short)NotificationSendStatus.Failed;
+        var unknown = (short)NotificationSendStatus.Unknown;
+        var denied = (short)NotificationSendStatus.Denied;
+        var active = (short)RowLeaseState.Active;
+
+        await using var explain = new NpgsqlCommand(
+            $"""
+            EXPLAIN (FORMAT JSON)
+            SELECT id
+            FROM {table}
+            WHERE send_status IN ({sent}, {failed}, {unknown}, {denied})
+              AND lease_state <> {active}
+              AND updated_at <= clock_timestamp() - interval '7 days'
+            LIMIT 500
+            FOR UPDATE SKIP LOCKED;
+            """,
+            connection
+        );
+
+        var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
+        planJson.Should().Contain("ix_notification_sends_retention");
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)
