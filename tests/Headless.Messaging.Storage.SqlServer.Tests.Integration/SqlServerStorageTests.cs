@@ -1340,16 +1340,19 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         {
             await using var connection = new SqlConnection(fixture.ConnectionString);
             await connection.OpenAsync(cancellationToken);
+
+            // Not sys.dm_tran_locks: the server ends a session that reads it (error 596) when another test module on this
+            // shared server drops its database at that moment.
             await Eventually.UntilAsync(
                 async token =>
                     await connection.ExecuteScalarAsync<int>(
                         new CommandDefinition(
                             """
                             SELECT COUNT(*)
-                            FROM sys.dm_tran_locks
-                            WHERE resource_database_id = DB_ID()
-                              AND resource_type = 'APPLICATION'
-                              AND request_status = 'WAIT';
+                            FROM sys.dm_exec_requests
+                            WHERE database_id = DB_ID()
+                              AND wait_type LIKE 'LCK[_]M[_]%'
+                              AND wait_resource LIKE 'APPLICATION:%';
                             """,
                             cancellationToken: token
                         )
