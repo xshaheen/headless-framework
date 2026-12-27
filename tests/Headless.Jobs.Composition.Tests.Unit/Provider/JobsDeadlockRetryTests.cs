@@ -819,6 +819,98 @@ public sealed class JobsDeadlockRetryTests : TestBase
     }
 
     [Fact]
+    public async Task should_retry_checkpoint_save_when_a_statement_loses_a_deadlock()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, "node-a", AbortToken);
+        var writes = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var saved = await harness
+            .Store.SaveJobCheckpointAsync(
+                JobValueOwnerKind.TimeJob,
+                jobId,
+                claimGeneration: 1,
+                name: "cursor",
+                version: "1",
+                payload: [1, 2, 3],
+                maxKeysPerRow: 8,
+                AbortToken
+            )
+            .Bounded();
+
+        saved.Should().BeTrue();
+        writes.Should().BeGreaterThan(1, "checkpoint save must retry after a transient deadlock");
+        var stored = await harness.Store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, jobId, "cursor", AbortToken);
+        stored.Should().NotBeNull();
+        stored!.Payload.Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
+    public async Task should_retry_restamp_changes_when_statement_loses_a_deadlock()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var (jobId, _, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
+        var writes = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)harness.Store;
+        await writer.RestampChangesAsync(JobChangeKind.TimeJob, [jobId], AbortToken).Bounded();
+
+        writes.Should().BeGreaterThan(1, "post-commit change restamp must retry transient deadlocks");
+    }
+
+    [Fact]
+    public async Task should_retry_restamp_workflow_instance_change_when_statement_loses_a_deadlock()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var workflowId = Guid.NewGuid();
+        await using (var db = harness.CreateRawContext())
+        {
+            db.Set<JobWorkflowInstanceEntity>()
+                .Add(
+                    new JobWorkflowInstanceEntity
+                    {
+                        Id = workflowId,
+                        Name = "wf-restamp",
+                        RootFunction = "wf.root",
+                        Status = JobWorkflowStatus.Running,
+                        CreatedAt = _Now,
+                        ChangedAt = _Now,
+                    }
+                );
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        var writes = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var writer = (ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)harness.Store;
+        await writer.RestampWorkflowInstanceChangeAsync(workflowId, AbortToken).Bounded();
+
+        writes.Should().BeGreaterThan(1, "post-commit workflow instance restamp must retry transient deadlocks");
+    }
+
+    [Fact]
     public void should_classify_sql_server_1205_and_postgresql_40P01_as_deadlock()
     {
         var pgDeadlock = new PostgresException(

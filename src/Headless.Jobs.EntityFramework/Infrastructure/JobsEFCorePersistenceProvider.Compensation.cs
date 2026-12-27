@@ -1730,9 +1730,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt));
 
                     set.Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
-                        .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null)
-                        .DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff)
-                        .Expression(nameof(TimeJobEntity.ScheduledAt), $"COALESCE({execCol}, {execNow})")
+                        .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+                    if (JobsStoreClock.IsTranslated(dbContext))
+                    {
+                        set.DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff);
+                    }
+                    else
+                    {
+                        // Match the EF LINQ and inline grant gates on SQLite, which evaluate IncompatibleBackoffUntil
+                        // against TimeProvider because SQLite has no server-side translated statement clock.
+                        set.Value(nameof(TimeJobEntity.IncompatibleBackoffUntil), TimeProvider.GetUtcNow() + backoff);
+                    }
+
+                    set.Expression(nameof(TimeJobEntity.ScheduledAt), $"COALESCE({execCol}, {execNow})")
                         .Expression(nameof(TimeJobEntity.EligibleAt), $"COALESCE({eligibleCol}, {eligibleNow})")
                         .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 

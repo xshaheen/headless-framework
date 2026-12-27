@@ -294,13 +294,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        await dbContext
-            .RunStatementAsync(
-                ct =>
+        _ = await ExecuteWriteWithDeadlockRetryAsync(
+                (dbContext, ct) =>
                     dbContext
                         .Set<JobWorkflowInstanceEntity>()
                         .Where(x => x.Id == workflowId)

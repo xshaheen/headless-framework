@@ -127,13 +127,16 @@ internal static class JobsKeyedModelConfiguration
         }
 
         // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
-        // contractCollation; apply ordinal collation on workflow decision and signal columns when unset, and reject an
-        // explicit incompatible collation so SQL comparisons on SQL Server stay case-sensitive.
+        // contractCollation; apply ordinal collation on workflow step, result, decision, and signal columns when
+        // unset, and reject an explicit incompatible collation so SQL comparisons on SQL Server stay case-sensitive.
         if (JobsContractCollation.TryResolve(context.Database.ProviderName) is { } contractCollation)
         {
             foreach (
                 var propertyName in new[]
                 {
+                    nameof(TimeJobEntity.StepName),
+                    nameof(TimeJobEntity.ResultName),
+                    nameof(TimeJobEntity.ResultVersion),
                     nameof(TimeJobEntity.DecisionPath),
                     nameof(TimeJobEntity.SelectedDecisionPath),
                     nameof(TimeJobEntity.SignalName),

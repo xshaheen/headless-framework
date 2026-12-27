@@ -4,6 +4,8 @@ using System.ComponentModel;
 using Headless.EntityFramework.Testing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -464,6 +466,166 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
             figures.Current.Should().Be(new JobRunWindowFigures(Succeeded: 3, Failed: 1, Late: 1));
             figures.Previous.Should().Be(new JobRunWindowFigures(Succeeded: 1, Failed: 2, Late: 1));
+        });
+
+    [Fact]
+    public virtual async Task count_job_run_window_preserves_sub_second_late_after_and_avoids_max_date_overflow()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("reads-window-subsecond", ct);
+        var store = host.Persistence;
+        var now = _Minute(0);
+        var from = now.AddHours(-1);
+        var to = now;
+        await _StartAsync(store, due: now.AddMinutes(-10), started: now.AddMinutes(-10).AddMilliseconds(300), ct);
+        await _StartAsync(store, due: now.AddMinutes(-11), started: now.AddMinutes(-11).AddMilliseconds(700), ct);
+        var maxDueId = await _AddTimeJobAsync(store, JobStatus.Idle, now.AddMinutes(-5), ct);
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([maxDueId], ct)).Should().ContainSingle().Subject;
+        (
+            await store.OpenTimeJobAttemptAsync(
+                JobsLeaseTables.TimeJob(maxDueId, claimed.Lease.Generation),
+                claimed.Lease.Holder!,
+                now.AddMinutes(-5),
+                ct
+            )
+        )
+            .Should()
+            .BeTrue();
+        await using (
+            var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
+        )
+        {
+            await db.Set<TimeJobEntity>()
+                .Where(x => x.Id == maxDueId)
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters.SetProperty(
+                            x => x.ScheduledAt,
+                            new DateTimeOffset(9999, 12, 31, 23, 59, 0, TimeSpan.Zero)
+                        ),
+                    ct
+                );
+        }
+
+        var subSecond = await store.CountJobRunWindowAsync(
+            JobRunKind.TimeJob,
+            from,
+            to,
+            TimeSpan.FromMilliseconds(500),
+            ct
+        );
+        subSecond.Late.Should().Be(1, "only the run delayed past 500ms should count as late");
+
+        var hugeLateAfter = await store.CountJobRunWindowAsync(
+            JobRunKind.TimeJob,
+            from,
+            to,
+            TimeSpan.FromDays(30_000),
+            ct
+        );
+        hugeLateAfter.Late.Should().Be(0, "lateAfter exceeding int.MaxValue seconds must not overflow");
+    }
+
+    [Fact]
+    public virtual Task cron_and_occurrence_batch_writes_skip_duplicates_and_daily_counts_normalize_dates() =>
+        _RunAsync("reads-batch-skip-and-daily", async (store, _, ct) =>
+        {
+            var existingCron = new CronJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "conformance.cron.existing",
+                Expression = "0 0 * * * *",
+                Description = "original",
+                ReconciledThrough = FixedInstants.LongPast,
+                NextDueAt = FixedInstants.FarFuture,
+            };
+            (await store.InsertCronJobsAsync([existingCron], ct)).Should().Be(1);
+
+            var addedCron = new CronJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "conformance.cron.added",
+                Expression = "0 */5 * * * *",
+                Description = "added",
+                ReconciledThrough = FixedInstants.LongPast,
+                NextDueAt = FixedInstants.FarFuture,
+            };
+            var duplicateCron = new CronJobEntity
+            {
+                Id = existingCron.Id,
+                Function = existingCron.Function,
+                Expression = "0 */10 * * * *",
+                Description = "dup",
+                ReconciledThrough = FixedInstants.LongPast,
+                NextDueAt = FixedInstants.FarFuture,
+            };
+            (await store.InsertCronJobsAsync([duplicateCron, addedCron], ct)).Should().Be(1);
+
+            var unknownCron = new CronJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "conformance.cron.missing",
+                Expression = "0 0 * * * *",
+                ReconciledThrough = FixedInstants.LongPast,
+                NextDueAt = FixedInstants.FarFuture,
+            };
+            var editedExisting = (await store.GetCronJobByIdAsync(existingCron.Id, ct))!;
+            editedExisting.Description = "edited";
+            (await store.UpdateCronJobsAsync([unknownCron, editedExisting], ct)).Should().Be(1);
+            (await store.GetCronJobByIdAsync(existingCron.Id, ct))!.Description.Should().Be("edited");
+
+            var day1Early = new DateTimeOffset(2026, 8, 10, 0, 10, 0, TimeSpan.Zero);
+            var day2Late = new DateTimeOffset(2026, 8, 11, 23, 50, 0, TimeSpan.Zero);
+            var occ1 = new CronJobOccurrenceEntity<CronJobEntity>
+            {
+                Id = Guid.NewGuid(),
+                CronJobId = existingCron.Id,
+                Function = existingCron.Function,
+                ScheduledAt = day1Early,
+                Status = JobStatus.Succeeded,
+            };
+            (await store.InsertCronJobOccurrencesAsync([occ1], ct)).Should().Be(1);
+
+            var occ1Dup = new CronJobOccurrenceEntity<CronJobEntity>
+            {
+                Id = occ1.Id,
+                CronJobId = existingCron.Id,
+                Function = existingCron.Function,
+                ScheduledAt = day1Early.AddMinutes(5),
+                Status = JobStatus.Succeeded,
+            };
+            var occ2 = new CronJobOccurrenceEntity<CronJobEntity>
+            {
+                Id = Guid.NewGuid(),
+                CronJobId = existingCron.Id,
+                Function = existingCron.Function,
+                ScheduledAt = day2Late,
+                Status = JobStatus.Failed,
+            };
+            (await store.InsertCronJobOccurrencesAsync([occ1Dup, occ2], ct)).Should().Be(1);
+
+            await _AddTimeJobAsync(store, JobStatus.Succeeded, day1Early, ct);
+            await _AddTimeJobAsync(store, JobStatus.Failed, day2Late, ct);
+
+            var startWithTime = new DateTime(2026, 8, 10, 18, 0, 0, DateTimeKind.Utc);
+            var endWithTime = new DateTime(2026, 8, 11, 6, 0, 0, DateTimeKind.Utc);
+            var expectedDay1 = new DateTime(2026, 8, 10, 0, 0, 0, DateTimeKind.Utc);
+            var expectedDay2 = new DateTime(2026, 8, 11, 0, 0, 0, DateTimeKind.Utc);
+
+            var timeDays = await store.GetTimeJobDailyStatusCountsAsync(startWithTime, endWithTime, ct);
+            var cronDays = await store.GetCronOccurrenceDailyStatusCountsAsync(
+                existingCron.Id,
+                startWithTime,
+                endWithTime,
+                ct
+            );
+
+            timeDays
+                .Should()
+                .BeEquivalentTo([(expectedDay1, JobStatus.Succeeded, 1), (expectedDay2, JobStatus.Failed, 1)]);
+            cronDays
+                .Should()
+                .BeEquivalentTo([(expectedDay1, JobStatus.Succeeded, 1), (expectedDay2, JobStatus.Failed, 1)]);
         });
 
     [Fact]

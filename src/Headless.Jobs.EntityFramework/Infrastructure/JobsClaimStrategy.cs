@@ -544,17 +544,23 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 continue;
             }
 
-            cronJobOccurrence.UpdatedAt = await dbContext
+            var updatedAt = await dbContext
                 .RunStatementAsync(
                     ct =>
                         context
                             .AsNoTracking()
                             .Where(x => x.Id == cronJobOccurrence.Id)
-                            .Select(x => x.UpdatedAt)
-                            .SingleAsync(ct),
+                            .Select(x => (DateTimeOffset?)x.UpdatedAt)
+                            .SingleOrDefaultAsync(ct),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            if (updatedAt is not { } reloadedUpdatedAt)
+            {
+                continue;
+            }
+
+            cronJobOccurrence.UpdatedAt = reloadedUpdatedAt;
             cronJobOccurrence.Status = JobStatus.Queued;
             _StampLease(cronJobOccurrence, granted[0], owner);
 
@@ -683,14 +689,42 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                                 .ConfigureAwait(false);
                             itemToAdd.SnapshotContract(definition);
                             await context.AddAsync(itemToAdd, cancellationToken).ConfigureAwait(false);
+                            const string insertSavepoint = "jobs_cron_claim_insert";
+                            // EF Core 7+ skips automatic savepoints on single-command SaveChanges even when
+                            // AutoSavepointsEnabled is true; always guard with an explicit savepoint so a PostgreSQL
+                            // 23505 unique conflict never leaves the wave transaction aborted (25P02).
+                            var useSavepoint = attempt.Transaction.SupportsSavepoints;
+                            if (useSavepoint)
+                            {
+                                await attempt
+                                    .Transaction.CreateSavepointAsync(insertSavepoint, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+
                             try
                             {
                                 await dbContext
                                     .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
                                     .ConfigureAwait(false);
+                                if (useSavepoint)
+                                {
+                                    await attempt
+                                        .Transaction.ReleaseSavepointAsync(insertSavepoint, cancellationToken)
+                                        .ConfigureAwait(false);
+                                }
                             }
-                            catch (DbUpdateException)
+                            catch (DbUpdateException ex) when (RelationalFaults.IsUniqueViolation(ex))
                             {
+                                if (useSavepoint)
+                                {
+                                    await attempt
+                                        .Transaction.RollbackToSavepointAsync(insertSavepoint, cancellationToken)
+                                        .ConfigureAwait(false);
+                                    await attempt
+                                        .Transaction.ReleaseSavepointAsync(insertSavepoint, cancellationToken)
+                                        .ConfigureAwait(false);
+                                }
+
                                 // The unique index rejected the insert: another node materialized the instant first.
                                 dbContext.Entry(itemToAdd).State = EntityState.Detached;
                                 lost++;
@@ -778,27 +812,34 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
 
         var grantedIds = grants.Keys.ToArray();
-        var updatedAts = await dbContext
-            .RunStatementAsync(
-                ct =>
-                    context
-                        .AsNoTracking()
-                        .Where(x => grantedIds.Contains(x.Id))
-                        .Select(x => new { x.Id, x.UpdatedAt })
-                        .ToDictionaryAsync(x => x.Id, x => x.UpdatedAt, ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        Dictionary<Guid, DateTimeOffset> updatedAts =
+            grantedIds.Length == 0
+                ? []
+                : await dbContext
+                    .RunStatementAsync(
+                        ct =>
+                            context
+                                .AsNoTracking()
+                                .Where(x => grantedIds.Contains(x.Id))
+                                .Select(x => new { x.Id, x.UpdatedAt })
+                                .ToDictionaryAsync(x => x.Id, x => x.UpdatedAt, ct),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
         foreach (var result in claimResults)
         {
-            if (result is null || !grants.TryGetValue(result.Id, out var grant))
+            if (
+                result is null
+                || !grants.TryGetValue(result.Id, out var grant)
+                || !updatedAts.TryGetValue(result.Id, out var updatedAt)
+            )
             {
                 continue;
             }
 
             result.Status = JobStatus.Queued;
-            result.UpdatedAt = updatedAts[result.Id];
+            result.UpdatedAt = updatedAt;
             _StampLease(result, grant, owner);
             yield return result;
         }
@@ -858,7 +899,11 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
         var set = JobsRowSet.For<TTimeJob>(dbContext);
         var backoffCol = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
-        var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+        // On SQLite (where statement clocks are not translated) bind TimeProvider so the EF LINQ gate, the backoff
+        // write, and this inline grant predicate all judge IncompatibleBackoffUntil on the same clock.
+        var backoffNow = JobsStoreClock.IsTranslated(dbContext)
+            ? set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil))
+            : set.Parameter(nameof(TimeJobEntity.IncompatibleBackoffUntil), timeProvider.GetUtcNow());
         var condition =
             $"{set.Column(nameof(TimeJobEntity.UpdatedAt))} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), candidate.UpdatedAt)}"
             + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
@@ -909,12 +954,18 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
         var updatedAt = await dbContext
             .RunStatementAsync(
-                ct => jobs.AsNoTracking().Where(x => x.Id == rootId).Select(x => x.UpdatedAt).SingleAsync(ct),
+                ct =>
+                    jobs.AsNoTracking()
+                        .Where(x => x.Id == rootId)
+                        .Select(x => (DateTimeOffset?)x.UpdatedAt)
+                        .SingleOrDefaultAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        return new JobsClaimedTree(claimedByRoot[rootId], granted[0].ExpiresAt, updatedAt);
+        return updatedAt is { } reloadedUpdatedAt
+            ? new JobsClaimedTree(claimedByRoot[rootId], granted[0].ExpiresAt, reloadedUpdatedAt)
+            : null;
     }
 
     private static string _StatusIn(JobsRowSet set, JobStatus first, JobStatus second)
