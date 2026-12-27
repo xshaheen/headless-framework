@@ -966,10 +966,12 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
+        // Not sys.dm_tran_locks: the server ends a session that reads it (error 596) when another test module on this
+        // shared server drops its database at that moment.
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT COUNT(*) FROM sys.dm_tran_locks
-            WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND request_session_id = @sessionId
+            SELECT COUNT(*) FROM sys.dm_exec_requests
+            WHERE session_id = @sessionId AND wait_type LIKE N'LCK[_]M[_]%' AND wait_resource LIKE N'APPLICATION:%'
             """;
         command.Parameters.AddWithValue("sessionId", sessionId);
 
