@@ -292,6 +292,10 @@ public sealed class PublishRetryPolicyTests : TestBase
         // and: the restarted host sends it once
         await using var restarted = await PipelineHosts.RestartAsync(host, probe, AbortToken, policy);
         await restarted.RunRetryPickupAsync(_PastLease, AbortToken, _RelayClaim);
+
+        // The cut-off send spent the row's one inline send, so relay pickup only schedules its next retry. It does that on
+        // the publish channel after the pickup returns, and the retry's back-off counts from that write.
+        await restarted.WaitForPublishedRowAsync(static row => row.Retries == 1, AbortToken);
         await restarted.RunForAsync(TimeSpan.FromSeconds(30), AbortToken);
         _Sends(restarted, BrokerEventKind.Published).Should().Be(1);
         (await restarted.PublishedRowsAsync(AbortToken))

@@ -51,11 +51,13 @@ public sealed class OutboxRecoveryTests : TestBase
         await host.RunRetryPickupAsync(PipelineHosts.PollInterval * 2, AbortToken, _RelayClaim);
         await host.WithinBoundAsync(probe.WhenCompletedAsync(_OrderId, 1), AbortToken);
         _Sends(host, BrokerEventKind.Published).Should().Be(1);
-        (await host.PublishedRowsAsync(AbortToken))
-            .Should()
-            .ContainSingle()
-            .Which.StatusName.Should()
-            .Be(StatusName.Succeeded);
+
+        // The handler returning finishes neither row: each outcome is written on its own task. The received row's first
+        // lease ends within the minute below, so a clock moved before its outcome is stored lets retry pickup run the
+        // handler again.
+        await host.WaitForPublishedRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
+        await host.WaitForEveryRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
+        (await host.PublishedRowsAsync(AbortToken)).Should().ContainSingle();
 
         await host.RunForAsync(TimeSpan.FromMinutes(1), AbortToken);
         _Sends(host, BrokerEventKind.Published).Should().Be(1);
@@ -77,6 +79,9 @@ public sealed class OutboxRecoveryTests : TestBase
         await host.EnqueueAsync(_OrderId, AbortToken);
         await host.WaitForCallsAsync(StorageOperation.LeasePublishAndReserveAttempt, 1, AbortToken);
         await host.RunRetryPickupAsync(_PastLease, AbortToken, _RelayClaim);
+
+        // Relay pickup hands a row that never failed to the publish channel and returns, so wait for the send's outcome.
+        await host.WaitForPublishedRowAsync(static row => row.StatusName == StatusName.Succeeded, AbortToken);
         await host.RunForAsync(TimeSpan.FromSeconds(5), AbortToken);
 
         // then: the outage cost neither the row nor its only send
