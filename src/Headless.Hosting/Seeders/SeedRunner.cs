@@ -4,22 +4,23 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Hosting;
 
-/// <summary>Orders the registered seeders and runs them, stopping at the first failure.</summary>
+/// <summary>Orders the registered seeders and runs each in a DI scope of its own, stopping at the first failure.</summary>
 internal static class SeedRunner
 {
     /// <summary>
-    /// Resolves every seeder from <paramref name="scoped"/> once, ordered so each runs after the seeders it names in
-    /// <see cref="ISeeder.DependsOn"/>, registration order otherwise.
+    /// Lists the registered seeders, ordered so each runs after the seeders it names in <see cref="ISeeder.DependsOn"/>,
+    /// registration order otherwise. The instances that answer <see cref="ISeeder.Name"/> and
+    /// <see cref="ISeeder.DependsOn"/> are dropped with their scope; none of them seeds.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// Two seeders share a name, so the <c>seed</c> verb could not tell them apart, or two depend on each other.
     /// </exception>
-    public static IReadOnlyList<ISeeder> Ordered(IServiceProvider scoped)
+    public static async Task<IReadOnlyList<PlannedSeeder>> PlanAsync(IServiceProvider services)
     {
-        List<ISeeder> registered = [.. scoped.GetServices<ISeeder>()];
+        await using var scope = services.CreateAsyncScope();
+        List<ISeeder> registered = [.. scope.ServiceProvider.GetServices<ISeeder>()];
 
-        var seeders = registered;
-        var duplicate = seeders
+        var duplicate = registered
             .GroupBy(static s => s.Name, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault(static g => g.Skip(1).Any());
 
@@ -31,12 +32,14 @@ internal static class SeedRunner
             );
         }
 
-        return DependencyOrder.Sort<ISeeder>(
-            seeders,
+        var ordered = DependencyOrder.Sort<ISeeder>(
+            registered,
             static (s, all) => s.DependsOn(all),
             static s => s.Name,
             "Seeders"
         );
+
+        return ordered.ConvertAll(s => new PlannedSeeder(s.Name, registered.FindIndex(r => ReferenceEquals(r, s))));
     }
 
     /// <summary>
@@ -45,7 +48,8 @@ internal static class SeedRunner
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<IReadOnlyList<SeedOutcome>> RunAsync(
-        IReadOnlyList<ISeeder> seeders,
+        IServiceProvider services,
+        IReadOnlyList<PlannedSeeder> seeders,
         TimeSpan? timeout,
         CancellationToken cancellationToken
     )
@@ -66,7 +70,11 @@ internal static class SeedRunner
             }
 
             var result = await BudgetedStep
-                .RunAsync(seeder.SeedAsync, budget.Token, cancellationToken)
+                .RunAsync(
+                    token => _InOwnScopeAsync(services, seeder, s => s.SeedAsync(token)),
+                    budget.Token,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             // A seeder has no unsupported state: anything but success stops the run.
@@ -86,7 +94,8 @@ internal static class SeedRunner
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static async Task<IReadOnlyList<SeedVerification>> VerifyAsync(
-        IReadOnlyList<ISeeder> seeders,
+        IServiceProvider services,
+        IReadOnlyList<PlannedSeeder> seeders,
         TimeSpan? timeout,
         CancellationToken cancellationToken
     )
@@ -100,7 +109,10 @@ internal static class SeedRunner
             var state = SeedState.Unknown;
             var result = await BudgetedStep
                 .RunAsync(
-                    async token => state = await seeder.VerifyAsync(token).ConfigureAwait(false),
+                    token =>
+                        _InOwnScopeAsync(services, seeder, async s =>
+                            state = await s.VerifyAsync(token).ConfigureAwait(false)
+                        ),
                     budget.Token,
                     cancellationToken
                 )
@@ -128,7 +140,24 @@ internal static class SeedRunner
             );
         }
     }
+
+    // A shared scope would hand every seeder one DbContext, so the entities an earlier seeder left tracked would reach
+    // the next one, whose unit of work refuses to begin on them.
+    private static async Task _InOwnScopeAsync(
+        IServiceProvider services,
+        PlannedSeeder seeder,
+        Func<ISeeder, Task> action
+    )
+    {
+        await using var scope = services.CreateAsyncScope();
+
+        // By position, because an ISeeder registered without AddSeeder cannot be resolved by its own type.
+        await action(scope.ServiceProvider.GetServices<ISeeder>().ElementAt(seeder.Index)).ConfigureAwait(false);
+    }
 }
+
+/// <summary>A seeder in run order: its name, and its position among the registered seeders, the same in every scope.</summary>
+internal sealed record PlannedSeeder(string Name, int Index);
 
 internal enum SeedOutcomeStatus
 {

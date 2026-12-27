@@ -10,8 +10,8 @@ namespace Headless.Hosting;
 public static class HeadlessSeedingServiceProviderExtensions
 {
     /// <summary>
-    /// Runs every registered <see cref="ISeeder" /> in dependency order, each from one DI scope, and stops at the first
-    /// failure, as the <c>seed</c> verb does.
+    /// Runs every registered <see cref="ISeeder" /> in dependency order, each in a DI scope of its own, and stops at the
+    /// first failure, as the <c>seed</c> verb does.
     /// </summary>
     /// <param name="services">The host's services, such as <c>host.Services</c>.</param>
     /// <param name="cancellationToken">Abandons the run.</param>
@@ -24,9 +24,9 @@ public static class HeadlessSeedingServiceProviderExtensions
     {
         Argument.IsNotNull(services);
 
-        await using var scope = services.CreateAsyncScope();
+        var seeders = await SeedRunner.PlanAsync(services).ConfigureAwait(false);
         var outcomes = await SeedRunner
-            .RunAsync(SeedRunner.Ordered(scope.ServiceProvider), timeout: null, cancellationToken)
+            .RunAsync(services, seeders, timeout: null, cancellationToken)
             .ConfigureAwait(false);
 
         SeedRunner.ThrowIfFailed(outcomes);

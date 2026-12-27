@@ -135,6 +135,27 @@ public sealed class SeedVerbTests : TestBase
         run.StandardOutput.Should().MatchRegex(@"Definitions +Current +\d+ms");
     }
 
+    [Theory]
+    [InlineData("seed")]
+    [InlineData("seed", "verify")]
+    public async Task should_give_each_seeder_its_own_scope(params string[] args)
+    {
+        // when
+        var run = await _RunAsync(
+            services =>
+            {
+                services.AddScoped<ScopedMarker>();
+                services.AddSeeder(sp => new ScopeRecordingSeeder(sp.GetRequiredService<ScopedMarker>()));
+                services.AddSeeder(sp => new OtherScopeRecordingSeeder(sp.GetRequiredService<ScopedMarker>()));
+            },
+            args
+        );
+
+        // then
+        run.ExitCode.Should().Be(0);
+        SeedLog.Entries.Should().HaveCount(2).And.OnlyHaveUniqueItems("two seeders must not share a scoped service");
+    }
+
     private Task<HostConsoleRun> _RunAsync(Action<IServiceCollection> configure, params string[] args)
     {
         SeedLog.Entries.Clear();
@@ -371,6 +392,30 @@ internal sealed class UnknownSeeder : ISeeder
 
     public Task SeedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
+
+internal sealed class ScopedMarker
+{
+    public string Id { get; } = Guid.NewGuid().ToString();
+}
+
+internal class ScopeRecordingSeeder(ScopedMarker marker) : ISeeder
+{
+    public Task SeedAsync(CancellationToken cancellationToken)
+    {
+        SeedLog.Entries.Add(marker.Id);
+
+        return Task.CompletedTask;
+    }
+
+    public Task<SeedState> VerifyAsync(CancellationToken cancellationToken)
+    {
+        SeedLog.Entries.Add(marker.Id);
+
+        return Task.FromResult(SeedState.Current);
+    }
+}
+
+internal sealed class OtherScopeRecordingSeeder(ScopedMarker marker) : ScopeRecordingSeeder(marker);
 
 internal sealed class BrokenVerifySeeder : ISeeder
 {

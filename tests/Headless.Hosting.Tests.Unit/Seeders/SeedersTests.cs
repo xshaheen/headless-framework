@@ -84,6 +84,38 @@ public sealed class SeedersTests : TestBase
         recorder.Ran.Should().BeEmpty("a later seeder may need what the failed one writes");
     }
 
+    [Fact]
+    public async Task should_give_each_seeder_its_own_scope_and_dispose_it_before_the_next_runs()
+    {
+        // given: both seeders take the same scoped service, as two seeders of one DbContext do
+        var recorder = new SeedRecorder();
+        await using var provider = _Build(recorder, s =>
+            s.AddScoped<ScopedState>().AddSeeder<ScopedFirstSeeder>().AddSeeder<ScopedSecondSeeder>()
+        );
+
+        // when
+        await provider.SeedAsync(AbortToken);
+
+        // then: "used" would mean the second seeder saw what the first left in the scope
+        recorder.Ran.Should().Equal("first: fresh", "disposed", "second: fresh", "disposed");
+    }
+
+    [Fact]
+    public async Task should_run_a_seeder_registered_directly_as_the_interface_in_its_place()
+    {
+        // given: no AddSeeder, so the type itself cannot be resolved
+        var recorder = new SeedRecorder();
+        await using var provider = _Build(recorder, s =>
+            s.AddSeeder<DependentSeeder>().AddTransient<ISeeder, SecondSeeder>().AddSeeder<FirstSeeder>()
+        );
+
+        // when
+        await provider.SeedAsync(AbortToken);
+
+        // then
+        recorder.Ran.Should().Equal(nameof(FirstSeeder), nameof(DependentSeeder), nameof(SecondSeeder));
+    }
+
     private static ServiceProvider _Build(SeedRecorder recorder, Action<IServiceCollection> register)
     {
         var services = new ServiceCollection();
@@ -157,6 +189,46 @@ public sealed class SeedersTests : TestBase
         public Task SeedAsync(CancellationToken cancellationToken)
         {
             recorder.Record(nameof(CycleBSeeder));
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ScopedState(SeedRecorder recorder) : IDisposable
+    {
+        private bool _used;
+
+        public void Use(string seeder)
+        {
+            recorder.Record($"{seeder}: {(_used ? "used" : "fresh")}");
+            _used = true;
+        }
+
+        public void Dispose()
+        {
+            // The scope that only orders the seeders disposes an unused state, which says nothing about a run.
+            if (_used)
+            {
+                recorder.Record("disposed");
+            }
+        }
+    }
+
+    private sealed class ScopedFirstSeeder(ScopedState state) : ISeeder
+    {
+        public Task SeedAsync(CancellationToken cancellationToken)
+        {
+            state.Use("first");
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ScopedSecondSeeder(ScopedState state) : ISeeder
+    {
+        public Task SeedAsync(CancellationToken cancellationToken)
+        {
+            state.Use("second");
 
             return Task.CompletedTask;
         }

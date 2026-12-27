@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Microsoft.Extensions.DependencyInjection;
-
 namespace Headless.Hosting;
 
 /// <summary>The <c>seed</c> verb of <c>RunHeadlessAsync</c>: runs, verifies, or lists the registered seeders and prints a report.</summary>
@@ -21,9 +19,7 @@ internal sealed class SeedCommand : IHostCommand
         var arguments = context.Arguments;
         var names = arguments.ValuesOf("name");
 
-        // One scope and one resolution for the whole command: the listing and the run see the same seeders.
-        await using var scope = context.Services.CreateAsyncScope();
-        var registered = SeedRunner.Ordered(scope.ServiceProvider);
+        var registered = await SeedRunner.PlanAsync(context.Services).ConfigureAwait(false);
         var unknown = names
             .Where(n => !registered.Any(s => string.Equals(s.Name, n, StringComparison.OrdinalIgnoreCase)))
             .ToList();
@@ -44,7 +40,7 @@ internal sealed class SeedCommand : IHostCommand
             return HostCommandExitCodes.Success;
         }
 
-        IReadOnlyList<ISeeder> seeders =
+        IReadOnlyList<PlannedSeeder> seeders =
         [
             .. registered.Where(s => names.Count == 0 || names.Contains(s.Name, StringComparer.OrdinalIgnoreCase)),
         ];
@@ -52,7 +48,7 @@ internal sealed class SeedCommand : IHostCommand
         if (string.Equals(arguments.Subcommand, "verify", StringComparison.Ordinal))
         {
             var verifications = await SeedRunner
-                .VerifyAsync(seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
+                .VerifyAsync(context.Services, seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
                 .ConfigureAwait(false);
             await context
                 .WriteOutputAsync(
@@ -80,7 +76,7 @@ internal sealed class SeedCommand : IHostCommand
         }
 
         var outcomes = await SeedRunner
-            .RunAsync(seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
+            .RunAsync(context.Services, seeders, arguments.Timeout ?? _DefaultTimeout, cancellationToken)
             .ConfigureAwait(false);
         await context
             .WriteOutputAsync(
