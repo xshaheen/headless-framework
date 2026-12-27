@@ -28,20 +28,21 @@ internal static class ContainerExec
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         bound.CancelAfter(timeout);
 
+        // The token reaches the Docker call, but an exec whose output stream stalls need not observe it, so the
+        // wait itself is bounded too. Keep the task reference so an abandoned exec's later fault is always observed.
+        var execTask = container.ExecAsync(command, bound.Token);
+
         try
         {
-            // The token reaches the Docker call, but an exec whose output stream stalls need not observe it, so the
-            // wait itself is bounded too.
-            return await container
-                .ExecAsync(command, bound.Token)
-                .WaitAsync(timeout, cancellationToken)
-                .ConfigureAwait(false);
+            return await execTask.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
             when (!cancellationToken.IsCancellationRequested
                 && exception is TimeoutException or OperationCanceledException
             )
         {
+            execTask.Forget();
+
             throw new TimeoutException(
                 string.Create(
                     CultureInfo.InvariantCulture,
@@ -49,6 +50,11 @@ internal static class ContainerExec
                 ),
                 exception
             );
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
+        {
+            execTask.Forget();
+            throw;
         }
     }
 }

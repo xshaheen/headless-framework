@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using DotNet.Testcontainers.Containers;
 using Testcontainers.RabbitMq;
 using Xunit;
 
@@ -205,12 +206,23 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     // The log-based wait can pass on a restarted broker before the rabbit app runs, and every rabbitmqctl command
     // fails until it does. `rabbitmqctl await_startup` returns at once with an error while the node itself is still
     // booting, so poll a cheap command instead.
-    private static async Task _WaitUntilBrokerAnswersAsync(
-        RabbitMqContainer container,
-        CancellationToken cancellationToken
+    private static Task _WaitUntilBrokerAnswersAsync(RabbitMqContainer container, CancellationToken cancellationToken)
+    {
+        return WaitUntilBrokerAnswersAsync(container, cancellationToken);
+    }
+
+    internal static async Task WaitUntilBrokerAnswersAsync(
+        IContainer container,
+        CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null,
+        TimeSpan? timeout = null,
+        TimeSpan? pollInterval = null
     )
     {
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(2);
+        var clock = timeProvider ?? TimeProvider.System;
+        var limit = timeout ?? TimeSpan.FromMinutes(2);
+        var delay = pollInterval ?? TimeSpan.FromMilliseconds(500);
+        var started = clock.GetTimestamp();
 
         while (true)
         {
@@ -235,12 +247,17 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
                 failure = exception.Message;
             }
 
-            if (DateTimeOffset.UtcNow > deadline)
+            if (clock.GetElapsedTime(started) >= limit)
             {
                 throw new InvalidOperationException($"The RabbitMQ broker did not start answering: {failure}");
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
+            if (delay > TimeSpan.Zero)
+            {
+#pragma warning disable MA0166 // Broker polling waits real time; tests pass TimeSpan.Zero and drive the deadline through clock.
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+#pragma warning restore MA0166
+            }
         }
     }
 

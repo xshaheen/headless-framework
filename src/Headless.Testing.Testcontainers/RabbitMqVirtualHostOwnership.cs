@@ -159,8 +159,23 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
 
         foreach (var virtualHost in candidates.Where(virtualHost => !live.Contains(virtualHost)))
         {
-            await _RunAsync(container, ["delete_vhost", virtualHost], timeout, cancellationToken, allowMissing: true)
-                .ConfigureAwait(false);
+            try
+            {
+                await _RunAsync(
+                        container,
+                        ["delete_vhost", virtualHost],
+                        timeout,
+                        cancellationToken,
+                        allowMissing: true
+                    )
+                    .ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Best-effort housekeeping: a failed or timed-out delete_vhost must not block remaining sweeps or new fixtures.
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                // Left for a later sweep so one stuck virtual host cannot poison the shared broker.
+            }
         }
     }
 

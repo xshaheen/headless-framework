@@ -666,11 +666,7 @@ public static class EndpointAssertions
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
 
-        return type == typeof(Uri)
-            || type == typeof(IFormFile)
-            || type.IsEnum
-            || type.GetInterfaces()
-                .Any(static x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IParsable<>));
+        return type == typeof(Uri) || type == typeof(IFormFile) || type.IsEnum || _ImplementsIParsable(type);
     }
 
     // A type ASP.NET Core reads from one text value when a parameter or an [AsParameters] member has it.
@@ -682,12 +678,49 @@ public static class EndpointAssertions
             || type == typeof(StringValues)
             || type == typeof(Uri)
             || type.IsEnum
-            || type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
-                .Any(static x =>
-                    x.Name is "TryParse"
-                    && x.GetParameters() is [{ ParameterType: var text }, ..]
-                    && text == typeof(string)
-                );
+            || _ImplementsIParsable(type)
+            || _HasStaticTryParse(type);
+    }
+
+    private static bool _ImplementsIParsable(Type type) =>
+        type.GetInterfaces()
+            .Any(x =>
+                x.IsGenericType
+                && x.GetGenericTypeDefinition() == typeof(IParsable<>)
+                && x.GetGenericArguments()[0] == type
+            );
+
+    private static bool _HasStaticTryParse(Type type)
+    {
+        var byRef = type.MakeByRefType();
+
+        return type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+                .Any(x => _IsTryParseMethod(x, byRef))
+            || type.GetInterfaces()
+                .SelectMany(static x => x.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Any(x => _IsTryParseMethod(x, byRef));
+    }
+
+    private static bool _IsTryParseMethod(MethodInfo method, Type byRef)
+    {
+        if (
+            method.Name is not "TryParse"
+            || method.IsGenericMethod
+            || method.IsAbstract
+            || method.ReturnType != typeof(bool)
+        )
+        {
+            return false;
+        }
+
+        return method.GetParameters() switch
+        {
+            [{ ParameterType: var text }, { IsOut: true, ParameterType: var result }] => text == typeof(string)
+                && result == byRef,
+            [{ ParameterType: var text }, { ParameterType: var format }, { IsOut: true, ParameterType: var result }] =>
+                text == typeof(string) && format == typeof(IFormatProvider) && result == byRef,
+            _ => false,
+        };
     }
 
     // ASP.NET Core infers the body for a complex value or an array only when no method of the endpoint lacks one.

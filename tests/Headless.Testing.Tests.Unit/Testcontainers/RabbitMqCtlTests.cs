@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using DotNet.Testcontainers.Containers;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -115,5 +117,79 @@ public sealed class RabbitMqCtlTests : TestBase
                 ),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_observe_fault_from_abandoned_exec_after_timeout()
+    {
+        var abandoned = new IOException("abandoned-docker-exec");
+        var control = new InvalidOperationException("control-unobserved-docker-exec");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        void handler(object? _, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var exception in args.Exception.Flatten().InnerExceptions)
+            {
+                if (ReferenceEquals(exception, abandoned) || ReferenceEquals(exception, control))
+                {
+                    unobserved.Enqueue(exception);
+                    args.SetObserved();
+                }
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += handler;
+
+        try
+        {
+            var weakTask = await Task.Run(() => _RunTimedOutExecAndFaultAsync(abandoned), AbortToken);
+
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            for (var i = 0; i < 10 && (!unobserved.Contains(control) || weakTask.IsAlive); i++)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+
+            weakTask.IsAlive.Should().BeFalse();
+            unobserved.Should().Contain(control).And.NotContain(abandoned);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> _RunTimedOutExecAndFaultAsync(Exception fault)
+    {
+        TaskCompletionSource<ExecResult>? tcs = null;
+        var container = Substitute.For<IContainer>();
+        container
+            .ExecAsync(Arg.Any<IList<string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                tcs = new TaskCompletionSource<ExecResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                return tcs.Task;
+            });
+
+        var act = () => ContainerExec.ExecAsync(container, ["echo", "hi"], TimeSpan.FromMilliseconds(30), AbortToken);
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+
+        // real-wait: allow Task.WaitAsync's CancellationPromise.Cleanup() on the timer thread to finish detaching.
+        await Task.Delay(20, AbortToken);
+
+        var weakTask = new WeakReference(tcs!.Task, trackResurrection: true);
+        tcs.SetException(fault);
+        tcs = null;
+        return weakTask;
     }
 }

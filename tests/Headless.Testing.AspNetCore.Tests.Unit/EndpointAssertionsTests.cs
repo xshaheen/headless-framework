@@ -128,6 +128,26 @@ public sealed class EndpointAssertionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_match_explicit_iparsable_and_reject_non_binding_try_parse_signatures_in_simple_check()
+    {
+        await using var app = await _StartAsync(static app =>
+        {
+            app.MapPost("/coupons", (Coupon[] codes) => codes.Length);
+            app.MapPost("/days", (DayRange[] days) => days.Length);
+            app.MapPost("/custom-orders", (OrderLineWithHelperTryParse[] lines) => lines.Length);
+        });
+
+        _Failure(app)
+            .Should()
+            .Contain("2 declaration(s)")
+            .And.Contain("Parameter 'codes' is an array without a source")
+            .And.Contain("Used by POST /coupons.")
+            .And.Contain("Parameter 'days' is an array without a source")
+            .And.Contain("Used by POST /days.")
+            .And.NotContain("/custom-orders");
+    }
+
+    [Fact]
     public async Task should_report_a_required_nullable_member_of_a_form_at_any_depth()
     {
         await using var app = await _StartAsync(static app =>
@@ -540,6 +560,17 @@ public sealed class EndpointAssertionsTests : TestBase
     }
 
     private sealed record OrderLine(string Sku);
+
+    private sealed record OrderLineWithHelperTryParse(string Sku)
+    {
+        public static OrderLineWithHelperTryParse? TryParse(string value) => new(value);
+
+        public static bool TryParse(string value, int flags, out OrderLineWithHelperTryParse? result)
+        {
+            result = flags > 0 ? new(value) : null;
+            return result is not null;
+        }
+    }
 
     private sealed class ProfileForm
     {

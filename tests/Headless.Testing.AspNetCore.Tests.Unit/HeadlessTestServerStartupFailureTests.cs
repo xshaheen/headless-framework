@@ -73,6 +73,38 @@ public sealed class HeadlessTestServerStartupFailureTests : TestBase
         race.DisposedHosts.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("HostedServiceStartupFaulted", 11)]
+    [InlineData("BackgroundServiceStoppingHost", 10)]
+    public async Task should_report_the_start_failure_when_the_host_is_disposed_after_create_host(
+        string eventName,
+        int eventId
+    )
+    {
+        // given
+        var fault = new InvalidOperationException("Host faulted after CreateHost returned.");
+        _server = new HeadlessTestServer<Program>(
+            setupResources: false,
+            seed: false,
+            verifyResources: false,
+            waitForWarmup: false
+        );
+        _server.AddReadinessCheck(sp =>
+        {
+            sp.GetRequiredService<ILoggerFactory>()
+                .CreateLogger(HostStartupFaultRecorder.HostCategory)
+                .LogError(new EventId(eventId, eventName), fault, "Hosting failed");
+            throw new InvalidOperationException("Wrapped dispose.", new ObjectDisposedException("IServiceProvider"));
+        });
+
+        // when
+        var act = async () => await _server.InitializeAsync().Bounded();
+
+        // then
+        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
+        thrown.Which.Should().BeSameAs(fault);
+    }
+
     /// <summary>
     /// Starts and disposes this test's host when the generic host announces it is built, before the factory's own
     /// listener hands the host to the test thread. Diagnostic listeners call their newest subscriber first, and this

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing;
@@ -464,6 +465,106 @@ public sealed class HeadlessTestServerTests : TestBase
             // A start that is still waiting on the check would otherwise block the teardown too.
             release.SetResult();
         }
+    }
+
+    [Fact]
+    public async Task should_leave_time_provider_uninitialized_when_readiness_check_times_out()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server = new HeadlessTestServer<Program>();
+        _server.AddReadinessCheck(_ => release.Task, timeout: TimeSpan.FromMilliseconds(50));
+
+        try
+        {
+            var init = async () => await _server.InitializeAsync().Bounded();
+            await init.Should().ThrowExactlyAsync<TimeoutException>();
+
+            _server.TimeProvider.Should().BeNull();
+            var advance = () => _server.AdvanceTime(TimeSpan.FromMinutes(1));
+            var set = () => _server.SetTime(DateTimeOffset.UnixEpoch);
+            advance.Should().ThrowExactly<InvalidOperationException>().WithMessage("*InitializeAsync*");
+            set.Should().ThrowExactly<InvalidOperationException>().WithMessage("*InitializeAsync*");
+        }
+        finally
+        {
+            release.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_observe_fault_from_abandoned_readiness_check_after_timeout()
+    {
+        var abandoned = new ObjectDisposedException("abandoned-readiness-check");
+        var control = new InvalidOperationException("control-unobserved-readiness-check");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        void handler(object? _, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var exception in args.Exception.Flatten().InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+                if (ReferenceEquals(exception, abandoned) || ReferenceEquals(exception, control))
+                {
+                    args.SetObserved();
+                }
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += handler;
+
+        try
+        {
+            var weakTask = await Task.Run(() => _RunTimedOutReadinessCheckAndFaultAsync(abandoned), AbortToken);
+
+            // The control is never observed. Its report proves that collection reached abandoned tasks.
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            for (var i = 0; i < 10 && (!unobserved.Contains(control) || weakTask.IsAlive); i++)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+
+            weakTask.IsAlive.Should().BeFalse();
+            unobserved.Should().Contain(control).And.NotContain(abandoned);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> _RunTimedOutReadinessCheckAndFaultAsync(Exception fault)
+    {
+        TaskCompletionSource? tcs = null;
+        await using var server = new HeadlessTestServer<Program>();
+        server.AddReadinessCheck(
+            _ =>
+            {
+                tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return tcs.Task;
+            },
+            timeout: TimeSpan.FromMilliseconds(50)
+        );
+
+        var act = async () => await server.InitializeAsync().Bounded();
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+
+        // real-wait: allow Task.WaitAsync's CancellationPromise.Cleanup() on the timer thread to finish detaching.
+        await Task.Delay(20, AbortToken);
+
+        var weakTask = new WeakReference(tcs!.Task, trackResurrection: true);
+        tcs.SetException(fault);
+        tcs = null;
+        return weakTask;
     }
 
     [Fact]
