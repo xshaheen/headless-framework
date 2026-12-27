@@ -110,6 +110,9 @@ public sealed partial class AuditDeferredSnapshotTests
             await transaction.RollbackAsync(AbortToken);
         }
 
+        // Another row takes the rolled-back key. SQLite would hand it out again; a sequence or an identity column never
+        // does.
+        await db.Database.ExecuteSqlRawAsync("""INSERT INTO "Receipts" ("Reference") VALUES ('REC-0')""", AbortToken);
         await db.SaveChangesAsync(AbortToken);
 
         // then

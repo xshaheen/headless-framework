@@ -57,6 +57,8 @@ internal sealed class PendingEntriesSnapshot
         {
             _entries[i].Hide();
         }
+
+        _CorrectChangedCount();
     }
 
     public void Restore()
@@ -65,6 +67,26 @@ internal sealed class PendingEntriesSnapshot
         {
             entry.Restore();
         }
+
+        _CorrectChangedCount();
+    }
+
+    // EF Core can count an entry with a complex collection twice when its state changes. HasChanges reads that count, and
+    // a save that finds zero writes nothing.
+    private void _CorrectChangedCount()
+    {
+        if (_entries is not [var first, ..])
+        {
+            return;
+        }
+
+        var stateManager = first.Entry.GetInfrastructure().StateManager;
+        stateManager.ChangedCount = stateManager.GetCountForState(
+            added: true,
+            modified: true,
+            deleted: true,
+            returnSharedIdentity: true
+        );
     }
 
     private sealed record PendingEntry(EntityEntry Entry, EntityState State, EntryValuesSnapshot? Values)
@@ -120,10 +142,6 @@ internal sealed class PendingEntriesSnapshot
         // entity and throws for a nullable value object whose constructor validates.
         private static void _AcceptChanges(InternalEntityEntry entry)
         {
-            // EF Core counts an entry with a changed complex collection twice when it leaves the Modified state, and a
-            // save that finds a count of zero writes nothing.
-            var changedCount = entry.StateManager.ChangedCount - 1;
-
             foreach (var complexEntry in entry.GetFlattenedComplexEntries().ToArray())
             {
                 if (complexEntry.EntityState != EntityState.Detached)
@@ -133,7 +151,6 @@ internal sealed class PendingEntriesSnapshot
             }
 
             entry.SetEntityState(EntityState.Unchanged, acceptChanges: true);
-            entry.StateManager.ChangedCount = changedCount;
         }
     }
 

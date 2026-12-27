@@ -213,7 +213,27 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         // Single allocation, single ChangeTracker traversal — feeds both _ProcessEntries and the
         // initial audit capture.
-        return [.. context.ChangeTracker.Entries()];
+        EntityEntry[] entries = [.. context.ChangeTracker.Entries()];
+
+        foreach (var entry in entries)
+        {
+            if (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            {
+                _DropGeneratedValues(entry);
+            }
+        }
+
+        return entries;
+    }
+
+    // A save that was not accepted, because the caller waits for its own commit, leaves its generated keys and computed
+    // values on the entries. EF Core drops them when it saves again, but the processors and the audit capture read the
+    // entries before that, and would take the key of a rolled-back save for the final one.
+    private static void _DropGeneratedValues(EntityEntry entry)
+    {
+#pragma warning disable EF1001 // EF Core has no public way to drop the values an earlier save generated.
+        entry.GetInfrastructure().DiscardStoreGeneratedValues();
+#pragma warning restore EF1001
     }
 
     // The save's own exception is the caller's outcome; a fault while rolling the unit back (its failure drain

@@ -102,6 +102,8 @@ db.Model.GetAuditPolicies(options)
 
 With EF storage, audit rows join the same `DbContext` and commit in the same transaction as the entity changes. A rollback removes both. When every row's entity id is known at capture (client-assigned keys, updates, deletes), the rows save in the same `SaveChanges` call. Rows for store-generated keys save in a second call after the key exists. The `SaveChanges` return value never counts audit rows.
 
+A save with `acceptAllChangesOnSuccess: false` records the generated key too. As in plain EF Core, the entity itself keeps its default key until you accept the changes, so read the key from its entry: `db.Entry(order).Property(x => x.Id).CurrentValue`. When you roll back and repeat such a save, its audit rows record the keys of the repeated save.
+
 With raw storage, atomicity depends on joining the caller's transaction. See the next section.
 
 ### Transaction enrollment on raw storage
