@@ -59,6 +59,9 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
                 "  adds module: Orders.AppModule"
             );
 
+        // then the whole map is beside the build output, under the name of the project
+        File.Exists(_InFolderOf(host, "obj/Debug/net11.0/Shop Host.AppMap.txt")).Should().BeTrue();
+
         // when nothing changed, then the tool does not run
         await _PassAsync(host);
         var checkedAt = File.GetLastWriteTimeUtc(stamp);

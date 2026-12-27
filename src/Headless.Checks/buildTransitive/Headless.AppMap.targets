@@ -16,6 +16,7 @@
     <PropertyGroup>
       <_HeadlessAppMapFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(HeadlessAppMapPath)'))</_HeadlessAppMapFile>
       <_HeadlessAppMapFolder>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_HeadlessAppMapFolder>
+      <_HeadlessAppMapOutput>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.txt</_HeadlessAppMapOutput>
       <_HeadlessAppMapArguments>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.rsp</_HeadlessAppMapArguments>
       <_HeadlessAppMapStamp>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.stamp</_HeadlessAppMapStamp>
       <_HeadlessAppMapIsApplication>false</_HeadlessAppMapIsApplication>
@@ -42,13 +43,13 @@
       />
       <_HeadlessAppMapArgument Include="@(_HeadlessAppMapAssembly->'assembly=%(FullPath)')" />
       <_HeadlessAppMapArgument Include="map=$([MSBuild]::Escape('$(_HeadlessAppMapFile)'))" />
-      <_HeadlessAppMapArgument Include="output=$([MSBuild]::Escape('$(_HeadlessAppMapFolder)'))AppMap.txt" />
+      <_HeadlessAppMapArgument Include="output=$([MSBuild]::Escape('$(_HeadlessAppMapOutput)'))" />
       <_HeadlessAppMapArgument Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
       <_HeadlessAppMapArgument Include="framework=$(_HeadlessAppMapFramework)" />
       <_HeadlessAppMapArgument Include="configuration=$([MSBuild]::Escape('$(Configuration)'))" />
       <_HeadlessAppMapArgument Include="application=$(_HeadlessAppMapIsApplication)" />
       <_HeadlessAppMapArgument Include="@(_HeadlessAppMapReference->'reference=%(FullPath)')" />
-      <FileWrites Include="$(_HeadlessAppMapFolder)AppMap.txt;$(_HeadlessAppMapArguments);$(_HeadlessAppMapStamp)" />
+      <FileWrites Include="$(_HeadlessAppMapOutput);$(_HeadlessAppMapArguments);$(_HeadlessAppMapStamp)" />
     </ItemGroup>
     <WriteLinesToFile
       File="$(_HeadlessAppMapArguments)"

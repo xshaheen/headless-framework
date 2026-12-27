@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.AppMap.Generator;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -78,9 +79,7 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleFact("module-added", typeof(Shop.Host.Added))]
             [assembly: ModuleFact("request-sent", typeof(int))]
             [assembly: ModuleFact("request-handled", typeof(string))]
-            [assembly: ModuleFact("request-handled", typeof(Headless.Mediator.IRequestHandler<,>))]
             namespace Shop.Host { public sealed class Added; }
-            namespace Headless.Mediator { public interface IRequestHandler<T, TResponse>; }
             """
         );
 
@@ -95,7 +94,6 @@ public sealed class AppMapToolTests : TestBase
                     + """
                     Shop.Host
                       adds module: Shop.Host.Added
-                      handles any request, registered by hand: Headless.Mediator.IRequestHandler<,>
                       handles request, registered by hand: string
                       sends request: int
 
@@ -444,6 +442,49 @@ public sealed class AppMapToolTests : TestBase
         Parallel.For(0, 32, _ => _app.Run(isUpdate: true).Should().Be((0, "")));
 
         _app.Run().Should().Be((0, ""));
+        Directory.EnumerateFiles(Path.GetDirectoryName(_app.MapPath)!, "*.tmp").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_write_into_a_folder_that_does_not_exist_yet()
+    {
+        var path = Path.Combine(Path.GetDirectoryName(_app.MapPath)!, "maps", "api", "AppMap.txt");
+
+        MapFile.Write(path, "Shop.Host\n");
+
+        MapFile.Read(path).Should().Be("Shop.Host\n");
+    }
+
+    [Fact]
+    public void should_try_again_when_the_file_cannot_be_replaced_at_first()
+    {
+        // given something in the place of the file, as an open file is on Windows, that goes away after a moment
+        Directory.CreateDirectory(_app.MapPath);
+
+        // when
+        MapFile.Write(_app.MapPath, "Shop.Host\n", wait: () => Directory.Delete(_app.MapPath));
+
+        // then
+        _app.Map.Should().Be("Shop.Host\n");
+    }
+
+    [Fact]
+    public void should_give_up_and_clean_up_when_the_file_can_never_be_replaced()
+    {
+        // given
+        Directory.CreateDirectory(_app.MapPath);
+        var waits = 0;
+
+        // when
+        var write = () => MapFile.Write(_app.MapPath, "Shop.Host\n", wait: () => waits++);
+
+        // then
+        write
+            .Should()
+            .Throw<Exception>()
+            .Which.Should()
+            .Match(e => e is IOException || e is UnauthorizedAccessException);
+        waits.Should().Be(9);
         Directory.EnumerateFiles(Path.GetDirectoryName(_app.MapPath)!, "*.tmp").Should().BeEmpty();
     }
 

@@ -43,9 +43,6 @@ internal static class FactText
         {
             FactReader.ModuleAdded => "adds module",
             "request-sent" => "sends request",
-            // Code that registers handlers in a way the build cannot follow states the open interface.
-            "request-handled" when fact.Subject.FullName is "Headless.Mediator.IRequestHandler`2" =>
-                "handles any request, registered by hand",
             "request-handled" => "handles request, registered by hand",
             _ => fact.Kind.Replace('-', ' '),
         };
