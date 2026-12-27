@@ -9,6 +9,8 @@
     <!-- Features contribute browser-visible headers without depending on the API host. -->
     <InternalsVisibleTo Include="Headless.Api" />
     <InternalsVisibleTo Include="Headless.Tus" />
+    <!-- It adds authorization requirements to endpoints. -->
+    <InternalsVisibleTo Include="Headless.Authentication.AspNetCore" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
