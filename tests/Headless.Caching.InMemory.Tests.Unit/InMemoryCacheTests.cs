@@ -2618,13 +2618,14 @@ public sealed class InMemoryCacheTests : TestBase
         var removedAll = await cache.RemoveAllAsync(["p:1"], AbortToken);
         var removedPrefix = await cache.RemoveByPrefixAsync("p:", AbortToken);
         var removedSingle = await cache.RemoveAsync("single", AbortToken);
+        await ((CacheEventsHub)cache.Events).DrainAsync(AbortToken);
 
         // then — expired entries are never counted or reported as Removed
         removedAll.Should().Be(0);
         removedPrefix.Should().Be(0);
         removedSingle.Should().BeFalse();
-        removeEventCount.Should().Be(0);
-        removedEvictionCount.Should().Be(0);
+        Volatile.Read(ref removeEventCount).Should().Be(0);
+        Volatile.Read(ref removedEvictionCount).Should().Be(0);
     }
 
     [Fact]
