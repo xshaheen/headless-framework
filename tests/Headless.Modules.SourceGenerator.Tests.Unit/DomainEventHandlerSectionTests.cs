@@ -168,6 +168,11 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         "public sealed class Saver : IDomainEventHandler<object> { @object }",
         "HA017 Saver: The domain event handler 'Shop.Saver' never runs, because an event reaches only the handlers of its exact type, and no event is exactly 'object';"
     )]
+    // No registration by hand makes this decorator run either.
+    [InlineData(
+        "public interface IHappened; public sealed class Saver(IDomainEventHandler<IHappened> inner) : IDomainEventHandler<IHappened> { @IHappened }",
+        "HA017 Saver: The domain event handler 'Shop.Saver' never runs, because an event reaches only the handlers of its exact type, and no event is exactly 'Shop.IHappened';"
+    )]
     public void should_report_a_handler_that_would_not_run(string declaration, string message)
     {
         var driver = _Run(declaration, out _);
@@ -190,6 +195,22 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
     // Registered by hand, so it need not be visible to generated code.
     [InlineData(
         "file sealed class Saver(IDomainEventHandler<Placed> inner) : IDomainEventHandler<Placed> { @Placed }",
+        "Shop.Saver",
+        "Shop.Placed"
+    )]
+    [InlineData(
+        "public struct Saver(IDomainEventHandler<Placed> inner) : IDomainEventHandler<Placed> { @Placed }",
+        "Shop.Saver",
+        "Shop.Placed"
+    )]
+    // A composite takes every handler of the event, itself included.
+    [InlineData(
+        "public sealed class Saver(System.Collections.Generic.IEnumerable<IDomainEventHandler<Placed>> all) : IDomainEventHandler<Placed> { @Placed }",
+        "Shop.Saver",
+        "Shop.Placed"
+    )]
+    [InlineData(
+        "public sealed class Saver(params IDomainEventHandler<Placed>[] all) : IDomainEventHandler<Placed> { @Placed }",
         "Shop.Saver",
         "Shop.Placed"
     )]
@@ -308,6 +329,21 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         GeneratorTestHelper.HintNames(driver).Should().Contain("AppModule.g.cs");
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
         _Registered(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_generate_no_module_when_the_only_handler_is_a_decorator()
+    {
+        // Its author registers it by hand, so AddModule<AppModule>() would register nothing.
+        var driver = _Run(
+            "public sealed class Saver(IDomainEventHandler<Placed> inner) : IDomainEventHandler<Placed> { @Placed }",
+            out var compilation,
+            common: "public sealed record Placed;"
+        );
+
+        _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA008 Saver");
+        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
     }
 
     [Fact]

@@ -35,9 +35,10 @@ internal sealed record DomainEventHandler(
         }
 
         var payload = candidate.Interface.TypeArguments[0];
-        // A decorator is registered by hand, so the rules about what generated code can register do not apply to it.
+        // A decorator is registered by hand, so the rules about what generated code can register do not apply to it. An
+        // event that reaches no handler makes it useless however it is registered.
         var (kind, culprit) = _Wraps(type, candidate.Interface)
-            ? (DomainEventHandlerKind.Decorator, payload)
+            ? (_ProblemOf(payload) ?? DomainEventHandlerKind.Decorator, payload)
             : _KindOf(type, payload);
 
         return new DomainEventHandler(
@@ -82,17 +83,43 @@ internal sealed record DomainEventHandler(
             }
         }
 
-        // The dispatcher looks for handlers of the exact type of an event. No object has an abstract type, and a handler of
-        // object was meant to handle every event.
-        return payload.IsAbstract || payload.SpecialType is SpecialType.System_Object
-            ? (DomainEventHandlerKind.AbstractEvent, payload)
-            : (DomainEventHandlerKind.OneEvent, type);
+        return _ProblemOf(payload) is { } problem ? (problem, payload) : (DomainEventHandlerKind.OneEvent, type);
     }
 
-    private static bool _Wraps(INamedTypeSymbol type, INamedTypeSymbol contract) =>
-        type.InstanceConstructors.Any(constructor =>
-            constructor.Parameters.Any(parameter => SymbolEqualityComparer.Default.Equals(parameter.Type, contract))
-        );
+    /// <summary>Why no event of this type reaches a handler, or <see langword="null"/> when one can.</summary>
+    /// <remarks>
+    /// The dispatcher looks for handlers of the exact type of an event. No object has an abstract type, and a handler of
+    /// object was meant to handle every event.
+    /// </remarks>
+    private static DomainEventHandlerKind? _ProblemOf(ITypeSymbol payload)
+    {
+        if (payload.IsValueType)
+        {
+            return DomainEventHandlerKind.Struct;
+        }
+
+        return payload.IsAbstract || payload.SpecialType is SpecialType.System_Object
+            ? DomainEventHandlerKind.AbstractEvent
+            : null;
+    }
+
+    // A decorator takes the handler it implements, and a composite takes all of them.
+    private static bool _Wraps(INamedTypeSymbol type, INamedTypeSymbol contract)
+    {
+        return type
+            .InstanceConstructors.SelectMany(constructor => constructor.Parameters)
+            .Any(parameter =>
+                isContract(parameter.Type)
+                || parameter.Type switch
+                {
+                    IArrayTypeSymbol array => isContract(array.ElementType),
+                    INamedTypeSymbol named => named.TypeArguments.Any(isContract),
+                    _ => false,
+                }
+            );
+
+        bool isContract(ITypeSymbol candidate) => SymbolEqualityComparer.Default.Equals(candidate, contract);
+    }
 
     private static bool _HandlesEveryEvent(INamedTypeSymbol type, ITypeSymbol payload) =>
         type.ContainingType is not { IsGenericType: true }

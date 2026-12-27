@@ -24,8 +24,8 @@ internal enum DomainEventHandlerKind
     AbstractEvent = 5,
 
     /// <summary>
-    /// A constructor takes the very handler that the class implements. The container cannot choose what it wraps, and a
-    /// registration would make it depend on itself.
+    /// A constructor takes the very handler that the class implements, or a collection of them. The container cannot
+    /// choose what it wraps, and a registration would make it depend on itself.
     /// </summary>
     Decorator = 6,
 }

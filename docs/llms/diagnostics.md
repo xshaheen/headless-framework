@@ -265,7 +265,7 @@ A library that other teams or applications install keeps its module to itself:
 
 ## HA008
 
-**Warning.** The constructor of a [domain event handler](core.md#dispatching-domain-events) takes the same `IDomainEventHandler<T>` that the class implements, as a decorator does. The container cannot choose the handler it wraps, so the module leaves the class out, and it does not run for that event. A class that takes a handler of another event is registered and not reported.
+**Warning.** The constructor of a [domain event handler](core.md#dispatching-domain-events) takes the same `IDomainEventHandler<T>` that the class implements, as a decorator does, or a collection of them, as a composite does. The container cannot choose the handler it wraps, so the module leaves the class out, and it does not run for that event. A class that takes a handler of another event is registered and not reported.
 
 **Wrong**
 
