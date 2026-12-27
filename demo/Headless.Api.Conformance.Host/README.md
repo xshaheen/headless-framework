@@ -14,7 +14,7 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 
 | Setting (`Conformance:`) | Default | Meaning |
 | --- | --- | --- |
-| `AllowedOrigin` | `http://localhost:5173` | The one browser origin CORS admits, with credentials. `WWW-Authenticate` is exposed beside the framework's headers. |
+| `AllowedOrigin` | `http://localhost:5173` | The one browser origin CORS admits, with credentials; the framework's default exposed headers include `WWW-Authenticate`. |
 | `UserName`, `Password` | `conformance`, `conformance-password` | The only account sign-in accepts. Fixture values. |
 | `AccessTokenLifetime` | `00:00:05` | Access-token lifetime, validated on the real clock with no skew. |
 | `RefreshTokenLifetime` | `01:00:00` | Refresh-token lifetime. |
