@@ -467,6 +467,47 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
     }
 
     [Fact]
+    public async Task resume_does_not_send_an_item_of_the_ended_drain_back_behind_its_gate()
+    {
+        // The only worker is busy, so the gated item is still queued when the drain begins and when it ends.
+        using var gate = new SemaphoreSlim(0, 1);
+        await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, TimeProvider.System);
+        var workerBusy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freeWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await scheduler.QueueAsync(
+            async _ =>
+            {
+                workerBusy.TrySetResult();
+                await freeWorker.Task.Bounded();
+            },
+            JobPriority.Normal,
+            AbortToken
+        );
+        await workerBusy.Task.Bounded(_Timeout);
+
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await scheduler.QueueAsync(
+            _ =>
+            {
+                ran.TrySetResult();
+                return Task.CompletedTask;
+            },
+            JobPriority.Normal,
+            AbortToken,
+            AbortToken,
+            gate
+        );
+
+        scheduler.BeginDrain();
+        scheduler.Resume();
+        freeWorker.TrySetResult();
+
+        await ran.Task.Bounded(_Timeout);
+        gate.CurrentCount.Should().Be(0, "the item only hands its row back, so it neither takes nor returns a permit");
+        scheduler.ParkedTasks.Should().Be(0);
+    }
+
+    [Fact]
     public async Task idle_worker_retirement_ignores_backward_wall_clock_jumps()
     {
         var clock = new WallClockJumpableFakeTimeProvider(new DateTimeOffset(2026, 7, 24, 10, 0, 0, TimeSpan.Zero));

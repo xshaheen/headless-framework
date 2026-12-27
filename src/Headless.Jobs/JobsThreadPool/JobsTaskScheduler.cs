@@ -58,23 +58,16 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private volatile int _longRunningSlotsDisposed;
     private volatile bool _disposed;
     private volatile bool _isFrozen;
-    private volatile bool _isDraining;
     private volatile int _nextQueueIndex;
 
-    // Cancelled on shutdown and disposal, never disposed: a test host (WebApplicationFactory) runs the application's
-    // real entry point, and disposing the factory races its RunAsync continuation's own host stop-then-dispose
-    // against the factory's dispose sequence. The loser can still be inside JobsSchedulerBackgroundService.StopAsync
-    // — draining in-flight jobs — when the winner's provider disposal reaches this scheduler. A disposed source
-    // throws ObjectDisposedException from CancelExecutionsAsync and ExecutionCancellationToken, cancelling faulted the
-    // host stop; a cancelled one answers every late reader with "already shut down", which is the truth.
-#pragma warning disable CA2213 // Disposing _shutdownCts races the shutdown drain and post-dispose readers; cancellation alone ends every waiter.
-    private readonly CancellationTokenSource _shutdownCts = new();
-#pragma warning restore CA2213
+    // The run the pool is in. A stop drains and cancels it, and the next start replaces it, under _parkLock.
+    private volatile JobsPoolLifetime _lifetime = new();
     private readonly SoftSchedulerNotifyDebounce _notifyDebounce;
 
     // Idle workers park on this counting signal instead of polling. Enqueues release it only while a worker is
     // registered as idle, so the count stays bounded by the number of wake-ups that can matter. Never disposed for the
-    // same reason as _shutdownCts: a worker still awaiting it after a bounded dispose must be cancelled, not faulted.
+    // same reason as a lifetime's source: a worker still awaiting it after a bounded dispose must be cancelled, not
+    // faulted.
 #pragma warning disable CA2213 // Disposing the signal would fault a worker that outlives the bounded shutdown wait; cancellation alone ends every waiter.
     private readonly SemaphoreSlim _workSignal = new(0);
 #pragma warning restore CA2213
@@ -88,7 +81,12 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     [];
     private volatile int _parkedCount;
 
-    internal CancellationToken ExecutionCancellationToken => _shutdownCts.Token;
+    /// <summary>
+    /// Gets the pool's current run. Work that must obey the stop of the run it was queued under keeps this instance.
+    /// </summary>
+    internal JobsPoolLifetime Lifetime => _lifetime;
+
+    internal CancellationToken ExecutionCancellationToken => _lifetime.Token;
 
     public JobsTaskScheduler(
         int maxConcurrency,
@@ -149,12 +147,15 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         Func<CancellationToken, Task> work,
         JobPriority priority,
         CancellationToken capacityCancellationToken,
-        CancellationToken executionCancellationToken,
+        CancellationToken? executionCancellationToken = null,
         SemaphoreSlim? concurrencyGate = null,
         Func<Task>? notAdmitted = null,
         JobExecutionState? claim = null
     )
     {
+        // executionCancellationToken null runs the work on the token of the run it is queued under, so a stop and a new
+        // start in between cannot leave it with the token of a run that already ended.
+        //
         // notAdmitted runs when this call returns normally but the work will never run: a long-running admission
         // rejected at the backlog cap, or one dropped while parked. A caller whose claim lapses to nobody (an
         // immediate run's InProgress row, which a lapsed lease settles as a node death) hands the claim back there.
@@ -170,12 +171,17 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         capacityCancellationToken.ThrowIfCancellationRequested();
 
+        // Read after the frozen check, so accepted work never belongs to the run before the current one, and before the
+        // waits below, so a stop that arrives during them still holds for this work.
+        var lifetime = _lifetime;
+        var workToken = executionCancellationToken ?? lifetime.Token;
+
         // Handle long-running tasks specially
         if (priority == JobPriority.LongRunning)
         {
             // Long-running work never occupies a shared worker slot, so waiting for the gate inside the work item
             // blocks nothing but its own dedicated slot.
-            work = _WithGate(work, concurrencyGate);
+            work = _WithGate(work, concurrencyGate, lifetime);
 
             // Bound the detached admission backlog at two parked waiters per slot. Under sustained saturation the
             // fallback sweep re-claims a still-parked job every time its pickup lease lapses and dispatches it
@@ -199,12 +205,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // Admission is decoupled from the caller: a saturated long-running pool must not head-of-line-block a
             // sequential dispatch batch that still has ordinary-priority work to queue. A dropped admission
             // (caller cancellation or shutdown while parked, outside a drain) never runs; notAdmitted reports it.
-            _ = _AdmitAndStartLongRunningAsync(
-                work,
-                notAdmitted,
-                capacityCancellationToken,
-                executionCancellationToken
-            );
+            _ = _AdmitAndStartLongRunningAsync(work, notAdmitted, lifetime, capacityCancellationToken, workToken);
 
             return;
         }
@@ -221,7 +222,8 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         // visible, but it can never dequeue an item and decrement counters that have not been incremented yet.
         var workItem = new WorkItem(
             work,
-            executionCancellationToken,
+            lifetime,
+            workToken,
             concurrencyGate,
             priority,
             claim: claim is { ClaimGeneration: { } generation } ? (claim.Type, claim.JobId, generation) : null
@@ -240,7 +242,11 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         _SignalWork();
     }
 
-    private Func<CancellationToken, Task> _WithGate(Func<CancellationToken, Task> work, SemaphoreSlim? gate)
+    private static Func<CancellationToken, Task> _WithGate(
+        Func<CancellationToken, Task> work,
+        SemaphoreSlim? gate,
+        JobsPoolLifetime lifetime
+    )
     {
         if (gate is null)
         {
@@ -251,7 +257,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         {
             // While draining, the work only hands its row back and starts no job, so it needs no permit. A wait the stop
             // cancels must still run the work: dropping it would leave the claimed row running for a charged reclaim.
-            if (_isDraining)
+            if (lifetime.IsDraining)
             {
                 await work(ct).ConfigureAwait(false);
                 return;
@@ -261,7 +267,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             {
                 await gate.WaitAsync(ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_isDraining)
+            catch (OperationCanceledException) when (lifetime.IsDraining)
             {
                 await work(ct).ConfigureAwait(false);
                 return;
@@ -288,17 +294,18 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         }
     }
 
-    // Returns true when the item may run immediately — either holding the gate's permit, or without its gate while
-    // draining (draining work only hands its row back and needs no permit). Otherwise the item is parked and the
-    // permit is handed to it by _ReleaseGate. Acquire-or-park, release-or-hand-off, and drain share one lock so a
-    // release or drain can never slip between a failed acquire and the park, and parked items keep their arrival order.
+    // Returns true when the item may run immediately — either holding the gate's permit, or without its gate once the
+    // run it was queued under drains (such work only hands its row back and needs no permit). Otherwise the item is
+    // parked and the permit is handed to it by _ReleaseGate. Acquire-or-park, release-or-hand-off, and drain share one
+    // lock so a release or drain can never slip between a failed acquire and the park, and parked items keep their
+    // arrival order.
     private bool _TryAcquireGateOrPark(WorkItem workItem, out WorkItem executableItem)
     {
         var gate = workItem.Gate!;
 
         lock (_parkLock)
         {
-            if (_isDraining)
+            if (workItem.Lifetime.IsDraining)
             {
                 executableItem = workItem.WithoutGate();
                 return true;
@@ -436,11 +443,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         lock (_workerSlotsLock)
         {
-            if (
-                (_shutdownCts.IsCancellationRequested && !_isDraining)
-                || _disposed
-                || _activeWorkers >= _maxConcurrency
-            )
+            if (!_lifetime.TakesWork || _disposed || _activeWorkers >= _maxConcurrency)
             {
                 return;
             }
@@ -492,15 +495,14 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     {
         var permanentlyDegraded = false;
         var retired = false;
+        var lifetime = _lifetime;
 
         try
         {
             if (_workerStartGate is not null)
             {
                 var gateToken =
-                    _isDraining && _shutdownCts.IsCancellationRequested && !_disposed
-                        ? CancellationToken.None
-                        : _shutdownCts.Token;
+                    lifetime.IsDraining && lifetime.IsCancelled && !_disposed ? CancellationToken.None : lifetime.Token;
                 await _workerStartGate(workerId, gateToken).ConfigureAwait(false);
             }
 
@@ -510,7 +512,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // full backoff budget next time it faults.
             Interlocked.Exchange(ref _workerFaultCounts[workerId], 0);
         }
-        catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested || _disposed)
+        catch (OperationCanceledException) when (lifetime.IsCancelled || _disposed)
         {
             // Shutdown cancelled an in-flight await inside the loop (e.g. the idle backoff delay).
             Interlocked.Exchange(ref _workerFaultCounts[workerId], 0);
@@ -531,16 +533,15 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             }
             else
             {
+                // The pool may have been started again since this worker began, and the back-off belongs to that run.
+                lifetime = _lifetime;
+
                 try
                 {
-                    await Task.Delay(
-                            _GetWorkerFaultRestartDelay(consecutiveFaults),
-                            _faultBackoffClock,
-                            _shutdownCts.Token
-                        )
+                    await Task.Delay(_GetWorkerFaultRestartDelay(consecutiveFaults), _faultBackoffClock, lifetime.Token)
                         .ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (_shutdownCts.IsCancellationRequested || _disposed)
+                catch (OperationCanceledException) when (lifetime.IsCancelled || _disposed)
                 {
                     // Shutdown cancels the restart backoff; the finally block retires the slot without restarting.
                 }
@@ -560,11 +561,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                     _retiringWorkers--;
                 }
 
-                restartWorker =
-                    !permanentlyDegraded
-                    && _totalQueuedTasks > 0
-                    && (!_shutdownCts.IsCancellationRequested || _isDraining)
-                    && !_disposed;
+                restartWorker = !permanentlyDegraded && _totalQueuedTasks > 0 && _lifetime.TakesWork && !_disposed;
             }
 
             _notifyDebounce.NotifySafely(activeWorkers);
@@ -594,10 +591,15 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         var localQueue = _workerQueues[workerId];
         var consecutiveStealFailures = 0;
 
-        // A draining pool keeps dequeuing after its execution lifetime is cancelled: the items still queued only hand
-        // their rows back, and leaving them queued would strand those rows claimed until their leases lapse.
-        while (!_disposed && (!_shutdownCts.Token.IsCancellationRequested || _isDraining))
+        while (!_disposed)
         {
+            // Read once a pass: a pool that was started again goes on under its new run with the workers it still has.
+            var lifetime = _lifetime;
+            if (!lifetime.TakesWork)
+            {
+                return false;
+            }
+
             var foundWork = false;
 
             // Check each priority lane across the pool before falling through to a lower lane. A local low-priority
@@ -630,7 +632,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             }
             else
             {
-                if (_shutdownCts.Token.IsCancellationRequested)
+                if (lifetime.IsCancelled)
                 {
                     return false;
                 }
@@ -661,7 +663,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
                 if (consecutiveStealFailures > 3)
                 {
-                    await _WaitForWorkAsync(lastWorkTimestamp).ConfigureAwait(false);
+                    await _WaitForWorkAsync(lastWorkTimestamp, lifetime.Token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -691,7 +693,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     // Parks the idle worker until an enqueue signals it or the idle timeout is due, so an idle host does not wake.
     // The timeout still matters: it is how a spare worker notices it may retire, and the last worker re-evaluates
     // on the same cadence.
-    private async Task _WaitForWorkAsync(long lastWorkTimestamp)
+    private async Task _WaitForWorkAsync(long lastWorkTimestamp, CancellationToken lifetimeToken)
     {
         Interlocked.Increment(ref _idleWaiters);
 
@@ -710,17 +712,16 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             timeout = timeout > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : timeout;
 
             using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _shutdownCts.Token);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, lifetimeToken);
 
             try
             {
                 await _workSignal.WaitAsync(linked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
-                when (!_shutdownCts.IsCancellationRequested || (_isDraining && !_disposed))
             {
-                // Idle timeout elapsed, or shutdown cancelled executions during a drain; the loop checks for queued
-                // work and exits once the queues are empty.
+                // The idle timeout elapsed or the run ended; the loop reads which, and takes what is still queued
+                // first.
             }
         }
         finally
@@ -773,12 +774,12 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         try
         {
-            // While draining, an item still runs after its token is cancelled: every Jobs work item checks the drain
-            // before it starts a job and hands its row back instead. Skipping it would leave the row claimed until
-            // its lease lapses.
+            // Once its run drains, an item still runs after its token is cancelled: every Jobs work item checks the
+            // drain before it starts a job and hands its row back instead. Skipping it would leave the row claimed
+            // until its lease lapses.
             if (
-                _isDraining
-                || (!workItem.UserToken.IsCancellationRequested && !_shutdownCts.Token.IsCancellationRequested)
+                workItem.Lifetime.IsDraining
+                || (!workItem.UserToken.IsCancellationRequested && !workItem.Lifetime.IsCancelled)
             )
             {
                 var task = workItem.Work(workItem.UserToken);
@@ -818,6 +819,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private async Task _AdmitAndStartLongRunningAsync(
         Func<CancellationToken, Task> work,
         Func<Task>? notAdmitted,
+        JobsPoolLifetime lifetime,
         CancellationToken capacityCancellationToken,
         CancellationToken executionCancellationToken
     )
@@ -831,14 +833,14 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         {
             using var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(
                 capacityCancellationToken,
-                _shutdownCts.Token
+                lifetime.Token
             );
             await _longRunningSlots.WaitAsync(admissionCts.Token).ConfigureAwait(false);
             admitted = true;
             // Counted active before the backlog slot is freed, so a drain never sees a gap between the two.
             Interlocked.Increment(ref _activeTasks);
         }
-        catch when (_isDraining)
+        catch when (lifetime.IsDraining)
         {
             // The stop cancelled the wait, but the work still has a claimed row to hand back.
             drained = true;
@@ -883,7 +885,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             _ = _StartWithoutFlow(() =>
                 Task
                     .Factory.StartNew(
-                        () => _ExecuteLongRunningWorkAsync(work, executionCancellationToken),
+                        () => _ExecuteLongRunningWorkAsync(work, lifetime, executionCancellationToken),
                         CancellationToken.None,
                         TaskCreationOptions.LongRunning,
                         TaskScheduler.Default
@@ -950,15 +952,13 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
     private async Task _ExecuteLongRunningWorkAsync(
         Func<CancellationToken, Task> work,
+        JobsPoolLifetime lifetime,
         CancellationToken cancellationToken
     )
     {
         try
         {
-            if (
-                _isDraining
-                || (!cancellationToken.IsCancellationRequested && !_shutdownCts.Token.IsCancellationRequested)
-            )
+            if (lifetime.IsDraining || (!cancellationToken.IsCancellationRequested && !lifetime.IsCancelled))
             {
                 await work(cancellationToken).ConfigureAwait(false);
             }
@@ -991,12 +991,32 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     }
 
     /// <summary>
-    /// Resumes the scheduler - allows new tasks to be queued again.
+    /// Resumes the scheduler - allows new tasks to be queued again. After a stop the pool gets a new run, so work
+    /// queued from now on runs; work still queued from the stopped run goes on handing its row back.
     /// </summary>
     public void Resume()
     {
-        _isDraining = false;
-        _isFrozen = false;
+        JobsPoolLifetime? ended = null;
+
+        lock (_parkLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_lifetime.IsDraining || _lifetime.IsCancelled)
+            {
+                ended = _lifetime;
+                _lifetime = new JobsPoolLifetime();
+            }
+
+            _isFrozen = false;
+        }
+
+        // A stop has cancelled its run by the time it returns. Cancelling here too covers a stop that failed before it
+        // got there: an idle worker parked on that run would otherwise miss the end of the new one.
+        ended?.Cancel();
     }
 
     /// <summary>
@@ -1010,7 +1030,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         lock (_parkLock)
         {
-            _isDraining = true;
+            _lifetime.BeginDrain();
             _isFrozen = true;
 
             if (_parked.Count > 0)
@@ -1030,8 +1050,8 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         foreach (var item in drained)
         {
-            // Keep Gate on the re-queued item so Resume() can still enforce it if the drain ends before dequeue;
-            // _totalQueuedTasks already counts parked items.
+            // The item belongs to the drained run, so a worker takes it without a permit even when the pool has been
+            // started again by then. _totalQueuedTasks already counts parked items.
             _IncrementQueuedPriority(item.Priority);
             _workerQueues[_GetNextQueueIndex()].Enqueue(item, item.Priority);
             _EnsureWorkerAvailable();
@@ -1047,7 +1067,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     /// <summary>
     /// Gets whether a graceful stop is draining the scheduler; queued work must not start a job while it is.
     /// </summary>
-    public bool IsDraining => _isDraining;
+    public bool IsDraining => _lifetime.IsDraining;
 
     /// <summary>
     /// Gets the current number of active logical workers.
@@ -1150,19 +1170,26 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
     internal Task CancelExecutionsAsync()
     {
-        return _shutdownCts.CancelAsync();
+        return _lifetime.CancelAsync();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        JobsPoolLifetime lifetime;
+
+        lock (_parkLock)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _isFrozen = true; // Prevent new tasks
+            lifetime = _lifetime;
         }
 
-        _disposed = true;
-        _isFrozen = true; // Prevent new tasks
-        await _shutdownCts.CancelAsync().ConfigureAwait(false);
+        await lifetime.CancelAsync().ConfigureAwait(false);
         // The disposal bound waits for workers to stop, so it runs on the system clock like the drain above.
         var shutdownStarted = TimeProvider.System.GetTimestamp();
 
@@ -1209,9 +1236,8 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
         _notifyDebounce.Dispose();
         _TryDisposeLongRunningSlots();
-        // _shutdownCts stays live-but-cancelled by design: StopAsync and ExecutionCancellationToken readers can
-        // still be running after DisposeAsync returns (a raced host dispose loses exactly that way). No CancelAfter
-        // timer is ever armed on it, so the cancelled source holds no unmanaged resource and the GC reclaims it.
+        // The lifetime stays readable and cancelled by design: StopAsync and ExecutionCancellationToken readers can
+        // still be running after DisposeAsync returns (a raced host dispose loses exactly that way).
     }
 
     private void _TryDisposeLongRunningSlots()

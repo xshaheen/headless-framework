@@ -195,5 +195,8 @@ On the durable store, five sweeps of the fallback loop run on one host of the co
 ## Stop and start the scheduler
 
 - `SchedulerOptionsBuilder.StartMode` is `JobsStartMode.Immediate` (default) or `JobsStartMode.Manual`. Set `scheduler.StartMode = JobsStartMode.Manual` inside `ConfigureScheduler`, then start the loop through `IJobsHostScheduler`.
+- `IJobsHostScheduler.StopAsync` ends the loop with the same [drain](#shutdown-and-drain) as a host stop, and `StartAsync` starts it again in the same process. Jobs enqueued while it was stopped, and jobs the stop handed back, run after the start.
+- A start that arrives while a stop still drains waits for that stop, which takes up to `ShutdownTimeout`. The token passed to `StartAsync` bounds this wait only: cancelling it later does not end the loop.
+- `StartAsync` throws `OperationCanceledException`, and the scheduler stays stopped, when its token is cancelled before the loop starts or when the host is stopping.
 - While the loop is not running, the `jobs-scheduler` readiness check reports `Degraded` ([operations.md](operations.md#health-checks)).
 - `DisableBackgroundServices()` registers only the managers and the scheduler facade, for enqueue-only nodes and tests. Such a host never claims or runs a job.

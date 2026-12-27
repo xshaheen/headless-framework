@@ -9,6 +9,7 @@ namespace Headless.Jobs.JobsThreadPool;
 /// </summary>
 internal readonly struct WorkItem(
     Func<CancellationToken, Task> work,
+    JobsPoolLifetime lifetime,
     CancellationToken userToken,
     SemaphoreSlim? gate = null,
     JobPriority priority = JobPriority.Normal,
@@ -17,6 +18,9 @@ internal readonly struct WorkItem(
 ) : IEquatable<WorkItem>
 {
     public Func<CancellationToken, Task> Work { get; } = Argument.IsNotNull(work);
+
+    /// <summary>The run of the pool the item was queued under. A stop of that run holds for the item for good.</summary>
+    public JobsPoolLifetime Lifetime { get; } = Argument.IsNotNull(lifetime);
 
     public CancellationToken UserToken { get; } = userToken;
 
@@ -32,12 +36,12 @@ internal readonly struct WorkItem(
 
     public WorkItem WithPermit()
     {
-        return new WorkItem(Work, UserToken, Gate, Priority, holdsPermit: true, claim: Claim);
+        return new WorkItem(Work, Lifetime, UserToken, Gate, Priority, holdsPermit: true, claim: Claim);
     }
 
     public WorkItem WithoutGate()
     {
-        return new WorkItem(Work, UserToken, gate: null, Priority, holdsPermit: false, claim: Claim);
+        return new WorkItem(Work, Lifetime, UserToken, gate: null, Priority, holdsPermit: false, claim: Claim);
     }
 
     public bool Equals(WorkItem other)

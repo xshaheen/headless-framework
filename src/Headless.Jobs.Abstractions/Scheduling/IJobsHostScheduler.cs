@@ -16,9 +16,16 @@ public interface IJobsHostScheduler
     bool IsRunning { get; }
 
     /// <summary>
-    /// Starts the scheduler loop if it is not already running.
+    /// Starts the scheduler loop if it is not already running. A start that arrives while a stop is still draining
+    /// waits for that stop, then starts the loop again.
     /// </summary>
-    /// <param name="cancellationToken">Token that can abort the start sequence.</param>
+    /// <param name="cancellationToken">
+    /// Bounds the start only, the wait for a running stop included. Cancelling it later does not end the loop;
+    /// <see cref="StopAsync"/> does.
+    /// </param>
+    /// <exception cref="OperationCanceledException">
+    /// The token was cancelled before the loop started, or the host is stopping. The scheduler stays stopped.
+    /// </exception>
     Task StartAsync(CancellationToken cancellationToken = default);
 
     /// <summary>

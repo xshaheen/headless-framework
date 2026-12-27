@@ -492,6 +492,65 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored.ScheduledAt.Should().Be(_Now, "the next owner claims it as soon as it polls");
     }
 
+    [Fact]
+    public async Task should_run_a_job_enqueued_after_the_scheduler_was_stopped_and_started_again()
+    {
+        // given
+        var probe = new StopProbe(StopProbeMode.Succeed);
+        using var host = _BuildHost(probe);
+        await host.StartAsync(AbortToken);
+        var hostScheduler = host.Services.GetRequiredService<IJobsHostScheduler>();
+        await hostScheduler.StopAsync(AbortToken);
+        await hostScheduler.StartAsync(AbortToken);
+
+        // when
+        var id = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+
+        // then
+        var done = await _WaitForAsync(_Store(host), id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
+        done.RetryCount.Should().Be(0);
+        probe.Invocations.Should().Be(1);
+        await host.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_run_a_job_the_stop_handed_back_once_the_scheduler_starts_again(bool startDuringStop)
+    {
+        // given: one job holds the only worker, and a second one waits behind it when the stop begins
+        var probe = new StopProbe(StopProbeMode.BlockUntilReleased);
+        using var host = _BuildHost(
+            probe,
+            maxConcurrency: 1,
+            stopBudget: TimeSpan.FromMinutes(1),
+            fallbackInterval: TimeSpan.FromMilliseconds(200)
+        );
+        await host.StartAsync(AbortToken);
+        var running = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+        await probe.Started.WaitAsync(_WaitBudget, AbortToken);
+        var waiting = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+        var hostScheduler = host.Services.GetRequiredService<IJobsHostScheduler>();
+
+        // when
+        var stop = hostScheduler.StopAsync(CancellationToken.None);
+        var start = startDuringStop ? hostScheduler.StartAsync(AbortToken) : null;
+        probe.Release();
+        await stop.WaitAsync(_WaitBudget, AbortToken);
+        await (start ?? hostScheduler.StartAsync(AbortToken)).WaitAsync(_WaitBudget, AbortToken);
+
+        // then
+        var store = _Store(host);
+        foreach (var id in new[] { running, waiting })
+        {
+            var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
+            done.RetryCount.Should().Be(0);
+        }
+
+        probe.Invocations.Should().Be(2, "each job runs once");
+        await host.StopAsync(AbortToken);
+    }
+
     private static IHost _BuildHost(
         StopProbe probe,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null,
