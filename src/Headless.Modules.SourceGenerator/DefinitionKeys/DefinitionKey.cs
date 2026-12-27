@@ -54,6 +54,7 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
         return
             type is not null
             && _FamilyOf(type) is { } family
+            && _IsOwn(member!, declaration, model, cancellationToken)
             && _FindName(creation) is { } argument
             && _ReadText(argument, model, cancellationToken) is { } name
             && !string.IsNullOrWhiteSpace(name)
@@ -65,6 +66,22 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
             )
             : null;
     }
+
+    // A static constructor can also set a member of an object, or of another type.
+    private static bool _IsOwn(
+        ISymbol member,
+        SyntaxNode declaration,
+        SemanticModel model,
+        CancellationToken cancellationToken
+    ) =>
+        member.IsStatic
+        && (
+            declaration is not AssignmentExpressionSyntax
+            || SymbolEqualityComparer.Default.Equals(
+                member.ContainingType,
+                model.GetEnclosingSymbol(declaration.SpanStart, cancellationToken)?.ContainingType
+            )
+        );
 
     private static string? _FindNameableType(INamedTypeSymbol? type)
     {
@@ -135,11 +152,19 @@ internal sealed record DefinitionKey(DefinitionFamily Family, string Member, str
             AssignmentExpressionSyntax assignment
                 when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
                     && assignment.Right == value
-                    && assignment.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is { } constructor
+                    && assignment.Parent is not InitializerExpressionSyntax
+                    && _FindFunction(assignment) is ConstructorDeclarationSyntax constructor
                     && _IsStatic(constructor) => assignment,
             _ => null,
         };
     }
+
+    // A lambda or a local function in the constructor may never run, or run many times.
+    private static SyntaxNode? _FindFunction(SyntaxNode node) =>
+        node.Ancestors()
+            .FirstOrDefault(static ancestor =>
+                ancestor is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or MemberDeclarationSyntax
+            );
 
     private static bool _IsStatic(MemberDeclarationSyntax member) => member.Modifiers.Any(SyntaxKind.StaticKeyword);
 }

@@ -109,12 +109,27 @@ public sealed class DefinitionKeySectionTests : TestBase
     [InlineData("""public static readonly Permission Edit = new(" ");""")]
     [InlineData("""public static readonly string Edit = new('a', 3);""")]
     [InlineData("""public static readonly Other.Permission Edit = new("Orders.Edit");""")]
+    [InlineData("""static Keys() { _ = new Other.Holder { Edit = new("Orders.Edit") }; }""")]
+    [InlineData("""static Keys() { var holder = new Other.Holder(); holder.Edit = new("Orders.Edit"); }""")]
+    [InlineData("""static Keys() { Other.Holder.Shared = new("Orders.Edit"); }""")]
+    [InlineData("""static Permission? Edit; static Keys() { System.Action set = () => Edit = new("Orders.Edit"); }""")]
+    [InlineData(
+        """static Permission? Edit; static Keys() { Set(); static void Set() { Edit = new("Orders.Edit"); } }"""
+    )]
     public void should_leave_out_what_declares_no_key_with_a_constant_name(string member)
     {
         var driver = _Run(
             $$"""
             public static class Keys { {{member}} }
-            namespace Other { public sealed class Permission(string name) { public string Name => name; } }
+            namespace Other
+            {
+                public sealed class Permission(string name) { public string Name => name; }
+                public sealed class Holder
+                {
+                    public static Headless.Permissions.Permission? Shared;
+                    public Headless.Permissions.Permission? Edit { get; set; }
+                }
+            }
             """
         );
 
