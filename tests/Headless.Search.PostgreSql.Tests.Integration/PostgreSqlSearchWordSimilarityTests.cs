@@ -451,6 +451,66 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
             .Contain("LC_CTYPE");
     }
 
+    [Fact]
+    public async Task should_diagnose_missing_objects_without_aborting_an_active_transaction()
+    {
+        var emptyDb = await fixture.CreateDatabaseAsync(AbortToken);
+        await using var connection = new NpgsqlConnection(emptyDb);
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        var act = () => PostgreSqlSearch.EnsureReadyAsync(connection, o => o.RequireArabicSearch(), AbortToken);
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*ar_norm_v1*missing*schema does not exist*");
+
+        // The caller's transaction must remain active and usable after the readiness failure.
+        await using var probe = new NpgsqlCommand("SELECT 1", connection, transaction);
+        (await probe.ExecuteScalarAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_create_search_functions_even_when_an_overload_with_different_argument_types_exists()
+    {
+        var dbConnectionString = await fixture.CreateDatabaseAsync(AbortToken);
+        await using (var conn = new NpgsqlConnection(dbConnectionString))
+        {
+            await conn.OpenAsync(AbortToken);
+            await _ExecuteAsync(
+                conn,
+                """
+                CREATE SCHEMA headless;
+                CREATE FUNCTION headless.ar_norm_v1(a text, b text) RETURNS text
+                    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+                    RETURN a || b;
+                CREATE FUNCTION headless.localized_text_v1(a text) RETURNS text
+                    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+                    RETURN a;
+                """
+            );
+        }
+
+        var hostBuilder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
+        hostBuilder.Services.AddHeadlessSearch(setup =>
+            setup.UsePostgreSql(dbConnectionString).AddArabicSearch().AddLocalizedTextSearch()
+        );
+        using var host = hostBuilder.Build();
+
+        await host.Services.ProvisionResourcesAsync(AbortToken);
+
+        await PostgreSqlSearch.EnsureReadyAsync(
+            dbConnectionString,
+            o =>
+            {
+                o.RequireTrigrams = false;
+                o.RequireArabicSearch();
+                o.RequireLocalizedTextSearch();
+            },
+            AbortToken
+        );
+    }
+
     private static async Task<HealthReport> _RunHealthCheckAsync(
         string connectionString,
         Action<PostgreSqlSearchReadinessOptions>? configure = null

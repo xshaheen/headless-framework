@@ -169,7 +169,7 @@ public static class SetupSearchPostgreSql
         {
             Argument.IsNotNullOrWhiteSpace(feature);
             Argument.IsNotNullOrWhiteSpace(stepVersion);
-            Argument.IsNotNullOrWhiteSpace(functionName);
+            PostgreSqlSearchFunction.ValidateIdentifier(functionName, nameof(functionName));
             Argument.IsNotNull(rules);
 
             setup.RegisterPostProviderAction(services =>

@@ -22,7 +22,7 @@ BEGIN
         SELECT 1
         FROM pg_catalog.pg_proc p
         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'headless' AND p.proname = 'ar_norm_v1'
+        WHERE n.nspname = 'headless' AND p.proname = 'ar_norm_v1' AND p.proargtypes = ARRAY['pg_catalog.text'::regtype]::oidvector
     ) THEN
         CREATE FUNCTION "headless".ar_norm_v1(value text) RETURNS text
             LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
@@ -43,5 +43,5 @@ BEGIN
 END
 $headless_ar_norm_v1$;
 INSERT INTO "headless"."headless_schema_history" (feature, step_version, description, checksum)
-VALUES ('ArabicSearch', '1', 'Create ar_norm_v1.', 'D43E7E309B53333A7B4FF4E5DEF859FA6C653CE219A5D012DA5694423BD97F69')
+VALUES ('ArabicSearch', '1', 'Create ar_norm_v1.', '46A2FB27E5ED014D7580CE89737E965C22BB1CAD4C7EF5B77FC9489CB3A6A51F')
 ON CONFLICT (feature, step_version) DO NOTHING;

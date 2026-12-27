@@ -40,7 +40,7 @@ public static class PostgreSqlLocalizedTextSearchFunction
     /// </summary>
     public static string CreateSql(string schema)
     {
-        Argument.IsNotNullOrWhiteSpace(schema);
+        PostgreSqlSearchFunction.ValidateIdentifier(schema, nameof(schema));
 
         var escapedSchema = schema.Replace("'", "''", StringComparison.Ordinal);
         var qualifiedName = QualifiedName(schema);
@@ -52,7 +52,7 @@ public static class PostgreSqlLocalizedTextSearchFunction
                     SELECT 1
                     FROM pg_catalog.pg_proc p
                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                    WHERE n.nspname = '{escapedSchema}' AND p.proname = '{Name}'
+                    WHERE n.nspname = '{escapedSchema}' AND p.proname = '{Name}' AND p.proargtypes = ARRAY['pg_catalog.jsonb'::regtype]::oidvector
                 ) THEN
                     CREATE FUNCTION {qualifiedName}(input jsonb) RETURNS text
                         LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE

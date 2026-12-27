@@ -46,11 +46,59 @@ public sealed class SearchRuleSetBuilderTests : TestBase
     [InlineData('\0')]
     [InlineData('\t')]
     [InlineData(' ')]
-    public void should_reject_control_characters_or_space_in_output_alphabet(char invalid)
+    [InlineData('%')]
+    [InlineData('_')]
+    [InlineData('\\')]
+    [InlineData('\uD800')]
+    [InlineData('\uDFFF')]
+    public void should_reject_invalid_characters_in_output_alphabet(char invalid)
     {
         var act = () => new SearchRuleSetBuilder().Output(invalid);
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_reject_like_metacharacters_in_output_range()
+    {
+        var act = () => new SearchRuleSetBuilder().Output('!', '~');
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData('\0')]
+    [InlineData('\uD800')]
+    [InlineData('\uDBFF')]
+    [InlineData('\uDC00')]
+    [InlineData('\uDFFF')]
+    public void should_reject_nul_and_surrogates_in_mapping_expansion_and_deletion_rules(char invalid)
+    {
+        var mapChar = () => new SearchRuleSetBuilder().Output('a').Map(invalid, 'a');
+        var mapSpan = () => new SearchRuleSetBuilder().Output('a').Map('a', invalid);
+        var mapRange = () => new SearchRuleSetBuilder().Output('a').MapRange('a', invalid, invalid);
+        var expand = () => new SearchRuleSetBuilder().Output('a').Expand("a", invalid);
+        var deleteChar = () => new SearchRuleSetBuilder().Output('a').Delete(invalid);
+        var deleteRange = () => new SearchRuleSetBuilder().Output('a').Delete(invalid, invalid);
+
+        mapChar.Should().Throw<ArgumentException>();
+        mapSpan.Should().Throw<ArgumentException>();
+        mapRange.Should().Throw<ArgumentException>();
+        expand.Should().Throw<ArgumentException>();
+        deleteChar.Should().Throw<ArgumentException>();
+        deleteRange.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_reject_ranges_spanning_utf16_surrogates()
+    {
+        var outputRange = () => new SearchRuleSetBuilder().Output(0xD7FF, 0xE000);
+        var mapRange = () => new SearchRuleSetBuilder().Output('a').MapRange('a', 0xD7FF, 0xE000);
+        var deleteRange = () => new SearchRuleSetBuilder().Output('a').Delete(0xD7FF, 0xE000);
+
+        outputRange.Should().Throw<ArgumentException>();
+        mapRange.Should().Throw<ArgumentException>();
+        deleteRange.Should().Throw<ArgumentException>();
     }
 
     [Fact]

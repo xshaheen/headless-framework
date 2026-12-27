@@ -67,7 +67,7 @@ var normalized = await db.Articles
 - Require a minimum term length where the table is large. A term under three characters gives the trigram index nothing to look up, so the query scans. The helper enforces no minimum.
 - Pass the same version everywhere. `HasHeadlessArabicSearch(version)` fixes it for the whole model, and `ArabicSearchNormalizer.Normalize` takes it with no default.
 - Call `HasHeadlessArabicSearch` before you configure any entity that calls `HasArabicSearchKey`. Without it, `HasArabicSearchKey` throws `InvalidOperationException`.
-- Configure `HasColumnName` on the source property before `HasArabicSearchKey`, or pass `sourceColumn`. `HasArabicSearchKey` reads the source column name when it is called, so a later rename is missed.
+- Configure `HasColumnName` on the source property before `HasArabicSearchKey`, `HasNormalizedSearchKey`, or `HasLocalizedTextSearchKey`, or pass `sourceColumn` explicitly (including when a model-finalizing naming convention renames columns after `OnModelCreating`). Each helper reads the source column name when it is called, so a later rename is missed.
 - Pass `HasHeadlessArabicSearch(version, schema)` the same schema as `PostgreSqlSearchOptions.Schema`. Both default to `headless`.
 - Never `CREATE OR REPLACE` a search function, and never edit a released rule. A stored key keeps the value its function computed at write time, so a replaced function makes stored keys disagree with new query terms, with no error. A rule change ships as a new version and a new function.
 
@@ -138,6 +138,7 @@ var key = ArabicSearchNormalizer.Normalize("أَحْمَد  عبد-الله", Ar
 
 ### Design and runtime behavior
 
+- `SearchRuleSetBuilder` rejects `U+0000`, UTF-16 surrogates (`U+D800`–`U+DFFF`), control characters, spaces, and SQL `LIKE` metacharacters (`%`, `_`, `\`) in the output alphabet so compiled C# and PostgreSQL normalizers always agree and unescaped `LIKE` queries stay safe.
 - `ArabicSearchNormalizer.Normalize(value, version)` returns `null` for `null`, `""` for text with no alphabet character, and otherwise words separated by single spaces. Normalizing a key again returns it unchanged. It allocates one string per call.
 - `ArabicSearchRuleSet.For(version)` returns a version's rows (`OutputAlphabet`, `Mappings`, `Expansions`, `Deletions`), so another provider can render its own function from the same table. An undefined version throws `ArgumentOutOfRangeException`.
 
@@ -235,7 +236,10 @@ dotnet add package Headless.Search.PostgreSql.EntityFramework
 
 ### Design and runtime behavior
 
-- `HasTrigramIndex` and `HasArabicSearchKey` write an index with `HasMethod("gin")` and `HasOperators("gin_trgm_ops")` and declare the `pg_trgm` extension. `HasArabicSearchKey` also writes `HasComputedColumnSql(..., stored: true)`.
+- `AddSearchFunction`, `PostgreSqlSearchFunction.CreateSql`, and `PostgreSqlLocalizedTextSearchFunction.CreateSql` require valid PostgreSQL identifiers (`[A-Za-z_][A-Za-z0-9_]*`, at most 63 characters) for schema and function names, and guard function creation by exact argument types (`text` / `jsonb`) as well as name.
+- `PostgreSqlSearchHealthCheck` observes live configuration reloads through `IOptionsMonitor<PostgreSqlSearchOptions>`.
+- `PostgreSqlSearch.EnsureReadyAsync(DbConnection, ...)` checks catalog existence (`to_regprocedure` / `to_regnamespace`) before invoking functions on an already-open `NpgsqlConnection`, so missing objects do not abort an active caller transaction.
+- `HasTrigramIndex` and `HasArabicSearchKey` write a named index (`IX_{Table}_{Property}_trgm`) with `HasMethod("gin")` and `HasOperators("gin_trgm_ops")` so it coexists cleanly with B-tree or unique indexes on the same property, and declare the `pg_trgm` extension. `HasArabicSearchKey` also writes `HasComputedColumnSql(..., stored: true)`.
 - `resources provision` applies EF Core migrations (`AddDbContextMigrations<TContext>()`) after every schema step, whatever the registration order, so a migration that adds a key column finds the function. A script-based deploy applies the exported Headless schema script before the EF Core migration script or bundle.
 - `WhereTrigramMatches` trims `term`, emits `WHERE FALSE` for blank/`null` terms, escapes `\`, `%`, and `_` in the `ILIKE` pattern, and uses `ILIKE` (`Substring`) or `ILIKE ... OR @trimmed <% column` (`WordSimilarity`).
 - `WhereArabicSearchMatches` sends the term as a parameter and emits `key LIKE '%' || COALESCE(headless.ar_norm_v1(@term), '') || '%' ESCAPE '' AND length(headless.ar_norm_v1(@term))::int > 0` in `Substring` mode, or `(key LIKE ... OR headless.ar_norm_v1(@term) <% key) AND length(...) > 0` in `WordSimilarity` mode. The GIN `gin_trgm_ops` index serves both arms via a `Bitmap Index Scan`. The length condition excludes an empty or `null` key.

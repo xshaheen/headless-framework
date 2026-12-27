@@ -62,6 +62,39 @@ public sealed class PostgreSqlTrigramSearchModelTests : TestBase
         _ = context.Model;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_keep_unique_or_btree_index_separate_from_trigram_index_in_either_order(bool uniqueFirst)
+    {
+        using var context = new TrigramDbContext(entity =>
+        {
+            if (uniqueFirst)
+            {
+                entity.HasIndex(a => a.Title).IsUnique();
+                entity.HasTrigramIndex(a => a.Title);
+            }
+            else
+            {
+                entity.HasTrigramIndex(a => a.Title);
+                entity.HasIndex(a => a.Title).IsUnique();
+            }
+        });
+
+        var designModel = context.GetService<IDesignTimeModel>().Model;
+        var article = designModel.FindEntityType(typeof(Article))!;
+        var indexes = article.GetIndexes().ToList();
+
+        indexes.Should().HaveCount(2);
+
+        var uniqueIndex = indexes.Should().ContainSingle(i => i.IsUnique).Which;
+        uniqueIndex.GetMethod().Should().BeNull();
+
+        var trigramIndex = indexes.Should().ContainSingle(i => i.GetMethod() == "gin").Which;
+        trigramIndex.IsUnique.Should().BeFalse();
+        trigramIndex.GetOperators().Should().Equal("gin_trgm_ops");
+    }
+
     [Fact]
     public void should_translate_substring_trigram_match_with_ilike_and_escaped_wildcards()
     {

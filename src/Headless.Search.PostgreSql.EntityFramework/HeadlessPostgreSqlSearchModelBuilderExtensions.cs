@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Linq.Expressions;
+using System.Security.Cryptography;
+using System.Text;
+using Headless;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Primitives;
@@ -223,6 +226,11 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
     {
         Argument.IsNotNullOrWhiteSpace(functionSchema);
 
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         key.HasComputedColumnSql(PostgreSqlLocalizedTextSearchFunction.Call(functionSchema, column), stored: true);
         builder.HasTrigramIndex(key.Metadata.Name);
@@ -247,6 +255,11 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
         if (functionSchema is not null)
         {
             Argument.IsNotNullOrWhiteSpace(functionSchema);
+        }
+
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
         }
 
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
@@ -275,6 +288,11 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
             Argument.IsNotNullOrWhiteSpace(functionSchema);
         }
 
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         key.HasComputedColumnSql(PostgreSqlSearchFunction.Call(functionSchema, functionName, column), stored: true);
         builder.HasTrigramIndex(key.Metadata.Name);
@@ -283,8 +301,8 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
     }
 
     /// <summary>
-    /// Declares a GIN <c>gin_trgm_ops</c> trigram index on <paramref name="property" /> and ensures the model declares
-    /// the <c>pg_trgm</c> PostgreSQL extension.
+    /// Declares a named GIN <c>gin_trgm_ops</c> trigram index on <paramref name="property" /> and ensures the model
+    /// declares the <c>pg_trgm</c> PostgreSQL extension.
     /// </summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="builder">The entity type builder.</param>
@@ -302,14 +320,12 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
 
         var propertyName = builder.Property(property).Metadata.Name;
 
-        builder.Metadata.Model.GetOrAddPostgresExtension(schema: null, name: "pg_trgm", version: null);
-
-        return builder.HasIndex(propertyName).HasMethod("gin").HasOperators("gin_trgm_ops");
+        return _HasTrigramIndex(builder, propertyName);
     }
 
     /// <summary>
-    /// Declares a GIN <c>gin_trgm_ops</c> trigram index on the property named <paramref name="propertyName" /> (mapped
-    /// or shadow) and ensures the model declares the <c>pg_trgm</c> PostgreSQL extension.
+    /// Declares a named GIN <c>gin_trgm_ops</c> trigram index on the property named <paramref name="propertyName" />
+    /// (mapped or shadow) and ensures the model declares the <c>pg_trgm</c> PostgreSQL extension.
     /// </summary>
     /// <typeparam name="TEntity">The entity type.</typeparam>
     /// <param name="builder">The entity type builder.</param>
@@ -326,8 +342,47 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
         Argument.IsNotNull(builder);
         Argument.IsNotNullOrWhiteSpace(propertyName);
 
+        return _HasTrigramIndex(builder, propertyName);
+    }
+
+    private static IndexBuilder<TEntity> _HasTrigramIndex<TEntity>(
+        EntityTypeBuilder<TEntity> builder,
+        string propertyName
+    )
+        where TEntity : class
+    {
         builder.Metadata.Model.GetOrAddPostgresExtension(schema: null, name: "pg_trgm", version: null);
 
-        return builder.HasIndex(propertyName).HasMethod("gin").HasOperators("gin_trgm_ops");
+        // Use a distinct named index so the GIN trigram index never collides with an unnamed B-tree or unique index
+        // on the same property.
+        var indexName = _TrigramIndexName(
+            builder.Metadata.GetTableName() ?? builder.Metadata.ShortName(),
+            propertyName
+        );
+
+        return builder.HasIndex([propertyName], indexName).HasMethod("gin").HasOperators("gin_trgm_ops");
+    }
+
+    private static string _TrigramIndexName(string tableOrEntity, string propertyName)
+    {
+        var candidate = $"IX_{tableOrEntity}_{propertyName}_trgm";
+
+        if (Encoding.UTF8.GetByteCount(candidate) <= StorageIdentifier.PostgreSql.IdentifierMaxLength)
+        {
+            return candidate;
+        }
+
+        // Preserve a deterministic, collision-resistant name within PostgreSQL's 63-byte NAMEDATALEN limit.
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(candidate)))[..8];
+        const string suffix = "_trgm";
+        var maxPrefixBytes = StorageIdentifier.PostgreSql.IdentifierMaxLength - hash.Length - 1 - suffix.Length;
+        var prefix = candidate;
+
+        while (Encoding.UTF8.GetByteCount(prefix) > maxPrefixBytes)
+        {
+            prefix = prefix[..^1];
+        }
+
+        return $"{prefix}_{hash}{suffix}";
     }
 }

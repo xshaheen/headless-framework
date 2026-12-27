@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Checks;
 using Headless.Sql.PostgreSql;
 
 namespace Headless.Search.PostgreSql;
@@ -11,6 +12,8 @@ internal static class PostgreSqlArabicSearchFunction
     /// <summary>The schema-qualified function name: <c>"headless".ar_norm_v1</c>.</summary>
     public static string QualifiedName(string schema, ArabicSearchVersion version)
     {
+        Argument.IsNotNullOrWhiteSpace(schema);
+
         return $"{PostgreSqlDialect.Instance.Quote(schema)}.{Name(version)}";
     }
 
@@ -26,6 +29,8 @@ internal static class PostgreSqlArabicSearchFunction
     /// </summary>
     public static string Call(string schema, ArabicSearchVersion version, string column)
     {
+        Argument.IsNotNullOrWhiteSpace(column);
+
         return $"{QualifiedName(schema, version)}({PostgreSqlDialect.Instance.Quote(column)})";
     }
 

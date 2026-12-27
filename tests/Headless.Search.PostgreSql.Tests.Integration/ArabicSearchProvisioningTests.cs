@@ -283,7 +283,7 @@ public sealed class PeopleDbContext(DbContextOptions<PeopleDbContext> options) :
             entity.Property(p => p.Name).HasColumnName("name");
             entity.Property(p => p.NameSearch).HasColumnName("name_search");
             entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch);
-            entity.HasIndex(p => p.NameSearch).HasDatabaseName("ix_people_name_search");
+            entity.HasTrigramIndex(p => p.NameSearch).HasDatabaseName("ix_people_name_search");
         });
     }
 }
