@@ -329,17 +329,20 @@ public interface IFencedLeases
     );
 
     /// <summary>
-    /// Deletes the settled, released, abandoned, and revoked leases of <paramref name="kind" /> that ended at least
-    /// <paramref name="olderThan" /> ago, by the database clock. Live and expired-but-active leases are kept.
+    /// Deletes settled, released, abandoned, and revoked leases of <paramref name="kind" /> that ended at least
+    /// <paramref name="olderThan" /> ago, by the database clock, in bounded batches governed by
+    /// <c>FencingOptions.Retention</c> (<c>BatchSize</c>, <c>MaxBatchesPerRun</c>, and <c>MaxRunDuration</c>). Live and
+    /// expired-but-active leases are kept.
     /// </summary>
     /// <remarks>
-    /// Purging never lets a generation repeat: a lease granted again after its row was deleted still gets a
-    /// generation above every earlier one.
+    /// Each call executes at most <c>MaxBatchesPerRun</c> batches within <c>MaxRunDuration</c> so large backlogs yield
+    /// cleanly and resume on the next call. Purging never lets a generation repeat: a lease granted again after its row
+    /// was deleted still gets a generation above every earlier one.
     /// </remarks>
     /// <param name="kind">The lease kind to purge.</param>
     /// <param name="olderThan">How long a lease must have been over before it is deleted; zero or more.</param>
     /// <param name="cancellationToken">Token used to cancel the database calls.</param>
-    /// <returns>The number of leases deleted.</returns>
+    /// <returns>The number of leases deleted in this bounded pass.</returns>
     /// <exception cref="ArgumentException"><paramref name="kind" /> is invalid.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="olderThan" /> is negative.</exception>
     ValueTask<int> PurgeAsync(string kind, TimeSpan olderThan, CancellationToken cancellationToken = default);

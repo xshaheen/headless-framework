@@ -309,12 +309,30 @@ public interface ILeaseStore
     /// <summary>
     /// Deletes, in bounded batches on the provider's own connection, the settled, released, abandoned, and revoked
     /// leases of <paramref name="kind" /> that ended at least <paramref name="olderThan" /> before the database's clock.
+    /// Callers enforcing a per-run batch or duration cap drive <see cref="PurgeBatchAsync" /> directly.
     /// </summary>
     /// <param name="kind">The lease kind to purge.</param>
     /// <param name="olderThan">How long a lease must have been over before it is deleted.</param>
     /// <param name="cancellationToken">Token used to cancel the database calls.</param>
     /// <returns>The number of rows deleted.</returns>
     ValueTask<int> PurgeAsync(string kind, TimeSpan olderThan, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes at most <paramref name="batchSize" /> settled, released, abandoned, and revoked leases of
+    /// <paramref name="kind" /> that ended at least <paramref name="olderThan" /> before the store's clock in a single
+    /// transaction.
+    /// </summary>
+    /// <param name="kind">The lease kind to purge.</param>
+    /// <param name="olderThan">How long a lease must have been over before it is deleted; zero or more.</param>
+    /// <param name="batchSize">The maximum number of rows deleted in this batch; positive.</param>
+    /// <param name="cancellationToken">Token used to cancel the database call.</param>
+    /// <returns>The number of rows deleted in this batch.</returns>
+    ValueTask<int> PurgeBatchAsync(
+        string kind,
+        TimeSpan olderThan,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Reads, on the provider's own connection and without a row lock or transaction, at most

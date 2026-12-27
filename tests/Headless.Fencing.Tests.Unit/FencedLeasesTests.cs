@@ -3,8 +3,10 @@
 using System.ComponentModel;
 using System.Data.Common;
 using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Tests;
@@ -145,7 +147,7 @@ public sealed class FencedLeasesTests : TestBase
     {
         // given
         var context = new FencingTestContext();
-        context.Store.PurgeAsync("job", TimeSpan.FromHours(1), AbortToken).Returns(4);
+        context.Store.PurgeBatchAsync("job", TimeSpan.FromHours(1), 500, AbortToken).Returns(4);
 
         // when
         var purged = await context.Leases.PurgeAsync("job", TimeSpan.FromHours(1), AbortToken);
@@ -154,6 +156,78 @@ public sealed class FencedLeasesTests : TestBase
         // then
         purged.Should().Be(4);
         await negative.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task should_cap_purge_at_max_batches_per_run()
+    {
+        // given
+        var context = new FencingTestContext();
+        context.Options.Retention.BatchSize = 10;
+        context.Options.Retention.MaxBatchesPerRun = 2;
+        context.Store.PurgeBatchAsync("job", TimeSpan.FromHours(1), 10, AbortToken).Returns(10);
+
+        // when
+        var purged = await context.Leases.PurgeAsync("job", TimeSpan.FromHours(1), AbortToken);
+
+        // then
+        purged.Should().Be(20);
+        await context.Store.Received(2).PurgeBatchAsync("job", TimeSpan.FromHours(1), 10, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_register_opt_in_fencing_retention_target_and_purge_configured_kinds()
+    {
+        // given: empty KindWindows -> target is disabled
+        var store = Substitute.For<ILeaseStore>();
+        var disabledServices = new ServiceCollection();
+        disabledServices.AddLogging();
+        disabledServices.AddHeadlessFencing(setup => setup.RegisterExtension(new StubFencingExtension(store)));
+        await using (var disabledProvider = disabledServices.BuildServiceProvider())
+        {
+            var targets = await disabledProvider.GetRequiredService<IRetentionRunner>().ListTargetsAsync(AbortToken);
+            targets
+                .Should()
+                .ContainSingle(static t =>
+                    string.Equals(t.Name, "fencing.leases", StringComparison.Ordinal) && !t.IsEnabled
+                );
+        }
+
+        // given: configured KindWindows -> enabled and drains across all kinds
+        store.PurgeBatchAsync("imports", TimeSpan.FromDays(7), 25, Arg.Any<CancellationToken>()).Returns(3);
+        store.PurgeBatchAsync("jobs", TimeSpan.FromDays(1), 25, Arg.Any<CancellationToken>()).Returns(5);
+
+        var enabledServices = new ServiceCollection();
+        enabledServices.AddLogging();
+        enabledServices.AddHeadlessFencing(setup =>
+        {
+            setup.RegisterExtension(new StubFencingExtension(store));
+            setup.ConfigureOptions(o =>
+            {
+                o.Retention.BatchSize = 25;
+                o.Retention.MaxBatchesPerRun = 4;
+                o.Retention.KindWindows["imports"] = TimeSpan.FromDays(7);
+                o.Retention.KindWindows["jobs"] = TimeSpan.FromDays(1);
+            });
+        });
+
+        await using var enabledProvider = enabledServices.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        var runner = enabledProvider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then
+        summary.HasFailures.Should().BeFalse();
+        summary.TotalDeletedCount.Should().Be(8);
+        summary.Outcomes.Should().ContainSingle().Which.Name.Should().Be("fencing.leases");
+    }
+
+    private sealed class StubFencingExtension(ILeaseStore store) : IFencingProviderOptionsExtension
+    {
+        public void AddServices(IServiceCollection services) => services.AddSingleton(store);
     }
 
     [Fact]

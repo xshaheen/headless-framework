@@ -2,7 +2,9 @@
 
 using System.Data.Common;
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Fencing;
 
@@ -10,8 +12,13 @@ namespace Headless.Fencing;
 /// Autonomous leases: each verb is one committed call on the provider's own connection, and the sweep runs each claim
 /// and its handler in an owned unit the store begins.
 /// </summary>
-internal sealed class FencedLeases(LeaseRequestResolver resolver, ILeaseStore store, LeaseTakeoverAlerts alerts)
-    : IFencedLeases
+internal sealed class FencedLeases(
+    LeaseRequestResolver resolver,
+    ILeaseStore store,
+    LeaseTakeoverAlerts alerts,
+    IOptionsMonitor<FencingOptions>? options = null,
+    TimeProvider? timeProvider = null
+) : IFencedLeases
 {
     public ValueTask<LeaseGrantResult> GrantAsync(
         string kind,
@@ -223,7 +230,17 @@ internal sealed class FencedLeases(LeaseRequestResolver resolver, ILeaseStore st
         var storedKind = LeaseRequestResolver.ResolveKind(kind);
         Argument.IsPositiveOrZero(olderThan);
 
-        return await store.PurgeAsync(storedKind, olderThan, cancellationToken).ConfigureAwait(false);
+        var retention = (options?.CurrentValue.Retention ?? new FencingRetentionOptions()).ToBatchOptions();
+        var result = await RetentionDrainRunner
+            .RunAsync(
+                retention,
+                (batchSize, ct) => store.PurgeBatchAsync(storedKind, olderThan, batchSize, ct),
+                timeProvider,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return result.DeletedCount;
     }
 
     private async ValueTask<(ExpiredLease Lease, LeaseSweepFailure? Failure)?> _SweepOneAsync(

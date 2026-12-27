@@ -1267,31 +1267,12 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
         Argument.IsNotNull(kind);
         Argument.IsPositiveOrZero(olderThan);
 
-        var age = olderThan > _MaxPurgeAge ? _MaxPurgeAge : olderThan;
         var total = 0;
 
         while (true)
         {
-            var deleted = await _RunAutonomousAsync(
-                    "fencing.purge",
-                    async (connection, transaction, ct) =>
-                    {
-                        await using var command = _Command(_purgeSql, connection, transaction);
-                        _dialect.AddParameter(
-                            command,
-                            "Kind",
-                            SqlColumnType.KeyText(FencingFieldLimits.KindMaxLength),
-                            kind
-                        );
-                        _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, _PurgeBatchSize);
-                        _dialect.AddDuration(command, "OlderThan", age);
-
-                        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                    },
-                    cancellationToken
-                )
+            var deleted = await PurgeBatchAsync(kind, olderThan, _PurgeBatchSize, cancellationToken)
                 .ConfigureAwait(false);
-
             total += deleted;
 
             if (deleted < _PurgeBatchSize)
@@ -1299,6 +1280,34 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
                 return total;
             }
         }
+    }
+
+    public ValueTask<int> PurgeBatchAsync(
+        string kind,
+        TimeSpan olderThan,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(kind);
+        Argument.IsPositiveOrZero(olderThan);
+        Argument.IsPositive(batchSize);
+
+        var age = olderThan > _MaxPurgeAge ? _MaxPurgeAge : olderThan;
+
+        return _RunAutonomousAsync(
+            "fencing.purge",
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _Command(_purgeSql, connection, transaction);
+                _dialect.AddParameter(command, "Kind", SqlColumnType.KeyText(FencingFieldLimits.KindMaxLength), kind);
+                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
+                _dialect.AddDuration(command, "OlderThan", age);
+
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     #endregion
