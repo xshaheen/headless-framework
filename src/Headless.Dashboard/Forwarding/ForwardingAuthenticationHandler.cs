@@ -367,7 +367,7 @@ internal sealed class ForwardingAuthenticationHandler(
 
     private bool _IsModuleRequest()
     {
-        var basePath = dashboard.Value.BasePath.TrimEnd('/');
+        var basePath = dashboard.Value.BasePath;
 
         return Request.Path.StartsWithSegments(basePath + "/api", StringComparison.OrdinalIgnoreCase);
     }

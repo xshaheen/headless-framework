@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using Headless.Dashboard;
 using Headless.Testing;
@@ -1309,6 +1310,93 @@ public sealed class AggregationEndpointTests : TestBase
         }
 
         return await client.SendAsync(request, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_wait_for_schedule_query_to_finish_before_failing_default_overview_answer()
+    {
+        var overviewGate = new TaskCompletionSource<IReadOnlyList<DashboardFigure>>();
+        var scheduleGate = new TaskCompletionSource<IReadOnlyList<DashboardScheduleTrack>>();
+        var module = new DiagAModule { Overview = _ => overviewGate.Task, Schedule = _ => scheduleGate.Task };
+        IDashboardOverviewSource source = module;
+        var request = new DashboardOverviewRequest { User = new ClaimsPrincipal() };
+
+        var answer = source.GetOverviewAnswerAsync(request, AbortToken);
+
+        overviewGate.SetException(new InvalidOperationException("overview failed"));
+
+        answer.IsCompleted.Should().BeFalse("the default overview answer must await GetScheduleAsync before failing");
+
+        scheduleGate.SetException(new InvalidOperationException("schedule failed"));
+
+        var act = () => answer;
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("overview failed");
+    }
+
+    [Fact]
+    public async Task should_observe_overview_task_when_schedule_query_throws_synchronously()
+    {
+        var overviewGate = new TaskCompletionSource<IReadOnlyList<DashboardFigure>>();
+        var module = new DiagAModule
+        {
+            Overview = _ => overviewGate.Task,
+            Schedule = _ => throw new InvalidOperationException("schedule threw synchronously"),
+        };
+        IDashboardOverviewSource source = module;
+        var request = new DashboardOverviewRequest { User = new ClaimsPrincipal() };
+
+        var answer = source.GetOverviewAnswerAsync(request, AbortToken);
+
+        answer.IsCompleted.Should().BeFalse("the already-started overview task must be observed before propagating");
+
+        overviewGate.SetException(new InvalidOperationException("overview failed"));
+
+        var act = () => answer;
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("schedule threw synchronously");
+    }
+
+    [Fact]
+    public async Task should_not_start_schedule_query_when_overview_query_throws_synchronously()
+    {
+        var scheduleStarted = false;
+        var module = new DiagAModule
+        {
+            Overview = _ => throw new InvalidOperationException("overview threw synchronously"),
+            Schedule = _ =>
+            {
+                scheduleStarted = true;
+                return Task.FromResult<IReadOnlyList<DashboardScheduleTrack>>([]);
+            },
+        };
+        IDashboardOverviewSource source = module;
+        var request = new DashboardOverviewRequest { User = new ClaimsPrincipal() };
+
+        var act = () => source.GetOverviewAnswerAsync(request, AbortToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("overview threw synchronously");
+        scheduleStarted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_propagate_schedule_synchronous_exception_after_overview_succeeds()
+    {
+        var overviewGate = new TaskCompletionSource<IReadOnlyList<DashboardFigure>>();
+        var module = new DiagAModule
+        {
+            Overview = _ => overviewGate.Task,
+            Schedule = _ => throw new InvalidOperationException("schedule threw synchronously"),
+        };
+        IDashboardOverviewSource source = module;
+        var request = new DashboardOverviewRequest { User = new ClaimsPrincipal() };
+
+        var answer = source.GetOverviewAnswerAsync(request, AbortToken);
+
+        answer.IsCompleted.Should().BeFalse("the already-started overview task must finish before propagating");
+
+        overviewGate.SetResult([]);
+
+        var act = () => answer;
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("schedule threw synchronously");
     }
 
     private static async Task<JsonElement> _ReadAsync(HttpResponseMessage response)

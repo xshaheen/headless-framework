@@ -201,6 +201,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
             { "RevalidationInterval", host => host.RevalidationInterval = TimeSpan.Zero },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard session" },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard;path=/" },
+            { "SessionCookieName", host => host.SessionCookieName = "dashboard\n" },
             { "SignInUrl", host => host.SignInUrl = "https://console.example/operations" },
             { "SignInUrl", host => host.SignInUrl = "//console.example/operations" },
             { "SignInUrl", host => host.SignInUrl = "/\\console.example/operations" },

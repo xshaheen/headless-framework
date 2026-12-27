@@ -65,7 +65,8 @@ internal static class ForwardingHost
         Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null,
         Action<MessagingSetupBuilder>? messaging = null,
-        Action<MessagingDashboardOptions>? moduleOptions = null
+        Action<MessagingDashboardOptions>? moduleOptions = null,
+        Action<HeadlessDashboardSetupBuilder>? configureDashboard = null
     )
     {
         return MessagingCommandHost.StartAsync(
@@ -93,7 +94,8 @@ internal static class ForwardingHost
                     .ConfigurePrimaryHttpMessageHandler(() => network.ForCaller(nodeName));
                 configure?.Invoke(services);
             },
-            messaging: messaging
+            messaging: messaging,
+            configureDashboard: configureDashboard
         );
     }
 

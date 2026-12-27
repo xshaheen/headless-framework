@@ -252,7 +252,7 @@ internal static class DashboardAuthEndpoints
             return Results.NotFound();
         }
 
-        var signInUrl = (context.Request.PathBase + context.Request.Path).Value!.TrimEnd('/');
+        var signInUrl = (context.Request.PathBase + context.Request.Path).ToUriComponent().TrimEnd('/');
         var basePath = signInUrl[..^_SignInPath.Length];
         var returnUrl = _SafeReturnUrl(context.Request.Query["returnUrl"], basePath);
 

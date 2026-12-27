@@ -209,7 +209,7 @@ internal sealed class ForwardingClient(
         CancellationToken cancellationToken
     )
     {
-        var api = dashboard.Value.BasePath.TrimEnd('/') + "/api/" + moduleId;
+        var api = dashboard.Value.BasePath + "/api/" + moduleId;
         var target = _Resolve(address, api + path);
 
         // The signed call and the operator's name go only to the peer's module API, whatever the path held: the relay
@@ -313,9 +313,9 @@ internal sealed class ForwardingClient(
             Fragment = string.Empty,
         };
 
-        // Resolving a relative path without a leading slash keeps any base path on the peer's address in front of api
-        // while keeping RFC 3986 escaping and dot-segment removal.
-        return new Uri(builder.Uri, suffix.TrimStart('/'));
+        // Prefixing "./" prevents a first path segment containing ':' from being parsed as a URI scheme (RFC 3986,
+        // section 4.2), while keeping any base path on the peer's address, escaping, and dot-segment removal.
+        return new Uri(builder.Uri, "./" + suffix.TrimStart('/'));
     }
 
     private static bool _IsInside(Uri target, Uri address, string api, bool relayed)

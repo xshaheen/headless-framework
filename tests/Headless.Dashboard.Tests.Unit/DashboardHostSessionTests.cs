@@ -111,6 +111,48 @@ public sealed class DashboardHostSessionTests : TestBase
         _SetCookie(signIn, _CookieName).Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task escapes_non_ascii_base_path_in_sign_in_redirects_and_challenge_return_address()
+    {
+        await using var app = await _StartAsync(host => host.ChallengeScheme = _ChallengeScheme, basePath: "/café");
+        using var client = _Client(app);
+
+        using var withReturnUrl = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs%3Fpage%3D2",
+            bearer: "viewer",
+            requestedWith: false
+        );
+
+        withReturnUrl.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        withReturnUrl.Headers.Location!.OriginalString.Should().Be("/caf%C3%A9/jobs?page=2");
+
+        using var withoutReturnUrl = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in",
+            bearer: "viewer",
+            requestedWith: false
+        );
+
+        withoutReturnUrl.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        withoutReturnUrl.Headers.Location!.OriginalString.Should().Be("/caf%C3%A9/");
+
+        using var challenge = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs",
+            requestedWith: false
+        );
+
+        challenge.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        var location = challenge.Headers.Location!.OriginalString;
+        location.Should().StartWith("/idp/login?redirect=");
+        var redirectUri = Uri.UnescapeDataString(location["/idp/login?redirect=".Length..]);
+        redirectUri.Should().Be("/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs&attempt=1");
+    }
+
     [Theory]
     [InlineData("https%3A%2F%2Fevil.example%2Fdash%2F")]
     [InlineData("%2F%2Fevil.example%2Fdash%2F")]
@@ -715,7 +757,8 @@ public sealed class DashboardHostSessionTests : TestBase
 
     private async Task<WebApplication> _StartAsync(
         Action<DashboardHostAuthenticationOptions>? configureHost = null,
-        bool mapOther = false
+        bool mapOther = false,
+        string basePath = "/dash"
     )
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -749,7 +792,7 @@ public sealed class DashboardHostSessionTests : TestBase
         app.UseAuthentication();
         app.UseAuthorization();
 
-        _MapDashboard(app, "/dash", _Name);
+        _MapDashboard(app, basePath, _Name);
         if (mapOther)
         {
             _MapDashboard(app, "/other", _OtherName);
