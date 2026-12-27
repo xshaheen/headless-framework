@@ -15,14 +15,12 @@ internal sealed class CodeAssembly
 
     private readonly ConcurrentDictionary<CodeLocation, MethodFacts> _facts = [];
     private readonly Lazy<Type[]> _types;
-    private readonly Lazy<HashSet<Type>> _bases;
     private readonly Lazy<HashSet<Type>> _enumerated;
     private readonly Lazy<Dictionary<string, ResourceCatalogEntry>> _errors;
 
     private CodeAssembly(Assembly assembly)
     {
         _types = new(() => _LoadTypes(assembly));
-        _bases = new(() => [.. Types.Select(static x => _DefinitionOf(x.BaseType)).OfType<Type>()]);
         _enumerated = new(() => [.. Types.SelectMany(_EnumeratedServices)]);
         _errors = new(() => _LoadErrors(assembly));
     }
@@ -36,9 +34,6 @@ internal sealed class CodeAssembly
     public static CodeAssembly Of(Assembly assembly) => _Assemblies.GetValue(assembly, static x => new(x));
 
     public MethodFacts Read(CodeLocation location) => _facts.GetOrAdd(location, MethodReader.Read);
-
-    /// <summary>Whether the assembly itself derives a type from <paramref name="type"/>.</summary>
-    public bool HasDerived(Type type) => _bases.Value.Contains(_DefinitionOf(type)!);
 
     /// <summary>Whether a method or constructor takes every registration of <paramref name="service"/>.</summary>
     public bool TakesAll(Type service) =>

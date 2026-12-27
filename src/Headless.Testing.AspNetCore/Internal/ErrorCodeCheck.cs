@@ -249,7 +249,7 @@ internal sealed class ErrorCodeCheck
         var entry = _options
             .WalkedAssemblies.SelectMany(static x => CodeAssembly.Of(x).Errors)
             .FirstOrDefault(x => string.Equals(x.Code, error.Code, StringComparison.Ordinal));
-        var code = entry is null ? $"\"{error.Code}\"" : _ConstantOf(entry);
+        var code = (entry is null ? null : _ConstantOf(entry)) ?? $"\"{error.Code}\"";
         var arguments = $"({nameof(StatusCodes)}.{status}, {code})";
 
         return endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is null
@@ -257,13 +257,14 @@ internal sealed class ErrorCodeCheck
             : $"[ProducesErrorCode{arguments}]";
     }
 
-    // OrderErrors.Codes.Closed, as code that imports the namespace of the catalog writes it.
-    private static string _ConstantOf(ResourceCatalogEntry entry)
+    // OrderErrors.Codes.Closed, as code that imports the namespace of the catalog writes it. A catalog written by hand can
+    // keep its constants anywhere.
+    private static string? _ConstantOf(ResourceCatalogEntry entry)
     {
         var name = entry.QualifiedName;
-        var catalog = name.AsSpan(0, name.IndexOf(".Codes.", StringComparison.Ordinal));
+        var end = name.IndexOf(".Codes.", StringComparison.Ordinal);
 
-        return name[(catalog.LastIndexOf('.') + 1)..];
+        return end < 0 ? null : name[(name.AsSpan(0, end).LastIndexOf('.') + 1)..];
     }
 
     private ErrorCodeFindings _Report(IEnumerable<string> outside)

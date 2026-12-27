@@ -14,6 +14,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
+[assembly: ResourceCatalog(typeof(Tests.Shop.HandWrittenCatalog))]
+
 namespace Tests.Shop;
 
 /// <summary>
@@ -63,6 +65,7 @@ internal static class ShopEndpoints
         app.MapGet("/keyed", static ([FromKeyedServices("a")] IKeyed keyed) => keyed.Run());
         app.MapGet("/unregistered", static () => ((IUnregistered)new Unregistered()).Run());
         app.MapGet("/decorator", static ([FromServices] IStock stock) => stock.Take());
+        app.MapGet("/decorator-lambda", static ([FromServices] IShelf<Order> shelf) => shelf.Take("a"));
         app.MapGet("/all-registrations", static ([FromServices] Pipeline pipeline) => pipeline.Run());
         app.MapGet("/get-services", static (HttpContext context) =>
         {
@@ -93,6 +96,11 @@ internal static class ShopEndpoints
         app.MapGet("/service-initializer", static ([FromServices] LazyVault vault) => vault.Name);
         app.MapGet("/new-generic", static () => Rules.New<Broken>().Name);
         app.MapGet("/bound", static (Coupon coupon) => coupon.Text);
+        app.MapGet("/bound-constructor", static ([AsParameters] CouponQuery query) => query.Coupon.Text);
+        app.MapGet("/bound-property", static ([AsParameters] CouponFilter filter) => filter.Coupon?.Text);
+        app.MapGet("/boxed", static () => Rules.CheckBoxed());
+        app.MapGet("/request-type", static () => Rules.CheckAudited(new PlainRequest()));
+        app.MapGet("/static-constructor", static () => Fallback.Reason.Code);
         app.MapGet("/assigned-in-finally", static () => Rules.CheckAfterFinally());
         app.MapGet("/template-method", static () => new WeekendReport().Run());
         app.MapGet("/static-abstract", static () => Rules.Create<Parcel>());
@@ -173,6 +181,7 @@ internal static class ShopEndpoints
         services.AddScoped<IPricing, ClosedPricing>();
         services.AddKeyedScoped<IKeyed, ClosedKeyed>("a");
         services.AddScoped<IStock>(static _ => new CountedStock(new ClosedStock()));
+        services.AddScoped<IShelf<Order>>(static _ => new CountedShelf<Order>(new ClosedShelf<Order>()));
         services.AddScoped<Pipeline>();
         services.AddScoped<IStep, ClosedStep>();
         services.AddScoped<IStep, LastStep>();
@@ -183,6 +192,7 @@ internal static class ShopEndpoints
         services.AddDomainEventHandler(typeof(ShipmentHandler<>));
         services.AddUnitOfWork();
         services.AddSingleton<IRequestBehavior, AuditBehavior>();
+        services.AddSingleton<IRequestBehavior, DeferredAuditBehavior>();
         services.AddRequestHandler<CloseShop, CloseShopHandler>();
         services.AddRequestHandler<OpenShop, Result, OpenShopHandler>();
         services.AddRequestHandler<RestartShop, RestartShopHandler>();
@@ -213,6 +223,7 @@ internal static class Rules
         }
     }
 
+    [RuntimeAsyncMethodGeneration(false)]
     public static async Task<Result<int>> CheckAsync()
     {
         await Task.Yield();
@@ -261,6 +272,7 @@ internal static class Rules
         return item.IsOpen ? $"{size}" : throw ShopErrors.Closed();
     }
 
+    [RuntimeAsyncMethodGeneration(false)]
     public static async Task<string> EnsureAsync<T>(T item)
         where T : IOpenable
     {
@@ -333,6 +345,17 @@ internal static class Rules
         return failed ? throw ShopErrors.Closed() : "ok";
     }
 
+    // The value is false, and the box around it is still an object.
+    public static string CheckBoxed()
+    {
+        object? state = false;
+
+        return state is null ? "ok" : throw ShopErrors.Closed();
+    }
+
+    // Another assembly can derive a request that is audited.
+    public static string CheckAudited(PlainRequest request) => request is IAudited ? throw ShopErrors.Closed() : "ok";
+
     // An array of an application type belongs to its assembly, and reflection refuses to map its interfaces.
     public static int Count()
     {
@@ -368,9 +391,19 @@ internal static class Rules
 
     public static ApiErrorHttpResult Fail(string code) => _Fail(code);
 
+    [RuntimeAsyncMethodGeneration(false)]
     public static async Task<ApiErrorHttpResult> FailAsync(string code)
     {
         await Task.Yield();
+
+        return _Fail(code);
+    }
+
+    [RuntimeAsyncMethodGeneration(false)]
+    public static async Task<ApiErrorHttpResult> FailChangedAsync(string code)
+    {
+        await Task.Yield();
+        _Change(ref code);
 
         return _Fail(code);
     }
@@ -384,6 +417,45 @@ internal static class Rules
 
     private static ApiErrorHttpResult _Fail(string code) =>
         new ConflictError(code, "The shop is suspended.").ToHttpResult();
+
+    private static void _Change(ref string code) => code = Environment.MachineName;
+}
+
+internal static class Fallback
+{
+    public static readonly ConflictError Reason;
+
+#pragma warning disable CA1810, IDE0045 // The check has to read a static constructor that assigns the field in two places.
+    static Fallback()
+    {
+        if (Environment.HasShutdownStarted)
+        {
+            Reason = Error.Conflict("Busy.");
+        }
+        else
+        {
+            Reason = ShopErrors.Closed();
+        }
+    }
+#pragma warning restore CA1810, IDE0045
+}
+
+// Its class of constants has no name the check can take apart.
+internal sealed class HandWrittenCatalog : IResourceCatalog
+{
+    public const string Paused = "shop:paused";
+
+    public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
+    [
+        new(
+            Paused,
+            ResourceCatalogKind.Error,
+            "Tests",
+            "Tests.Shop.HandWrittenCatalog",
+            nameof(Paused),
+            nameof(HandWrittenCatalog)
+        ),
+    ];
 }
 
 internal interface IOpenable
@@ -529,6 +601,13 @@ internal sealed record Coupon(string Text)
         context.Request.Query.Count > 1 ? ValueTask.FromResult<Coupon?>(new("ok")) : throw ShopErrors.Closed();
 }
 
+internal sealed record CouponQuery(Coupon Coupon);
+
+internal sealed class CouponFilter
+{
+    public Coupon? Coupon { get; set; }
+}
+
 internal interface IUnavailable
 {
     string Run();
@@ -543,6 +622,7 @@ internal sealed class Repository<T>
 {
     public string Get() => throw ShopErrors.Closed();
 
+    [RuntimeAsyncMethodGeneration(false)]
     public async Task<string> GetAsync()
     {
         await Task.Yield();
@@ -610,6 +690,22 @@ internal sealed class CountedStock(IStock inner) : IStock
 internal sealed class ClosedStock : IStock
 {
     public string Take() => throw ShopErrors.Closed();
+}
+
+internal interface IShelf<T>
+{
+    string Take(string name);
+}
+
+// Its lambda needs the instance and the parameter, so the compiler moves it to a class of its own.
+internal sealed class CountedShelf<T>(IShelf<T> inner) : IShelf<T>
+{
+    public string Take(string name) => Rules.Call(() => inner.Take(name));
+}
+
+internal sealed class ClosedShelf<T> : IShelf<T>
+{
+    public string Take(string name) => throw ShopErrors.Closed();
 }
 
 internal interface IStep
@@ -739,6 +835,28 @@ internal sealed class AuditBehavior : IRequestBehavior
         where TRequest : IBaseRequest
     {
         if (request is IAudited && request.ToString()?.Length > 5)
+        {
+            throw ShopErrors.Closed();
+        }
+
+        return await next.Invoke(request, cancellationToken);
+    }
+}
+
+// The lambda moves the request into a closure, where it still is the request the behavior was closed over.
+internal sealed class DeferredAuditBehavior : IRequestBehavior
+{
+    [RuntimeAsyncMethodGeneration(false)]
+    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+        TRequest request,
+        RequestNext<TRequest, TResponse> next,
+        CancellationToken cancellationToken
+    )
+        where TRequest : IBaseRequest
+    {
+        Func<bool> check = () => request is IAudited && !cancellationToken.IsCancellationRequested;
+
+        if (request is IAudited && check())
         {
             throw ShopErrors.Closed();
         }

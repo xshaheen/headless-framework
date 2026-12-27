@@ -58,6 +58,10 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData("GET /keyed", "ShopEndpoints.Map → ClosedKeyed.Run → ShopErrors.Closed")]
     [InlineData("GET /unregistered", "ShopEndpoints.Map → Unregistered.Run → ShopErrors.Closed")]
     [InlineData("GET /decorator", "ShopEndpoints.Map → CountedStock.Take → ClosedStock.Take → ShopErrors.Closed")]
+    [InlineData(
+        "GET /decorator-lambda",
+        "ShopEndpoints.Map → CountedShelf<Order>.Take → ClosedShelf<Order>.Take → ShopErrors.Closed"
+    )]
     [InlineData("GET /all-registrations", "ShopEndpoints.Map → Pipeline.Run → ClosedStep.Run → ShopErrors.Closed")]
     [InlineData("GET /get-services", "ShopEndpoints.Map → ClosedCheck.Run → ShopErrors.Closed")]
     [InlineData("GET /interface-method-group", "ShopEndpoints.Map → ClosedPricing.Price → ShopErrors.Closed")]
@@ -79,6 +83,11 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData("GET /service-initializer", "ShopEndpoints.Map → new LazyVault → ShopErrors.Closed")]
     [InlineData("GET /new-generic", "ShopEndpoints.Map → Rules.New → new Broken → ShopErrors.Closed")]
     [InlineData("GET /bound", "ShopEndpoints.Map → Coupon.BindAsync → ShopErrors.Closed")]
+    [InlineData("GET /bound-constructor", "ShopEndpoints.Map → Coupon.BindAsync → ShopErrors.Closed")]
+    [InlineData("GET /bound-property", "ShopEndpoints.Map → Coupon.BindAsync → ShopErrors.Closed")]
+    [InlineData("GET /boxed", "ShopEndpoints.Map → Rules.CheckBoxed → ShopErrors.Closed")]
+    [InlineData("GET /request-type", "ShopEndpoints.Map → Rules.CheckAudited → ShopErrors.Closed")]
+    [InlineData("GET /static-constructor", "ShopEndpoints.Map → Fallback.Reason → ShopErrors.Closed")]
     [InlineData("GET /assigned-in-finally", "ShopEndpoints.Map → Rules.CheckAfterFinally → ShopErrors.Closed")]
     [InlineData("GET /template-method", "ShopEndpoints.Map → Report.Run → WeekendReport.Title → ShopErrors.Closed")]
     [InlineData("GET /static-abstract", "ShopEndpoints.Map → Rules.Create → Parcel.Create → ShopErrors.Closed")]
@@ -148,14 +157,52 @@ public sealed class RequireErrorCodesTests : TestBase
 
         _Failure(app)
             .Should()
-            .Contain("66 error code(s) an endpoint can answer but does not declare")
+            .Contain("72 error code(s) an endpoint can answer but does not declare")
             .And.NotContain("/clean")
             .And.NotContain("cannot follow")
             .And.NotContain("no code it reaches creates")
             .And.NotContain("SuspendedPricing");
     }
 
-    // Without the state machine the test would prove nothing about code the runtime suspends.
+    [Fact]
+    public async Task should_print_the_code_of_a_catalog_whose_constants_it_cannot_name()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapGet("/paused", static () =>
+                Error.Conflict(HandWrittenCatalog.Paused, "It is paused.").ToHttpResult()
+            )
+        );
+
+        _Failure(app).Should().Contain("Add .ProducesErrorCode(StatusCodes.Status409Conflict, \"shop:paused\").");
+    }
+
+    [Fact]
+    public async Task should_not_take_a_code_for_a_constant_after_another_method_could_change_it()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapGet("/changed", static () => Rules.FailChangedAsync(ShopEndpoints.Suspended))
+        );
+
+        _Failure(app)
+            .Should()
+            .Contain("  Rules.FailChangedAsync: creates an error (new ConflictError) whose code is no constant")
+            .And.NotContain("does not declare");
+    }
+
+    // Most applications still get a state machine from the compiler, and this repository's SDK turns it off.
+    [Theory]
+    [InlineData(typeof(Rules), nameof(Rules.CheckAsync))]
+    [InlineData(typeof(Rules), nameof(Rules.EnsureAsync))]
+    [InlineData(typeof(Rules), nameof(Rules.FailAsync))]
+    [InlineData(typeof(Rules), nameof(Rules.FailChangedAsync))]
+    [InlineData(typeof(Repository<Order>), nameof(Repository<>.GetAsync))]
+    [InlineData(typeof(DeferredAuditBehavior), nameof(DeferredAuditBehavior.Handle))]
+    public void should_have_a_sample_with_a_state_machine(Type type, string method)
+    {
+        type.GetMethod(method).Should().BeDecoratedWith<AsyncStateMachineAttribute>();
+    }
+
+    // With a state machine the test would prove nothing about code the runtime suspends.
     [Fact]
     public void should_have_a_sample_the_runtime_suspends()
     {

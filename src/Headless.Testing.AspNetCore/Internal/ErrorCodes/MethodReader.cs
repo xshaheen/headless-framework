@@ -30,6 +30,7 @@ internal sealed class MethodReader
     private readonly CodeLocation _location;
     private readonly MethodBase _body;
     private readonly bool _isStateMachine;
+    private readonly bool _isBehavior;
     private readonly List<Instruction> _instructions;
     private readonly Dictionary<int, int> _indexes = [];
     private readonly IList<ExceptionHandlingClause> _handlers;
@@ -49,6 +50,7 @@ internal sealed class MethodReader
         _location = location;
         _body = _FindBody(location.Method);
         _isStateMachine = _body != location.Method;
+        _isBehavior = MemberNames.WrittenTypeOf(location.Method)?.IsAssignableTo(typeof(IRequestBehavior)) is true;
 
         var body = _body.GetMethodBody()!;
 
@@ -140,7 +142,7 @@ internal sealed class MethodReader
             ?? method;
     }
 
-    private static StackValue[] _ArgumentsOf(CodeLocation location)
+    private StackValue[] _ArgumentsOf(CodeLocation location)
     {
         var parameters = location.Method.GetParameters().Select(_ValueOf);
 
@@ -160,12 +162,32 @@ internal sealed class MethodReader
         ];
     }
 
-    private static StackValue _ValueOf(ParameterInfo parameter)
+    private StackValue _ValueOf(ParameterInfo parameter)
     {
-        return StackValue.Of(parameter.ParameterType) with { Parameter = parameter.Position };
+        var declared = _isBehavior
+            ? parameter.Member.Module.ResolveMethod(parameter.Member.MetadataToken)!.GetParameters()[parameter.Position]
+            : parameter;
+
+        return _Declare(parameter.ParameterType, declared.ParameterType) with
+        {
+            Parameter = parameter.Position,
+        };
     }
 
-    // A variable whose address is taken, or a parameter that is written, keeps only its type.
+    // Dispatch closes a behavior over the request's own type, so a value of its type parameter is exactly that. Anywhere
+    // else another assembly can derive from the type.
+    private StackValue _Declare(Type type, Type declared)
+    {
+        return
+            _isBehavior
+            && declared.IsGenericParameter
+            && type is { IsAbstract: false }
+            && type.IsAssignableTo(typeof(IBaseRequest))
+            ? StackValue.Exactly(type)
+            : StackValue.Of(type);
+    }
+
+    // A variable whose address is taken, or a parameter that can be written, keeps only its type.
     private void _ForgetAssigned(Instruction instruction)
     {
         switch (instruction.Code)
@@ -177,25 +199,31 @@ internal sealed class MethodReader
             or ILOpCode.Starg_s
             or ILOpCode.Ldarga
             or ILOpCode.Ldarga_s when instruction.Operand is int index:
-                _arguments[index] = StackValue.Of(_arguments[index].Type!);
+                _arguments[index] = _arguments[index] with { Parameter = null };
                 break;
-            case ILOpCode.Stfld when instruction.Operand is FieldInfo field && _parameterFields.ContainsKey(field.Name):
-                if (_IsOwnField(field))
-                {
-                    _parameterFields[field.Name] = StackValue.Of(field.FieldType);
-                }
-
+            case ILOpCode.Stfld
+            or ILOpCode.Ldflda
+                when instruction.Operand is FieldInfo field
+                    && _parameterFields.TryGetValue(field.Name, out var parameter)
+                    && _IsOwnField(field):
+                _parameterFields[field.Name] = parameter with { Parameter = null };
                 break;
             default:
                 break;
         }
     }
 
-    // The initializers of a type run in one static constructor, one statement after the other.
+    // The initializers of a type run in one static constructor, one statement after the other. One the source declares
+    // can assign a field anywhere, so all of it counts. The compiler marks the types without one.
     private bool _FindInitializer(FieldInfo field, out int first, out int last)
     {
         first = 0;
-        last = -1;
+        last = _instructions.Count - 1;
+
+        if (!_body.DeclaringType!.Attributes.HasFlag(TypeAttributes.BeforeFieldInit))
+        {
+            return true;
+        }
 
         for (var index = 0; index < _instructions.Count; index++)
         {
@@ -375,11 +403,12 @@ internal sealed class MethodReader
                 stack.Pop();
                 stack.Push(StackValue.Of((Type)instruction.Operand!));
                 break;
-            case ILOpCode.Castclass or ILOpCode.Unbox_any or ILOpCode.Unbox:
+            case ILOpCode.Castclass:
                 stack.Push(stack.Pop().As((Type)instruction.Operand!));
                 break;
-            case ILOpCode.Box:
-                stack.Push(stack.Pop().As((Type)instruction.Operand!));
+            case ILOpCode.Box or ILOpCode.Unbox_any or ILOpCode.Unbox:
+                // A box is an object even when the value in it is false or zero.
+                stack.Push(stack.Pop().As((Type)instruction.Operand!) with { Truth = null });
                 break;
             case ILOpCode.Isinst:
                 var tested = (Type)instruction.Operand!;
@@ -564,7 +593,9 @@ internal sealed class MethodReader
         var isOwn =
             field.DeclaringType is { } type && MemberNames.IsGenerated(type) && (field.IsStatic || _IsOwnField(field));
 
-        return StackValue.Of(field.FieldType) with
+        var declared = _isBehavior ? field.Module.ResolveField(field.MetadataToken)! : field;
+
+        return _Declare(field.FieldType, declared.FieldType) with
         {
             Field = isOwn ? null : field,
         };
@@ -647,15 +678,7 @@ internal sealed class MethodReader
             return false;
         }
 
-        if (known.IsInterface)
-        {
-            return true;
-        }
-
-        // Dispatch closes a behavior over the request's own type, so a request nobody derives from is exactly that.
-        return type.IsInterface
-            ? !known.IsAssignableTo(typeof(IBaseRequest)) || CodeAssembly.Of(known.Assembly).HasDerived(known)
-            : known.IsAssignableFrom(type);
+        return known.IsInterface || type.IsInterface || known.IsAssignableFrom(type);
     }
 
     /// <summary>What holds before an instruction. Instances are shared and never change.</summary>

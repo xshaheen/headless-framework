@@ -15,15 +15,26 @@ internal static class MemberNames
     public static string Of(CodeLocation location) =>
         location.Field is { } field ? $"{Of(field.DeclaringType!)}.{_Clean(field.Name)}" : Of(location.Method);
 
-    public static string Of(MethodBase method)
+    /// <summary>The type whose source holds the method: the type around it for a closure, closed as the closure is.</summary>
+    public static Type? WrittenTypeOf(MethodBase method)
     {
         var type = method.DeclaringType;
 
         while (type is { DeclaringType: { } outer } && IsGenerated(type))
         {
-            type = outer;
+            // A nested type repeats the type parameters around it before its own.
+            type =
+                type.IsConstructedGenericType && outer.IsGenericTypeDefinition
+                    ? outer.MakeGenericType(type.GetGenericArguments()[..outer.GetGenericArguments().Length])
+                    : outer;
         }
 
+        return type;
+    }
+
+    public static string Of(MethodBase method)
+    {
+        var type = WrittenTypeOf(method);
         var name = type is null ? null : Of(type);
 
         var member = _Clean(method.Name);

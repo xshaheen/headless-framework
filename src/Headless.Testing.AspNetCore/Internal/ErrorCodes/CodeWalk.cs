@@ -2,8 +2,10 @@
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Headless.Api;
 using Headless.Mediator;
 using Headless.Primitives;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Testing.AspNetCore.Internal.ErrorCodes;
@@ -99,6 +101,16 @@ internal sealed class CodeWalk
         foreach (var parameter in location.Method.GetParameters())
         {
             _EnterParameter(node, parameter.ParameterType);
+
+            if (!parameter.IsDefined(typeof(AsParametersAttribute), inherit: true))
+            {
+                continue;
+            }
+
+            foreach (var (_, type, _) in AsParametersMembers.Of(parameter.ParameterType))
+            {
+                _EnterParameter(node, type);
+            }
         }
 
         if (_IsNamed(location.Method))
@@ -688,7 +700,7 @@ internal sealed class CodeWalk
             }
 
             // A decorator gets the service it wraps from its own registration, not from the provider.
-            var isDecorator = node.Location.Method.DeclaringType?.IsAssignableTo(type) is true;
+            var isDecorator = MemberNames.WrittenTypeOf(node.Location.Method)?.IsAssignableTo(type) is true;
 
             if (isDecorator)
             {
