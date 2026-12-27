@@ -241,29 +241,20 @@ internal sealed class NatsConsumerClient(
         return subjects;
     }
 
-    // Removes subjects subsumed by a broader '.>' wildcard in the same set. JetStream rejects a stream config
-    // whose subject list overlaps (e.g. "a.b.>" together with "a.b.foo"), so a union that mixes a catch-all
-    // wildcard with the exact leaf subjects it already covers must be collapsed to the wildcard alone. A bare
-    // token equal to the wildcard's base (e.g. "a.b" vs "a.b.>") is NOT subsumed and is kept.
+    // Removes subjects covered by a broader wildcard ('*' or '>') in the same set. JetStream rejects a stream config
+    // whose subject list overlaps (e.g. "orders.*" with "orders.placed", or "a.b.>" with "a.b.foo"), so a union that
+    // mixes a wildcard with subjects it already covers collapses to the covering wildcard. A bare token equal to a
+    // '.>' wildcard's base (e.g. "a.b" vs "a.b.>") is NOT covered and is kept.
     internal static List<string> PruneOverlappingSubjects(IEnumerable<string> subjects)
     {
         var all = subjects.Distinct(StringComparer.Ordinal).ToList();
 
-        var wildcardBases = all.Where(s => s.EndsWith(".>", StringComparison.Ordinal))
-            .Select(s => s[..^1]) // "a.b.>" -> "a.b."
-            .ToList();
-
-        if (wildcardBases.Count == 0)
-        {
-            return all;
-        }
-
         return
         [
-            .. all.Where(s =>
-                !wildcardBases.Exists(prefix =>
-                    !string.Equals(s, prefix + ">", StringComparison.Ordinal)
-                    && s.StartsWith(prefix, StringComparison.Ordinal)
+            .. all.Where(subject =>
+                !all.Exists(other =>
+                    !string.Equals(other, subject, StringComparison.Ordinal)
+                    && NatsStreamReconciliation.Covers(other, subject)
                 )
             ),
         ];
@@ -677,12 +668,18 @@ internal sealed class NatsConsumerClient(
             }
             catch (NatsJSApiException ex)
             {
-                recordConsumeFailureOrThrow(ex);
+                // A 4xx JetStream API error (such as permissions violation or invalid request) is a refusal the server
+                // answered, not an outage; only 5xx server failures report ConnectError or escalate into a
+                // BrokerConnectionException toward broker reachability.
+                if (ex.Error.Code >= 500)
+                {
+                    recordConsumeFailureOrThrow(ex);
+                }
 
                 OnLogCallback?.Invoke(
                     new LogMessageEventArgs
                     {
-                        LogType = MqLogType.ConnectError,
+                        LogType = ex.Error.Code >= 500 ? MqLogType.ConnectError : MqLogType.AsyncErrorEvent,
                         Reason = $"JetStream API error for stream '{streamName}', will retry: {ex}",
                     }
                 );

@@ -1256,10 +1256,13 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             );
         }
 
+        var isUnreachable = KafkaTransport.IsBrokerUnreachable(e.Code);
         var logArgs = new LogMessageEventArgs
         {
-            LogType = MqLogType.ServerConnError,
-            Reason = $"An error occurred during connect kafka --> {e.Reason}",
+            LogType = isUnreachable ? MqLogType.ServerConnError : MqLogType.ConsumeError,
+            Reason = isUnreachable
+                ? $"An error occurred during connect kafka --> {e.Reason}"
+                : $"Kafka consumer error ({e.Code}): {e.Reason}",
         };
         _Log(logArgs);
     }

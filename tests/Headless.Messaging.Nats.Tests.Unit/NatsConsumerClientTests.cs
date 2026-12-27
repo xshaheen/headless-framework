@@ -174,6 +174,15 @@ public sealed class NatsConsumerClientTests : TestBase
     }
 
     [Fact]
+    public void should_prune_subjects_covered_by_single_token_and_multi_token_wildcards()
+    {
+        NatsConsumerClient
+            .PruneOverlappingSubjects(["orders.*", "orders.placed", "events.>", "events.*", "bare", "bare.>"])
+            .Should()
+            .Equal("orders.*", "events.>", "bare", "bare.>");
+    }
+
+    [Fact]
     public void should_name_one_bus_durable_per_consumer_identity()
     {
         NatsPhysicalAddress.BusDurable("", "payments").Should().Be("bus_payments");
@@ -1733,6 +1742,127 @@ public sealed class NatsConsumerClientTests : TestBase
 
         // Must exit promptly on shutdown without waiting for listenCts or throwing ObjectDisposedException.
         await consumeTask.Bounded(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task should_still_invoke_on_reestablished_when_every_instance_reconnect_ping_fails()
+    {
+        var reestablished = _Tcs();
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient(onLog: logs.Enqueue);
+        client.AttachReestablishedCallback(_ =>
+        {
+            reestablished.TrySetResult();
+            return Task.CompletedTask;
+        });
+        client.Ready.TrySetResult();
+
+        var connection = Substitute.For<INatsConnection>();
+        connection
+            .PingAsync(Arg.Any<CancellationToken>())
+            .Returns<ValueTask<TimeSpan>>(_ => ValueTask.FromException<TimeSpan>(new NatsTimeoutException()));
+
+        var listener = new NatsEveryInstanceListener(client, "test-group", TimeProvider.System, connection);
+
+        var onDisconnected = typeof(NatsEveryInstanceListener).GetMethod(
+            "_OnConnectionDisconnectedAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+        var onOpened = typeof(NatsEveryInstanceListener).GetMethod(
+            "_OnConnectionOpenedAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+
+        await (ValueTask)onDisconnected.Invoke(listener, [connection, new NatsEventArgs("disconnected")])!;
+        await (ValueTask)onOpened.Invoke(listener, [connection, new NatsEventArgs("opened")])!;
+
+        await reestablished.Task.Bounded(TimeSpan.FromSeconds(5));
+        logs.Should().Contain(log => log.LogType == MqLogType.ExceptionReceived);
+    }
+
+    [Fact]
+    public async Task should_not_invoke_on_reestablished_when_every_instance_client_disposes_during_reconnect_ping()
+    {
+        var reestablishedCalls = 0;
+        var pingStarted = _Tcs();
+        var releasePing = _Tcs<TimeSpan>();
+        await using var client = _CreateClient();
+        client.AttachReestablishedCallback(_ =>
+        {
+            Interlocked.Increment(ref reestablishedCalls);
+            return Task.CompletedTask;
+        });
+        client.Ready.TrySetResult();
+
+        var connection = Substitute.For<INatsConnection>();
+        connection
+            .PingAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                pingStarted.TrySetResult();
+                return new ValueTask<TimeSpan>(releasePing.Task);
+            });
+
+        var listener = new NatsEveryInstanceListener(client, "test-group", TimeProvider.System, connection);
+
+        var onDisconnected = typeof(NatsEveryInstanceListener).GetMethod(
+            "_OnConnectionDisconnectedAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+        var onOpened = typeof(NatsEveryInstanceListener).GetMethod(
+            "_OnConnectionOpenedAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+
+        await (ValueTask)onDisconnected.Invoke(listener, [connection, new NatsEventArgs("disconnected")])!;
+        var openedTask = ((ValueTask)onOpened.Invoke(listener, [connection, new NatsEventArgs("opened")])!).AsTask();
+        await pingStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        await client.DisposeAsync();
+        releasePing.SetResult(TimeSpan.FromMilliseconds(1));
+        await openedTask.Bounded(TimeSpan.FromSeconds(5));
+
+        Volatile.Read(ref reestablishedCalls).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_report_connect_error_when_jetstream_returns_a_4xx_api_refusal()
+    {
+        // Inject 6 consecutive 4xx refusals (past default MaxConsecutiveConsumeFailures = 5) before recovering to prove
+        // persistent client refusals neither emit ConnectError nor escalate into BrokerConnectionException.
+        var time = new TimerSignalingFakeTimeProvider();
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        var attempts = 0;
+        var recovered = _Tcs();
+
+        await using var client = _CreateClient(
+            timeProvider: time,
+            consumerFactory: (_, _, token) =>
+            {
+                if (Interlocked.Increment(ref attempts) <= 6)
+                {
+                    return Task.FromException<INatsJSConsumer>(
+                        new NatsJSApiException(new ApiError { Code = 403, Description = "permissions violation" })
+                    );
+                }
+
+                recovered.TrySetResult();
+                return Task.FromResult(_Consumer((_, ct) => _Deliver(ct)));
+            },
+            onLog: logs.Enqueue
+        );
+
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        for (var i = 0; i < 6; i++)
+        {
+            await time.WaitForTimerAsync(AbortToken);
+            time.Advance(TimeSpan.FromMinutes(2));
+        }
+
+        await recovered.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        logs.Should().NotContain(args => args.LogType == MqLogType.ConnectError);
+        logs.Count(args => args.LogType == MqLogType.AsyncErrorEvent).Should().Be(6);
     }
 
     [Fact]

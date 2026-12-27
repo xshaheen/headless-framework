@@ -52,6 +52,7 @@ public sealed class RabbitMqValidationTests : TestBase
     [InlineData("invalid#name")]
     [InlineData("invalid!name")]
     [InlineData("invalid/name")]
+    [InlineData("orders\n")]
     public void should_reject_queue_name_with_invalid_characters(string invalidName)
     {
         // given, When
@@ -104,6 +105,7 @@ public sealed class RabbitMqValidationTests : TestBase
     [InlineData("invalid name")]
     [InlineData("invalid@name")]
     [InlineData("invalid#name")]
+    [InlineData("exchange\n")]
     public void should_reject_exchange_name_with_invalid_characters(string invalidName)
     {
         // given, When
@@ -155,6 +157,7 @@ public sealed class RabbitMqValidationTests : TestBase
     [Theory]
     [InlineData("invalid name")]
     [InlineData("invalid@name")]
+    [InlineData("orders\n")]
     public void should_reject_topic_name_with_invalid_characters(string invalidName)
     {
         // given, When

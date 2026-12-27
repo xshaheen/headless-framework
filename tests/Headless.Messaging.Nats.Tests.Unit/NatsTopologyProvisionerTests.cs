@@ -273,6 +273,59 @@ public sealed class NatsTopologyProvisionerTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_purge_with_provisioning_error_when_a_bus_stream_does_not_exist()
+    {
+        // given - a Bus-only topology with no streams provisioned on the broker
+        var topology = new MessagingTopology(
+            [
+                new TopologySubscription(
+                    "billing",
+                    MessageLane.Bus,
+                    ConsumerSubscriptionKind.Competing,
+                    ["orders.placed"]
+                ),
+            ],
+            []
+        );
+
+        // when
+        var act = () => _provisioner.PurgeAsync(topology, AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*stream '{_StreamName(MessageLane.Bus, "orders.placed")}'*resources provision*");
+    }
+
+    [Fact]
+    public async Task should_fail_purge_with_provisioning_error_when_a_bus_durable_does_not_exist()
+    {
+        // given - the Bus stream exists, but the durable has not been provisioned
+        var busStream = _StreamName(MessageLane.Bus, "orders.placed");
+        _broker.Streams[busStream] = new StreamConfig { Name = busStream, Subjects = ["headless.bus.orders.>"] };
+        var topology = new MessagingTopology(
+            [
+                new TopologySubscription(
+                    "billing",
+                    MessageLane.Bus,
+                    ConsumerSubscriptionKind.Competing,
+                    ["orders.placed"]
+                ),
+            ],
+            []
+        );
+
+        // when
+        var act = () => _provisioner.PurgeAsync(topology, AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ResourceProvisioningException>()
+            .WithMessage($"*durable consumer '{busStream}/{_BusDurable("billing")}'*resources provision*");
+        _broker.Consumers.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_delete_only_this_hosts_durables_and_keep_every_stream()
     {
         // given - another service also reads the Bus orders stream, and no other consumer reads the Queue stream

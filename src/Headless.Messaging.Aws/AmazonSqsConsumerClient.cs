@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Amazon.Runtime;
@@ -442,9 +443,24 @@ internal sealed class AmazonSqsConsumerClient(
                 }
                 catch (Exception ex)
                 {
-                    // The loop retries on its own, so the host hears of the outage only through this report.
+                    // The loop retries on its own, so the host hears of a broker outage only through this report.
+                    // A refusal SQS answered (4xx such as AccessDenied) proves AWS is reachable, so it never trips
+                    // BrokerUnreachable and clears any earlier outage report.
                     _logger.SqsReceiveFailed(ex, subscriptionName);
-                    _reachability.ReportFailure(OnLogCallback, ex);
+                    if (AwsBrokerFailures.IsUnreachable(ex))
+                    {
+                        _reachability.ReportFailure(OnLogCallback, ex);
+                    }
+                    else if (
+                        ex is AmazonServiceException
+                        {
+                            StatusCode: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError,
+                        }
+                    )
+                    {
+                        _reachability.ReportSuccess(OnLogCallback);
+                    }
+
                     retryDelay = _NextBackoff(retryDelay);
                     await _timeProvider.Delay(retryDelay, receiveToken).ConfigureAwait(false);
                     continue;

@@ -692,6 +692,80 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_complete_readiness_while_paused_at_startup_and_start_consuming_on_resume()
+    {
+        await using var client = _CreateClient();
+        _channel.IsClosed.Returns(false);
+
+        using var cts = new CancellationTokenSource();
+        await client.PauseAsync(AbortToken);
+
+        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        try
+        {
+            // Readiness must complete immediately while paused so startup/restarts never deadlock behind an open circuit.
+            await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            _CountBasicConsumeCalls().Should().Be(0);
+
+            await client.ResumeAsync(AbortToken);
+            _CountBasicConsumeCalls().Should().Be(1);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await listeningTask;
+        }
+    }
+
+    [Fact]
+    public async Task should_not_start_consuming_or_throw_object_disposed_when_shutdown_runs_while_paused()
+    {
+        await using var client = _CreateClient();
+        _channel.IsClosed.Returns(false);
+        await client.PauseAsync(AbortToken);
+
+        using var cts = new CancellationTokenSource();
+        var listeningTask = client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // Shutdown releases the pause gate without cancelling cts first.
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await listeningTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        _CountBasicConsumeCalls().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_throw_object_disposed_when_shutdown_runs_while_pause_is_in_flight()
+    {
+        await using var client = _CreateClient();
+        _channel.IsClosed.Returns(false);
+        _ConfigureBasicConsume("tag-1");
+
+        var cancelStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _channel
+            .BasicCancelAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                cancelStarted.TrySetResult();
+                await allowCancel.Task;
+            });
+
+        await _WhileListeningAsync(client, async () =>
+        {
+            var pauseTask = client.PauseAsync(AbortToken).AsTask();
+            await cancelStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+            var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+            allowCancel.SetResult();
+
+            await pauseTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            await shutdownTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        });
+    }
+
+    [Fact]
     public async Task should_not_start_consuming_when_pause_wins_after_startup_gate()
     {
         var beforeStartLock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

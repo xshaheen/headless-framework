@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -118,7 +119,11 @@ internal interface IConnectionChannelPool
 /// <summary>Default implementation of <see cref="IConnectionChannelPool"/>.</summary>
 internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposable, IAsyncDisposable
 {
+#pragma warning disable CA2213 // Fix makes the code worse: disposing semaphores while in-flight Rent/GetConnectionAsync holds them throws ObjectDisposedException from catch/finally; SemaphoreSlim allocates no WaitHandle unless AvailableWaitHandle is read.
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
+    private readonly SemaphoreSlim _poolSemaphore;
+#pragma warning restore CA2213
+    private readonly Lock _connectionStateLock = new();
 
     private readonly Func<CancellationToken, Task<IConnection>> _connectionActivator;
     private readonly Func<CancellationToken, Task<IConnection>> _nonRecoveringConnectionActivator;
@@ -136,12 +141,11 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     // The timestamp, on _recoveryClock, at which the current connection was first seen lost; 0 while it is open.
     private long _lostSince;
 
-    // One ensure per Queue-lane queue per process. The Lazy keeps concurrent first publishes on one declare; a failed
-    // declare is removed, so the next publish tries again.
-    private readonly ConcurrentDictionary<string, Lazy<Task>> _publishQueues = new(StringComparer.Ordinal);
+    // One ensure per Queue-lane queue per process. The in-flight runner evicts a failed check before completing its
+    // shared task so retries never join a finished failure and cancelled waits never leave a stale fault cached.
+    private readonly ConcurrentDictionary<string, PublishQueueCheck> _publishQueues = new(StringComparer.Ordinal);
     private readonly ILogger<ConnectionChannelPool> _logger;
     private readonly ConcurrentQueue<IChannel> _pool;
-    private readonly SemaphoreSlim _poolSemaphore;
     private IConnection? _connection;
 
     private int _count;
@@ -223,6 +227,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     // the initial slot count is exceeded.
     async Task<IChannel> IConnectionChannelPool.Rent(CancellationToken cancellationToken)
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
         await _poolSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
@@ -231,7 +236,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         }
         catch
         {
-            _poolSemaphore.Release();
+            _ReleaseSlot();
             throw;
         }
     }
@@ -278,7 +283,9 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public async Task<IConnection> GetConnectionAsync(CancellationToken cancellationToken = default)
     {
-        if (_connection is { } current && _IsUsable(current))
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
+        if (Volatile.Read(ref _connection) is { } current && _IsUsable(current))
         {
             return current;
         }
@@ -286,15 +293,44 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         await _connectionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_connection is { } connection && _IsUsable(connection))
+            Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
+            if (Volatile.Read(ref _connection) is { } connection && _IsUsable(connection))
             {
                 return connection;
             }
 
-            _connection?.Dispose();
+            IConnection? previous;
+            lock (_connectionStateLock)
+            {
+                previous = _connection;
+                _connection = null;
+            }
+
+            previous?.Dispose();
             Interlocked.Exchange(ref _lostSince, 0);
-            _connection = await _connectionActivator(cancellationToken).ConfigureAwait(false);
-            return _connection;
+            var created = await _connectionActivator(cancellationToken).ConfigureAwait(false);
+
+            var disposed = false;
+            lock (_connectionStateLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    disposed = true;
+                }
+                else
+                {
+                    _connection = created;
+                }
+            }
+
+            if (disposed)
+            {
+                await created.DisposeAsync().ConfigureAwait(false);
+                throw new ObjectDisposedException(nameof(ConnectionChannelPool));
+            }
+
+            return created;
         }
         finally
         {
@@ -347,15 +383,10 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         cancellationToken.ThrowIfCancellationRequested();
 
         var queueName = RabbitMqPhysicalAddress.Queue(HostPrefix, MessageLane.Queue, messageName, messageName);
-        var entry = _publishQueues.GetOrAdd(
-            queueName,
-            static (queue, pool) => new Lazy<Task>(() => pool._RequirePublishQueueAsync(queue)),
-            this
-        );
+        var check = _publishQueues.GetOrAdd(queueName, static _ => new PublishQueueCheck());
+        check.Start(this, queueName);
 
-        return entry.Value.IsCompletedSuccessfully
-            ? Task.CompletedTask
-            : _AwaitPublishQueueAsync(queueName, entry, cancellationToken);
+        return check.Task.IsCompletedSuccessfully ? Task.CompletedTask : check.Task.WaitAsync(cancellationToken);
     }
 
     public void ForgetQueueForPublish(string messageName)
@@ -366,17 +397,35 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         );
     }
 
-    private async Task _AwaitPublishQueueAsync(string queueName, Lazy<Task> entry, CancellationToken cancellationToken)
+    internal bool TryGetInFlightPublishQueueCheck(string messageName, out Task? task)
+    {
+        var queueName = RabbitMqPhysicalAddress.Queue(HostPrefix, MessageLane.Queue, messageName, messageName);
+        if (_publishQueues.TryGetValue(queueName, out var check))
+        {
+            task = check.Task;
+            return true;
+        }
+
+        task = null;
+        return false;
+    }
+
+    private async Task _RunPublishQueueCheckAsync(string queueName, PublishQueueCheck check)
     {
         try
         {
-            await entry.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await _RequirePublishQueueAsync(queueName).ConfigureAwait(false);
+            check.SetResult();
         }
-        catch when (entry.Value.IsFaulted || entry.Value.IsCanceled)
+#pragma warning disable CA1031 // False positive: the exception is propagated to all waiters via check.SetException.
+        catch (Exception ex)
+#pragma warning restore CA1031
         {
-            // Only this entry: a concurrent caller may already have replaced it with a fresh attempt.
-            _publishQueues.TryRemove(KeyValuePair.Create(queueName, entry));
-            throw;
+            // Evict before completing the shared task so retries from a waiter's continuation never join a finished failure.
+            _publishQueues.TryRemove(KeyValuePair.Create(queueName, check));
+            check.SetException(ex);
+            // Observe the fault so cancelling the sole waiter does not raise UnobservedTaskException.
+            _ = check.Task.Exception;
         }
     }
 
@@ -405,36 +454,51 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public void Dispose()
     {
-        Volatile.Write(ref _disposed, 1);
-        _maxSize = 0;
+        IConnection? connection;
+        lock (_connectionStateLock)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _maxSize, 0);
+            connection = _connection;
+            _connection = null;
+        }
 
         while (_pool.TryDequeue(out var channel))
         {
             channel.Dispose();
         }
 
-        _connection?.Dispose();
-        _poolSemaphore.Dispose();
-        _connectionLock.Dispose();
+        connection?.Dispose();
     }
 
     public async ValueTask DisposeAsync()
     {
-        Volatile.Write(ref _disposed, 1);
-        _maxSize = 0;
+        IConnection? connection;
+        lock (_connectionStateLock)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _maxSize, 0);
+            connection = _connection;
+            _connection = null;
+        }
 
         while (_pool.TryDequeue(out var channel))
         {
             await channel.DisposeAsync().ConfigureAwait(false);
         }
 
-        if (_connection != null)
+        if (connection != null)
         {
-            await _connection.DisposeAsync().ConfigureAwait(false);
+            await connection.DisposeAsync().ConfigureAwait(false);
         }
-
-        _poolSemaphore.Dispose();
-        _connectionLock.Dispose();
     }
 
     private static ConnectionFactory _CreateFactory(RabbitMqMessagingOptions options, bool automaticRecovery)
@@ -465,27 +529,55 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     {
         if (hostName.Contains(',', StringComparison.Ordinal))
         {
-            // A parsed endpoint carries the client's default body limit, not the factory's, so each one is rebuilt
-            // with the factory's body limit; TLS is set first, because an endpoint without a port resolves the default
-            // port from it.
-            var endpoints = AmqpTcpEndpoint
-                .ParseMultiple(hostName)
-                .Select(endpoint =>
-                {
-                    endpoint.Ssl = factory.Ssl;
-                    return new AmqpTcpEndpoint(
-                        endpoint.HostName,
-                        endpoint.Port,
-                        factory.Ssl,
-                        factory.MaxInboundMessageBodySize
-                    );
-                })
-                .ToArray();
-
+            var endpoints = ParseClusterEndpoints(factory, hostName);
             return cancellationToken => factory.CreateConnectionAsync(endpoints, cancellationToken);
         }
 
         return cancellationToken => factory.CreateConnectionAsync(cancellationToken);
+    }
+
+    internal static AmqpTcpEndpoint[] ParseClusterEndpoints(ConnectionFactory factory, string hostName)
+    {
+        // A parsed endpoint carries the client's default body limit and ignores factory.Port when the entry omits an
+        // inline ':port', so each endpoint is rebuilt with factory.Port (for port-less entries), factory.Ssl, and
+        // factory.MaxInboundMessageBodySize.
+        var endpoints = new List<AmqpTcpEndpoint>();
+
+        foreach (var raw in hostName.Split(','))
+        {
+            var entry = raw.Trim();
+            if (entry.Length == 0)
+            {
+                continue;
+            }
+
+            var parsed = AmqpTcpEndpoint.Parse(entry);
+            parsed.Ssl = factory.Ssl;
+
+            var port =
+                !_HasExplicitPort(entry) && factory.Port != AmqpTcpEndpoint.UseDefaultPort ? factory.Port : parsed.Port;
+
+            endpoints.Add(new AmqpTcpEndpoint(parsed.HostName, port, factory.Ssl, factory.MaxInboundMessageBodySize));
+        }
+
+        return [.. endpoints];
+    }
+
+    private static bool _HasExplicitPort(string entry)
+    {
+        if (entry[0] == '[')
+        {
+            var closeBracket = entry.IndexOf(']', StringComparison.Ordinal);
+            if (closeBracket < 0 || closeBracket + 1 >= entry.Length || entry[closeBracket + 1] != ':')
+            {
+                return false;
+            }
+
+            return !string.IsNullOrWhiteSpace(entry[(closeBracket + 2)..]);
+        }
+
+        var colon = entry.AsSpan().LastIndexOf(':');
+        return colon >= 0 && !string.IsNullOrWhiteSpace(entry[(colon + 1)..]);
     }
 
     // Applied after ConnectionFactoryOptions: a caller's recovery settings hold for the shared connection, but a
@@ -503,15 +595,21 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_pool.TryDequeue(out var model))
+        while (_pool.TryDequeue(out var pooled))
         {
             Interlocked.Decrement(ref _count);
 
             Debug.Assert(_count >= 0);
 
-            return model;
+            if (pooled.IsOpen)
+            {
+                return pooled;
+            }
+
+            await pooled.DisposeAsync().ConfigureAwait(false);
         }
 
+        IChannel? model = null;
         try
         {
             var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -522,6 +620,20 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         }
         catch (Exception e)
         {
+            if (model is not null)
+            {
+                try
+                {
+                    await model.DisposeAsync().ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Best-effort cleanup must not mask the primary creation failure.
+                catch (Exception disposeEx)
+#pragma warning restore CA1031
+                {
+                    _logger.ChannelModelCreateFailed(disposeEx);
+                }
+            }
+
             _logger.ChannelModelCreateFailed(e);
             throw;
         }
@@ -549,20 +661,55 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public bool Return(IChannel channel)
     {
-        if (Interlocked.Increment(ref _count) <= _maxSize && channel.IsOpen)
+        if (Volatile.Read(ref _disposed) == 0 && channel.IsOpen)
         {
-            _pool.Enqueue(channel);
+            if (Interlocked.Increment(ref _count) <= Volatile.Read(ref _maxSize))
+            {
+                _pool.Enqueue(channel);
 
-            return true;
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    while (_pool.TryDequeue(out var stranded))
+                    {
+                        Interlocked.Decrement(ref _count);
+                        stranded.Dispose();
+                    }
+
+                    return false;
+                }
+
+                return true;
+            }
+
+            Interlocked.Decrement(ref _count);
         }
 
         channel.Dispose();
 
-        Interlocked.Decrement(ref _count);
-
-        Debug.Assert(_maxSize == 0 || _pool.Count <= _maxSize);
+        var maxSize = Volatile.Read(ref _maxSize);
+        Debug.Assert(maxSize == 0 || _pool.Count <= maxSize);
 
         return false;
+    }
+
+    private sealed class PublishQueueCheck
+    {
+        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _started;
+
+        public Task Task => _completion.Task;
+
+        public void Start(ConnectionChannelPool pool, string queueName)
+        {
+            if (Interlocked.CompareExchange(ref _started, 1, 0) == 0)
+            {
+                _ = pool._RunPublishQueueCheckAsync(queueName, this);
+            }
+        }
+
+        public void SetResult() => _completion.TrySetResult();
+
+        public void SetException(Exception exception) => _completion.TrySetException(exception);
     }
 }
 

@@ -65,4 +65,17 @@ public sealed class NamedRabbitMqSetupTests : TestBase
         transport.Provisioners.Should().ContainSingle();
         transport.Capabilities.Providers.Should().Contain(p => p.Role == MessagingProviderRole.Transport);
     }
+
+    [Fact]
+    public void should_throw_argument_null_when_use_rabbitmq_host_name_is_null()
+    {
+        var services = new ServiceCollection();
+
+        var defaultAct = () => services.AddHeadlessMessaging(setup => setup.UseRabbitMq((string)null!));
+        var namedAct = () =>
+            services.AddHeadlessMessaging(setup => setup.AddTransport(_Partner).UseRabbitMq((string)null!));
+
+        defaultAct.Should().Throw<ArgumentNullException>().WithParameterName("hostName");
+        namedAct.Should().Throw<ArgumentNullException>().WithParameterName("hostName");
+    }
 }

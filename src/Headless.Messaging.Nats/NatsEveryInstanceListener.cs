@@ -17,7 +17,7 @@ internal sealed class NatsEveryInstanceListener
     private readonly NatsConsumerClient _owner;
     private readonly string _subscriptionName;
     private readonly TimeProvider _timeProvider;
-    private readonly NatsConnection _connection;
+    private readonly INatsConnection _connection;
 
     /// <summary>Creates the listener and subscribes to the connection events that report gaps.</summary>
     /// <param name="owner">The client this listener receives for; it owns the pause gate, receive tokens, and dispatch.</param>
@@ -28,7 +28,7 @@ internal sealed class NatsEveryInstanceListener
         NatsConsumerClient owner,
         string subscriptionName,
         TimeProvider timeProvider,
-        NatsConnection connection
+        INatsConnection connection
     )
     {
         _owner = owner;
@@ -284,10 +284,10 @@ internal sealed class NatsEveryInstanceListener
     private async ValueTask _OnConnectionOpenedAsync(object? sender, NatsEventArgs args)
     {
         if (
-            Interlocked.Exchange(ref _connectionLost, 0) == 0
+            _owner.IsDisposed
             || !_owner.Ready.Task.IsCompletedSuccessfully
-            || _owner.IsDisposed
             || _owner.OnReestablished is not { } onReestablished
+            || Interlocked.Exchange(ref _connectionLost, 0) == 0
         )
         {
             return;
@@ -296,7 +296,30 @@ internal sealed class NatsEveryInstanceListener
         try
         {
             await _connection.PingAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!_owner.IsDisposed)
+            {
+                // A throwing event handler would reach the SDK's event loop. The SUB was already re-sent, so still
+                // report the gap after logging the failed confirmation ping.
+                _owner.OnLogCallback?.Invoke(
+                    new LogMessageEventArgs
+                    {
+                        LogType = MqLogType.ExceptionReceived,
+                        Reason = $"Confirming a re-established NATS every-instance subscription failed: {ex}",
+                    }
+                );
+            }
+        }
 
+        if (_owner.IsDisposed)
+        {
+            return;
+        }
+
+        try
+        {
             await onReestablished(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)

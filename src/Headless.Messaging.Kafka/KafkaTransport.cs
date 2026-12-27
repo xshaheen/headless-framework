@@ -113,21 +113,21 @@ internal sealed class KafkaTransport(ILogger<KafkaTransport> logger, IKafkaProdu
                     or ErrorCode.SaslAuthenticationFailed,
             };
 
-    // Delivery that timed out or found no broker counts; a message the broker refused, such as one over the size limit,
-    // does not.
+    // Delivery or broker error that timed out or found no broker counts; a refusal the broker answered, such as a
+    // missing topic, authorization denial, or message over the size limit, does not.
+    internal static bool IsBrokerUnreachable(ErrorCode code) =>
+        code
+            is ErrorCode.Local_Transport
+                or ErrorCode.Local_AllBrokersDown
+                or ErrorCode.Local_MsgTimedOut
+                or ErrorCode.Local_TimedOut
+                or ErrorCode.Local_Resolve
+                or ErrorCode.NetworkException
+                or ErrorCode.RequestTimedOut
+                or ErrorCode.BrokerNotAvailable;
+
     internal static bool IsBrokerUnreachable(Exception exception) =>
-        exception
-            is KafkaException
-            {
-                Error.Code: ErrorCode.Local_Transport
-                    or ErrorCode.Local_AllBrokersDown
-                    or ErrorCode.Local_MsgTimedOut
-                    or ErrorCode.Local_TimedOut
-                    or ErrorCode.Local_Resolve
-                    or ErrorCode.NetworkException
-                    or ErrorCode.RequestTimedOut
-                    or ErrorCode.BrokerNotAvailable,
-            }
+        (exception is KafkaException kafkaException && IsBrokerUnreachable(kafkaException.Error.Code))
         || BrokerFailures.IsConnectivity(exception);
 
     public ValueTask DisposeAsync()

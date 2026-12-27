@@ -360,6 +360,9 @@ internal sealed class RabbitMqBasicConsumer(
         return headers;
     }
 
+    private static readonly long _MinUnixSeconds = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long _MaxUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
     /// <summary>
     /// Reads the AMQP properties that complete a raw envelope: the producer's <c>message-id</c> and its
     /// <c>timestamp</c>.
@@ -367,14 +370,18 @@ internal sealed class RabbitMqBasicConsumer(
     /// <remarks>
     /// There is no position fallback. A delivery tag is scoped to its channel, restarts at 1 on every channel, and changes
     /// when the broker redelivers, so it cannot identify a message; a raw delivery without <c>message-id</c> is therefore
-    /// malformed. The AMQP timestamp is whole Unix seconds, and only the producer sets it.
+    /// malformed. The AMQP timestamp is whole Unix seconds, and only the producer sets it; out-of-range values are ignored.
     /// </remarks>
     internal static NativeEnvelopeFacts ReadNativeFacts(IReadOnlyBasicProperties properties)
     {
         var producerMessageId = properties.IsMessageIdPresent() ? properties.MessageId : null;
-        DateTimeOffset? storedAt = properties.IsTimestampPresent()
-            ? DateTimeOffset.FromUnixTimeSeconds(properties.Timestamp.UnixTime)
-            : null;
+        DateTimeOffset? storedAt =
+            properties.IsTimestampPresent()
+            && properties.Timestamp.UnixTime is var unixTime
+            && unixTime >= _MinUnixSeconds
+            && unixTime <= _MaxUnixSeconds
+                ? DateTimeOffset.FromUnixTimeSeconds(unixTime)
+                : null;
 
         return new NativeEnvelopeFacts(producerMessageId, PositionId: null, storedAt);
     }

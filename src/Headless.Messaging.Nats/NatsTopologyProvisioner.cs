@@ -120,11 +120,37 @@ internal sealed class NatsTopologyProvisioner(
                 continue;
             }
 
-            await _DeleteConsumerAsync(js, durable.Stream, durable.Binding.Durable, cancellationToken)
-                .ConfigureAwait(false);
-            _ = await NatsDurableBinder
-                .BindAsync(js, durable.Stream, durable.Config, durable.Binding.LegacyDurables, _Warn, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                _ = await js.DeleteConsumerAsync(durable.Stream, durable.Binding.Durable, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (NatsJSApiException ex) when (NatsDurableBinder.IsConsumerNotFound(ex))
+            {
+                throw NatsTopologyErrors.Missing("durable consumer", $"{durable.Stream}/{durable.Binding.Durable}", ex);
+            }
+            catch (NatsJSApiException ex) when (NatsStreamProvisioner.IsStreamNotFound(ex))
+            {
+                throw NatsTopologyErrors.Missing("stream", durable.Stream, ex);
+            }
+
+            try
+            {
+                _ = await NatsDurableBinder
+                    .BindAsync(
+                        js,
+                        durable.Stream,
+                        durable.Config,
+                        durable.Binding.LegacyDurables,
+                        _Warn,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (NatsJSApiException ex) when (NatsStreamProvisioner.IsStreamNotFound(ex))
+            {
+                throw NatsTopologyErrors.Missing("stream", durable.Stream, ex);
+            }
         }
     }
 

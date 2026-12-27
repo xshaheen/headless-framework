@@ -378,6 +378,76 @@ public sealed class NatsStreamProvisionerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_and_reconcile_an_existing_stream_when_max_age_is_cleared_to_zero()
+    {
+        // given - a live stream still has the 7-day default age limit, while the app opted out with TimeSpan.Zero
+        var js = Substitute.For<INatsJSContext>();
+        var live = _CreateStream(
+            new StreamConfig
+            {
+                Name = "headless-bus-orders",
+                Subjects = ["headless.bus.orders.>"],
+                Storage = StreamConfigStorage.File,
+                Retention = StreamConfigRetention.Interest,
+                NoAck = false,
+                MaxAge = TimeSpan.FromDays(7),
+                DuplicateWindow = TimeSpan.FromMinutes(2),
+            }
+        );
+        js.GetStreamAsync("headless-bus-orders", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSStream>(live));
+        var provisioner = _CreateProvisioner(new NatsMessagingOptions { DefaultStreamMaxAge = TimeSpan.Zero });
+
+        // when
+        var check = () =>
+            provisioner.CheckStream(MessageLane.Bus, provisioner.Resolve(MessageLane.Bus, "orders.placed"), live.Info);
+        await provisioner.EnsureAsync(js, MessageLane.Bus, ["orders.placed"], _NoShards, AbortToken);
+
+        // then
+        check.Should().Throw<ResourceProvisioningException>().WithMessage("*MaxAge*resources provision*");
+        await js.Received(1)
+            .UpdateStreamAsync(
+                Arg.Is<StreamConfig>(config => config.MaxAge == TimeSpan.Zero),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_prune_single_token_wildcard_overlaps_when_reconciling_an_owned_stream()
+    {
+        // given - a live owned stream carries 'orders.*', while this host declares 'orders.placed' and updates MaxBytes
+        var js = Substitute.For<INatsJSContext>();
+        var live = _CreateStream(
+            new StreamConfig
+            {
+                Name = "ORDERS",
+                Subjects = ["orders.*"],
+                Storage = StreamConfigStorage.File,
+                Retention = StreamConfigRetention.Limits,
+                NoAck = false,
+                MaxAge = TimeSpan.FromDays(7),
+                DuplicateWindow = TimeSpan.FromMinutes(2),
+                MaxBytes = 512,
+            }
+        );
+        js.GetStreamAsync("ORDERS", Arg.Any<StreamInfoRequest?>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<INatsJSStream>(live));
+        var options = new NatsMessagingOptions();
+        options.Streams.Own("ORDERS", stream => stream.Subjects("orders.placed").MaxBytes(1024));
+        var provisioner = _CreateProvisioner(options);
+
+        // when
+        await provisioner.EnsureStreamAsync(js, MessageLane.Bus, provisioner.OwnedDeclaredStreams.Single(), AbortToken);
+
+        // then - 'orders.placed' is covered by 'orders.*' and must be dropped before UpdateStreamAsync
+        await js.Received(1)
+            .UpdateStreamAsync(
+                Arg.Is<StreamConfig>(config => config.Subjects!.SequenceEqual(new[] { "orders.*" })),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
     public async Task should_apply_the_declared_configure_callback_before_stream_options()
     {
         // given

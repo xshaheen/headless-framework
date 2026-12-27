@@ -218,6 +218,75 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
         queues.Select(q => q.Name).Should().BeEquivalentTo(["queue.workers.run", "queue.orders.placed"]);
     }
 
+    [Fact]
+    public async Task should_report_missing_queues_and_continue_inspecting_remaining_queues_in_get_status()
+    {
+        // given — first queue is missing (404 closes channel), second queue exists
+        var connection = Substitute.For<IConnection>();
+        var channelsCreated = 0;
+        connection
+            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref channelsCreated);
+                var channel = Substitute.For<IChannel>();
+                var open = true;
+                channel.IsOpen.Returns(_ => open);
+                channel
+                    .QueueDeclarePassiveAsync("queue.alpha", Arg.Any<CancellationToken>())
+                    .Returns<Task<QueueDeclareOk>>(_ =>
+                    {
+                        open = false;
+                        return Task.FromException<QueueDeclareOk>(
+                            new RabbitMQ.Client.Exceptions.OperationInterruptedException(
+                                new RabbitMQ.Client.Events.ShutdownEventArgs(
+                                    ShutdownInitiator.Peer,
+                                    Constants.NotFound,
+                                    "NOT_FOUND - no queue 'queue.alpha'"
+                                )
+                            )
+                        );
+                    });
+                channel
+                    .QueueDeclarePassiveAsync("queue.beta", Arg.Any<CancellationToken>())
+                    .Returns(_ => Task.FromResult(new QueueDeclareOk("queue.beta", 3, 1)));
+                return Task.FromResult(channel);
+            });
+
+        var pool = Substitute.For<IConnectionChannelPool>();
+        pool.Exchange.Returns("test.exchange");
+        pool.HostPrefix.Returns("");
+        pool.GetConnectionAsync(Arg.Any<CancellationToken>()).Returns(connection);
+
+        var provisioner = new RabbitMqTopologyProvisioner(
+            pool,
+            Options.Create(
+                new RabbitMqMessagingOptions
+                {
+                    HostName = "localhost",
+                    UserName = "test_user",
+                    Password = "test_pass",
+                    ExchangeName = "test.exchange",
+                }
+            )
+        );
+        var topology = new MessagingTopology(
+            [
+                new TopologySubscription("alpha", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["alpha"]),
+                new TopologySubscription("beta", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["beta"]),
+            ],
+            []
+        );
+
+        // when
+        var status = await provisioner.GetStatusAsync(topology, AbortToken);
+
+        // then
+        status.Should().Contain(new KeyValuePair<string, string>("queue.alpha", "missing"));
+        status.Should().Contain(new KeyValuePair<string, string>("queue.beta", "3 messages, 1 consumers"));
+        Volatile.Read(ref channelsCreated).Should().Be(2);
+    }
+
     private sealed record QueueOnlyTask(string Id);
 
     private sealed record BusOnlyNotice(string Id);

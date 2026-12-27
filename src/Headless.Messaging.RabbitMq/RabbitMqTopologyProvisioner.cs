@@ -3,6 +3,7 @@
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace Headless.Messaging.RabbitMq;
 
@@ -133,20 +134,54 @@ internal sealed class RabbitMqTopologyProvisioner(
             new("exchanges", $"{_Exchange(MessageLane.Bus)}, {_Exchange(MessageLane.Queue)}"),
         };
 
-        await _RunAsync(
-                async channel =>
+        var queueNames = Queues(topology, pool.HostPrefix).SelectMany(_WithDeadLetter).ToList();
+        if (queueNames.Count == 0)
+        {
+            return status;
+        }
+
+        var connection = await pool.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+        IChannel? channel = null;
+
+        try
+        {
+            foreach (var name in queueNames)
+            {
+                if (channel is null || !channel.IsOpen)
                 {
-                    foreach (var name in Queues(topology, pool.HostPrefix).SelectMany(_WithDeadLetter))
+                    if (channel is not null)
                     {
-                        var declared = await RabbitMqQueueTopology
-                            .RequireQueueAsync(channel, name, cancellationToken)
-                            .ConfigureAwait(false);
-                        status.Add(new(name, $"{declared.MessageCount} messages, {declared.ConsumerCount} consumers"));
+                        await channel.DisposeAsync().ConfigureAwait(false);
                     }
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+
+                    channel = await connection
+                        .CreateChannelAsync(cancellationToken: cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                try
+                {
+                    var declared = await channel
+                        .QueueDeclarePassiveAsync(name, cancellationToken)
+                        .ConfigureAwait(false);
+                    status.Add(new(name, $"{declared.MessageCount} messages, {declared.ConsumerCount} consumers"));
+                }
+                catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == Constants.NotFound)
+                {
+                    // RabbitMQ closes the channel on 404 NOT_FOUND; drop it so the next queue opens a fresh channel.
+                    status.Add(new(name, "missing"));
+                    await channel.DisposeAsync().ConfigureAwait(false);
+                    channel = null;
+                }
+            }
+        }
+        finally
+        {
+            if (channel is not null)
+            {
+                await channel.DisposeAsync().ConfigureAwait(false);
+            }
+        }
 
         return status;
     }
