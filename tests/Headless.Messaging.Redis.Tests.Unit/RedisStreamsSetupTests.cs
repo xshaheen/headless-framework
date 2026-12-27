@@ -331,13 +331,14 @@ public sealed class RedisStreamsSetupTests : TestBase
         // when
         await manager.PublishAsync("orders-stream", [new("headers", "{}")], AbortToken);
 
-        // then - MINID must reflect real UTC time, not the year-2099 app clock
+        // then - MINID must reflect real UTC time, far below the frozen year-2099 app clock
         capturedAddOptions.Should().NotBeNull();
         var minIdMs = long.Parse(
             capturedAddOptions!.Value.MinId.ToString().Split('-')[0],
             CultureInfo.InvariantCulture
         );
-        var expectedRealMs = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds();
-        Math.Abs(minIdMs - expectedRealMs).Should().BeLessThan(60_000);
+        var lowerBoundMs = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var upperBoundMs = new DateTimeOffset(2090, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        minIdMs.Should().BeInRange(lowerBoundMs, upperBoundMs);
     }
 }

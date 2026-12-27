@@ -87,9 +87,7 @@ internal sealed class RedisStreamManager(
         //The object returned from GetDatabase is a cheap pass - thru object, and does not need to be stored
         var database = _redis!.GetDatabase();
 
-        await database
-            .EnsureConsumerGroupAsync(stream, consumerGroup)
-            .WaitAsync(cancellationToken)
+        await _WaitOrObserveAsync(database.EnsureConsumerGroupAsync(stream, consumerGroup), cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -253,9 +251,10 @@ internal sealed class RedisStreamManager(
 
             foreach (var stream in read)
             {
-                if (stream.Entries.Length > 0)
+                var lastValid = Array.FindLast(stream.Entries, static entry => !entry.IsNull && !entry.Id.IsNull);
+                if (!lastValid.IsNull)
                 {
-                    positions[positionIndexes[stream.Key]] = new StreamPosition(stream.Key, stream.Entries[^1].Id);
+                    positions[positionIndexes[stream.Key]] = new StreamPosition(stream.Key, lastValid.Id);
                 }
             }
 
@@ -383,9 +382,10 @@ internal sealed class RedisStreamManager(
         for (var i = 0; i < streams.Length; i++)
         {
             // XREVRANGE COUNT 1 answers an absent stream with no entries instead of an error, unlike XINFO STREAM.
-            var newest = await database
-                .StreamRangeAsync(streams[i], count: 1, messageOrder: Order.Descending)
-                .WaitAsync(cancellationToken)
+            var newest = await _WaitOrObserveAsync(
+                    database.StreamRangeAsync(streams[i], count: 1, messageOrder: Order.Descending),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             // "0-0" reads an absent stream from its first entry, and every entry it gets is newer than this call.
@@ -911,9 +911,10 @@ internal sealed class RedisStreamManager(
             foreach (var stream in streams)
             {
                 var deleted = (long)
-                    await database
-                        .ScriptEvaluateAsync(_DeleteIdleConsumersScript, [stream], args)
-                        .WaitAsync(token)
+                    await _WaitOrObserveAsync(
+                            database.ScriptEvaluateAsync(_DeleteIdleConsumersScript, [stream], args),
+                            token
+                        )
                         .ConfigureAwait(false);
 
                 if (deleted > 0)
@@ -971,7 +972,8 @@ internal sealed class RedisStreamManager(
 
         try
         {
-            var groups = await database.StreamGroupInfoAsync(stream).WaitAsync(cancellationToken).ConfigureAwait(false);
+            var groups = await _WaitOrObserveAsync(database.StreamGroupInfoAsync(stream), cancellationToken)
+                .ConfigureAwait(false);
             hasGroup = groups.Length > 0;
         }
         catch (RedisServerException ex) when (ex.GetRedisErrorType() == RedisErrorTypes.NoGroupInfoExists)
@@ -1047,10 +1049,10 @@ internal sealed class RedisStreamManager(
     {
         await _ConnectAsync(cancellationToken).ConfigureAwait(false);
 
-        return await _redis!
-            .GetDatabase()
-            .StringSetAsync(key, token, expiry: leaseTime, when: When.NotExists)
-            .WaitAsync(cancellationToken)
+        return await _WaitOrObserveAsync(
+                _redis!.GetDatabase().StringSetAsync(key, token, expiry: leaseTime, when: When.NotExists),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -1063,10 +1065,16 @@ internal sealed class RedisStreamManager(
     {
         await _ConnectAsync(cancellationToken).ConfigureAwait(false);
 
-        var renewed = await _redis!
-            .GetDatabase()
-            .ScriptEvaluateAsync(_RenewConsumerNameLeaseScript, [key], [token, _ToRedisMilliseconds(leaseTime)])
-            .WaitAsync(cancellationToken)
+        var renewed = await _WaitOrObserveAsync(
+                _redis!
+                    .GetDatabase()
+                    .ScriptEvaluateAsync(
+                        _RenewConsumerNameLeaseScript,
+                        [key],
+                        [token, _ToRedisMilliseconds(leaseTime)]
+                    ),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         return (long)renewed == 1;
@@ -1080,10 +1088,10 @@ internal sealed class RedisStreamManager(
     {
         await _ConnectAsync(cancellationToken).ConfigureAwait(false);
 
-        await _redis!
-            .GetDatabase()
-            .ScriptEvaluateAsync(_ReleaseConsumerNameLeaseScript, [key], [token])
-            .WaitAsync(cancellationToken)
+        await _WaitOrObserveAsync(
+                _redis!.GetDatabase().ScriptEvaluateAsync(_ReleaseConsumerNameLeaseScript, [key], [token]),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

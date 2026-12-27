@@ -174,6 +174,16 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
                 var remaining =
                     RedisConsumerNames.LeaseTime - timeProvider.GetElapsedTime(lastConfirmedAt, renewalStartedAt);
 
+                // Once LeaseTime has elapsed since the last confirmed renewal, the key has expired on Redis and
+                // another process may acquire the same slot immediately; declare the lease lost locally without
+                // starting an unbounded Redis renewal call.
+                if (remaining <= TimeSpan.Zero)
+                {
+                    _logger!.RedisConsumerNameLost(Name);
+                    await _lost.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+
                 bool held;
                 Task<bool>? renewTask = null;
                 try
@@ -185,12 +195,9 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
                         _stopRenewing.Token
                     );
 
-                    held =
-                        remaining > TimeSpan.Zero
-                            ? await renewTask
-                                .WaitAsync(remaining, timeProvider, _stopRenewing.Token)
-                                .ConfigureAwait(false)
-                            : await renewTask.ConfigureAwait(false);
+                    held = await renewTask
+                        .WaitAsync(remaining, timeProvider, _stopRenewing.Token)
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!_stopRenewing.IsCancellationRequested)
                 {
@@ -199,9 +206,6 @@ internal sealed class RedisConsumerNameLease : IAsyncDisposable
                         _ObserveFault(renewTask);
                     }
 
-                    // Once LeaseTime has elapsed since the last confirmed renewal, the key has expired on Redis and
-                    // another process may acquire the same slot immediately; declare the lease lost locally without
-                    // waiting for Redis to answer a later tick.
                     if (timeProvider.GetElapsedTime(lastConfirmedAt) >= RedisConsumerNames.LeaseTime)
                     {
                         _logger!.RedisConsumerNameLost(Name);

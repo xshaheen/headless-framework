@@ -668,10 +668,14 @@ internal sealed class NatsConsumerClient(
             }
             catch (NatsJSApiException ex)
             {
-                recordConsumeFailureOrThrow(ex);
-
                 // A 4xx JetStream API error (such as permissions violation or invalid request) is a refusal the server
-                // answered, not an outage; only 5xx server failures report ConnectError toward broker reachability.
+                // answered, not an outage; only 5xx server failures report ConnectError or escalate into a
+                // BrokerConnectionException toward broker reachability.
+                if (ex.Error.Code >= 500)
+                {
+                    recordConsumeFailureOrThrow(ex);
+                }
+
                 OnLogCallback?.Invoke(
                     new LogMessageEventArgs
                     {

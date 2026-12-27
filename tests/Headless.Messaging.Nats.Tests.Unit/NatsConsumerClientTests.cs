@@ -1828,41 +1828,41 @@ public sealed class NatsConsumerClientTests : TestBase
     [Fact]
     public async Task should_not_report_connect_error_when_jetstream_returns_a_4xx_api_refusal()
     {
+        // Inject 6 consecutive 4xx refusals (past default MaxConsecutiveConsumeFailures = 5) before recovering to prove
+        // persistent client refusals neither emit ConnectError nor escalate into BrokerConnectionException.
         var time = new TimerSignalingFakeTimeProvider();
         var logs = new ConcurrentQueue<LogMessageEventArgs>();
-        var firstErrorLogged = _Tcs();
         var attempts = 0;
-        var secondAttemptStarted = _Tcs();
+        var recovered = _Tcs();
 
         await using var client = _CreateClient(
             timeProvider: time,
             consumerFactory: (_, _, token) =>
             {
-                if (Interlocked.Increment(ref attempts) == 1)
+                if (Interlocked.Increment(ref attempts) <= 6)
                 {
                     return Task.FromException<INatsJSConsumer>(
                         new NatsJSApiException(new ApiError { Code = 403, Description = "permissions violation" })
                     );
                 }
 
-                secondAttemptStarted.TrySetResult();
+                recovered.TrySetResult();
                 return Task.FromResult(_Consumer((_, ct) => _Deliver(ct)));
             },
-            onLog: args =>
-            {
-                logs.Enqueue(args);
-                firstErrorLogged.TrySetResult();
-            }
+            onLog: logs.Enqueue
         );
 
         await using var listening = await _StartListeningAsync(client, ["orders.created"]);
-        await firstErrorLogged.Task.Bounded(TimeSpan.FromSeconds(5));
-        await time.WaitForTimerAsync(AbortToken);
-        time.Advance(TimeSpan.FromSeconds(10));
-        await secondAttemptStarted.Task.Bounded(TimeSpan.FromSeconds(5));
+        for (var i = 0; i < 6; i++)
+        {
+            await time.WaitForTimerAsync(AbortToken);
+            time.Advance(TimeSpan.FromMinutes(2));
+        }
+
+        await recovered.Task.Bounded(TimeSpan.FromSeconds(5));
 
         logs.Should().NotContain(args => args.LogType == MqLogType.ConnectError);
-        logs.Should().Contain(args => args.LogType == MqLogType.AsyncErrorEvent);
+        logs.Count(args => args.LogType == MqLogType.AsyncErrorEvent).Should().Be(6);
     }
 
     [Fact]

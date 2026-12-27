@@ -661,30 +661,26 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public bool Return(IChannel channel)
     {
-        if (
-            Volatile.Read(ref _disposed) == 0
-            && channel.IsOpen
-            && Interlocked.Increment(ref _count) <= Volatile.Read(ref _maxSize)
-        )
-        {
-            _pool.Enqueue(channel);
-
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                while (_pool.TryDequeue(out var stranded))
-                {
-                    Interlocked.Decrement(ref _count);
-                    stranded.Dispose();
-                }
-
-                return false;
-            }
-
-            return true;
-        }
-
         if (Volatile.Read(ref _disposed) == 0 && channel.IsOpen)
         {
+            if (Interlocked.Increment(ref _count) <= Volatile.Read(ref _maxSize))
+            {
+                _pool.Enqueue(channel);
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    while (_pool.TryDequeue(out var stranded))
+                    {
+                        Interlocked.Decrement(ref _count);
+                        stranded.Dispose();
+                    }
+
+                    return false;
+                }
+
+                return true;
+            }
+
             Interlocked.Decrement(ref _count);
         }
 

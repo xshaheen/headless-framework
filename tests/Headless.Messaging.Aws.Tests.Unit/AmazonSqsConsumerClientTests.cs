@@ -1141,6 +1141,37 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_clear_broker_unreachable_when_receive_transitions_from_outage_to_4xx_refusal()
+    {
+        var time = new TimerSignalingFakeTimeProvider();
+        await using var client = _CreateClientWithSqs(timeProvider: time);
+        var reports = new ConcurrentQueue<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Enqueue(log.LogType));
+
+        var receives = 0;
+        _sqs.ReceiveMessageAsync(default(ReceiveMessageRequest)!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+                Interlocked.Increment(ref receives) == 1
+                    ? Task.FromException<ReceiveMessageResponse>(new HttpRequestException("dns failed"))
+                    : Task.FromException<ReceiveMessageResponse>(
+                        new AmazonServiceException("Access denied")
+                        {
+                            ErrorCode = "AccessDenied",
+                            StatusCode = HttpStatusCode.Forbidden,
+                        }
+                    )
+            );
+
+        await _RunListeningUntilAsync(
+            client,
+            () => time.AdvanceUntilAsync(() => Volatile.Read(ref receives) >= 3, TimeSpan.FromMinutes(1), AbortToken),
+            pollingDelay: TimeSpan.FromSeconds(1)
+        );
+
+        reports.Should().Equal(MqLogType.BrokerUnreachable, MqLogType.BrokerReachable);
+    }
+
+    [Fact]
     public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
     {
         await using var client = _CreateClientWithSqs(attachSqs: false);

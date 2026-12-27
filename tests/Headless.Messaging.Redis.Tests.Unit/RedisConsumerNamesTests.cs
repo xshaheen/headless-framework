@@ -184,8 +184,55 @@ public sealed class RedisConsumerNamesTests : TestBase
             await _RenewAsync(times: 2);
             lease.Lost.IsCancellationRequested.Should().BeFalse();
 
-            // At 30s (LeaseTime), the key has expired on Redis so the lease must be declared lost immediately
-            await _RenewAsync(times: 1);
+            // At 30s (LeaseTime), the key has expired on Redis so the lease must be declared lost locally
+            // without issuing a third unbounded renewal call
+            _time.Advance(RedisConsumerNames.RenewEvery);
+            await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+
+        _leases.Renewals.Should().Be(2);
+        await lease.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_report_the_name_lost_when_a_renewal_hangs_past_lease_time()
+    {
+        // given - a renewal call that never answers
+        var streams = Substitute.For<IRedisStreamManager>();
+        var renewStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverAnswers = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        streams
+            .TryLeaseConsumerNameAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        streams
+            .RenewConsumerNameLeaseAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                renewStarted.TrySetResult();
+                return neverAnswers.Task;
+            });
+
+        var names = new RedisConsumerNames("host-a", "", streams, Logger, _time);
+        var lease = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using (lease.Lost.Register(() => lost.TrySetResult()))
+        {
+            // Tick 1 at 10s starts the hung renewal; advancing the remaining 20s reaches LeaseTime (30s)
+            _time.Advance(RedisConsumerNames.RenewEvery);
+            await renewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+            _time.Advance(RedisConsumerNames.LeaseTime - RedisConsumerNames.RenewEvery);
             await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         }
 
