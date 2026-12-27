@@ -381,7 +381,7 @@ public sealed class SqlServerDialect : ISqlDialect
             {_Clock}
             WITH doomed AS (
                 SELECT TOP (@{statement.BatchSizeParameter}) *
-                FROM {statement.Table} WITH ({_SkipLocked})
+                FROM {statement.Table} WITH ({(statement.Seek ? "FORCESEEK, " : "")}{_SkipLocked})
                 WHERE {_Clocked(statement.Filter)}
             )
             DELETE FROM doomed;
@@ -452,7 +452,7 @@ public sealed class SqlServerDialect : ISqlDialect
         return $"""
             {_Clock}
             SELECT TOP (@{statement.BatchSizeParameter}) {_Clocked(string.Join(", ", statement.Columns))}
-            FROM {statement.Table} WITH ({_SkipLocked})
+            FROM {statement.Table} WITH ({(statement.Seek ? "FORCESEEK, " : "")}{_SkipLocked})
             WHERE {_Clocked(statement.Filter)}
             ORDER BY {string.Join(", ", statement.OrderBy)};
             """;

@@ -178,12 +178,18 @@ public sealed record SqlClaimNext(
 /// <param name="KeyColumns">The quoted columns that identify a row.</param>
 /// <param name="Filter">The deletable condition, over unqualified columns and <see cref="SqlDialectTokens.Now" />.</param>
 /// <param name="BatchSizeParameter">The parameter that bounds the batch.</param>
+/// <param name="Seek">
+/// Whether SQL Server must reach the rows by seeking an index instead of scanning the table. Set it only when
+/// <paramref name="Filter" /> compares the leading key column of an index with a value, because SQL Server refuses the
+/// statement (error 8622) when no index can serve it. PostgreSQL and SQLite ignore it.
+/// </param>
 [PublicAPI]
 public sealed record SqlDeleteBatch(
     string Table,
     IReadOnlyList<string> KeyColumns,
     string Filter,
-    string BatchSizeParameter
+    string BatchSizeParameter,
+    bool Seek = false
 );
 
 /// <summary>
@@ -300,13 +306,19 @@ public sealed record SqlInsert(
 /// <param name="Filter">The condition, over unqualified columns and <see cref="SqlDialectTokens.Now" />.</param>
 /// <param name="OrderBy">The quoted visiting-order columns, each optionally followed by <c>ASC</c> or <c>DESC</c>.</param>
 /// <param name="BatchSizeParameter">The parameter that bounds how many rows are locked.</param>
+/// <param name="Seek">
+/// Whether SQL Server must reach the rows by seeking an index instead of scanning the table. Set it only when
+/// <paramref name="Filter" /> compares the leading key column of an index with a value, because SQL Server refuses the
+/// statement (error 8622) when no index can serve it. PostgreSQL and SQLite ignore it.
+/// </param>
 [PublicAPI]
 public sealed record SqlLockBatch(
     string Table,
     IReadOnlyList<string> Columns,
     string Filter,
     IReadOnlyList<string> OrderBy,
-    string BatchSizeParameter
+    string BatchSizeParameter,
+    bool Seek = false
 );
 
 /// <summary>

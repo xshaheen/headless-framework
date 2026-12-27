@@ -313,6 +313,52 @@ public sealed class DialectStatementTests : TestBase
             .Be(postgreSql.Render(_Claim(postgreSql)), "PostgreSQL has no such hint and must run the same text");
     }
 
+    [Fact]
+    public void should_seek_delete_and_lock_batches_on_sql_server_alone_and_keep_their_lock_hints()
+    {
+        var sqlServer = SqlServerDialect.Instance;
+        var postgreSql = PostgreSqlDialect.Instance;
+        var sqlite = SqliteDialect.Instance;
+
+        sqlServer
+            .Render(_Delete(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_Delete(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_Delete(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql.Render(_Delete(postgreSql) with { Seek = true }).Should().Be(postgreSql.Render(_Delete(postgreSql)));
+        sqlite.Render(_Delete(sqlite) with { Seek = true }).Should().Be(sqlite.Render(_Delete(sqlite)));
+
+        sqlServer
+            .Render(_LockBatch(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_LockBatch(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_LockBatch(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql
+            .Render(_LockBatch(postgreSql) with { Seek = true })
+            .Should()
+            .Be(postgreSql.Render(_LockBatch(postgreSql)));
+        sqlite.Render(_LockBatch(sqlite) with { Seek = true }).Should().Be(sqlite.Render(_LockBatch(sqlite)));
+    }
+
+    private static SqlLockBatch _LockBatch(ISqlDialect d) =>
+        new(
+            d.Qualify("s", "t"),
+            [d.Quote("k")],
+            $"{d.Quote("v")} <= {SqlDialectTokens.Now}",
+            [d.Quote("k")],
+            "BatchSize"
+        );
+
     private static SqlClaimNext _Claim(ISqlDialect d) =>
         new(
             d.Qualify("s", "t"),

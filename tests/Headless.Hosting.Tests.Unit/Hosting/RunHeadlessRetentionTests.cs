@@ -1,0 +1,219 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Hosting;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests.Hosting;
+
+[Collection(HostConsoleCollection.Name)]
+public sealed class RunHeadlessRetentionTests : TestBase
+{
+    [Fact]
+    public async Task should_exit_2_when_called_without_a_subcommand()
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder => builder.Services.AddRetentionTarget<EnabledTarget>(),
+            ["retention"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Usage);
+        run.StandardError.Should().Contain("subcommand is required").And.Contain("Usage: retention");
+    }
+
+    [Fact]
+    public async Task should_list_targets_with_enabled_state_without_running_them()
+    {
+        // given
+        var tracker = new CallTracker();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton(tracker);
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+                builder.Services.AddRetentionTarget<DisabledTarget>();
+            },
+            ["retention", "list"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        tracker.CalledTargets.Should().BeEmpty();
+        run.StandardOutput.Should().Contain("enabled.store").And.Contain("Enabled");
+        run.StandardOutput.Should().Contain("disabled.store").And.Contain("Disabled");
+    }
+
+    [Fact]
+    public async Task should_run_only_enabled_targets_on_retention_run()
+    {
+        // given
+        var tracker = new CallTracker();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton(tracker);
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+                builder.Services.AddRetentionTarget<DisabledTarget>();
+            },
+            ["retention", "run"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        tracker.CalledTargets.Should().Equal("enabled.store");
+        run.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded").And.Contain("12");
+        run.StandardOutput.Should().Contain("disabled.store").And.Contain("Skipped");
+    }
+
+    [Fact]
+    public async Task should_run_named_target_even_when_disabled_and_deduplicate_repeated_flags()
+    {
+        // given
+        var tracker = new CallTracker();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton(tracker);
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+                builder.Services.AddRetentionTarget<DisabledTarget>();
+            },
+            ["retention", "run", "-t", "disabled.store", "--target", "DISABLED.STORE"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        tracker.CalledTargets.Should().Equal("disabled.store");
+        run.StandardOutput.Should().Contain("disabled.store").And.Contain("Succeeded").And.Contain("5");
+    }
+
+    [Fact]
+    public async Task should_exit_2_when_named_target_does_not_exist()
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder => builder.Services.AddRetentionTarget<EnabledTarget>(),
+            ["retention", "run", "-t", "unknown.store"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Usage);
+        run.StandardError.Should().Contain("unknown.store");
+    }
+
+    [Fact]
+    public async Task should_exit_1_when_any_target_fails_and_still_run_remaining_targets()
+    {
+        // given
+        var tracker = new CallTracker();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton(tracker);
+                builder.Services.AddRetentionTarget<FailingTarget>();
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+            },
+            ["retention", "run"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        tracker.CalledTargets.Should().Equal("enabled.store");
+        run.StandardOutput.Should().Contain("failing.store").And.Contain("Failed");
+        run.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded");
+    }
+
+    [Fact]
+    public async Task should_exit_0_when_no_targets_are_registered_and_no_filter_is_given()
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(_ => { }, ["retention", "list"], AbortToken);
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        run.StandardError.Should().Contain("No retention targets are registered.");
+    }
+
+    [Theory]
+    [InlineData("retention", "list", "--timeout", "10")]
+    [InlineData("retention", "run", "--timeout", "0")]
+    public async Task should_exit_2_on_invalid_options(params string[] args)
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder => builder.Services.AddRetentionTarget<EnabledTarget>(),
+            args,
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Usage);
+    }
+
+    private sealed class CallTracker
+    {
+        public List<string> CalledTargets { get; } = [];
+    }
+
+    private sealed class EnabledTarget(CallTracker? tracker = null) : IRetentionTarget
+    {
+        public string Name => "enabled.store";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken)
+        {
+            tracker?.CalledTargets.Add(Name);
+            return ValueTask.FromResult(
+                new RetentionTargetResult
+                {
+                    DeletedCount = 12,
+                    BatchesExecuted = 1,
+                    HasMore = false,
+                }
+            );
+        }
+    }
+
+    private sealed class DisabledTarget(CallTracker? tracker = null) : IRetentionTarget
+    {
+        public string Name => "disabled.store";
+        public bool IsEnabled => false;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken)
+        {
+            tracker?.CalledTargets.Add(Name);
+            return ValueTask.FromResult(
+                new RetentionTargetResult
+                {
+                    DeletedCount = 5,
+                    BatchesExecuted = 1,
+                    HasMore = false,
+                }
+            );
+        }
+    }
+
+    private sealed class FailingTarget : IRetentionTarget
+    {
+        public string Name => "failing.store";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Boom");
+    }
+}
