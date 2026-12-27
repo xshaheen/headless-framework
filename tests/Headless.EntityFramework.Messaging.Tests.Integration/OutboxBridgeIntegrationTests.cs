@@ -811,6 +811,11 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         services.AddLogging();
         if (useTenancySeamPropagation)
         {
+            // Non-HTTP test host: register a distinct ICurrentTenant type before AddHeadlessMessaging because
+            // TenantPropagationStartupValidator ignores the framework defaults (CurrentTenant / NullCurrentTenant)
+            // by type. Delegate through AsyncLocalCurrentTenantAccessor.Instance so EventContext.Capture observes
+            // ambient Change(...) scopes via AmbientTenantAccessor.Current.
+            services.AddSingleton<ICurrentTenant, AmbientTestCurrentTenant>();
             builder.AddHeadlessTenancy(tenancy =>
                 tenancy
                     .EntityFramework(ef => ef.GuardTenantWrites())
@@ -1012,6 +1017,19 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     #endregion
 
     #region Test model
+
+    private sealed class AmbientTestCurrentTenant : ICurrentTenant
+    {
+        private readonly CurrentTenant _inner = new(AsyncLocalCurrentTenantAccessor.Instance);
+
+        public bool IsAvailable => _inner.IsAvailable;
+
+        public string? Id => _inner.Id;
+
+        public string? Name => _inner.Name;
+
+        public IDisposable Change(string? id, string? name = null) => _inner.Change(id, name);
+    }
 
     private sealed class OutboxFault
     {
