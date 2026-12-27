@@ -13,6 +13,7 @@ namespace Headless.Emails;
 /// when the backend returns one, such as the SES message identifier, the Azure Communication Services
 /// operation identifier, or the SMTP server's final response.
 /// </remarks>
+[MustUse("check Success or FailureError")]
 public sealed class SendSingleEmailResponse
 {
     private SendSingleEmailResponse() { }

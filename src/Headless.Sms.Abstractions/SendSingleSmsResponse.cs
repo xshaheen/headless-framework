@@ -11,6 +11,7 @@ namespace Headless.Sms;
 /// identifier). A failed send always carries a non-null <see cref="FailureError"/> together with a
 /// <see cref="FailureKind"/> that classifies the failure for retry and provider-routing decisions.
 /// </remarks>
+[MustUse("check Success or FailureError")]
 public sealed class SendSingleSmsResponse
 {
     private SendSingleSmsResponse() { }

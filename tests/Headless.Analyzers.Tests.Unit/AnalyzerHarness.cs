@@ -25,6 +25,7 @@ internal static class AnalyzerHarness
         using System.Collections.Generic;
         using System.Threading;
         using System.Threading.Tasks;
+        using Headless.Checks;
         using Headless.Emails;
         using Headless.Primitives;
         using Headless.PushNotifications;

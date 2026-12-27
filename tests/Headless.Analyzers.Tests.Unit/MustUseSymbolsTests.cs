@@ -8,17 +8,17 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace Tests;
 
 /// <summary>The analyzer runs in every consumer project on every edit, so a silent call must cost next to nothing.</summary>
-public sealed class OutcomeTypesTests : TestBase
+public sealed class MustUseSymbolsTests : TestBase
 {
     [Fact]
-    public void should_find_nothing_when_the_compilation_references_no_outcome_type()
+    public void should_find_nothing_when_the_compilation_does_not_reference_must_use_attribute()
     {
         var compilation = CSharpCompilation.Create(
             "NoHeadless",
             references: [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)]
         );
 
-        OutcomeTypes.Find(compilation).Should().BeNull();
+        MustUseSymbols.Find(compilation).Should().BeNull();
     }
 
     [Fact]
@@ -39,38 +39,39 @@ public sealed class OutcomeTypesTests : TestBase
             """,
             AbortToken
         );
-        var types = OutcomeTypes.Find(compilation)!;
-        ITypeSymbol[] returned =
+        var symbols = MustUseSymbols.Find(compilation)!;
+        IMethodSymbol[] methods =
         [
             .. compilation
                 .GetTypeByMetadataName("Sample")!
                 .GetMembers()
                 .OfType<IMethodSymbol>()
-                .Where(method => method.MethodKind == MethodKind.Ordinary)
-                .Select(method => method.ReturnType),
+                .Where(method => method.MethodKind == MethodKind.Ordinary),
         ];
-        returned.Should().HaveCount(7);
+        methods.Should().HaveCount(7);
 
-        // The compiler builds its symbol wrappers on first use, so the first pass is not the analyzer's cost.
-        _CountOutcomes(types, returned).Should().Be(0);
+        // The compiler builds its symbol wrappers and our symbol cache fills on first use, so the first pass is not
+        // the steady-state cost on subsequent edits and calls.
+        _CountRequired(symbols, methods).Should().Be(0);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var outcomes = _CountOutcomes(types, returned);
+        var required = _CountRequired(symbols, methods);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        outcomes.Should().Be(0);
+        required.Should().Be(0);
         allocated.Should().Be(0);
     }
 
-    private static int _CountOutcomes(OutcomeTypes types, ITypeSymbol[] returned)
+    private static int _CountRequired(MustUseSymbols symbols, IMethodSymbol[] methods)
     {
         var count = 0;
 
-        foreach (var type in returned)
+        foreach (var method in methods)
         {
             if (
-                types.GetOutcome(type) is not null
-                || (types.IsPlainTask(type) && type is INamedTypeSymbol { Arity: 1 })
+                symbols.GetMethodMark(method).IsRequired
+                || symbols.TryGetTypeMustUse(method.ReturnType, out _, out _)
+                || (symbols.IsPlainTask(method.ReturnType) && method.ReturnType is INamedTypeSymbol { Arity: 1 })
             )
             {
                 count++;

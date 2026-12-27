@@ -81,6 +81,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <see langword="null" />.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<T> WhereNormalizedSearchMatches<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -128,6 +129,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <paramref name="query" />, <paramref name="searchKey" />, or <paramref name="normalizer" /> is
     /// <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> OrderByNormalizedSearchRank<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -156,6 +158,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <paramref name="query" />, <paramref name="searchKey" />, or <paramref name="normalizer" /> is
     /// <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> ThenByNormalizedSearchRank<T>(
         this IOrderedQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -226,6 +229,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <paramref name="query" /> or <paramref name="column" /> is <see langword="null" />.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<T> WhereTrigramMatches<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> column,
@@ -295,6 +299,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="column" /> is <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> OrderByTrigramRank<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> column,
@@ -319,6 +324,7 @@ public static class HeadlessPostgreSqlSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="column" /> is <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> ThenByTrigramRank<T>(
         this IOrderedQueryable<T> query,
         Expression<Func<T, string?>> column,

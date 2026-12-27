@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
 
 namespace Headless.Sql;
 
@@ -12,6 +13,7 @@ namespace Headless.Sql;
 /// </summary>
 /// <typeparam name="TRow">The row the transition's locking read found; <see langword="null" /> when there was none.</typeparam>
 /// <typeparam name="TAccepted">What an accepted transition reports it wrote.</typeparam>
+[MustUse("handle acceptance or rejection through Match")]
 public sealed class SqlFenced<TRow, TAccepted>
     where TRow : class
 {
@@ -37,6 +39,7 @@ public sealed class SqlFenced<TRow, TAccepted>
         new(isAccepted: false, before, accepted: default!);
 
     /// <summary>Returns <paramref name="accepted" />'s result for an applied transition, else <paramref name="rejected" />'s.</summary>
+    [MustUse]
     public TResult Match<TResult>(Func<TAccepted, TRow?, TResult> accepted, Func<TRow?, TResult> rejected)
     {
         return IsAccepted ? accepted(_accepted, Before) : rejected(Before);

@@ -17,7 +17,7 @@ packages: Checks, Domain
 
 ## Agent Rules
 
-- When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
+- When the build reports `HF3001`, handle the returned value: return the result, check the outcome, throw its error, or assign the returned query. Write `_ =` only where dropping the value is intentional, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
 - Treat an event payload as immutable after you raise it. The framework does not copy it.
@@ -95,26 +95,30 @@ Every `Argument` method captures the argument expression as `paramName` through 
 
 ### Build rules
 
-The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project whose references hold none of a rule's types pays nothing for that rule. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
+The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project that does not reference `Headless.Checks` pays nothing for `HF3001`. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
+
+Mark your own outcome types or methods with `[MustUse]` (in `Headless.Checks`) so ignoring their return value fails the build. The attribute targets classes, structs, interfaces, and methods, survives into compiled assemblies (it is not `[Conditional]`), and applies to derived types, implementing types, and overrides. Pass optional guidance text (`[MustUse("check IsAccepted before continuing")]`) to tell callers how to handle the value in the diagnostic message.
 
 | Rule | Reported when | Fix |
 | --- | --- | --- |
 | <a id="he004"></a>HE004 | A Minimal API handler returns a raw `Result` or `Result<T>` from a `Map*` call. | Return `result.ToHttpResult()`. [Minimal API](api/minimal-api.md#design-constraints) has the other conversions and what the rule cannot see. |
-| <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Each arm of a conditional, a `??`, or a switch expression counts on its own, so `await (cancel ? orders.CancelAsync(id) : Task.CompletedTask)` is reported. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
-| <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
+| <a id="hf3001"></a>HF3001 | Nobody reads a value returned by a method marked with `[MustUse]`, or whose return type (directly or inside `Task<T>`, `ValueTask<T>`, or `Nullable<T>`) is marked with `[MustUse]`, awaited or not, with or without `ConfigureAwait`. Built-in marked symbols include `Result`, `Result<T>`, email, SMS, and push send responses (typed Firebase and APNs results included), `SqlFenced`, `SqlUpserted`, `LeaseRequestResolver.ValidateDuration`, and the EF/LINQ query-builder extensions (`WhereIf`, `ForUpdate`, `ForShare`, `ForNoKeyUpdate`, localized and search query extensions). Each arm of a conditional, a `??`, or a switch expression counts on its own, so `await (cancel ? orders.CancelAsync(id) : Task.CompletedTask)` is reported. Also reported when a marked call's `Task<T>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Follow the guidance in the error message (for example, return a `Result`, check `TryGetError`, call `ThrowIfFailed()` or `GetValueOrThrow()`, check `Success` or `Status` on a send response, or assign the returned query). |
 
-All are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
+Both are errors. To drop a marked value on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
 
 ```csharp
 await orders.CancelAsync(id);                      // HF3001: a refused cancel looks like a success
 (await orders.CancelAsync(id)).ThrowIfFailed();    // a job or consumer: the retry policy sees the error
+
+[MustUse("check IsAccepted before continuing")]
+public readonly record struct PaymentDecision(bool IsAccepted);
 ```
 
-`HF3001` and `HF3002` do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, a task that a guard clause hands back, as in `await Argument.IsNotNull(pending)`, or code in a `.razor` or `.cshtml` file. Check those yourself. Waiting for a task that other code can still read is not reported either: one held in a field, a property, or an array, or in a local variable that the code below uses again.
+`HF3001` does not see a value stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<T>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<T>>` variable passed as a `Func<Task>`, a task that an unmarked guard clause hands back, as in `await Argument.IsNotNull(pending)`, or code in a `.razor` or `.cshtml` file. Check those yourself. Waiting for a task that other code can still read is not reported either: one held in a field, a property, or an array, or in a local variable that the code below uses again.
 
 In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
 
-Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
+Change the rule's severity in `.editorconfig`: `dotnet_diagnostic.HF3001.severity = warning`.
 
 **Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.
 

@@ -15,6 +15,7 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<T> WhereIf<T>(
         this IQueryable<T> query,
         bool condition,
@@ -34,6 +35,7 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static TQueryable WhereIf<T, TQueryable>(
         this TQueryable query,
         bool condition,
@@ -53,6 +55,7 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate (with element index) to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<T> WhereIf<T>(
         this IQueryable<T> query,
         bool condition,
@@ -72,6 +75,7 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate (with element index) to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static TQueryable WhereIf<T, TQueryable>(
         this TQueryable query,
         bool condition,

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Checks;
 
 namespace Headless.PushNotifications.Apns;
 
@@ -9,6 +10,7 @@ namespace Headless.PushNotifications.Apns;
 /// A broadcast reaches every device subscribed to the channel through one request, so there is no per-device
 /// result: APNs accepts or rejects the broadcast as a whole.
 /// </remarks>
+[MustUse("check IsSucceeded or FailureError")]
 public sealed record ApnsBroadcastResult
 {
     /// <summary>Gets a value indicating whether APNs accepted the broadcast (HTTP 200).</summary>
