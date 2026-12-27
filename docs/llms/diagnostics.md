@@ -1949,7 +1949,7 @@ public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
 
 **Error.** An email, SMS, or push send, or an HTTP write, runs inside a block that owns a transaction. The block can roll back, and it [runs again](unit-of-work.md#replay-per-runasync-overload) after a transient fault when a retry is configured. The send can then go out for work that rolled back, or go out twice.
 
-Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.Send` and `SendAsync` are reported only when the call, or the local it sends, builds the request with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in a block that calls `unit.PreventRetry(...)`, or in `RunAsync(operation)` with no database, which has no transaction. The rule sees the block itself and no method the block calls. There is no code fix.
+Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.Send` and `SendAsync` are reported only when the call, or the local it sends, builds the request with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in `RunAsync(operation)` with no database, which has no transaction, or in a block that calls `unit.PreventRetry(...)` before the send or after it. The call must be on every path through the send: one in another branch, or one that an earlier `return` can skip, does not count. The rule sees the block itself and no method the block calls. There is no code fix.
 
 **Wrong**
 

@@ -235,56 +235,19 @@ internal static class UnitScope
         CancellationToken cancellationToken
     )
     {
-        SyntaxNode current = call;
-        var continues = true;
-
-        foreach (var ancestor in call.Ancestors())
+        // A local function can be called from anywhere, so the statements around it prove nothing about its body.
+        foreach (var node in ControlFlow.RunsWith(call, static node => node is LocalFunctionStatementSyntax))
         {
-            // A local function can be called from anywhere, so the statements around it prove nothing about its body.
-            if (ControlFlow.IsMember(ancestor) || ancestor is LocalFunctionStatementSyntax)
+            // A branch that depends on the unit can be the one without a unit. Flow analysis has already said so.
+            if (node is ExpressionSyntax header && _Reads(header, context, _ContextUnitMember))
             {
                 return false;
             }
 
-            if (ControlFlow.HeaderOf(ancestor, current) is { } header)
+            if (Asks(node))
             {
-                // A branch that depends on the unit can be the one without a unit. Flow analysis has already said so.
-                if (_Reads(header, context, _ContextUnitMember))
-                {
-                    return false;
-                }
-
-                if (Asks(header))
-                {
-                    return true;
-                }
+                return true;
             }
-
-            foreach (var statement in ControlFlow.StatementsOf(ancestor) ?? [])
-            {
-                var isAfter = statement.SpanStart > current.SpanStart;
-                var holdsCall = statement.Span.Contains(call.Span);
-
-                if (isAfter && !continues)
-                {
-                    break;
-                }
-
-                // Only the statement the call belongs to directly runs as a whole with the call.
-                if ((!holdsCall || _IsOwnStatement(statement, call)) && Asks(statement))
-                {
-                    return true;
-                }
-
-                if ((isAfter || holdsCall) && ControlFlow.CanLeave(statement))
-                {
-                    continues = false;
-                }
-            }
-
-            // A lambda returns to the code that called it, and the method goes on.
-            continues |= ControlFlow.IsFunction(ancestor);
-            current = ancestor;
         }
 
         return false;
@@ -298,9 +261,6 @@ internal static class UnitScope
                     && _IsReferenceTo(model, access.Expression, context, cancellationToken)
                 );
     }
-
-    private static bool _IsOwnStatement(StatementSyntax statement, InvocationExpressionSyntax call) =>
-        call.Ancestors().OfType<StatementSyntax>().FirstOrDefault() == statement;
 
     private static bool _Reads(ExpressionSyntax expression, ISymbol context, string member) =>
         expression

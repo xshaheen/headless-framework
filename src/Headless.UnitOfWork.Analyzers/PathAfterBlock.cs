@@ -143,24 +143,60 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
             case WhileStatementSyntax loop:
                 _conditions.Add((loop.Condition, Holds: true));
                 break;
+            case ForStatementSyntax { Condition: { } condition }:
+                _conditions.Add((condition, Holds: true));
+                break;
             case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.LogicalAndExpression):
                 _conditions.Add((binary.Left, Holds: true));
                 break;
             case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.LogicalOrExpression):
                 _conditions.Add((binary.Left, Holds: false));
                 break;
-            // A switch can select a failure as well as a success, so its subject counts as a value nobody can read.
-            case SwitchStatementSyntax @switch:
-                _conditions.Add((@switch.Expression, Holds: true));
+            // The right side runs only when the left one is null, which a block that found nothing also returns.
+            case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.CoalesceExpression):
+                _AddUncertain(binary.Left);
                 break;
-            case SwitchExpressionSyntax @switch:
-                _conditions.Add((@switch.GoverningExpression, Holds: true));
+            case AssignmentExpressionSyntax assignment when assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression):
+                _AddUncertain(assignment.Left);
+                break;
+            case SwitchStatementSyntax or SwitchExpressionSyntax:
+                _AddSwitch(node);
                 break;
         }
     }
 
     /// <summary>
-    /// A statement that leaves on one branch puts the call on the other one. Inside the statement that holds the block, a
+    /// A switch can select a failure as well as a success, so its subject and its <c>when</c> clauses count as values
+    /// nobody can read.
+    /// </summary>
+    private void _AddSwitch(SyntaxNode node)
+    {
+        var (subject, clauses) = node switch
+        {
+            SwitchStatementSyntax @switch => (
+                @switch.Expression,
+                @switch
+                    .Sections.SelectMany(section => section.Labels)
+                    .Select(label => (label as CasePatternSwitchLabelSyntax)?.WhenClause)
+            ),
+            SwitchExpressionSyntax @switch => (@switch.GoverningExpression, @switch.Arms.Select(arm => arm.WhenClause)),
+            _ => throw new ArgumentException("The node is not a switch.", nameof(node)),
+        };
+
+        _AddUncertain(subject);
+
+        foreach (var clause in clauses)
+        {
+            if (clause is not null)
+            {
+                _AddUncertain(clause.Condition);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A statement that leaves on one branch puts the call on the other one, which can leave under a condition of its own,
+    /// as in <c>if (closed) return; else if (result.IsSuccess) return;</c>. Inside the statement that holds the block, a
     /// break or a continue can lead to the call as well as away from it, so its condition says nothing certain.
     /// </summary>
     private void _AddGuard(StatementSyntax statement, bool insideHolder = false)
@@ -177,23 +213,32 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
 
         if (statement is IfStatementSyntax branch)
         {
-            if (_Leaves(branch.Statement, insideHolder))
+            if (!ControlFlow.CanLeave(branch))
             {
-                _conditions.Add((branch.Condition, Holds: false));
+                return;
             }
-            else if (branch.Else is { } other && _Leaves(other.Statement, insideHolder))
-            {
-                _conditions.Add((branch.Condition, Holds: true));
-            }
-            else if (ControlFlow.CanLeave(branch))
+
+            var other = branch.Else?.Statement;
+            var leaves = _Leaves(branch.Statement, insideHolder);
+            var otherLeaves = other is not null && _Leaves(other, insideHolder);
+
+            if (leaves == otherLeaves)
             {
                 _AddUncertain(branch.Condition);
-                _AddGuard(branch.Statement, insideHolder);
+            }
+            else
+            {
+                _conditions.Add((branch.Condition, Holds: otherLeaves));
+            }
 
-                if (branch.Else is { } @else)
-                {
-                    _AddGuard(@else.Statement, insideHolder);
-                }
+            if (!leaves)
+            {
+                _AddGuard(branch.Statement, insideHolder);
+            }
+
+            if (other is not null && !otherLeaves)
+            {
+                _AddGuard(other, insideHolder);
             }
 
             return;
@@ -203,7 +248,11 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         {
             foreach (var ancestor in jump.Ancestors().TakeWhile(ancestor => statement.Span.Contains(ancestor.Span)))
             {
-                if (ControlFlow.HeaderOf(ancestor, jump) is { } condition)
+                if (ancestor is SwitchStatementSyntax)
+                {
+                    _AddSwitch(ancestor);
+                }
+                else if (ControlFlow.HeaderOf(ancestor, jump) is { } condition)
                 {
                     _AddUncertain(condition);
                 }
