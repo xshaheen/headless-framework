@@ -205,6 +205,130 @@ public sealed class ToObjectExtensionsTests
         action.Should().ThrowExactly<ArgumentException>();
     }
 
+    [Fact]
+    public void should_convert_json_sources_to_string_consistently()
+    {
+        var element = JsonSerializer.Deserialize<JsonElement>("\"hello\"");
+        using var document = JsonDocument.Parse("\"hello\"");
+        var node = JsonNode.Parse("\"hello\"");
+        var nullElement = JsonSerializer.Deserialize<JsonElement>("null");
+        using var nullDocument = JsonDocument.Parse("null");
+
+        element.To<string>().Should().Be("hello");
+        document.To<string>().Should().Be("hello");
+        node.To<string>().Should().Be("hello");
+        nullElement.To<string>().Should().BeNull();
+        nullDocument.To<string>().Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("42")]
+    [InlineData("1.50")]
+    [InlineData("true")]
+    [InlineData("""{"name":"a"}""")]
+    [InlineData("[1,2]")]
+    public void should_give_the_json_text_of_a_value_that_is_not_a_string(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        document.RootElement.To<string>().Should().Be(json);
+        document.To<string>().Should().Be(json);
+        JsonNode.Parse(json).To<string>().Should().Be(json);
+    }
+
+    [Fact]
+    public void should_return_default_for_an_element_without_a_value()
+    {
+        default(JsonElement).To<string>().Should().BeNull();
+        default(JsonElement).To<Guid?>().Should().BeNull();
+        default(JsonElement).To<TestClass>().Should().BeNull();
+    }
+
+    [Fact]
+    public void should_convert_json_sources_to_guid_consistently()
+    {
+        var expected = new Guid("2260afec-bbfd-42d4-a91a-dcb11e09b17f");
+        const string json = "\"2260afec-bbfd-42d4-a91a-dcb11e09b17f\"";
+        var element = JsonSerializer.Deserialize<JsonElement>(json);
+        using var document = JsonDocument.Parse(json);
+        var node = JsonNode.Parse(json);
+        var nullElement = JsonSerializer.Deserialize<JsonElement>("null");
+        using var nullDocument = JsonDocument.Parse("null");
+
+        element.To<Guid>().Should().Be(expected);
+        document.To<Guid>().Should().Be(expected);
+        node.To<Guid>().Should().Be(expected);
+        element.To<Guid?>().Should().Be(expected);
+        document.To<Guid?>().Should().Be(expected);
+        node.To<Guid?>().Should().Be(expected);
+        nullElement.To<Guid?>().Should().BeNull();
+        nullDocument.To<Guid?>().Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("N")]
+    [InlineData("D")]
+    [InlineData("B")]
+    [InlineData("P")]
+    [InlineData("X")]
+    public void should_read_a_guid_from_json_in_every_standard_format(string format)
+    {
+        var expected = new Guid("2260afec-bbfd-42d4-a91a-dcb11e09b17f");
+        var json = JsonSerializer.Serialize(expected.ToString(format, CultureInfo.InvariantCulture));
+        using var document = JsonDocument.Parse(json);
+
+        document.RootElement.To<Guid>().Should().Be(expected);
+        document.To<Guid>().Should().Be(expected);
+        JsonNode.Parse(json).To<Guid>().Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_read_a_guid_a_json_node_holds_as_a_guid()
+    {
+        var expected = new Guid("2260afec-bbfd-42d4-a91a-dcb11e09b17f");
+        JsonNode node = JsonValue.Create(expected);
+
+        node.To<Guid>().Should().Be(expected);
+        node.To<string>().Should().Be("2260afec-bbfd-42d4-a91a-dcb11e09b17f");
+    }
+
+    [Fact]
+    public void should_convert_json_sources_to_enum_using_options_consistently()
+    {
+        var snakeCaseOptions = JsonConstants.CreateInternalJsonOptions(JsonNamingPolicy.SnakeCaseLower);
+
+        var snakeElement = JsonSerializer.Deserialize<JsonElement>("\"in_progress\"");
+        using var snakeDocument = JsonDocument.Parse("\"in_progress\"");
+        var snakeNode = JsonNode.Parse("\"in_progress\"");
+
+        var aliasElement = JsonSerializer.Deserialize<JsonElement>("\"custom_done\"");
+        using var aliasDocument = JsonDocument.Parse("\"custom_done\"");
+        var aliasNode = JsonNode.Parse("\"custom_done\"");
+
+        var defaultElement = JsonSerializer.Deserialize<JsonElement>("\"value2\"");
+        using var defaultDocument = JsonDocument.Parse("\"value2\"");
+        var defaultNode = JsonNode.Parse("\"value2\"");
+
+        var nullElement = JsonSerializer.Deserialize<JsonElement>("null");
+        using var nullDocument = JsonDocument.Parse("null");
+
+        snakeElement.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.InProgress);
+        snakeDocument.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.InProgress);
+        snakeNode.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.InProgress);
+
+        aliasElement.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.Done);
+        aliasDocument.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.Done);
+        aliasNode.To<WorkState>(snakeCaseOptions).Should().Be(WorkState.Done);
+
+        defaultElement.To<TestEnum>().Should().Be(TestEnum.Value2);
+        defaultDocument.To<TestEnum>().Should().Be(TestEnum.Value2);
+        defaultNode.To<TestEnum>().Should().Be(TestEnum.Value2);
+        JsonNode.Parse("\"Value2\"").To<TestEnum>().Should().Be(TestEnum.Value2);
+
+        nullElement.To<WorkState?>(snakeCaseOptions).Should().BeNull();
+        nullDocument.To<WorkState?>(snakeCaseOptions).Should().BeNull();
+    }
+
     private sealed class TestClass
     {
         public string Name { get; set; } = string.Empty;
@@ -217,5 +341,14 @@ public sealed class ToObjectExtensionsTests
         Value1,
         Value2,
         Value3,
+    }
+
+    private enum WorkState
+    {
+        Pending,
+        InProgress,
+
+        [JsonStringEnumMemberName("custom_done")]
+        Done,
     }
 }

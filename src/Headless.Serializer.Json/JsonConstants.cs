@@ -271,13 +271,12 @@ public static class JsonConstants
         EnumNaming? naming = null
     )
     {
-        var enumConverter = options.Converters.FirstOrDefault(x =>
-            x is JsonStringEnumConverter or NamedEnumJsonFactory
-        );
-
-        if (enumConverter is not null)
+        for (var i = options.Converters.Count - 1; i >= 0; i--)
         {
-            options.Converters.Remove(enumConverter);
+            if (options.Converters[i] is JsonStringEnumConverter or NamedEnumJsonFactory or StorageEnumJsonConverter)
+            {
+                options.Converters.RemoveAt(i);
+            }
         }
 
         options.Converters.Add(
