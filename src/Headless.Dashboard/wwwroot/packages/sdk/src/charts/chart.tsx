@@ -77,7 +77,7 @@ function DonutChart(props: DonutChartProps) {
   const rows = partRows(props, format)
   const tones = props.parts.map((part) => part.tone)
 
-  if (props.parts.every((part) => part.count.value === 0)) {
+  if (props.complete && props.parts.every((part) => part.count.value === 0 && !part.count.capped)) {
     return <EmptyState icon={ChartIcon}>{props.empty ?? `No ${props.unit} in this range`}</EmptyState>
   }
 
@@ -281,7 +281,7 @@ function TimeSeriesDrawing({ props, rows, format }: { props: TimeSeriesChartProp
       <AreaChart {...shared}>
         {axes}
         {props.series.map((item, at) => (
-          <Area key={item.name} dataKey={`s${at}`} name={item.name} type="linear" stroke={seriesColour(at)} fill={seriesColour(at)} fillOpacity={0.16} strokeWidth={1.5} dot={false} activeDot={{ r: 3, stroke: 'none', fill: seriesColour(at) }} isAnimationActive={false} />
+          <Area key={item.name} dataKey={`s${at}`} name={item.name} type="linear" stroke={seriesColour(at)} fill={seriesColour(at)} fillOpacity={0.16} strokeWidth={1.5} dot={loneDot(item.points, seriesColour(at))} activeDot={{ r: 3, stroke: 'none', fill: seriesColour(at) }} isAnimationActive={false} />
         ))}
       </AreaChart>
     ) : (

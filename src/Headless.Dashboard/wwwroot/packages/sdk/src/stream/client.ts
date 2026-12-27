@@ -152,10 +152,23 @@ function parse(data: unknown): unknown {
   }
 }
 
+function singleTabLocks(): StreamLockManager {
+  return {
+    request(_name, { signal }, callback) {
+      if (signal.aborted) {
+        return Promise.reject(new DOMException('Aborted', 'AbortError'))
+      }
+
+      return callback()
+    },
+  }
+}
+
 function defaultLocks(): StreamLockManager {
   if (typeof navigator === 'undefined' || !navigator.locks) {
-    // The session cookie already requires a secure context, where Web Locks always exists.
-    throw new Error('The dashboard stream needs the Web Locks API, which a secure context (HTTPS or localhost) has.')
+    // Outside a secure context (such as anonymous access over plain HTTP) Web Locks is unavailable, so each tab runs
+    // its own live stream instead of electing one leader across tabs.
+    return singleTabLocks()
   }
 
   return navigator.locks as unknown as StreamLockManager

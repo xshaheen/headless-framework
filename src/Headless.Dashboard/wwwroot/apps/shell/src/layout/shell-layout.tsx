@@ -5,7 +5,7 @@
 import { OperationHost } from '@headless/dashboard-sdk/commands'
 import { Announcer, Button, Sheet, ToastRegion, useShellKeys, useViewTitle } from '@headless/dashboard-sdk/components'
 import { Outlet, useLocation, useNavigate } from '@headless/dashboard-sdk/router'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ShellPalette } from '../palette/shell-palette.tsx'
 import { productHome, productOf } from '../route-handles.ts'
 import { useShell } from '../shell-context.tsx'
@@ -21,7 +21,12 @@ import { TopBar } from './top-bar.tsx'
  * in view on every view.
  */
 export function ShellLayout() {
-  const { state, loader } = useShell()
+  const { state, loader, sessionGate } = useShell()
+  const subscribeSessionGate = useCallback(
+    (listener: () => void) => sessionGate?.subscribe(listener) ?? (() => undefined),
+    [sessionGate],
+  )
+  const sessionEnded = useSyncExternalStore(subscribeSessionGate, () => sessionGate?.isHeld() ?? false)
   const [palette, setPalette] = useState<{ open: boolean; query?: string; key: number }>({ open: false, key: 0 })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -54,8 +59,8 @@ export function ShellLayout() {
   // A fresh key per opening, so the palette starts from the search it was opened with.
   const openPalette = (query?: string) => setPalette((current) => ({ open: true, query, key: current.key + 1 }))
 
-  // `G R` opens the Jobs runs list. It does not check that the module is registered: without Jobs the route answers
-  // with the shell's Not found view.
+  // `G R` opens the Jobs runs list and `G M` opens Messaging received messages. They do not check that the module is
+  // registered: without it the route answers with the shell's Not found view.
   useShellKeys({
     palette: () => openPalette(),
     goTo: () => goTo.current?.focus(),
@@ -64,6 +69,7 @@ export function ShellLayout() {
       o: () => void navigate(product ? productHome(product) : '/'),
       n: () => attention.setOpen(true),
       r: () => void navigate('/jobs/runs'),
+      m: () => void navigate('/messaging/received'),
     },
   })
   useEffect(() => loader.onError(() => setUpdated(true)), [loader])
@@ -169,7 +175,18 @@ export function ShellLayout() {
         </Sheet>
       ) : null}
       <div className="flex min-h-0 min-w-0 flex-col">
-        <OperationHost>
+        {sessionEnded ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-5 py-3 text-sm max-md:px-4"
+          >
+            <span>Your session ended. Running Operations were stopped so you can review their results.</span>
+            <Button variant="primary" onPress={() => sessionGate?.continueToSignIn()}>
+              Sign in
+            </Button>
+          </div>
+        ) : null}
+        <OperationHost onActiveChange={sessionGate?.setOperations}>
           {updated ? <UpdatedNotice className="mx-5 mt-2" /> : null}
           {/* A view that draws its own frame or panel runs edge to edge. */}
           <main

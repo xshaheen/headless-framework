@@ -1,4 +1,4 @@
-import { DashboardApiError } from '../data/api.ts'
+import { DashboardApiError, isUnknownOutcome } from '../data/api.ts'
 import type { CommandsApi, OperationScope, RowResult } from './api.ts'
 
 interface OperationTally {
@@ -17,13 +17,19 @@ export type OperationState =
   | ({ status: 'completed' } & OperationTally)
   | ({ status: 'stopped' } & OperationTally)
   | ({ status: 'failed'; error: string } & OperationTally)
+  | ({ status: 'unknown'; error: string } & OperationTally)
 
 export interface OperationRun {
   getState(): OperationState
   subscribe(listener: () => void): () => void
   /** Stops between chunks: the chunk in flight finishes, and no further chunk is sent. */
-  stop(): void
-  /** Settles when the run ends, however it ends. */
+  stop(options?: { disarmUnload?: boolean }): void
+  /**
+   * Resumes an Operation whose last chunk timed out or lost its reply, reusing the frozen scope token and the last
+   * confirmed cursor rather than confirming a new scope.
+   */
+  resume?(): void
+  /** Settles when the current pass ends, however it ends. */
   finished: Promise<OperationState>
 }
 
@@ -36,6 +42,9 @@ export interface OperationRunOptions {
   /** Where the run warns before the tab closes; the window in a browser. */
   unloadTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'>
 }
+
+const unknownChunkMessage =
+  'The reply for this chunk was lost or timed out. Some rows in it may have changed. Refresh to check, or resume from the last confirmed cursor.'
 
 function reasonOf(error: unknown) {
   if (error instanceof DashboardApiError) {
@@ -58,6 +67,7 @@ export function startOperation(options: OperationRunOptions): OperationRun {
 
   let state: OperationState = { status: 'running', total: scope.count, done: 0, skipped: 0, failed: 0, problems: [] }
   let stopRequested = false
+  let cursor: string | undefined
 
   function set(next: OperationState) {
     state = next
@@ -69,8 +79,6 @@ export function startOperation(options: OperationRunOptions): OperationRun {
   }
 
   async function run(): Promise<OperationState> {
-    let cursor: string | undefined
-
     for (;;) {
       if (stopRequested) {
         set({ ...state, status: 'stopped' })
@@ -87,7 +95,12 @@ export function startOperation(options: OperationRunOptions): OperationRun {
           typedCount: scope.confirmation === 'typed' ? scope.count : undefined,
         })
       } catch (error) {
-        set({ ...state, status: 'failed', error: reasonOf(error) })
+        if (isUnknownOutcome(error)) {
+          set({ ...state, status: 'unknown', error: unknownChunkMessage })
+        } else {
+          set({ ...state, status: 'failed', error: reasonOf(error) })
+        }
+
         break
       }
 
@@ -119,7 +132,7 @@ export function startOperation(options: OperationRunOptions): OperationRun {
 
   unloadTarget?.addEventListener('beforeunload', warnBeforeUnload)
 
-  return {
+  const handle: OperationRun = {
     getState: () => state,
     subscribe(listener) {
       listeners.add(listener)
@@ -128,9 +141,34 @@ export function startOperation(options: OperationRunOptions): OperationRun {
         listeners.delete(listener)
       }
     },
-    stop() {
+    stop(stopOptions) {
       stopRequested = true
+
+      if (stopOptions?.disarmUnload) {
+        unloadTarget?.removeEventListener('beforeunload', warnBeforeUnload)
+      }
     },
-    finished: run(),
+    resume() {
+      if (state.status !== 'unknown') {
+        return
+      }
+
+      stopRequested = false
+      unloadTarget?.addEventListener('beforeunload', warnBeforeUnload)
+      set({
+        status: 'running',
+        total: state.total,
+        done: state.done,
+        skipped: state.skipped,
+        failed: state.failed,
+        problems: state.problems,
+      })
+      handle.finished = run()
+    },
+    finished: Promise.resolve(state),
   }
+
+  handle.finished = run()
+
+  return handle
 }

@@ -98,8 +98,9 @@ internal static class StreamEndpoint
 
         // The head is read before the stale modules: a module reported stale in between is then either in the
         // snapshot or in the ring after the stream's position.
+        var publisher = services.GetRequiredService<DashboardEventPublisher>();
         var start = _ResolveStart(_LastEventId(context.Request), buffer, epoch);
-        var health = services.GetRequiredService<DashboardEventPublisher>().Health();
+        var health = publisher.Health();
 
         var settings = new StreamConnectionSettings
         {
@@ -118,6 +119,7 @@ internal static class StreamEndpoint
         var connection = new StreamConnection(
             settings,
             buffer,
+            publisher,
             epoch,
             services.GetRequiredService<DashboardPayloadFormatting>(),
             timeProvider,

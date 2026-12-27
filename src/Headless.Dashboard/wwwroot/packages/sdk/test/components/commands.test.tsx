@@ -226,4 +226,70 @@ describe('commands', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Requeue failed. Try again.')
     expect(requests).toHaveLength(1)
   })
+
+  it('clears a command error when the selection changes to a different row', async () => {
+    const user = userEvent.setup()
+    const hold = command({ id: 'hold', label: 'Hold', confirmation: 'none' })
+    const cancel = command({ id: 'cancel', label: 'Cancel', confirmation: 'confirm' })
+    const { rerender } = render(
+      <DashboardProvider
+        client={createDashboardClient()}
+        environment={{
+          basePath: '/headless',
+          apiBase: '/headless/api',
+          session: { authenticated: true },
+          permissions: { diag: { canView: true, canOperate: true, canReadPayload: true } },
+          stream: createFakeStream(),
+          api: {
+            request: async () => {
+              throw new DashboardApiError(500, 'Row A failed')
+            },
+          },
+        }}
+      >
+        <CommandAction module="diag" command={hold} ids={['r1']} noun="run" />
+        <CommandAction module="diag" command={cancel} ids={['r1']} noun="run" />
+      </DashboardProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Hold' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Row A failed')
+
+    rerender(
+      <DashboardProvider
+        client={createDashboardClient()}
+        environment={{
+          basePath: '/headless',
+          apiBase: '/headless/api',
+          session: { authenticated: true },
+          permissions: { diag: { canView: true, canOperate: true, canReadPayload: true } },
+          stream: createFakeStream(),
+          api: {
+            request: async () => {
+              throw new DashboardApiError(500, 'Row A failed')
+            },
+          },
+        }}
+      >
+        <CommandAction module="diag" command={hold} ids={['r2']} noun="run" />
+        <CommandAction module="diag" command={cancel} ids={['r2']} noun="run" />
+      </DashboardProvider>,
+    )
+
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('warns that a command or Undo may have applied when its reply is lost or times out with 504', async () => {
+    const user = userEvent.setup()
+    const duplicate = command({ id: 'duplicate', label: 'Duplicate', confirmation: 'none' })
+    renderWithDashboard(<CommandAction module="diag" command={duplicate} ids={['r1']} noun="run" />, () => {
+      throw new DashboardApiError(504, 'The dashboard answered 504. Try again.')
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Duplicate' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toMatch(/may have applied/i)
+    expect(alert.textContent).toMatch(/refresh/i)
+  })
 })

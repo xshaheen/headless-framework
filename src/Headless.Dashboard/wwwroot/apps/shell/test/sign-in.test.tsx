@@ -1,15 +1,19 @@
+import { StrictMode } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthMode } from '../src/bootstrap.ts'
-import { SignInPage } from '../src/views/sign-in.tsx'
+import { clearSessionEndedRedirect, SignInPage } from '../src/views/sign-in.tsx'
 import { shellState } from './fixtures/modules.tsx'
 
 interface Answers {
   signInAvailable?: boolean
+  /** Overrides `GET api/auth/info` when testing outages, 429s, or slow responses. */
+  infoResponse?: () => Promise<Response>
   /** The status `POST api/auth/session` answers. */
   session?: number
   sessionBody?: unknown
+  sessionError?: Error
 }
 
 function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
@@ -19,6 +23,10 @@ function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
     calls.push({ url, init })
 
     if (url.endsWith('/auth/info')) {
+      if (answers.infoResponse) {
+        return answers.infoResponse()
+      }
+
       return Response.json({
         mode,
         enabled: true,
@@ -26,6 +34,10 @@ function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
         authenticated: false,
         canOperate: false,
       })
+    }
+
+    if (answers.sessionError) {
+      throw answers.sessionError
     }
 
     const status = answers.session ?? 401
@@ -41,6 +53,9 @@ function renderSignIn(mode: AuthMode, search: string, answers: Answers = {}) {
 }
 
 describe('sign-in page', () => {
+  beforeEach(() => {
+    window.sessionStorage.clear()
+  })
   it('goes on to the host sign-in by itself on a first visit with no host user, returning to the page asked for', async () => {
     const { assign } = renderSignIn('host', '?returnUrl=%2Fheadless%2Fdiag%2Fruns')
 
@@ -180,12 +195,11 @@ describe('sign-in page', () => {
   })
 
   it('goes back through the host sign-in by itself when the session ended and the host offers one', async () => {
-    const { calls, assign } = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns')
+    const { assign } = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns')
 
     await vi.waitFor(() =>
       expect(assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
     )
-    expect(calls.some((call) => call.url.endsWith('/auth/session'))).toBe(false)
   })
 
   it('waits for Sign in when the session ended and the host offers no sign-in', async () => {
@@ -205,5 +219,116 @@ describe('sign-in page', () => {
     })
 
     expect((await screen.findByRole('alert')).textContent).toContain('ops.view')
+  })
+
+  it('shows an error alert with Retry when /auth/info fails instead of claiming the session comes from the application', async () => {
+    const user = userEvent.setup()
+    let infoCalls = 0
+    renderSignIn('host', '?state=signed-out', {
+      infoResponse: async () => {
+        infoCalls += 1
+
+        if (infoCalls === 1) {
+          return new Response('', { status: 503 })
+        }
+
+        return Response.json({
+          mode: 'host',
+          enabled: true,
+          signInAvailable: true,
+          authenticated: false,
+          canOperate: false,
+        })
+      },
+    })
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/503|sign-in/i)
+    expect(screen.queryByText(/Your session comes from the application/)).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('link', { name: /^Sign in with / })).toBeTruthy()
+  })
+
+  it('shows an error alert with Retry instead of redirecting when silent session exchange returns 429', async () => {
+    const { assign } = renderSignIn('host', '', { session: 429 })
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/429|try again/i)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('shows a 403 refusal in place on session-ended and stops automatic redirects after one cycle', async () => {
+    const first = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns', {
+      session: 403,
+      sessionBody: { detail: 'Role revoked.' },
+    })
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Role revoked.')
+    expect(first.assign).not.toHaveBeenCalled()
+
+    // A 401 on session-ended auto-redirects once; arriving back on session-ended stops on the manual link.
+    window.sessionStorage.clear()
+    const attempt1 = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns', { session: 401 })
+    await vi.waitFor(() =>
+      expect(attempt1.assign).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag%2Fruns'),
+    )
+
+    const attempt2 = renderSignIn('host', '?state=session-ended&returnUrl=%2Fheadless%2Fdiag%2Fruns', { session: 401 })
+    expect(await screen.findAllByRole('link', { name: /^Sign in with / })).toBeTruthy()
+    expect(attempt2.assign).not.toHaveBeenCalled()
+  })
+
+  it('does not render the host sign-in link while /auth/info is still loading', () => {
+    renderSignIn('host', '?state=signed-out', { infoResponse: () => new Promise(() => undefined) })
+
+    expect(screen.queryByRole('link', { name: /^Sign in with / })).toBeNull()
+  })
+
+  it('auto-redirects on session-ended under StrictMode and again after a successful shell load clears the guard', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith('/auth/info')) {
+        return Response.json({
+          mode: 'host',
+          enabled: true,
+          signInAvailable: true,
+          authenticated: false,
+          canOperate: false,
+        })
+      }
+
+      return new Response(JSON.stringify({}), { status: 401 })
+    })
+    const assign1 = vi.fn()
+    const state = shellState([], { authMode: 'host', session: { authenticated: false } })
+
+    const view1 = render(
+      <StrictMode>
+        <SignInPage
+          state={state}
+          search="?state=session-ended&returnUrl=%2Fheadless%2Fdiag"
+          fetch={fetcher}
+          assign={assign1}
+        />
+      </StrictMode>,
+    )
+
+    await vi.waitFor(() => expect(assign1).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag'))
+    view1.unmount()
+
+    clearSessionEndedRedirect(state.basePath)
+
+    const assign2 = vi.fn()
+    render(
+      <StrictMode>
+        <SignInPage
+          state={state}
+          search="?state=session-ended&returnUrl=%2Fheadless%2Fdiag"
+          fetch={fetcher}
+          assign={assign2}
+        />
+      </StrictMode>,
+    )
+
+    await vi.waitFor(() => expect(assign2).toHaveBeenCalledWith('/headless/auth/sign-in?returnUrl=%2Fheadless%2Fdiag'))
   })
 })

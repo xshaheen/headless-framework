@@ -80,4 +80,78 @@ describe('pause', () => {
     expect(seen).toEqual([true])
     expect(live.getPending()).toBe(0)
   })
+
+  it('isolates a throwing handler during resume so remaining listeners, queued events, and pause notifications still run', () => {
+    const stream = createFakeStream()
+    const live = pausable(stream)
+    const seen: string[] = []
+    let pauseNotified = 0
+
+    live.on('change', (data) => {
+      if (data.id === 'r1') {
+        throw new Error('listener boom')
+      }
+
+      seen.push(`first ${data.id}`)
+    })
+    live.on('change', (data) => seen.push(`second ${data.id}`))
+    live.onPauseChange(() => {
+      pauseNotified += 1
+    })
+
+    live.setPaused(true)
+    stream.push('change', change('r1'))
+    stream.push('change', change('r2'))
+    pauseNotified = 0
+
+    expect(() => live.setPaused(false)).not.toThrow()
+    expect(seen).toEqual(['second r1', 'first r2', 'second r2'])
+    expect(live.getPending()).toBeNull()
+    expect(pauseNotified).toBeGreaterThan(0)
+  })
+
+  it('preserves event order for synchronous arrivals and re-queues remaining events when a replayed handler pauses again', () => {
+    const stream = createFakeStream()
+    const live = pausable(stream)
+    const seen: string[] = []
+
+    live.on('change', (data) => {
+      seen.push(data.id)
+
+      if (data.id === 'r1') {
+        stream.push('change', change('r3'))
+      }
+    })
+
+    live.setPaused(true)
+    stream.push('change', change('r1'))
+    stream.push('change', change('r2'))
+    live.setPaused(false)
+
+    expect(seen).toEqual(['r1', 'r2', 'r3'])
+
+    const seen2: string[] = []
+    const stream2 = createFakeStream()
+    const live2 = pausable(stream2)
+
+    live2.on('change', (data) => {
+      seen2.push(data.id)
+
+      if (data.id === 'a1') {
+        live2.setPaused(true)
+      }
+    })
+
+    live2.setPaused(true)
+    stream2.push('change', change('a1'))
+    stream2.push('change', change('a2'))
+    live2.setPaused(false)
+
+    expect(seen2).toEqual(['a1'])
+    expect(live2.getPending()).toBe(1)
+
+    live2.setPaused(false)
+    expect(seen2).toEqual(['a1', 'a2'])
+    expect(live2.getPending()).toBeNull()
+  })
 })

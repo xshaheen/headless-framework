@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button } from '../components/button.tsx'
 import { ProgressBar } from '../components/live.tsx'
 import { useDashboard } from '../context.tsx'
@@ -41,17 +41,32 @@ export interface OperationHostProps {
   children: ReactNode
   /** How long the tab waits between chunks. */
   chunkDelayMs?: number
+  /** Reports how many Operation panels are mounted and a callback to stop all running ones cleanly. */
+  onActiveChange?: (active: { count: number; stopAll: () => void }) => void
 }
 
 /**
  * Hosts Operations in the shell's layout, outside any route, so an Operation keeps running across in-app navigation
  * and its progress and Stop show on every view.
  */
-export function OperationHost({ children, chunkDelayMs }: OperationHostProps) {
+export function OperationHost({ children, chunkDelayMs, onActiveChange }: OperationHostProps) {
   const { api } = useDashboard()
   const [confirm, setConfirm] = useState<ConfirmStep | null>(null)
   const [active, setActive] = useState<ActiveOperation[]>([])
   const [nextKey, setNextKey] = useState(1)
+  const activeRef = useRef(active)
+  activeRef.current = active
+
+  useEffect(() => {
+    onActiveChange?.({
+      count: active.length,
+      stopAll: () => activeRef.current.forEach((item) => item.run.stop({ disarmUnload: true })),
+    })
+  }, [active.length, onActiveChange])
+
+  useEffect(() => {
+    return () => onActiveChange?.({ count: 0, stopAll: () => undefined })
+  }, [onActiveChange])
 
   function start(request: OperationRequest) {
     setConfirm({ request, busy: false })
@@ -158,6 +173,7 @@ const endText: Record<Exclude<OperationState['status'], 'running'>, string> = {
   completed: 'Completed',
   stopped: 'Stopped',
   failed: 'Failed',
+  unknown: 'Outcome unknown',
 }
 
 export interface OperationPanelProps {
@@ -187,7 +203,7 @@ export function OperationPanel({ label, run, onDismiss, onRunAgain }: OperationP
             Failed is announced once; the chunks between change only the progress bar, which answers anyone who asks. */}
         <strong aria-live="polite">{state.status === 'running' ? label : `${label}: ${endText[state.status]}`}</strong>
         <ProgressBar label={`${label} progress`} value={processed} max={state.total} valueText={counts} />
-        {state.status === 'failed' ? (
+        {state.status === 'failed' || state.status === 'unknown' ? (
           <p role="alert" className="hd-error">
             {state.error}
           </p>
@@ -200,6 +216,11 @@ export function OperationPanel({ label, run, onDismiss, onRunAgain }: OperationP
           </Button>
         ) : (
           <>
+            {state.status === 'unknown' && run.resume ? (
+              <Button variant="primary" onPress={() => run.resume?.()}>
+                Resume
+              </Button>
+            ) : null}
             <Button onPress={onRunAgain}>Run again</Button>
             <Button variant="ghost" onPress={onDismiss}>
               Dismiss
