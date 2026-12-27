@@ -558,17 +558,7 @@ public static class HeadlessGeometryExtensions
             return polygon;
         }
 
-        var simple = _SimplifyAndRepair(polygon, distanceTolerance);
-
-        if (simple.IsEmpty || !simple.IsValid)
-        {
-            throw new ArgumentException(
-                "Geometry could not be simplified into a valid non-empty geometry.",
-                nameof(polygon)
-            );
-        }
-
-        return simple.EnsureIsOrientedCounterClockwise();
+        return _SimplifyAndRepair(polygon, distanceTolerance).EnsureIsOrientedCounterClockwise();
     }
 
     /// <summary>
@@ -582,9 +572,12 @@ public static class HeadlessGeometryExtensions
     /// </param>
     /// <returns>The simplified polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygon"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// Simplifying or repairing a non-empty <paramref name="polygon"/> failed or collapsed it to an empty geometry.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
-    /// Simplification or the subsequent repair collapsed the polygon to empty, left it invalid, or turned it into a
-    /// non-polygonal geometry; use <see cref="Simplify(Geometry, double)"/> instead and inspect the result.
+    /// Simplification or the subsequent repair turned the polygon into a non-polygonal geometry; use
+    /// <see cref="Simplify(Geometry, double)"/> instead and inspect the result.
     /// </exception>
     [Pure]
     public static Polygon Simplify(this Polygon polygon, double distanceTolerance = GeoConstants.Around1MDegrees)
@@ -596,24 +589,17 @@ public static class HeadlessGeometryExtensions
             return polygon;
         }
 
-        var simplified = _SimplifyAndRepair(polygon, distanceTolerance);
-
-        if (simplified.IsEmpty || !simplified.IsValid)
-        {
-            throw new InvalidOperationException("Simplification could not produce a valid non-empty polygon.");
-        }
-
         // Simplification or the subsequent repair (Buffer(0) / GeometryFixer) can turn a polygon
         // into a MultiPolygon. Surface a descriptive error instead of a raw InvalidCastException;
         // callers that may hit this case should use Simplify(Geometry) and inspect the result.
-        if (simplified is not Polygon simplifiedPolygon)
+        if (_SimplifyAndRepair(polygon, distanceTolerance) is not Polygon simplified)
         {
             throw new InvalidOperationException(
                 "Simplification changed the polygon into a non-polygonal geometry; use Simplify(Geometry) instead."
             );
         }
 
-        return simplifiedPolygon.EnsureIsOrientedCounterClockwise();
+        return simplified.EnsureIsOrientedCounterClockwise();
     }
 
     /// <summary>Simplifies each member polygon of <paramref name="polygons"/>. Empty inputs are returned unchanged.</summary>
@@ -624,9 +610,10 @@ public static class HeadlessGeometryExtensions
     /// </param>
     /// <returns>The simplified multi-polygon.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="polygons"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">
-    /// Simplifying a member polygon collapsed it to empty, left it invalid, or produced a non-polygonal geometry.
+    /// <exception cref="ArgumentException">
+    /// Simplifying or repairing a non-empty member polygon failed or collapsed it to an empty geometry.
     /// </exception>
+    /// <exception cref="InvalidOperationException">Simplifying a member polygon produced a non-polygonal geometry.</exception>
     [Pure]
     public static MultiPolygon Simplify(
         this MultiPolygon polygons,
@@ -921,11 +908,28 @@ public static class HeadlessGeometryExtensions
 
     #region Helpers
 
-    private static Geometry _SimplifyAndRepair(Geometry geometry, double distanceTolerance)
+    // Every Simplify overload checks its result here, so that the same polygon fails with the same exception whether
+    // the caller's variable is typed as Polygon or as Geometry.
+    private static Geometry _SimplifyAndRepair(Geometry polygon, double distanceTolerance)
     {
-        var simple = TopologyPreservingSimplifier.Simplify(geometry, distanceTolerance);
+        var simplified = TopologyPreservingSimplifier.Simplify(polygon, distanceTolerance);
+        var isValid = simplified.IsValid;
 
-        return simple.IsValid ? simple : _FixKnownInvalid(simple);
+        if (!isValid)
+        {
+            simplified = _FixKnownInvalid(simplified);
+            isValid = simplified.IsValid;
+        }
+
+        if (!isValid || simplified.IsEmpty)
+        {
+            throw new ArgumentException(
+                "Geometry could not be simplified into a valid non-empty geometry.",
+                nameof(polygon)
+            );
+        }
+
+        return simplified;
     }
 
     // Precondition: geom is already known to be invalid and non-empty.

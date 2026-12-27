@@ -250,8 +250,12 @@ public sealed class SanitizeForSqlGeographyTests
     [Fact]
     public void should_orient_repaired_multipolygon_and_collection_ccw()
     {
-        // given - invalid MultiPolygon and GeometryCollection containing a self-intersecting polygon
-        var multiPolygon = Factory.CreateMultiPolygon([_CreateSpikePolygonWithHole(), _CreateClockwiseSquare()]);
+        // given - invalid MultiPolygon, whose members lie apart so that the repair cannot merge them, and
+        // GeometryCollection containing a self-intersecting polygon
+        var multiPolygon = Factory.CreateMultiPolygon([
+            _CreateSpikePolygonWithHole(),
+            _CreateClockwiseSquare(originX: 20),
+        ]);
         multiPolygon.IsValid.Should().BeFalse();
 
         var collection = Factory.CreateGeometryCollection([
@@ -266,8 +270,10 @@ public sealed class SanitizeForSqlGeographyTests
 
         // then
         sanitizedMulti.IsValid.Should().BeTrue();
-        var multiPolygons = sanitizedMulti.GetPolygonsOrEmpty().Cast<Polygon>().ToArray();
-        multiPolygons.Should().NotBeEmpty();
+        var repairedMulti = sanitizedMulti.Should().BeOfType<MultiPolygon>().Which;
+        var multiPolygons = repairedMulti.Geometries.Cast<Polygon>().ToArray();
+        multiPolygons.Should().HaveCount(2);
+        multiPolygons.SelectMany(polygon => polygon.Holes).Should().ContainSingle();
         foreach (var polygon in multiPolygons)
         {
             Orientation.IsCCW(polygon.Shell.CoordinateSequence).Should().BeTrue();
@@ -377,16 +383,16 @@ public sealed class SanitizeForSqlGeographyTests
         return Factory.CreatePolygon(coords);
     }
 
-    private static Polygon _CreateClockwiseSquare()
+    private static Polygon _CreateClockwiseSquare(double originX = 0)
     {
         // CW orientation (shell should be CCW for SQL Server)
         var coords = new[]
         {
-            new Coordinate(0, 0),
-            new Coordinate(0, 1),
-            new Coordinate(1, 1),
-            new Coordinate(1, 0),
-            new Coordinate(0, 0),
+            new Coordinate(originX, 0),
+            new Coordinate(originX, 1),
+            new Coordinate(originX + 1, 1),
+            new Coordinate(originX + 1, 0),
+            new Coordinate(originX, 0),
         };
         return Factory.CreatePolygon(coords);
     }

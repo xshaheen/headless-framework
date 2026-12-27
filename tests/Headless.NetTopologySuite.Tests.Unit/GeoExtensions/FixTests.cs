@@ -25,6 +25,20 @@ public sealed class FixTests
     }
 
     [Fact]
+    public void should_leave_ring_order_alone_when_fix_gets_valid_clockwise_polygon()
+    {
+        // given - valid, but with its shell the other way round than SQL Server geography expects
+        var polygon = Factory.CreatePolygon([new(0, 0), new(0, 1), new(1, 1), new(1, 0), new(0, 0)]);
+
+        // when
+        var result = polygon.Fix(out var wasRepaired);
+
+        // then - only a repaired geometry is oriented
+        wasRepaired.Should().BeFalse();
+        result.Should().BeSameAs(polygon);
+    }
+
+    [Fact]
     public void should_return_empty_geometry_unchanged_when_fix()
     {
         // given

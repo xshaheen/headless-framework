@@ -175,7 +175,7 @@ public sealed class SimplifyTests
     }
 
     [Fact]
-    public void should_throw_when_simplify_polygon_collapses_to_empty()
+    public void should_throw_argument_exception_when_simplify_polygon_collapses_to_empty()
     {
         // given - degenerate collinear polygon that collapses to empty on repair
         var collinear = Factory.CreatePolygon([
@@ -189,7 +189,56 @@ public sealed class SimplifyTests
         // when
         var act = () => collinear.Simplify();
 
+        // then - the same type as for a variable typed as Geometry
+        act.Should().ThrowExactly<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_argument_exception_when_simplify_multipolygon_member_collapses_to_empty()
+    {
+        // given - a sound member beside a degenerate collinear one that collapses to empty on repair
+        var collinear = Factory.CreatePolygon([
+            new Coordinate(20, 0),
+            new Coordinate(21, 0),
+            new Coordinate(22, 0),
+            new Coordinate(21, 0),
+            new Coordinate(20, 0),
+        ]);
+        var multiPolygon = Factory.CreateMultiPolygon([_CreateCwPolygonWithCcwHole(), collinear]);
+
+        // when
+        var act = () => multiPolygon.Simplify();
+
         // then
+        act.Should().ThrowExactly<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_invalid_operation_when_simplify_polygon_turns_into_multipolygon()
+    {
+        // given - two squares joined by a corridor without width, which the repair splits apart
+        var polygon = Factory.CreatePolygon([
+            new Coordinate(0, 0),
+            new Coordinate(2, 0),
+            new Coordinate(2, 1),
+            new Coordinate(4, 1),
+            new Coordinate(4, 0),
+            new Coordinate(6, 0),
+            new Coordinate(6, 2),
+            new Coordinate(4, 2),
+            new Coordinate(4, 1),
+            new Coordinate(2, 1),
+            new Coordinate(2, 2),
+            new Coordinate(0, 2),
+            new Coordinate(0, 0),
+        ]);
+
+        // when
+        var simplifiedGeometry = ((Geometry)polygon).Simplify();
+        var act = () => polygon.Simplify();
+
+        // then - only the overload that returns a Polygon has no way to hand both squares back
+        simplifiedGeometry.Should().BeOfType<MultiPolygon>().Which.NumGeometries.Should().Be(2);
         act.Should().ThrowExactly<InvalidOperationException>();
     }
 
