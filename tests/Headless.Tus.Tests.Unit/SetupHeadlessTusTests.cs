@@ -183,13 +183,16 @@ public sealed class SetupHeadlessTusTests : TestBase
         options.Enabled.Should().BeTrue();
     }
 
-    [Fact]
-    public void should_reject_a_non_positive_cleanup_interval()
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(TimeSpan.TicksPerMillisecond - 1)]
+    public void should_reject_a_cleanup_interval_under_a_millisecond(long ticks)
     {
         // given
         var services = _Services();
         services.AddHeadlessTus(tus =>
-            tus.UseStore(_DiskStore()).ConfigureExpiredUploadsCleanup(options => options.Interval = TimeSpan.Zero)
+            tus.UseStore(_DiskStore())
+                .ConfigureExpiredUploadsCleanup(options => options.Interval = TimeSpan.FromTicks(ticks))
         );
         using var provider = services.BuildServiceProvider();
 

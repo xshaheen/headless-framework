@@ -533,6 +533,82 @@ public sealed class TusExpiredUploadsCleanupServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_run_one_pass_when_the_clock_jumps_years_ahead()
+    {
+        // given - a service waiting out its first interval on a fake clock
+        var store = Substitute.For<IExpiringTusStore>();
+        var secondPass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdPass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        store
+            .RemoveExpiredFilesAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                switch (Interlocked.Increment(ref calls))
+                {
+                    case 2:
+                        secondPass.TrySetResult();
+                        break;
+                    case 3:
+                        thirdPass.TrySetResult();
+                        break;
+                }
+
+                return 0;
+            });
+        var clock = new _TimerCountingTimeProvider();
+        using var service = _CreateService(store, clock);
+        await service.StartAsync(AbortToken);
+        await clock.FirstTimer.Bounded();
+
+        // when - the clock jumps ahead by many intervals at once, as a test host setting today's date does
+        clock.Advance(TimeSpan.FromDays(365 * 25));
+
+        // then - the intervals the jump passed over are not replayed one by one
+        clock.Fired.Should().Be(1);
+        await secondPass.Task.Bounded();
+
+        // and the cadence continues from the new time
+        await clock.SecondTimer.Bounded();
+        clock.Advance(_Interval);
+        await thirdPass.Task.Bounded();
+        await service.StopAsync(AbortToken);
+    }
+
+    /// <summary>Counts how often the clock fires a timer, and signals when the first two are created.</summary>
+    // create-timer: counts timer firings, which TimerSignalingFakeTimeProvider does not report.
+    private sealed class _TimerCountingTimeProvider : FakeTimeProvider
+    {
+        private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _second = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _created;
+        private int _fired;
+
+        public Task FirstTimer => _first.Task;
+
+        public Task SecondTimer => _second.Task;
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(
+                timerState =>
+                {
+                    Interlocked.Increment(ref _fired);
+                    callback(timerState);
+                },
+                state,
+                dueTime,
+                period
+            );
+            (Interlocked.Increment(ref _created) == 1 ? _first : _second).TrySetResult();
+
+            return timer;
+        }
+    }
+
+    [Fact]
     public async Task should_keep_running_after_a_failed_pass()
     {
         // given - the first pass throws, the second succeeds

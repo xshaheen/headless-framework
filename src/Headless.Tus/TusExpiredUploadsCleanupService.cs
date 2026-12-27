@@ -26,9 +26,9 @@ namespace Headless.Tus;
 /// implements the first; any other store deletes in one call that names no upload. Otherwise the first pass runs
 /// immediately at startup (reclaiming
 /// uploads that expired while the app was down, matching tusdotnet's sample cleanup service),
-/// then every <see cref="TusExpiredUploadsCleanupOptions.Interval"/>; failures are logged and
-/// the loop continues. When a cleanup gate is registered (by <c>UseDistributedLocks</c>),
-/// a node runs a pass only when it claims it, so one node sweeps per interval.
+/// then each next pass runs <see cref="TusExpiredUploadsCleanupOptions.Interval"/> after the previous one ends,
+/// measured on the registered <see cref="TimeProvider"/>; failures are logged and the loop continues.
+/// When a cleanup gate is registered (by <c>UseDistributedLocks</c>), a node runs a pass only when it claims it, so one node sweeps per interval.
 /// </remarks>
 internal sealed partial class TusExpiredUploadsCleanupService(
     ITusStore store,
@@ -64,10 +64,11 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         // Immediate first pass: reclaim uploads that expired while the app was down.
         await _RunPassAsync(stoppingToken).ConfigureAwait(false);
 
-        using var timer = new PeriodicTimer(options.Value.Interval, timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        while (true)
         {
+            // One delay per pass, not a PeriodicTimer: when a test moves a fake clock years ahead, a periodic timer
+            // fires once for every interval the jump passed over, which stalls the caller. A delay fires once.
+            await Task.Delay(options.Value.Interval, timeProvider, stoppingToken).ConfigureAwait(false);
             await _RunPassAsync(stoppingToken).ConfigureAwait(false);
         }
     }
@@ -77,7 +78,7 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         try
         {
             // Hold the claim for most of the interval so the other nodes skip their ticks in it, but not all of it,
-            // so this node's own next tick is not refused by its still-live claim.
+            // so this node's own next pass is not refused by its still-live claim.
             var interval = options.Value.Interval;
 
             if (
@@ -213,14 +214,14 @@ public sealed class TusExpiredUploadsCleanupOptions
 
     /// <summary>How often expired uploads are removed.</summary>
     /// <remarks>
-    /// Defaults to 5 minutes. Each pass scans the store's uploads, so prefer a coarser interval
-    /// for stores with many uploads. The expiration window itself is the upload endpoint's
+    /// Defaults to 5 minutes and must be at least 1 millisecond. Each pass scans the store's uploads, so prefer
+    /// a coarser interval for stores with many uploads. The expiration window itself is the upload endpoint's
     /// <see cref="TusUploadEndpointOptions.Expiration"/>, or <c>DefaultTusConfiguration.Expiration</c>
     /// on an endpoint mapped with tusdotnet's <c>MapTus</c>. In multi-node deployments every node runs its
     /// own loop against the same store. With <c>UseDistributedLocks</c> selected,
     /// the node that takes the cleanup lease runs the pass and holds the lease for 90% of the
     /// interval, so the store is swept about once per interval across the cluster. Without it,
-    /// every node sweeps on every tick: deletions are idempotent so this is safe, but the scan
+    /// every node sweeps once per interval: deletions are idempotent so this is safe, but the scan
     /// load multiplies and the logged removal counts are per-node.
     /// </remarks>
     public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(5);
@@ -230,6 +231,7 @@ internal sealed class TusExpiredUploadsCleanupOptionsValidator : AbstractValidat
 {
     public TusExpiredUploadsCleanupOptionsValidator()
     {
-        RuleFor(x => x.Interval).GreaterThan(TimeSpan.Zero);
+        // A delay truncates to whole milliseconds, so a shorter interval would sweep in a tight loop.
+        RuleFor(x => x.Interval).GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1));
     }
 }
