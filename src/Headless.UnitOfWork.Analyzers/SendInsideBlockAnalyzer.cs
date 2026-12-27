@@ -185,7 +185,7 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
             {
                 return
                     UnitScope.IsEndedBefore(model, call, unit, cancellationToken)
-                    || _PreventsRetry(model, lambda, unit, cancellationToken)
+                    || _PreventsRetry(model, call, lambda, unit, [], cancellationToken)
                     ? null
                     : unit;
             }
@@ -227,23 +227,76 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
         type.OriginalDefinition.SpecialType is SpecialType.System_Collections_Generic_IEnumerable_T
         || type.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IAsyncEnumerable<T>";
 
+    /// <summary>
+    /// Whether the block says that it must not run again whenever it runs <paramref name="call"/>, before the call or after
+    /// it. A call inside a local function counts when every call of that function does.
+    /// </summary>
     private static bool _PreventsRetry(
         SemanticModel model,
+        InvocationExpressionSyntax call,
         AnonymousFunctionExpressionSyntax block,
         IParameterSymbol unit,
+        HashSet<SyntaxNode> visited,
         CancellationToken cancellationToken
-    ) =>
-        ControlFlow
-            .CallsThatRan(block.Body)
-            .Any(call =>
-                call.Expression
-                    is MemberAccessExpressionSyntax
-                    {
-                        Name.Identifier.ValueText: "PreventRetry",
-                        Expression: IdentifierNameSyntax receiver,
-                    }
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(receiver, cancellationToken).Symbol, unit)
-            );
+    )
+    {
+        if (ControlFlow.RunsWith(call, IsBoundary).Any(Prevents))
+        {
+            return true;
+        }
+
+        foreach (var ancestor in call.Ancestors().TakeWhile(node => node != block))
+        {
+            // The handler of a try block runs after a part of it that nobody can tell.
+            if (
+                ancestor is TryStatementSyntax attempt
+                && !attempt.Block.Span.Contains(call.Span)
+                && Prevents(attempt.Block)
+            )
+            {
+                return true;
+            }
+
+            if (ancestor is LocalFunctionStatementSyntax local)
+            {
+                // Two functions that call each other lead back here, and the calls from outside them decide.
+                return !visited.Add(local)
+                    || UnitScope
+                        .ReferencesTo(model, local, cancellationToken)
+                        .Where(_IsCalled)
+                        .All(reference =>
+                            _PreventsRetry(
+                                model,
+                                (InvocationExpressionSyntax)reference.Parent!,
+                                block,
+                                unit,
+                                visited,
+                                cancellationToken
+                            )
+                        );
+            }
+        }
+
+        return false;
+
+        bool IsBoundary(SyntaxNode node) => node == block || node is LocalFunctionStatementSyntax;
+
+        bool Prevents(SyntaxNode node) =>
+            ControlFlow
+                .CallsThatRan(node)
+                .Any(candidate =>
+                    candidate.Expression
+                        is MemberAccessExpressionSyntax
+                        {
+                            Name.Identifier.ValueText: "PreventRetry",
+                            Expression: IdentifierNameSyntax receiver,
+                        }
+                    && SymbolEqualityComparer.Default.Equals(
+                        model.GetSymbolInfo(receiver, cancellationToken).Symbol,
+                        unit
+                    )
+                );
+    }
 
     private static bool _IsHttp(ITypeSymbol type) => type.ToDisplayString() is _HttpClient or _HttpMessageInvoker;
 

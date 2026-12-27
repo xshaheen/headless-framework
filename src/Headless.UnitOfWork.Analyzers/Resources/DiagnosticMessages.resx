@@ -82,7 +82,7 @@
     <value>'{0}' runs inside a block that can roll back or run again, and a send cannot be taken back; enqueue a job through '{1}.Jobs' or a message through '{1}.Outbox', and send from its handler</value>
   </data>
   <data name="SendInsideBlockDescription" xml:space="preserve">
-    <value>A block that owns a transaction can roll back, and it runs again after a transient fault when a retry is configured. A send inside it can go out for work that rolled back, or go out twice, and it holds the transaction open while the network answers. A job or a message enqueued on the unit commits with the work, and its handler sends after the commit. A block that calls PreventRetry on its unit is not reported.</value>
+    <value>A block that owns a transaction can roll back, and it runs again after a transient fault when a retry is configured. A send inside it can go out for work that rolled back, or go out twice, and it holds the transaction open while the network answers. A job or a message enqueued on the unit commits with the work, and its handler sends after the commit. A send is not reported when every path through it also calls PreventRetry on the unit.</value>
   </data>
   <data name="JobsWithoutTwinTitle" xml:space="preserve">
     <value>Job operation commits on its own inside a unit of work</value>

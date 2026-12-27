@@ -98,6 +98,58 @@ public sealed class HF2007SendInsideBlockTests : TestBase
         (await _AnalyzeBlockAsync(block, _Email)).Should().ContainSingle().Which.Id.Should().Be("HF2007");
 
     [Theory]
+    // The block leaves after the send, before it says that it must not run again.
+    [InlineData("if (flag) { " + _Email + " return; } unit.PreventRetry(\"slow\");")]
+    [InlineData("if (flag) return; else { " + _Email + " if (token.CanBeCanceled) return; } unit.PreventRetry();")]
+    [InlineData("foreach (var _ in mails.Emails) { if (flag) return; " + _Email + " } unit.PreventRetry();")]
+    [InlineData("while (flag) { switch (flag) { case true: " + _Email + " return; } } unit.PreventRetry();")]
+    [InlineData("if ((await emails.SendAsync(mail, token)).Success) return; unit.PreventRetry();")]
+    [InlineData("switch ((await emails.SendAsync(mail, token)).Success) { case true: return; } unit.PreventRetry();")]
+    // Another branch says it, or one that may not run.
+    [InlineData("if (flag) { unit.PreventRetry(); } else { " + _Email + " }")]
+    [InlineData("if (flag) { unit.PreventRetry(); } " + _Email)]
+    [InlineData("switch (flag) { case true: unit.PreventRetry(); break; default: " + _Email + " break; }")]
+    // One of the calls to the function runs without it.
+    [InlineData(
+        "if (flag) { await Notify(); return; } unit.PreventRetry(); await Notify(); async Task Notify() { "
+            + _Email
+            + " }"
+    )]
+    public async Task should_report_a_send_whose_path_lets_the_block_run_again(string body) =>
+        (await _AnalyzeAsync(body)).Should().ContainSingle().Which.Id.Should().Be("HF2007");
+
+    [Theory]
+    [InlineData("unit.PreventRetry(); " + _Email)]
+    [InlineData(_Email + " unit.PreventRetry(\"sent\");")]
+    [InlineData("if (flag) { unit.PreventRetry(); " + _Email + " }")]
+    [InlineData("if (flag) { " + _Email + " } unit.PreventRetry();")]
+    [InlineData("if (flag) { " + _Email + " } else { return; } unit.PreventRetry();")]
+    [InlineData("try { unit.PreventRetry(); " + _Email + " } catch (Exception) { Console.WriteLine(); }")]
+    [InlineData("try { " + _Email + " } catch (Exception) { return; } unit.PreventRetry();")]
+    [InlineData("try { " + _Email + " } finally { unit.PreventRetry(); }")]
+    [InlineData("try { unit.PreventRetry(); await db.SaveChangesAsync(token); } catch { " + _Email + " throw; }")]
+    [InlineData("switch (flag) { case true: " + _Email + " break; } unit.PreventRetry();")]
+    [InlineData("while (flag) { " + _Email + " break; } unit.PreventRetry();")]
+    [InlineData("if ((await emails.SendAsync(mail, token)).Success) Console.WriteLine(); unit.PreventRetry();")]
+    [InlineData("foreach (var _ in mails.Emails) { if (flag) continue; " + _Email + " } unit.PreventRetry();")]
+    [InlineData("foreach (var _ in mails.Emails) { " + _Email + " unit.PreventRetry(); }")]
+    [InlineData(
+        "await Task.WhenAll(new[] { 1 }.Select(_ => { return emails.SendAsync(mail, token).AsTask(); })); unit.PreventRetry();"
+    )]
+    // A local function, by the calls to it.
+    [InlineData("unit.PreventRetry(); await Notify(); async Task Notify() { " + _Email + " }")]
+    [InlineData("async Task Notify() { " + _Email + " } await Notify(); unit.PreventRetry();")]
+    [InlineData("if (flag) { unit.PreventRetry(); await Notify(); } async Task Notify() { " + _Email + " }")]
+    [InlineData("await Notify(); async Task Notify() { unit.PreventRetry(); " + _Email + " }")]
+    [InlineData(
+        "unit.PreventRetry(); await First(2); async Task First(int left) { "
+            + _Email
+            + " if (left > 0) await Second(left - 1); } async Task Second(int left) { if (left > 0) await First(left - 1); }"
+    )]
+    public async Task should_not_report_a_send_whose_path_prevents_a_second_run(string body) =>
+        (await _AnalyzeAsync(body)).Should().BeEmpty();
+
+    [Theory]
     // Reads.
     [InlineData("await http.GetAsync(\"/rates\", token);")]
     [InlineData("await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/rates\"), token);")]
@@ -118,9 +170,7 @@ public sealed class HF2007SendInsideBlockTests : TestBase
     [InlineData("using var kept = Register(() => emails.SendAsync(mail, token).AsTask());")]
     [InlineData("later.Add(() => emails.SendAsync(mail, token).AsTask());")]
     [InlineData("Func<Task> send = () => emails.SendAsync(mail, token).AsTask(); GC.KeepAlive(send);")]
-    // The block said that it must not run again, or has already rolled back.
-    [InlineData("unit.PreventRetry(); await emails.SendAsync(mail, token);")]
-    [InlineData("await emails.SendAsync(mail, token); unit.PreventRetry(\"sent\");")]
+    // The block has already rolled back.
     [InlineData("if (token.CanBeCanceled) { await unit.RollbackAsync(); await emails.SendAsync(mail, token); }")]
     public async Task should_not_report_where_the_send_cannot_repeat_or_the_rule_cannot_tell(string body) =>
         (await _AnalyzeAsync(body)).Should().BeEmpty();
@@ -172,6 +222,7 @@ public sealed class HF2007SendInsideBlockTests : TestBase
                         SendBulkSmsRequest texts,
                         HttpRequestMessage request,
                         List<Func<Task>> later,
+                        bool flag,
                         CancellationToken ct
                     )
                     {

@@ -56,9 +56,90 @@ internal static class ControlFlow
             ConditionalExpressionSyntax conditional when part != conditional.Condition => conditional.Condition,
             CommonForEachStatementSyntax loop when part != loop.Expression => loop.Expression,
             WhileStatementSyntax loop when part != loop.Condition => loop.Condition,
+            ForStatementSyntax loop when part is StatementSyntax => loop.Condition,
             BinaryExpressionSyntax binary when part == binary.Right => binary.Left,
+            AssignmentExpressionSyntax assignment
+                when assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression) && part == assignment.Right =>
+                assignment.Left,
             _ => null,
         };
+
+    /// <summary>
+    /// The code that is sure to run when <paramref name="call"/> runs and returns, from the call outwards: the headers
+    /// around it, the statements before it, and the statements after it that no jump on the way skips. A lambda returns to
+    /// the code around it. The walk stops at <paramref name="isBoundary"/>, and at the end of the member.
+    /// </summary>
+    public static IEnumerable<SyntaxNode> RunsWith(InvocationExpressionSyntax call, Func<SyntaxNode, bool> isBoundary)
+    {
+        SyntaxNode current = call;
+        var own = call.Ancestors().OfType<StatementSyntax>().FirstOrDefault();
+        var jumps = new List<StatementSyntax>();
+
+        foreach (var ancestor in call.Ancestors().TakeWhile(node => !IsMember(node) && !isBoundary(node)))
+        {
+            _KeepJumps(jumps, ancestor, current);
+
+            if (HeaderOf(ancestor, current) is { } header)
+            {
+                yield return header;
+            }
+
+            if (ancestor is TryStatementSyntax { Finally.Block: { } cleanup } && !cleanup.Span.Contains(current.Span))
+            {
+                yield return cleanup;
+            }
+
+            foreach (var statement in StatementsOf(ancestor) ?? [])
+            {
+                // Only the statement the call belongs to directly runs as a whole with the call.
+                if (statement.Span.Contains(call.Span) && statement != own)
+                {
+                    continue;
+                }
+
+                var isAfter = statement.SpanStart > current.SpanStart;
+
+                if (isAfter && jumps.Count > 0)
+                {
+                    break;
+                }
+
+                yield return statement;
+
+                if (isAfter)
+                {
+                    jumps.AddRange(JumpsIn(statement));
+                }
+            }
+
+            current = ancestor;
+        }
+    }
+
+    /// <summary>
+    /// Leaves in <paramref name="jumps"/> the ones that still skip the code after <paramref name="node"/>, which holds the
+    /// call in <paramref name="part"/>. A break ends at its switch, any jump in a function ends there, and a loop can reach
+    /// a jump on its next pass. After a call in the header of a statement, such as a condition, its whole body can run.
+    /// </summary>
+    private static void _KeepJumps(List<StatementSyntax> jumps, SyntaxNode node, SyntaxNode part)
+    {
+        switch (node)
+        {
+            case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
+                jumps.Clear();
+                break;
+            case WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax:
+                jumps.Clear();
+                jumps.AddRange(JumpsIn(node));
+                break;
+            case StatementSyntax when part is ExpressionSyntax or VariableDeclarationSyntax:
+                jumps.AddRange(JumpsIn(node));
+                break;
+            case SwitchStatementSyntax:
+                jumps.RemoveAll(jump => jump is BreakStatementSyntax);
+                break;
+        }
+    }
 
     /// <summary>
     /// Whether a statement inside <paramref name="node"/>, or <paramref name="node"/> itself, can leave it early. A nested
