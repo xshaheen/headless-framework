@@ -168,8 +168,9 @@ public sealed class InMemoryCacheGuardTests : TestBase
         var hitCount = 0;
         using var sub = cache.Events.Hit.AddHandler(_ => Interlocked.Increment(ref hitCount));
         var map = await cache.GetAllAsync<int>(["k1", "k1"], AbortToken);
+        await ((CacheEventsHub)cache.Events).DrainAsync(AbortToken);
         map.Should().ContainSingle().Which.Value.Value.Should().Be(42);
-        hitCount.Should().Be(1);
+        Volatile.Read(ref hitCount).Should().Be(1);
     }
 
     [Fact]

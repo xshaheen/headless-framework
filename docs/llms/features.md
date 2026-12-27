@@ -555,7 +555,7 @@ A feature gate is an ASP.NET Core authorization requirement. `AddHeadlessFeature
 - **Several names.** `RequiresFeatureAttribute` passes when any listed feature is on. Set `IsAnd = true` to require all. `RequireFeatures(requiresAll: true, ...)` does the same for a policy. An attribute with no names adds no requirement. A `FeatureRequirement` with no names, or with a null or white-space name, throws `ArgumentException` (`ArgumentNullException` for a null array or element).
 - **Stacking.** Each attribute or policy adds its own requirement. A controller gate and an action gate, or a group gate and an endpoint gate, must both pass.
 - **Opt out.** `[DisableFeatureCheck]` on an action or handler, or `.WithMetadata(new DisableFeatureCheckAttribute())`, skips every feature requirement on that endpoint, however it was declared. Other policies still apply.
-- **Which shape.** The attribute and metadata shapes keep the fallback policy in force on the endpoint. `RequireAuthorization(policy => ...)` gives the endpoint its own authorization data, so the fallback policy no longer applies there. Prefer the metadata shape when the fallback policy matters.
+- **Which shape.** The attribute and metadata shapes keep the default and fallback policies in force on the endpoint. `RequireAuthorization(policy => ...)` gives the endpoint a policy of its own, so neither applies there, not even under a group's `RequireAuthorization()`. Prefer the metadata shape when one of them holds a requirement such as `TenantRequirement`.
 - **Composition.** The feature requirement joins the endpoint's other authorization data in one policy. `[Authorize("Reports.View")]` and `[RequiresFeature("Reports")]` both apply. A feature gate adds no authenticated-user requirement of its own.
 - **Anonymous callers.** The gate applies to anonymous callers too. With the feature off, they get a 401 challenge. With it on, they pass unless another policy requires a user. `[AllowAnonymous]` skips all authorization, feature requirements included, so never combine it with a feature gate.
 - **Failure.** A disabled feature fails authorization with the localized "feature currently unavailable" text, in the request culture, so call `UseRequestLocalization()` before `UseAuthorization()`. An authenticated caller gets 403. With `Headless.Api`'s status-codes rewriter (wired by `AddHeadless()` and `UseHeadless()`), the 403 is the standard forbidden problem with the failure reasons as `detail`. Without `Headless.Api`, the caller gets ASP.NET Core's bare 403.
@@ -583,7 +583,7 @@ var reports = app.MapGroup("/api/reports")
 reports.MapGet("/", () => Results.Ok());
 reports.MapGet("/export", () => Results.Ok())
     .RequireAuthorization(policy => policy.RequireFeatures(requiresAll: true, "Reports.Export", "Exports"));
-app.MapGet("/api/catalog", () => Results.Ok()).WithMetadata(new RequiresFeatureAttribute("Catalog")); // keeps the fallback policy
+app.MapGet("/api/catalog", () => Results.Ok()).WithMetadata(new RequiresFeatureAttribute("Catalog")); // keeps the default and fallback policies
 reports.MapGet("/status", () => Results.Ok()).WithMetadata(new DisableFeatureCheckAttribute()); // reachable while "Reports" is off
 
 [ApiController]
