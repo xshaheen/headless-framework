@@ -53,6 +53,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // path (no DI registration) and in standalone hosts with no tenancy, where it is treated as no ambient tenant.
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
+    private readonly bool _tenantRequired = tenancyOptions?.Value.TenantContextRequired ?? false;
     private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
     private readonly TimeSpan _signalEarlyReplyLifetime = schedulerOptions?.SignalEarlyReplyLifetime
         ?? JobValueLimits.DefaultSignalEarlyReplyLifetime;
@@ -1009,18 +1010,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
 
         // Re-validate final root tags and tenant after the pipeline completes so application schedule middleware
-        // running after Early cannot persist invalid or non-portable values.
+        // running after Early cannot persist values the built-in middleware would have rejected.
         JobCultureValidation.ValidateFinalTags(entity);
-
-        if (entity.TenantId is { } finalTenant)
-        {
-            if (entity is CronJobEntity)
-            {
-                throw new JobValidationException(JobTenantValidation.CronSystemScopeMessage);
-            }
-
-            JobTenantValidation.ValidateTenantId(finalTenant);
-        }
+        JobTenantValidation.ValidateFinalTenant(entity, _currentTenant?.Id, _rejectCrossTenant, _tenantRequired);
     }
 
     private sealed class EmptyServiceProvider : IServiceProvider

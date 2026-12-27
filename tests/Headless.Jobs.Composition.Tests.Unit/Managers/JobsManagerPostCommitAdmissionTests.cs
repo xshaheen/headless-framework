@@ -7,6 +7,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -359,6 +360,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
                 Delegate = static (_, _, _) => Task.CompletedTask,
                 MaxConcurrency = 0,
                 JobType = jobType,
+                FailurePolicy = static () => new NoRetryFailurePolicy(),
             };
     }
 

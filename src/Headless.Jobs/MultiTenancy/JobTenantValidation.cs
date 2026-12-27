@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.MultiTenancy;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -64,6 +66,48 @@ internal static class JobTenantValidation
             throw new JobValidationException(
                 "A tenant identifier cannot have surrounding white space or contain control characters or invalid Unicode."
             );
+        }
+    }
+
+    /// <summary>
+    /// Repeats the root's checks on the tenant the schedule pipeline ended with. Application middleware runs after
+    /// <see cref="TenantPropagationScheduleMiddleware"/>, so it can still change the tenant or mark a system job.
+    /// </summary>
+    internal static void ValidateFinalTenant(
+        BaseJobEntity job,
+        string? ambientTenantId,
+        bool rejectCrossTenant,
+        bool tenantRequired
+    )
+    {
+        if (job is CronJobEntity)
+        {
+            if (job.TenantId is not null)
+            {
+                throw new JobValidationException(CronSystemScopeMessage);
+            }
+
+            return;
+        }
+
+        if (job.IsSystemJob)
+        {
+            ValidateSystemJob(job.TenantId, ambientPresent: !string.IsNullOrWhiteSpace(ambientTenantId));
+
+            return;
+        }
+
+        if (job.TenantId is { } tenantId)
+        {
+            ValidateTenantId(tenantId);
+            CheckCrossTenant(tenantId, ambientTenantId, rejectCrossTenant);
+
+            return;
+        }
+
+        if (tenantRequired)
+        {
+            throw new MissingTenantContextException();
         }
     }
 

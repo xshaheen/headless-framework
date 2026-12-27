@@ -48,27 +48,32 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(new JobIdempotencyEnqueueResult(reservation.JobId, Created: false));
             }
 
-            // Winner (no reservation, or expired): the entity's id becomes the reserved job id.
-            if (job.Id == Guid.Empty)
+            // Winner (no reservation, or expired): the entity's id becomes the reserved job id. The id and the due time
+            // go on a copy, because a due time left on the job of a refused insert would become the fixed due time of
+            // its retry.
+            var candidate = job.Clone();
+            if (candidate.Id == Guid.Empty)
             {
-                job.Id = _guidGenerator.Create();
+                candidate.Id = _guidGenerator.Create();
             }
 
             if (seeder is not null)
             {
-                TimeJobDueTimeSeeding.Apply([job], seeder, utcNow);
+                TimeJobDueTimeSeeding.Apply([candidate], seeder, utcNow);
             }
 
             // Insert first: the insert refuses an invalid job by throwing, and a key reserved before that would answer
             // every retry with the id of a job that was never stored.
-            if (_AddTickerWithChildren(job) == 0)
+            if (_AddTickerWithChildren(candidate) == 0)
             {
                 throw new InvalidOperationException(
                     $"An idempotent enqueue could not insert job '{job.Function}' because its identifier already exists."
                 );
             }
 
-            _idempotencyReservations[identity] = (job.Id, utcNow + idempotencyTtl);
+            _idempotencyReservations[identity] = (candidate.Id, utcNow + idempotencyTtl);
+            job.Id = candidate.Id;
+            job.ScheduledAt = candidate.ScheduledAt;
 
             return Task.FromResult(
                 new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : utcNow }

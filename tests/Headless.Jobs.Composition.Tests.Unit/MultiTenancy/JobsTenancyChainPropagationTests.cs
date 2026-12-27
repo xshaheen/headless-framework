@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -375,6 +376,88 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         child.TenantId.Should().Be(tenantId);
     }
 
+    [Fact]
+    public async Task a_schedule_middleware_giving_a_system_job_a_tenant_is_rejected_after_pipeline()
+    {
+        var (manager, persistence) = _CreateManager(ambient: null, mutateTenantInMiddleware: static job =>
+            job.TenantId = "t1"
+        );
+        var root = _Job(isSystemJob: true);
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_marking_a_system_job_is_rejected_when_an_ambient_tenant_is_present()
+    {
+        var (manager, persistence) = _CreateManager(ambient: "t1", mutateTenantInMiddleware: static job =>
+            job.IsSystemJob = true
+        );
+        var root = _Job();
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_setting_another_tenant_is_rejected_when_opted_in()
+    {
+        var (manager, persistence) = _CreateManager(
+            ambient: "t1",
+            rejectCrossTenant: true,
+            mutateTenantInMiddleware: static job => job.TenantId = "t2"
+        );
+        var root = _Job(tenantId: "t1");
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<JobValidationException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_setting_another_tenant_is_kept_by_default()
+    {
+        var (manager, _) = _CreateManager(ambient: "t1", mutateTenantInMiddleware: static job => job.TenantId = "t2");
+        var root = _Job(tenantId: "t1");
+
+        await manager.AddAsync(root, AbortToken);
+
+        root.TenantId.Should().Be("t2");
+    }
+
+    [Fact]
+    public async Task a_schedule_middleware_removing_the_tenant_is_rejected_when_a_tenant_is_required()
+    {
+        var (manager, persistence) = _CreateManager(
+            ambient: "t1",
+            requireTenant: true,
+            mutateTenantInMiddleware: static job => job.TenantId = null
+        );
+        var root = _Job(tenantId: "t1");
+
+        var act = () => manager.AddAsync(root, AbortToken);
+
+        await act.Should().ThrowAsync<MissingTenantContextException>();
+        persistence.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_system_job_needs_no_tenant_when_a_tenant_is_required()
+    {
+        var (manager, _) = _CreateManager(ambient: null, requireTenant: true);
+        var root = _Job(isSystemJob: true);
+
+        await manager.AddAsync(root, AbortToken);
+
+        root.TenantId.Should().BeNull();
+    }
+
     private static TimeJobEntity _Job(
         string? tenantId = null,
         bool isSystemJob = false,
@@ -397,6 +480,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
     ) _CreateManager(
         string? ambient,
         bool rejectCrossTenant = false,
+        bool requireTenant = false,
         Action<BaseJobEntity>? mutateTenantInMiddleware = null
     )
     {
@@ -426,7 +510,13 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
             _Registry(mutateTenantInMiddleware),
             Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>(),
             currentTenant: tenant,
-            tenancyOptions: Options.Create(new JobsTenancyOptions { RejectCrossTenantEnqueue = rejectCrossTenant })
+            tenancyOptions: Options.Create(
+                new JobsTenancyOptions
+                {
+                    RejectCrossTenantEnqueue = rejectCrossTenant,
+                    TenantContextRequired = requireTenant,
+                }
+            )
         );
 
         // These scenarios exercise ambient-tenant validation on the Add path through the autonomous facade (no
@@ -472,6 +562,6 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
             );
         }
 
-        return catalog.Build([], [], null, null);
+        return catalog.Build([], [], configuration: null, defaultFailurePolicy: FailurePolicyDefinition.None);
     }
 }
