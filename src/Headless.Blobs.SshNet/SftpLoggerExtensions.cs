@@ -218,14 +218,6 @@ internal static partial class SftpLoggerExtensions
     internal static partial void LogBlobInfoNotFound(this ILogger logger, Exception exception, string path);
 
     [LoggerMessage(
-        EventId = 28,
-        EventName = "CancellationRequested",
-        Level = LogLevel.Debug,
-        Message = "Cancellation requested"
-    )]
-    internal static partial void LogCancellationRequested(this ILogger logger);
-
-    [LoggerMessage(
         EventId = 29,
         EventName = "DirectoryNotFound",
         Level = LogLevel.Debug,

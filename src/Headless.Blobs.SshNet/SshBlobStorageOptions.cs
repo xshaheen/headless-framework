@@ -100,7 +100,43 @@ internal sealed class SshBlobStorageOptionsValidator : AbstractValidator<SshBlob
 {
     public SshBlobStorageOptionsValidator()
     {
-        RuleFor(x => x.ConnectionString).NotEmpty();
+        RuleFor(x => x.ConnectionString)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .Must(static connectionString =>
+                Uri.TryCreate(connectionString, UriKind.Absolute, out var uri)
+                && SftpClientPool.TryParseUserInfo(uri.UserInfo, out _, out _)
+            )
+            .WithMessage("ConnectionString must be an absolute URI containing a non-empty username.");
+
+        RuleFor(x => x)
+            .Must(static options =>
+                options.AllowNoneAuthentication
+                || options.PrivateKey is not null
+                || (
+                    Uri.TryCreate(options.ConnectionString, UriKind.Absolute, out var uri)
+                    && SftpClientPool.TryParseUserInfo(uri.UserInfo, out _, out var password)
+                    && !string.IsNullOrEmpty(password)
+                )
+            )
+            .When(static x =>
+                !string.IsNullOrEmpty(x.ConnectionString)
+                && Uri.TryCreate(x.ConnectionString, UriKind.Absolute, out var uri)
+                && SftpClientPool.TryParseUserInfo(uri.UserInfo, out _, out _)
+            )
+            .WithName(nameof(SshBlobStorageOptions.ConnectionString))
+            .WithMessage(
+                "ConnectionString must include a password, or provide PrivateKey, or set AllowNoneAuthentication to true."
+            );
+
+        RuleFor(x => x.Proxy)
+            .Must(static proxy =>
+                Uri.TryCreate(proxy, UriKind.Absolute, out var uri)
+                && SftpClientPool.TryParseUserInfo(uri.UserInfo, out _, out _)
+            )
+            .When(static x => !string.IsNullOrEmpty(x.Proxy))
+            .WithMessage("Proxy must be an absolute URI containing a non-empty username.");
+
         RuleFor(x => x.ProxyType).IsInEnum();
         RuleFor(x => x.MaxConcurrentOperations).InclusiveBetween(1, 100);
 

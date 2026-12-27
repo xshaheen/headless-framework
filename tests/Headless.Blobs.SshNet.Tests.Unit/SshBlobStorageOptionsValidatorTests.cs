@@ -171,6 +171,73 @@ public sealed class SshBlobStorageOptionsValidatorTests
         result.ShouldNotHaveAnyValidationErrors();
     }
 
+    [Theory]
+    [InlineData("sftp://user@localhost:22")]
+    [InlineData("sftp://user:@localhost:22")]
+    public void should_fail_when_no_password_or_private_key_and_none_auth_is_disallowed(string connectionString)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = connectionString;
+        options.PrivateKey = null;
+        options.AllowNoneAuthentication = false;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.ConnectionString);
+    }
+
+    [Fact]
+    public void should_pass_when_no_password_but_private_key_is_provided()
+    {
+        // given
+        using var keyStream = new MemoryStream("dummy"u8.ToArray());
+        var options = _CreateValidOptions();
+        options.ConnectionString = "sftp://user@localhost:22";
+        options.PrivateKey = keyStream;
+        options.AllowNoneAuthentication = false;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    [Fact]
+    public void should_pass_when_no_password_and_allow_none_authentication_is_true()
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = "sftp://user@localhost:22";
+        options.PrivateKey = null;
+        options.AllowNoneAuthentication = true;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    [Theory]
+    [InlineData("sftp://:secret@localhost:22")]
+    [InlineData("sftp://:@localhost:22")]
+    public void should_fail_when_connection_string_username_is_empty(string connectionString)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = connectionString;
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldHaveValidationErrorFor(x => x.ConnectionString);
+    }
+
     private static SshBlobStorageOptions _CreateValidOptions()
     {
         return new SshBlobStorageOptions

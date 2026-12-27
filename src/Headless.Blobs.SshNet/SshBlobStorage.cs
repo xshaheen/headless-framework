@@ -84,7 +84,7 @@ internal sealed partial class SshBlobStorage(
         var client = await uploadPool.AcquireAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _ReplaceBlobAsync(
+            await ReplaceBlobAsync(
                     client,
                     blobPath,
                     sidecarPath,
@@ -128,8 +128,8 @@ internal sealed partial class SshBlobStorage(
     /// midway leaves the previous blob and its metadata untouched. The temporaries end in the sidecar suffix, so
     /// listings and deletes skip them.
     /// </remarks>
-    private async Task _ReplaceBlobAsync(
-        SftpClient client,
+    internal async Task ReplaceBlobAsync(
+        ISftpClient client,
         string blobPath,
         string sidecarPath,
         Func<string, string, CancellationToken, Task<bool>> writeAsync,
@@ -223,8 +223,10 @@ internal sealed partial class SshBlobStorage(
             var deleted = await _DeleteFileIfExistsAsync(client, blobPath, cancellationToken).ConfigureAwait(false);
 
             // Remove the metadata sidecar alongside the blob so a later re-upload of the same key without metadata
-            // cannot resurrect stale metadata. A missing sidecar is a no-op.
-            await _DeleteFileIfExistsAsync(client, sidecarPath, cancellationToken).ConfigureAwait(false);
+            // cannot resurrect stale metadata. Once the blob delete has finished, sidecar cleanup runs uncancelled and
+            // best-effort so a late cancellation or cleanup fault neither orphans the sidecar nor reports a completed
+            // delete as failed.
+            await _DeleteSidecarBestEffortAsync(client, sidecarPath).ConfigureAwait(false);
 
             return deleted;
         }
@@ -273,7 +275,7 @@ internal sealed partial class SshBlobStorage(
             var (startDirectory, relativePrefix) = GetEnumerationScope(container, prefix);
 
             // Collect matches first, then delete: deleting while enumerating would mutate the directory under the
-            // recursive listing. Each matched blob's sidecar is deleted alongside it.
+            // recursive listing. Sidecars are removed only after their owning blob delete succeeds.
             var toDelete = new List<string>();
             var count = 0;
 
@@ -293,26 +295,31 @@ internal sealed partial class SshBlobStorage(
                     continue;
                 }
 
-                var blobPath = _CombinePath(container, key);
-                toDelete.Add(blobPath);
-                toDelete.Add(blobPath + BlobStorageHelpers.SidecarSuffix);
-                count++;
+                toDelete.Add(_CombinePath(container, key));
             }
 
             // Attempt every matched entry even after a failure: per-entry errors are collected and surfaced as one
             // AggregateException at the end (the uniform DeleteAll contract), so one bad entry cannot abort the rest.
             List<Exception>? failures = null;
 
-            foreach (var path in toDelete)
+            foreach (var blobPath in toDelete)
             {
                 try
                 {
-                    await _DeleteFileIfExistsAsync(client, path, cancellationToken).ConfigureAwait(false);
+                    if (await _DeleteFileIfExistsAsync(client, blobPath, cancellationToken).ConfigureAwait(false))
+                    {
+                        count++;
+                    }
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     (failures ??= []).Add(e);
+                    continue;
                 }
+
+                // Remove the companion sidecar only after the blob itself is gone; a refused blob keeps its metadata.
+                await _DeleteSidecarBestEffortAsync(client, blobPath + BlobStorageHelpers.SidecarSuffix)
+                    .ConfigureAwait(false);
             }
 
             if (failures is { Count: > 0 })
@@ -431,6 +438,16 @@ internal sealed partial class SshBlobStorage(
 
         try
         {
+            var file = await client.GetAsync(blobPath, cancellationToken).ConfigureAwait(false);
+
+            if (file.IsDirectory)
+            {
+                logger.LogBlobInfoIsDirectory(blobPath);
+                await streamPool.ReleaseAsync(client).ConfigureAwait(false);
+
+                return null;
+            }
+
             // Read the sidecar first (fully consumed and its handle closed) so the content handle below is free to own
             // the pooled client until the caller disposes the returned stream.
             var metadata = await _ReadSidecarAsync(client, sidecarPath, cancellationToken).ConfigureAwait(false);
@@ -648,7 +665,7 @@ internal sealed partial class SshBlobStorage(
     }
 
     private async Task _WriteSidecarAsync(
-        SftpClient client,
+        ISftpClient client,
         string sidecarPath,
         IReadOnlyDictionary<string, string> payload,
         CancellationToken cancellationToken
@@ -664,7 +681,7 @@ internal sealed partial class SshBlobStorage(
     }
 
     private async Task<IReadOnlyDictionary<string, string>?> _ReadSidecarAsync(
-        SftpClient client,
+        ISftpClient client,
         string sidecarPath,
         CancellationToken cancellationToken
     )
@@ -703,7 +720,7 @@ internal sealed partial class SshBlobStorage(
     }
 
     private static async Task _WriteAllAsync(
-        SftpClient client,
+        ISftpClient client,
         string blobPath,
         Stream content,
         CancellationToken cancellationToken
@@ -716,7 +733,7 @@ internal sealed partial class SshBlobStorage(
         await content.CopyToAsync(sftpFileStream, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task _EnsureParentDirectoryAsync(SftpClient client, string path, CancellationToken cancellationToken)
+    private async Task _EnsureParentDirectoryAsync(ISftpClient client, string path, CancellationToken cancellationToken)
     {
         var lastSlash = path.LastIndexOf('/', StringComparison.Ordinal);
 
@@ -785,8 +802,8 @@ internal sealed partial class SshBlobStorage(
     /// without the extension gets move-aside-then-rename, which leaves a short window in which the blob is absent but
     /// never exposes a partial write and never loses the previous blob when the rename fails.
     /// </remarks>
-    private static async Task _ReplaceFileAsync(
-        SftpClient client,
+    private async Task _ReplaceFileAsync(
+        ISftpClient client,
         string source,
         string destination,
         CancellationToken cancellationToken
@@ -812,7 +829,7 @@ internal sealed partial class SshBlobStorage(
     /// moved aside first and put back if the new one cannot take its place. Once the swap starts it runs to the end,
     /// so the request token is not used.
     /// </summary>
-    private static async Task _ReplaceWithBackupAsync(SftpClient client, string source, string destination)
+    private async Task _ReplaceWithBackupAsync(ISftpClient client, string source, string destination)
     {
         var backup = BlobStorageHelpers.BuildTempUploadPath(destination);
         bool hasBackup;
@@ -838,13 +855,27 @@ internal sealed partial class SshBlobStorage(
             throw;
         }
 
+        // The replacement is already live at destination, so cleaning up the old backup must not fail the replace or
+        // skip the companion sidecar swap.
         if (hasBackup)
         {
-            await _DeleteFileIfExistsAsync(client, backup, CancellationToken.None).ConfigureAwait(false);
+            await _DeleteTempFileAsync(client, backup).ConfigureAwait(false);
         }
     }
 
-    private async Task _DeleteTempFileAsync(SftpClient client, string path)
+    private async Task _DeleteSidecarBestEffortAsync(ISftpClient client, string sidecarPath)
+    {
+        try
+        {
+            await _DeleteFileIfExistsAsync(client, sidecarPath, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (SshException e)
+        {
+            logger.LogFailedToDeleteTempFile(e, sidecarPath);
+        }
+    }
+
+    private async Task _DeleteTempFileAsync(ISftpClient client, string path)
     {
         try
         {
@@ -857,7 +888,7 @@ internal sealed partial class SshBlobStorage(
     }
 
     private static async Task<bool> _DeleteFileIfExistsAsync(
-        SftpClient client,
+        ISftpClient client,
         string path,
         CancellationToken cancellationToken
     )
@@ -887,7 +918,7 @@ internal sealed partial class SshBlobStorage(
     }
 
     private static async Task<bool> _IsDirectoryAsync(
-        SftpClient client,
+        ISftpClient client,
         string path,
         CancellationToken cancellationToken
     )
@@ -915,17 +946,13 @@ internal sealed partial class SshBlobStorage(
     /// from absolute paths, so it is independent of the connection's working directory.
     /// </summary>
     private async IAsyncEnumerable<(string ObjectKey, ISftpFile File)> _EnumerateBlobsAsync(
-        SftpClient client,
+        ISftpClient client,
         string sftpDirectory,
         string relativePrefix,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            logger.LogCancellationRequested();
-            yield break;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
 
         IAsyncEnumerable<ISftpFile> files;
 
@@ -941,11 +968,7 @@ internal sealed partial class SshBlobStorage(
 
         await foreach (var file in _SafeListDirectoryAsync(files, cancellationToken).ConfigureAwait(false))
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                logger.LogCancellationRequested();
-                yield break;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (file.Name is "." or "..")
             {
@@ -1046,7 +1069,7 @@ internal sealed partial class SshBlobStorage(
 /// Wrapper stream that releases the SFTP client back to the pool when disposed.
 /// Allows the caller to own the stream lifetime while properly managing the pooled client.
 /// </summary>
-file sealed class PooledClientStream(Stream innerStream, SftpClient client, SftpClientPool pool) : Stream
+file sealed class PooledClientStream(Stream innerStream, ISftpClient client, SftpClientPool pool) : Stream
 {
     private bool _disposed;
 

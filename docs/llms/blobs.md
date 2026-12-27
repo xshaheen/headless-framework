@@ -172,7 +172,7 @@ if (storage is IPublicUrlBlobStorage publicStorage && publicStorage.GetPublicUrl
 
 ### Metadata and sidecar companions
 
-Metadata is `IReadOnlyDictionary<string, string>?` with non-null values everywhere: the `UploadAsync` parameter, `BlobInfo.Metadata`, and `BlobDownloadResult.Metadata`. Every provider round-trips it. S3, Azure, and Redis store it natively. FileSystem and SFTP store it in a sidecar file beside the blob, named with the reserved `.hlmeta` suffix.
+Metadata is `IReadOnlyDictionary<string, string>?` with non-null values everywhere: the `UploadAsync` parameter, `BlobInfo.Metadata`, and `BlobDownloadResult.Metadata`. Every provider round-trips keys it accepts: S3, Azure, and Redis store metadata natively, while FileSystem and SFTP store it in a sidecar file beside the blob, named with the reserved `.hlmeta` suffix. Keep metadata keys to valid C# identifiers (letters, digits, and underscores — no hyphens) for portability across Azure Blob Storage, which rejects non-identifier metadata names.
 
 - Listings never show sidecars, in results, existence checks, counts, or prefix and glob matches.
 - The blob is written first, then the sidecar. The pair is not atomic, and a missing sidecar reads as empty metadata.
@@ -370,7 +370,7 @@ public sealed class FileService(IBlobStorage storage)
             location,
             file,
             contentType: contentType,
-            metadata: new Dictionary<string, string> { ["uploaded-by"] = "user-123" },
+            metadata: new Dictionary<string, string> { ["uploaded_by"] = "user-123" },
             cancellationToken: ct
         );
     }
@@ -1000,7 +1000,7 @@ A store can open up to `MaxPoolSize + MaxReadStreamConnections + MaxUploadStream
 - **Containers.** `EnsureContainerAsync` creates the directory, like `mkdir -p`.
 - **Metadata** lives in `.hlmeta` sidecar files, which cost a second round trip on every write and read that carries metadata.
 - **Paging** is the emulated re-scan tier.
-- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` returns `null`, and `DeleteAsync` returns `false` (`BlobBulkOutcome.NotFound` in `BulkDeleteAsync`) and leaves the directory in place.
+- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` and `OpenReadStreamAsync` return `null`, `CopyAsync` and `MoveAsync` return `false`, and `DeleteAsync` returns `false` (`BlobBulkOutcome.NotFound` in `BulkDeleteAsync`) and leaves the directory in place.
 - **Atomic replace.** `UploadAsync` and `CopyAsync` write to temporary sibling files and rename them over the final path with OpenSSH's `posix-rename@openssh.com` extension, so a failed write leaves the earlier blob in place. On a server without that extension, the earlier blob is first renamed aside, then deleted after the new file takes its path, or renamed back on failure. A partial write is never visible, but the blob is briefly absent during the replace.
 - **Download streams hold a connection.** `OpenReadStreamAsync` keeps its SFTP connection until you dispose the `BlobDownloadResult`, so a slow client holds it for the whole transfer. These connections come from the separate `MaxReadStreamConnections` set, so open downloads never block other operations.
 - **Uploads from a stream hold a connection.** An upload reads its source while it holds its SFTP connection, so a client that sends its body slowly holds it for the whole transfer. Every upload whose source is not a `MemoryStream` takes its connection from the separate `MaxUploadStreamConnections` set, a seekable source such as a buffered request body included, so slow uploads never block deletes, listings, info reads, or in-memory uploads. The body passes through unbuffered.
