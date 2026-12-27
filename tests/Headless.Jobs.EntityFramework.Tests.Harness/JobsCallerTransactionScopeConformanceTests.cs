@@ -261,16 +261,8 @@ public abstract class JobsCallerTransactionScopeConformanceTests<TFixture>(TFixt
             cancellationToken: AbortToken
         );
         var store = host.Persistence;
-        var due = Guid.NewGuid();
-        await fixture.SeedTimeJobAsync(
-            due,
-            _Function,
-            (int)JobStatus.Idle,
-            ownerId: null,
-            AbortToken,
-            scheduledAt: FixedInstants.LongPast
-        );
-        var candidate = (await store.GetTimeJobByIdAsync(due, AbortToken))!;
+        // Two of them, because a portable claim writes each row in a step of its own.
+        TimeJobEntity[] due = [await seedDueJobAsync(), await seedDueJobAsync()];
         var recurring = Guid.NewGuid();
         await fixture.SeedCronJobAsync(recurring, _Function, "* * * * *", NodeDeathPolicy.Retry, AbortToken);
         var occurrence = Guid.NewGuid();
@@ -284,22 +276,13 @@ public abstract class JobsCallerTransactionScopeConformanceTests<TFixture>(TFixt
             FixedInstants.LongPast,
             AbortToken
         );
-        var overdue = Guid.NewGuid();
+        TimeJobEntity overdue;
         List<Guid> claimed = [];
 
         using (new AssertionScope())
         {
-            await _ShouldStayOutsideAsync(() =>
-                claimAsync(store.QueueTimeJobsAsync([candidate], AbortToken), x => x.Id)
-            );
-            await fixture.SeedTimeJobAsync(
-                overdue,
-                _Function,
-                (int)JobStatus.Idle,
-                ownerId: null,
-                AbortToken,
-                scheduledAt: FixedInstants.LongPast
-            );
+            await _ShouldStayOutsideAsync(() => claimAsync(store.QueueTimeJobsAsync(due, AbortToken), x => x.Id));
+            overdue = await seedDueJobAsync();
             await _ShouldStayOutsideAsync(() => claimAsync(store.QueueTimedOutTimeJobsAsync(AbortToken), x => x.Id));
             await _ShouldStayOutsideAsync(() =>
                 claimAsync(store.QueueTimedOutCronJobOccurrencesAsync(AbortToken), x => x.Id)
@@ -327,7 +310,22 @@ public abstract class JobsCallerTransactionScopeConformanceTests<TFixture>(TFixt
             );
         }
 
-        claimed.Should().Equal(due, overdue, occurrence, recurring);
+        claimed.Should().Equal(due[0].Id, due[1].Id, overdue.Id, occurrence, recurring);
+
+        async Task<TimeJobEntity> seedDueJobAsync()
+        {
+            var id = Guid.NewGuid();
+            await fixture.SeedTimeJobAsync(
+                id,
+                _Function,
+                (int)JobStatus.Idle,
+                ownerId: null,
+                AbortToken,
+                scheduledAt: FixedInstants.LongPast
+            );
+
+            return (await store.GetTimeJobByIdAsync(id, AbortToken))!;
+        }
 
         // A claim hands each row out between two of its steps, and the caller's scope must be the current one there.
         async Task<int> claimAsync<TRow>(IAsyncEnumerable<TRow> claims, Func<TRow, Guid> id)
