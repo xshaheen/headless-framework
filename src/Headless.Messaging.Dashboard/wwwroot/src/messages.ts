@@ -688,6 +688,14 @@ export function versionsOf(rows: readonly Pick<MessageRow, 'id' | 'version'>[]) 
   return new Map(rows.map((row) => [row.id, row.version ?? '']))
 }
 
+/**
+ * What moves with every change of a stored row, so an answer kept under it is asked for again once the row changed. A
+ * live change names its version; a list row carries none and says when it last changed instead.
+ */
+export function revisionOf(row: Pick<MessageRow, 'version' | 'changedAt'>) {
+  return row.version ?? row.changedAt
+}
+
 /** A row action's `onDone`: the rows it finished on read its pending label until their change arrives. */
 export function markDone(pending: Pending, versions: ReadonlyMap<string, string>, name: MessageCommandName) {
   const label = pendingLabels[name]

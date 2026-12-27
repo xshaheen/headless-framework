@@ -62,6 +62,7 @@ import {
   markDone,
   nodeQuery,
   readFilter,
+  revisionOf,
   rowMark,
   topicOf,
   useMessagingCommands,
@@ -675,12 +676,16 @@ export function MessageFields({
   )
 }
 
-/** A row's headers, body, and failure, read when the panel opens and again whenever the row's version moves. */
-export function useMessageDetail(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version'>) {
+/** A row's headers, body, and failure, read when the panel opens and again whenever the row changes. */
+export function useMessageDetail(
+  kind: MessageKind,
+  node: string,
+  row: Pick<MessageRow, 'id' | 'version' | 'changedAt'>,
+) {
   const { api } = useDashboard()
 
   return useQuery({
-    queryKey: ['messaging', 'message', kind, node, row.id, row.version ?? ''],
+    queryKey: ['messaging', 'message', kind, node, row.id, revisionOf(row)],
     queryFn: () => fetchMessage(api, kind, node, row.id),
   })
 }
@@ -725,8 +730,8 @@ function MessageOverview({
   )
 }
 
-function claimCheckStateKey(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version'>) {
-  return ['messaging', 'claim-check', kind, node, row.id, row.version ?? '']
+function claimCheckStateKey(kind: MessageKind, node: string, row: Pick<MessageRow, 'id' | 'version' | 'changedAt'>) {
+  return ['messaging', 'claim-check', kind, node, row.id, revisionOf(row)]
 }
 
 const claimCheckStateText: Readonly<Record<ClaimCheckState, string>> = {
@@ -802,7 +807,7 @@ function ClaimedBody({
   // Pressing Show body replaces the button, so focus moves to the region that now holds the loading, body, or error.
   const region = useRef<HTMLElement>(null)
   const body = useQuery({
-    queryKey: ['payload', module.id, kind, row.id, row.version ?? ''],
+    queryKey: ['payload', module.id, kind, row.id, revisionOf(row)],
     queryFn: async () => {
       try {
         return await fetchClaimedBody(api, module.id, kind, row.id)
@@ -919,7 +924,7 @@ function MessageGenerations({ node, row }: { node: string; row: MessageRow }) {
   const format = useFormat()
   const messageId = row.messageId
   const generations = useQuery({
-    queryKey: ['messaging', 'generations', node, messageId, row.version ?? ''],
+    queryKey: ['messaging', 'generations', node, messageId, revisionOf(row)],
     queryFn: () => fetchGenerations(api, node, messageId!),
     enabled: messageId !== undefined,
   })
@@ -1011,7 +1016,7 @@ export function offers(row: Pick<MessageRow, 'isHeld'>, name: MessageCommandName
 export function MessageActions({ kind, row, pending }: { kind: MessageKind; row: MessageRow; pending: Pending }) {
   const module = useModule()
   const commands = useMessagingCommands()
-  const refusal = useAllowedActions(kind, [row])
+  const refusal = useAllowedActions(kind, [{ id: row.id, version: revisionOf(row) }])
   // Captured at render, so the version is the one the operator saw when they ran the command.
   const versions = versionsOf([row])
 

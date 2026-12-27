@@ -78,6 +78,7 @@ import {
   operationScope,
   parseFailureGroup,
   readFilter,
+  revisionOf,
   rowMark,
   searchKey,
   topicOf,
@@ -931,7 +932,10 @@ function CheckedActions({
 }) {
   const module = useModule()
   const commands = useMessagingCommands()
-  const allowed = useAllowedActions(kind, rows)
+  const allowed = useAllowedActions(
+    kind,
+    rows.map((row) => ({ id: row.id, version: revisionOf(row) })),
+  )
   const ids = rows.map((row) => row.id)
   // Captured at render, so the versions are the ones the operator saw when they ran the command.
   const versions = versionsOf(rows)

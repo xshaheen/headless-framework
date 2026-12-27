@@ -1,7 +1,9 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
+import type { ApiRequest } from '@headless/dashboard-sdk/data'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
-import { change, described, message, now, open, twoNodes, user, type FakeServer } from './fake-server.ts'
+import type { MessageRow } from '../src/messages.ts'
+import { change, commands, described, message, now, open, twoNodes, user, type FakeServer } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -394,6 +396,115 @@ describe('messaging lists', () => {
 
     await user().click(await screen.findByRole('button', { name: /Message/ }))
     await waitFor(() => expect(screen.getByRole('option', { name: 'OrderPlaced' })).toBeTruthy())
+  })
+})
+
+describe('messaging answers about a message another list serves later', () => {
+  /**
+   * A server with one received message that can change between two reads. Its list rows carry no version, as the real
+   * server's do not, and every answer is for the message as it is at that read.
+   */
+  function changingServer() {
+    const row = message('received', 'Failed', { name: 'OrderPlaced', version: undefined })
+    let current: MessageRow = row
+    let exceptionInfo = 'TimeoutException: The gateway did not answer.'
+
+    return {
+      row,
+      change(changed: Partial<MessageRow>, failure = exceptionInfo) {
+        current = { ...row, changedAt: '2026-11-05T09:59:00Z', ...changed }
+        exceptionInfo = failure
+      },
+      extra(request: ApiRequest) {
+        switch (request.path) {
+          case 'messaging/received':
+            return { items: [current], count: 1, countCapped: false }
+          case 'messaging/received/generations':
+            return { items: [current] }
+          case `messaging/messages/received/${row.id}`:
+            return { row: current, headers: {}, content: '', exceptionInfo }
+          case 'messaging/commands/allowed':
+            return {
+              objects: [
+                {
+                  kind: 'received',
+                  id: row.id,
+                  commands: commands.map(({ id }) =>
+                    id === 'messaging.release' && !current.isHeld
+                      ? { id, allowed: false, disabledReason: 'Not held' }
+                      : { id, allowed: true },
+                  ),
+                },
+              ],
+            }
+          default:
+            return undefined
+        }
+      },
+    }
+  }
+
+  const isEnabled = (button: HTMLElement) => button.getAttribute('aria-disabled') !== 'true'
+
+  it('offers Release in the panel on a held message whose actions were read before it was held', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+    const before = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    const hold = await within(before).findByRole('button', { name: 'Hold' })
+    await waitFor(() => expect(isEnabled(hold)).toBe(true))
+
+    server.change({ isHeld: true })
+    await act(() => view.navigate('received?held=true'))
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+    await actor.click(screen.getByRole('row', { name: /OrderPlaced/ }))
+
+    const after = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    const release = await within(after).findByRole('button', { name: 'Release' })
+    await waitFor(() => expect(isEnabled(release)).toBe(true))
+  })
+
+  it('offers Release on a checked held message whose actions were read before it was held', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    await actor.click(screen.getByRole('checkbox', { name: 'Select all loaded' }))
+    const hold = await screen.findByRole('button', { name: 'Hold' })
+    await waitFor(() => expect(isEnabled(hold)).toBe(true))
+
+    server.change({ isHeld: true })
+    await act(() => view.navigate('received?held=true'))
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+    await actor.click(screen.getByRole('checkbox', { name: 'Select all loaded' }))
+
+    const release = await screen.findByRole('button', { name: 'Release' })
+    await waitFor(() => expect(isEnabled(release)).toBe(true))
+  })
+
+  it('reads the failure and the generations again for a message that failed anew', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+    const before = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    expect(await within(before).findByText('The gateway did not answer.', { exact: false })).toBeTruthy()
+    await actor.click(within(before).getByRole('tab', { name: 'Generations' }))
+    expect(await within(before).findByText(/3 retries/)).toBeTruthy()
+
+    server.change({ retries: 6 }, 'DeclinedException: The card was declined.')
+    await act(() => view.navigate('received?name=OrderPlaced'))
+    await waitFor(() => expect(view.requests.some(({ query }) => query?.name === 'OrderPlaced')).toBe(true))
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+
+    const after = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    expect(await within(after).findByText('The card was declined.', { exact: false })).toBeTruthy()
+    await actor.click(within(after).getByRole('tab', { name: 'Generations' }))
+    expect(await within(after).findByText(/6 retries/)).toBeTruthy()
   })
 })
 
