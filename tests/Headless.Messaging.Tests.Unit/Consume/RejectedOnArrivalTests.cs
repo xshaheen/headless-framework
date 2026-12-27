@@ -313,8 +313,13 @@ public sealed class RejectedOnArrivalTests : TestBase
         await host.WithinBoundAsync(deserializeStarted.Task, AbortToken);
         await host.StopAsync(AbortToken);
 
-        // then: the delivery is rejected rather than dropped and committed
-        _Settlements(host).Should().Equal(BrokerEventKind.Rejected);
+        // then: every delivery is rejected rather than dropped and committed. Their number is not fixed, because a
+        // rejection hands the message back and the broker can deliver it again before the subscription closes.
+        var delivered = host.Broker.Events.Count(static e => e.Kind is BrokerEventKind.Delivered);
+        _Settlements(host)
+            .Should()
+            .HaveCount(delivered)
+            .And.OnlyContain(static kind => kind == BrokerEventKind.Rejected);
         probe.Attempts(_OrderId).Should().Be(0);
     }
 
