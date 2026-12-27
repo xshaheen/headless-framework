@@ -625,4 +625,170 @@ public sealed class ConnectionChannelPoolTests : TestBase
         // then
         pool.Exchange.Should().Be("custom.exchange");
     }
+
+    [Fact]
+    public void should_apply_configured_port_to_cluster_hosts_without_inline_ports_and_preserve_inline_ports()
+    {
+        var factory = new ConnectionFactory { Port = 5673 };
+
+        var endpoints = ConnectionChannelPool.ParseClusterEndpoints(
+            factory,
+            "192.168.1.111, 192.168.1.112:5674, [::1], [::2]:5675"
+        );
+
+        endpoints.Should().HaveCount(4);
+        endpoints[0].HostName.Should().Be("192.168.1.111");
+        endpoints[0].Port.Should().Be(5673);
+        endpoints[1].HostName.Should().Be("192.168.1.112");
+        endpoints[1].Port.Should().Be(5674);
+        endpoints[2].HostName.Should().Be("::1");
+        endpoints[2].Port.Should().Be(5673);
+        endpoints[3].HostName.Should().Be("::2");
+        endpoints[3].Port.Should().Be(5675);
+    }
+
+    [Fact]
+    public async Task should_evict_faulted_publish_queue_check_when_sole_waiter_cancels_before_it_fails()
+    {
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failFirstCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+
+        var connection = Substitute.For<IConnection>();
+        connection.IsOpen.Returns(true);
+        connection
+            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                var attempt = Interlocked.Increment(ref attempts);
+                var channel = Substitute.For<IChannel>();
+                if (attempt == 1)
+                {
+                    channel
+                        .ExchangeDeclarePassiveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                        .Returns(async _ =>
+                        {
+                            checkStarted.TrySetResult();
+                            await failFirstCheck.Task;
+                            throw new InvalidOperationException("transient broker failure");
+                        });
+                }
+
+                return Task.FromResult(channel);
+            });
+
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+
+        using var cts = new CancellationTokenSource();
+        var first = pool.EnsureQueueForPublishAsync("orders", cts.Token);
+        await checkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        pool.TryGetInFlightPublishQueueCheck("orders", out var inFlight).Should().BeTrue();
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => first).Should().ThrowAsync<OperationCanceledException>();
+
+        // Fail the orphaned check after the sole waiter already gave up, and wait for it to finish.
+        failFirstCheck.SetResult();
+        await FluentActions.Awaiting(() => inFlight!).Should().ThrowAsync<InvalidOperationException>();
+
+        // Next caller must start a fresh check and succeed instead of joining the stale faulted task.
+        await pool.EnsureQueueForPublishAsync("orders", AbortToken);
+        Volatile.Read(ref attempts).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_dispose_newly_created_channel_when_lane_exchange_check_fails()
+    {
+        var connection = Substitute.For<IConnection>();
+        connection.IsOpen.Returns(true);
+        var channel = Substitute.For<IChannel>();
+        channel
+            .ExchangeDeclarePassiveAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task>(_ => Task.FromException(new TimeoutException("exchange check timed out")));
+        connection.CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>()).Returns(channel);
+
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+        var sut = (IConnectionChannelPool)pool;
+
+        await sut.Invoking(p => p.Rent(AbortToken)).Should().ThrowAsync<TimeoutException>();
+
+        await channel.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_not_hand_out_closed_pooled_channel_on_rent()
+    {
+        var closedChannel = Substitute.For<IChannel>();
+        closedChannel.IsOpen.Returns(true);
+        var freshChannel = Substitute.For<IChannel>();
+        freshChannel.IsOpen.Returns(true);
+
+        var connection = Substitute.For<IConnection>();
+        connection.IsOpen.Returns(true);
+        connection
+            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(freshChannel);
+
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+        var sut = (IConnectionChannelPool)pool;
+
+        pool.Return(closedChannel).Should().BeTrue();
+        closedChannel.IsOpen.Returns(false);
+
+        var rented = await sut.Rent(AbortToken);
+
+        rented.Should().BeSameAs(freshChannel);
+        await closedChannel.Received(1).DisposeAsync();
+        sut.Return(rented);
+    }
+
+    [Fact]
+    public async Task should_not_hide_rent_failure_behind_object_disposed_when_pool_disposes_concurrently()
+    {
+        var connectStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failConnect = new TaskCompletionSource<IConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ =>
+        {
+            connectStarted.TrySetResult();
+            return failConnect.Task;
+        });
+        var sut = (IConnectionChannelPool)pool;
+
+        var rentTask = sut.Rent(AbortToken);
+        await connectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await pool.DisposeAsync();
+        failConnect.SetException(new InvalidOperationException("primary connect failure"));
+
+        await FluentActions
+            .Awaiting(() => rentTask)
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("primary connect failure");
+    }
+
+    [Fact]
+    public async Task should_dispose_in_flight_connection_without_throwing_from_lock_release_when_pool_disposes_concurrently()
+    {
+        var connectStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeConnect = new TaskCompletionSource<IConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateConnection = Substitute.For<IConnection>();
+        lateConnection.IsOpen.Returns(true);
+
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ =>
+        {
+            connectStarted.TrySetResult();
+            return completeConnect.Task;
+        });
+
+        var connectTask = pool.GetConnectionAsync(AbortToken);
+        await connectStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await pool.DisposeAsync();
+        completeConnect.SetResult(lateConnection);
+
+        await FluentActions.Awaiting(() => connectTask).Should().ThrowAsync<ObjectDisposedException>();
+        await lateConnection.Received(1).DisposeAsync();
+    }
 }

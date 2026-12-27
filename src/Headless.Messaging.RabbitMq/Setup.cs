@@ -65,6 +65,8 @@ public static class SetupMessagingRabbitMq
         /// <exception cref="ArgumentNullException"><paramref name="hostName"/> is <see langword="null"/>.</exception>
         public MessagingSetupBuilder UseRabbitMq(string hostName)
         {
+            Argument.IsNotNull(hostName);
+
             return setup.UseRabbitMq(opt => opt.HostName = hostName);
         }
 
