@@ -474,19 +474,19 @@ public sealed class RecordingInfrastructureTests : TestBase
         ObservedPayloadResolver
             .ResolveType(busHeadersWithType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
             .Should()
-            .Be(typeof(BusOrderContract));
+            .Be<BusOrderContract>();
 
         // when / then: exact (name, lane) in consumers beats wrong-lane metadata fallback when type header is absent
         ObservedPayloadResolver
             .ResolveType(busHeadersWithoutType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
             .Should()
-            .Be(typeof(BusOrderContract));
+            .Be<BusOrderContract>();
 
         // when / then: exact type match on another lane beats a mismatched type on the same lane
         ObservedPayloadResolver
             .ResolveType(crossLaneTypeHeaders, MessageLane.Bus, metadata, consumers, direction: MessageType.Publish)
             .Should()
-            .Be(typeof(QueueOrderContract));
+            .Be<QueueOrderContract>();
     }
 
     internal sealed record QueueOrderContract(string OrderId);
