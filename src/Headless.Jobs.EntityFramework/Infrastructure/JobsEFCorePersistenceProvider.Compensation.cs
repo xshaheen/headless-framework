@@ -2218,10 +2218,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var cursorClause = hasCursor
             ? $"\n  AND {mapping.PurgeAfter} >= @afterPurgeAfter\n  AND ({mapping.PurgeAfter} > @afterPurgeAfter OR {mapping.Id} > @afterId)"
             : string.Empty;
+        // On SQL Server the read skips a workflow another transaction has locked. A retry of the workflow locks its row
+        // and then this index's entry, so a read that waited would deadlock with it and end the whole pass. The next pass
+        // finds the workflow if it is still expired.
+        var skipLocked = isPostgres ? string.Empty : JobsSqlDialects.SqlServerSkipLockedHint();
 
         return $"""
             SELECT {topClause}{mapping.Id}, {mapping.Revision}, {mapping.PurgeAfter}
-            FROM {mapping.Table}
+            FROM {mapping.Table} {skipLocked}
             WHERE {mapping.PurgeAfter} IS NOT NULL
               AND {mapping.PurgeAfter} <= {nowExpr}
               AND {mapping.Status} IN ('{nameof(JobWorkflowStatus.Succeeded)}', '{nameof(

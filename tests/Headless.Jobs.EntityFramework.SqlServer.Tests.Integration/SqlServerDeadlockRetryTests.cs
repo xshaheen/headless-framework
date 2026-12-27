@@ -324,6 +324,57 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
+    public async Task finished_occurrence_purge_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-cron-purge", ct);
+        var (cronId, expiredId) = await _SeedCronOccurrenceAsync(JobStatus.Succeeded, ct);
+
+        // The purge keeps the last run of a definition, so the expired one needs a later run.
+        await fixture.SeedCronOccurrenceAsync(
+            Guid.NewGuid(),
+            cronId,
+            (int)JobStatus.Succeeded,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            FixedInstants.LongPast.AddHours(1),
+            ct
+        );
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET [ExecutedAt] = [ScheduledAt] WHERE [Id] = @id;",
+            ct,
+            ("@id", expiredId)
+        );
+
+        // The purge finds its rows without this index and removes their keys from it, so it blocks here only once it
+        // holds the row itself.
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_CronJobOccurrences_RetryCount] ON {fixture.QualifiedCronJobOccurrencesTable} ([RetryCount]);",
+            ct
+        );
+
+        var purged = await _LoseDeadlockAsync(
+            () =>
+                host.Persistence.PurgeFinishedJobsAsync(
+                    new FinishedJobPurgeRequest
+                    {
+                        SucceededRetention = TimeSpan.FromDays(1),
+                        MaxBatchSize = 10,
+                        MaxBatches = 1,
+                    },
+                    ct
+                ),
+            $"SELECT [RetryCount] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_CronJobOccurrences_RetryCount])) WHERE [RetryCount] = 0;",
+            $"SELECT [Status] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            expiredId,
+            ct
+        );
+
+        purged.PurgedCronJobOccurrences.Should().Be(1);
+    }
+
+    [Fact]
     public async Task cron_pause_retries_real_sql_server_deadlock()
     {
         var ct = AbortToken;

@@ -12,7 +12,17 @@ internal static class JobsSqlDialects
 {
     internal const string PostgreSql = HeadlessStorageNaming.NpgsqlEfProviderName;
     internal const string Sqlite = "Microsoft.EntityFrameworkCore.Sqlite";
-    private const string _SqlServer = "Microsoft.EntityFrameworkCore.SqlServer";
+    internal const string SqlServer = "Microsoft.EntityFrameworkCore.SqlServer";
+
+    /// <summary>
+    /// The SQL Server table hint of a statement that deletes the rows it finds and skips a row another transaction has
+    /// locked.
+    /// </summary>
+    /// <remarks>
+    /// Unlike the read in <see cref="SqlServerSkipLockedHint"/>, a delete must lock its rows, so
+    /// <c>READCOMMITTEDLOCK</c> skips a locked row with read committed snapshot isolation on too.
+    /// </remarks>
+    internal const string SqlServerSkipLockedDeleteHint = "WITH (READPAST, ROWLOCK, READCOMMITTEDLOCK)";
 
     internal static bool UsesReturning(DbContext context) => context.Database.ProviderName is PostgreSql or Sqlite;
 
@@ -67,21 +77,24 @@ internal static class JobsSqlDialects
     }
 
     /// <summary>
-    /// The untracked rows of <typeparamref name="TEntity"/> for the scheduler's look at what is due next. On SQL Server the
-    /// read skips a row another transaction has locked.
+    /// The untracked rows of <typeparamref name="TEntity"/> for a search that runs again: the scheduler's look at what is due
+    /// next, the retention cleanups, and the list of lease owners. On SQL Server the read skips a row another transaction has
+    /// locked.
     /// </summary>
     /// <remarks>
     /// The scheduler looks again while the job it has just claimed starts. That start locks the job's row and then its index
     /// entry; a read that waits holds the index entry while it asks for the row, so the two deadlock, and the scheduler and
     /// the job both stop until SQL Server notices, about five seconds later. A row left out this way is found by the next
-    /// look, which a wake or the fallback sweep brings. PostgreSQL and SQLite readers never wait for a writer's rows.
+    /// look, which a wake or the fallback sweep brings. A cleanup meets the same order when someone requeues or retries the
+    /// finished run it is about to delete, and its next pass finds the row. PostgreSQL and SQLite readers never wait for a
+    /// writer's rows.
     /// </remarks>
     internal static IQueryable<TEntity> SkippingLocked<TEntity>(DbContext context)
         where TEntity : class
     {
         var rows = context.Set<TEntity>();
 
-        if (!string.Equals(context.Database.ProviderName, _SqlServer, StringComparison.Ordinal))
+        if (!string.Equals(context.Database.ProviderName, SqlServer, StringComparison.Ordinal))
         {
             return rows.AsNoTracking();
         }
@@ -117,7 +130,7 @@ internal static class JobsSqlDialects
     {
         var provider = context.Database.ProviderName;
 
-        if (provider is not (PostgreSql or _SqlServer or Sqlite))
+        if (provider is not (PostgreSql or SqlServer or Sqlite))
         {
             throw new NotSupportedException(
                 $"Jobs lease SQL supports PostgreSQL, SQL Server, and SQLite. The context uses '{provider ?? "unknown"}'."
