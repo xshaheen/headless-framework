@@ -28,9 +28,10 @@ public sealed class HeadlessCorsOptions
     public const string SectionPath = "Headless:Api:Cors";
 
     /// <summary>
-    /// The response headers the framework itself sends that browser scripts cannot read cross-origin unless exposed:
-    /// <c>ETag</c> for optimistic concurrency, <c>Location</c> for created resources, <c>Retry-After</c> on rate
-    /// limiting, <c>Content-Disposition</c> on file downloads, and <c>Idempotent-Replayed</c> on replayed requests.
+    /// The response headers common to APIs built on the framework that browser scripts cannot read cross-origin unless
+    /// exposed: <c>ETag</c> for optimistic concurrency, <c>Location</c> for created resources, <c>Retry-After</c> on
+    /// rate limiting, <c>Content-Disposition</c> on file downloads, <c>Idempotent-Replayed</c> on replayed requests,
+    /// <c>WWW-Authenticate</c> on authentication challenges, and <c>Link</c> for pagination and discovery (RFC 8288).
     /// Pass them to <c>CorsPolicyBuilder.WithExposedHeaders</c> when writing a policy with <c>AddCors</c>.
     /// </summary>
     public static IReadOnlyList<string> FrameworkExposedHeaders { get; } =
@@ -40,6 +41,8 @@ public sealed class HeadlessCorsOptions
         HeaderNames.RetryAfter,
         HeaderNames.ContentDisposition,
         HttpHeaderNames.IdempotentReplayed,
+        HeaderNames.WWWAuthenticate,
+        HeaderNames.Link,
     ];
 
     /// <summary>
