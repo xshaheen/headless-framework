@@ -272,14 +272,14 @@ The converters live in namespace `Headless.Serializer.Converters`. Add them to y
 
 | Converter | Behavior |
 | --- | --- |
-| `UnixTimeJsonConverter` | `DateTimeOffset` as Unix epoch seconds. Reads a number or a string |
-| `IpAddressJsonConverter` | `IPAddress?` as a string. Already in every preset |
+| `UnixTimeJsonConverter` | `DateTimeOffset` as Unix epoch seconds. Reads a number or a string; malformed or out-of-range values throw `JsonException` |
+| `IpAddressJsonConverter` | `IPAddress?` as a string. Already in every preset; malformed values throw `JsonException` |
 | `EmptyStringAsNullJsonConverter<T>` | Treats an empty string as `null` on read and write |
 | `StringToGuidJsonConverter`, `NullableStringToGuidJsonConverter` | `Guid` and `Guid?` from the N, D, B, P, and X formats |
 | `StringToBooleanJsonConverter` | `bool` from the strings `"true"` and `"false"` |
 | `SingleOrListJsonConverter<TItem>`, `SingleOrHashsetJsonConverter<TItem>` | Accept a single value or an array, as `List<TItem?>` or `HashSet<TItem?>` |
 | `ObjectToInferredTypesJsonConverter` | Reads `object` as `bool`, `long` for an integer that fits, `decimal` for other numbers (`double` when `decimal` cannot hold the value), `string` for every string, and `JsonElement` for objects and arrays. It never turns a string into a date; parse a date string yourself. Writes `object` the way System.Text.Json does: a value whose type a `[JsonDerivedType]` base lists gets its `$type` discriminator, so a reader of the base gets the subtype back, and a subtype the base does not list throws `NotSupportedException` |
-| `CollectionItemJsonConverter<TDatatype, TConverterType>` | Applies a per-item converter to any `IEnumerable` |
+| `CollectionItemJsonConverter<TDatatype, TConverterType>` | Applies a per-item converter to any `IEnumerable`. Expects a JSON array or `null`, and throws `JsonException` otherwise |
 
 #### Type info modifiers
 
@@ -355,7 +355,7 @@ The number rules match the Python `rfc8785` package. That package takes Python o
 
 #### `To<T>`
 
-`ToObjectExtensions.To<T>(this object?, JsonSerializerOptions? options = null)` (namespace `Headless.Serializer`) converts a value through `Convert.ChangeType`, a `TypeConverter`, an enum parse, or JSON deserialization, depending on the input type. A `double` or `float` becomes the `decimal` its text spells, `0.1m` for `0.1`.
+`ToObjectExtensions.To<T>(this object?, JsonSerializerOptions? options = null)` (namespace `Headless.Serializer`) converts a value through `Convert.ChangeType`, a `TypeConverter`, an enum parse, or JSON deserialization, depending on the input type. `JsonElement`, `JsonDocument`, and `JsonNode` inputs deserialize with `options` (default `JsonConstants.DefaultInternalJsonOptions`), which also decide how an enum is spelled. A `string` or a `Guid` is built from the text of the JSON value instead: the content of a JSON string, or the JSON itself for anything else, `"42"` for a number. A JSON `null` gives `null` where `T` allows it and throws `JsonException` where it does not. A `double` or `float` becomes the `decimal` its text spells, `0.1m` for `0.1`.
 
 ---
 
