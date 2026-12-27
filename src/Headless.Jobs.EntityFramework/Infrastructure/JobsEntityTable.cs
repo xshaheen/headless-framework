@@ -49,9 +49,9 @@ internal sealed class JobsEntityTable
     /// <summary>The select list of a raw query over this table that EF Core reads as the entity.</summary>
     /// <remarks>
     /// EF Core looks for a complex property's column under the property's path in a raw query (<c>Lease_State</c>) even
-    /// when the model names the column (<c>LeaseState</c>), so <c>SELECT *</c> leaves out the lease, and the missing names
-    /// follow the <c>*</c>. When an app renamed a column to one of them in another case (<c>lease_state</c>), that would
-    /// select the name twice, which SQL Server refuses, so the list then names each column once instead.
+    /// when the model names the column (<c>LeaseState</c>), so <c>SELECT *</c> leaves out the lease. Adding the missing
+    /// names to the <c>*</c> could select a name twice, which SQL Server refuses: an app can rename a column to one of
+    /// them, or map an entity of its own to the same table. So the list names each of this entity's columns once.
     /// </remarks>
     public string RawQueryColumns => field ??= _BuildRawQueryColumns();
 
@@ -189,21 +189,14 @@ internal sealed class JobsEntityTable
                     ? mapping.Property.GetColumnName(_store)
                     : null;
 
-                return (Queried: column.Name, Stored: stored ?? column.Name);
-            })
-            .ToArray();
+                var queried = _sql.DelimitIdentifier(column.Name);
 
-        var renamed = columns
-            .Where(static x => !string.Equals(x.Queried, x.Stored, StringComparison.Ordinal))
-            .ToArray();
-        var storedNames = columns.Select(static x => x.Stored).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                return stored is null || string.Equals(stored, column.Name, StringComparison.Ordinal)
+                    ? queried
+                    : $"{_sql.DelimitIdentifier(stored)} AS {queried}";
+            });
 
-        return renamed.Any(x => storedNames.Contains(x.Queried))
-            ? string.Join(", ", columns.Select(select))
-            : string.Join(", ", renamed.Select(select).Prepend("*"));
-
-        string select((string Queried, string Stored) column) =>
-            $"{_sql.DelimitIdentifier(column.Stored)} AS {_sql.DelimitIdentifier(column.Queried)}";
+        return string.Join(", ", columns);
     }
 
     private static bool _Covers(IIndex index, ReadOnlySpan<string> propertyNames)

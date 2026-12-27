@@ -186,6 +186,44 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         }
     }
 
+    /// <summary>
+    /// An app can map an entity of its own to the jobs table, and one of its columns can have the name EF Core reads a raw
+    /// query's lease under. A peek that selects every column of the table would then select that name twice.
+    /// </summary>
+    [Fact]
+    public async Task peek_reads_a_jobs_table_an_app_entity_shares()
+    {
+        var ct = AbortToken;
+        await fixture.ResetDatabaseAsync(ct);
+        using var host = fixture.BuildMappedHost<SqlServerSharedTableJobsDbContext>(
+            "shared-table",
+            HeadlessStorageDefaults.Schema
+        );
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync<SqlServerSharedTableJobsDbContext>(host, ct);
+        await host.StartAsync(ct);
+
+        try
+        {
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var job = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "shared",
+                ScheduledAt = FixedInstants.FarFuture,
+            };
+            await persistence.AddTimeJobsAsync([job], ct);
+
+            var peek = await persistence.GetEarliestTimeJobsAsync(ct);
+
+            peek.Jobs.Select(x => x.Id).Should().Equal(job.Id);
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await host.StopAsync(cleanup.Token);
+        }
+    }
+
     [Fact]
     public async Task custom_schema_table_and_column_mappings_are_used_by_native_claims_and_peeks()
     {
@@ -947,6 +985,29 @@ internal sealed class SqlServerNativeClaimsFixture(string connectionString) : IJ
     {
         throw new NotSupportedException();
     }
+}
+
+internal sealed class SqlServerSharedTableJobsDbContext(DbContextOptions<SqlServerSharedTableJobsDbContext> options)
+    : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+{
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<SqlServerJobNote>(entity =>
+        {
+            var jobs = modelBuilder.Entity<TimeJobEntity>().Metadata;
+            entity.ToTable(jobs.GetTableName()!, jobs.GetSchema());
+            entity.HasOne<TimeJobEntity>().WithOne().HasForeignKey<SqlServerJobNote>(x => x.Id);
+            entity.Property(x => x.LeaseNote).HasColumnName("Lease_State");
+        });
+    }
+}
+
+internal sealed class SqlServerJobNote
+{
+    public Guid Id { get; set; }
+
+    public string? LeaseNote { get; set; }
 }
 
 internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMappedJobsDbContext> options)

@@ -311,13 +311,16 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     /// failed poll is repeated only after a second.
     /// </summary>
     [Theory]
-    [InlineData("StoreNow")] // the earliest due time
-    [InlineData(nameof(TimeJobEntity.Culture))] // the rows due then
-    public virtual async Task peeking_the_next_due_jobs_retries_a_deadlock(string selectedColumn)
+    [InlineData(false)] // the earliest due time
+    [InlineData(true)] // the rows due then
+    public virtual async Task peeking_the_next_due_jobs_retries_a_deadlock(bool loadsDueRows)
     {
         var ct = AbortToken;
         var fault = new _CountingReadFaultInterceptor(
-            command => command.CommandText.Contains(selectedColumn, StringComparison.OrdinalIgnoreCase),
+            command =>
+                loadsDueRows
+                    ? JobsReadCommands.LoadsJobs(command)
+                    : command.CommandText.Contains("StoreNow", StringComparison.OrdinalIgnoreCase),
             failuresToInject: 1,
             CreateTransientClaimFailure
         );
@@ -477,10 +480,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         claimed.Should().Equal(id);
     }
 
-    /// <summary>
-    /// Fails the first load after <see cref="Arm" />. Only a load selects the culture, so the reads that pick or grant a
-    /// claim pass through; the engines map the column in different casings.
-    /// </summary>
+    /// <summary>Fails the first load after <see cref="Arm" />; the reads that pick or grant a claim pass through.</summary>
     private sealed class _FirstReadFaultInterceptor(Func<Exception> createFailure) : DbCommandInterceptor
     {
         private const int _Armed = 1;
@@ -499,8 +499,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         )
         {
             return
-                command.CommandText.Contains(nameof(TimeJobEntity.Culture), StringComparison.OrdinalIgnoreCase)
-                && Interlocked.CompareExchange(ref _state, _Fired, _Armed) == _Armed
+                JobsReadCommands.LoadsJobs(command) && Interlocked.CompareExchange(ref _state, _Fired, _Armed) == _Armed
                 ? throw createFailure()
                 : base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
