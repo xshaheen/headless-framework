@@ -322,7 +322,14 @@ internal static class DashboardAuthEndpoints
         }
 
         await DashboardHostSession
-            .SignInAsync(context, authenticationName, host, hostUser.Principal, hostUser.Schemes)
+            .SignInAsync(
+                context,
+                authenticationName,
+                host,
+                hostUser.Principal,
+                hostUser.Schemes,
+                hostUser.IdentitySchemes
+            )
             .ConfigureAwait(false);
 
         return null;
@@ -339,7 +346,8 @@ internal static class DashboardAuthEndpoints
                 context,
                 hostUser.Principal,
                 hostUser.Schemes,
-                DashboardHostAuthorization.HostPolicyName(host, operate: false)
+                DashboardHostAuthorization.HostPolicyName(host, operate: false),
+                hostUser.IdentitySchemes
             )
             .ConfigureAwait(false);
 
@@ -353,7 +361,7 @@ internal static class DashboardAuthEndpoints
     {
         var check = await context
             .RequestServices.GetRequiredService<DashboardPermissions>()
-            .CheckSignInAsync(context, hostUser.Principal, hostUser.Schemes)
+            .CheckSignInAsync(context, hostUser.Principal, hostUser.Schemes, hostUser.IdentitySchemes)
             .ConfigureAwait(false);
 
         if (check.Passed)

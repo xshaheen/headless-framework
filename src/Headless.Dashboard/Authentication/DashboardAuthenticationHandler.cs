@@ -75,12 +75,19 @@ internal sealed class DashboardAuthenticationHandler(ILogger<DashboardAuthentica
             return AuthenticateResult.NoResult();
         }
 
-        if (metadata is { AcceptsSession: true } && StringValues.IsNullOrEmpty(_context.Request.Headers.Authorization))
+        var authService = _context.RequestServices.GetRequiredKeyedService<IAuthService>(_scheme.Name);
+
+        // Built-in Basic/ApiKey checks only the Authorization header on HTTP endpoints, so a session-cookie request
+        // without Authorization skips it cleanly. Custom IAuthService implementations may read other headers.
+        if (
+            metadata is { AcceptsSession: true }
+            && authService is AuthService
+            && StringValues.IsNullOrEmpty(_context.Request.Headers.Authorization)
+        )
         {
             return AuthenticateResult.NoResult();
         }
 
-        var authService = _context.RequestServices.GetRequiredKeyedService<IAuthService>(_scheme.Name);
         var result = await authService.AuthenticateAsync(_context, _context.RequestAborted).ConfigureAwait(false);
 
         if (!result.IsAuthenticated)
@@ -90,7 +97,7 @@ internal sealed class DashboardAuthenticationHandler(ILogger<DashboardAuthentica
             return AuthenticateResult.Fail(result.ErrorMessage ?? "Authentication failed");
         }
 
-        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, result.Username!)], _scheme.Name);
+        var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, result.Username ?? "user")], _scheme.Name);
 
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), _scheme.Name));
     }

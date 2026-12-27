@@ -41,22 +41,50 @@ internal static partial class ArgumentSchemaValidator
                 return new ArgumentValidationResult(values, errors);
             }
 
-            foreach (var property in given.EnumerateObject())
-            {
-                if (property.Value.ValueKind != JsonValueKind.Null)
-                {
-                    values[property.Name] = property.Value.Clone();
-                }
-            }
-        }
-
-        foreach (var name in values.Keys)
-        {
-            if (!schema.Any(argument => string.Equals(argument.Name, name, StringComparison.Ordinal)))
+            if (!CommandCallBody.HasValidUtf16Strings(given))
             {
                 errors.Add(
-                    new CommandFieldError(FieldPrefix + name, "additionalProperties", $"'{name}' is not an argument.")
+                    new CommandFieldError(
+                        "arguments",
+                        DashboardValidation.JsonRule,
+                        "Arguments contain an invalid UTF-16 escape sequence."
+                    )
                 );
+                return new ArgumentValidationResult(values, errors);
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in given.EnumerateObject())
+            {
+                var name = property.Name;
+                if (!seen.Add(name))
+                {
+                    errors.Add(
+                        new CommandFieldError(
+                            FieldPrefix + name,
+                            DashboardValidation.JsonRule,
+                            $"Argument '{name}' must not be repeated."
+                        )
+                    );
+                    continue;
+                }
+
+                if (!schema.Any(argument => string.Equals(argument.Name, name, StringComparison.Ordinal)))
+                {
+                    errors.Add(
+                        new CommandFieldError(
+                            FieldPrefix + name,
+                            "additionalProperties",
+                            $"'{name}' is not an argument."
+                        )
+                    );
+                    continue;
+                }
+
+                if (property.Value.ValueKind != JsonValueKind.Null)
+                {
+                    values[name] = property.Value.Clone();
+                }
             }
         }
 
@@ -117,7 +145,29 @@ internal static partial class ArgumentSchemaValidator
             );
         }
 
-        if (argument.Kind is DashboardArgumentKind.WholeNumber or DashboardArgumentKind.Number)
+        if (argument.Kind == DashboardArgumentKind.WholeNumber)
+        {
+            var whole = value.GetInt64();
+
+            if (argument.Minimum is { } minimum && _IsLessThan(whole, minimum))
+            {
+                return new CommandFieldError(
+                    field,
+                    "minimum",
+                    $"'{argument.Name}' must be at least {minimum.ToString(CultureInfo.InvariantCulture)}."
+                );
+            }
+
+            if (argument.Maximum is { } maximum && _IsGreaterThan(whole, maximum))
+            {
+                return new CommandFieldError(
+                    field,
+                    "maximum",
+                    $"'{argument.Name}' must be at most {maximum.ToString(CultureInfo.InvariantCulture)}."
+                );
+            }
+        }
+        else if (argument.Kind == DashboardArgumentKind.Number)
         {
             var number = value.GetDouble();
 
@@ -196,7 +246,7 @@ internal static partial class ArgumentSchemaValidator
         {
             using var document = JsonDocument.Parse(text);
 
-            return true;
+            return CommandCallBody.HasValidUtf16Strings(document.RootElement);
         }
         catch (JsonException)
         {
@@ -209,14 +259,47 @@ internal static partial class ArgumentSchemaValidator
         return kind switch
         {
             DashboardArgumentKind.Text => value.ValueKind == JsonValueKind.String,
-            DashboardArgumentKind.WholeNumber => value.ValueKind == JsonValueKind.Number
-                && value.TryGetDecimal(out var whole)
-                && decimal.Truncate(whole) == whole,
-            DashboardArgumentKind.Number => value.ValueKind == JsonValueKind.Number,
+            // WholeNumber must parse cleanly as a 64-bit integer token (rejecting 5.0, 1e2, and >64-bit integers)
+            // so downstream command handlers reading TryGetInt32/TryGetInt64 never silently drop or reject it.
+            DashboardArgumentKind.WholeNumber => value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out _),
+            DashboardArgumentKind.Number => value.ValueKind == JsonValueKind.Number
+                && value.TryGetDouble(out var number)
+                && double.IsFinite(number),
             DashboardArgumentKind.Toggle => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
             DashboardArgumentKind.DateTime or DashboardArgumentKind.Json => value.ValueKind == JsonValueKind.String,
             _ => false,
         };
+    }
+
+    // Compare 64-bit whole numbers against double bounds via decimal so values above 2^53 do not lose precision.
+    private static bool _IsLessThan(long whole, double bound)
+    {
+        if (double.IsNaN(bound) || bound < long.MinValue)
+        {
+            return false;
+        }
+
+        if (bound >= 9_223_372_036_854_775_808d)
+        {
+            return true;
+        }
+
+        return whole < (decimal)bound;
+    }
+
+    private static bool _IsGreaterThan(long whole, double bound)
+    {
+        if (double.IsNaN(bound) || bound >= 9_223_372_036_854_775_808d)
+        {
+            return false;
+        }
+
+        if (bound < long.MinValue)
+        {
+            return true;
+        }
+
+        return whole > (decimal)bound;
     }
 
     private static bool _Equals(DashboardArgumentKind kind, JsonElement value, string candidate)
@@ -230,10 +313,27 @@ internal static partial class ArgumentSchemaValidator
             ),
             DashboardArgumentKind.Toggle => bool.TryParse(candidate, out var toggle)
                 && toggle == (value.ValueKind == JsonValueKind.True),
-            _ => value.TryGetDecimal(out var number)
-                && decimal.TryParse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture, out var allowed)
-                && number == allowed,
+            DashboardArgumentKind.WholeNumber => value.TryGetInt64(out var whole)
+                && long.TryParse(candidate, NumberStyles.Integer, CultureInfo.InvariantCulture, out var allowedWhole)
+                && whole == allowedWhole,
+            _ => _NumbersEqual(value, candidate),
         };
+    }
+
+    private static bool _NumbersEqual(JsonElement value, string candidate)
+    {
+        if (
+            value.TryGetDecimal(out var number)
+            && decimal.TryParse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture, out var allowed)
+        )
+        {
+            return number == allowed;
+        }
+
+        return value.TryGetDouble(out var doubleValue)
+            && double.TryParse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture, out var allowedDouble)
+            && double.IsFinite(doubleValue)
+            && doubleValue == allowedDouble;
     }
 }
 

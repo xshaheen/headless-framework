@@ -1,10 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
 using Headless.Dashboard;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Authentication;
 using static Tests.Commands.CommandTestHost;
@@ -183,6 +189,105 @@ public sealed class OperationTests : TestBase
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         Module(app).Chunks.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_token_from_another_operator_with_the_same_display_name_or_no_name_claims()
+    {
+        _store.SeedFailed(10);
+        await using var app = await CommandTestHost.StartAsync(
+            new CommandTestHostOptions
+            {
+                Store = _store,
+                Time = _time,
+                Gate = _gate,
+                Log = _log,
+                ConfigureServices = services =>
+                {
+                    services
+                        .AddAuthentication(SharedNameBearerHandler.SchemeName)
+                        .AddScheme<AuthenticationSchemeOptions, SharedNameBearerHandler>(
+                            SharedNameBearerHandler.SchemeName,
+                            _ => { }
+                        );
+                },
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        // Case 1: two distinct operators sharing display name "Alex" with different NameIdentifier claims.
+        var alexOne = await ShellTestHost.SignInAsync(client, "Bearer id:user-1|Alex", AbortToken);
+        var alexTwo = await ShellTestHost.SignInAsync(client, "Bearer id:user-2|Alex", AbortToken);
+        var tokenOne = (await _ConfirmAsync(client, alexOne)).GetProperty("token").GetString()!;
+
+        using var crossAlex = await _PostChunkAsync(
+            client,
+            alexTwo,
+            FakeCommandModule.Requeue,
+            tokenOne,
+            cursor: null,
+            10
+        );
+        crossAlex.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // Case 2: two distinct host sessions with no Name, NameIdentifier, or sub claims (both GetActor == "anonymous").
+        var namelessOne = await ShellTestHost.SignInAsync(client, "Bearer nameless:1", AbortToken);
+        var namelessTwo = await ShellTestHost.SignInAsync(client, "Bearer nameless:2", AbortToken);
+        var namelessToken = (await _ConfirmAsync(client, namelessOne)).GetProperty("token").GetString()!;
+
+        using var crossNameless = await _PostChunkAsync(
+            client,
+            namelessTwo,
+            FakeCommandModule.Requeue,
+            namelessToken,
+            cursor: null,
+            10
+        );
+        crossNameless.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // The original nameless operator's own session can still run its own chunks.
+        using var ownNameless = await _PostChunkAsync(
+            client,
+            namelessOne,
+            FakeCommandModule.Requeue,
+            namelessToken,
+            cursor: null,
+            10
+        );
+        ownNameless.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    private sealed class SharedNameBearerHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder
+    ) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        public const string SchemeName = "SharedNameBearer";
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var header = Request.Headers.Authorization.ToString();
+            if (!header.StartsWith("Bearer ", StringComparison.Ordinal))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var value = header["Bearer ".Length..];
+            List<Claim> claims = [new(ClaimTypes.Role, "ops"), new(ClaimTypes.Role, "diag-operator")];
+
+            if (value.StartsWith("id:", StringComparison.Ordinal))
+            {
+                var parts = value[3..].Split('|');
+                claims.Add(new(ClaimTypes.NameIdentifier, parts[0]));
+                claims.Add(new(ClaimTypes.Name, parts[1]));
+            }
+            // "nameless:*" intentionally adds no Name, NameIdentifier, or sub claim.
+
+            var identity = new ClaimsIdentity(claims, SchemeName);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new(identity), SchemeName)));
+        }
     }
 
     [Fact]

@@ -142,6 +142,207 @@ public sealed class ModulePermissionTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Fact]
+    public async Task should_issue_a_session_for_a_user_authenticated_only_by_a_module_view_policy_scheme()
+    {
+        const string altScheme = "AltModuleScheme";
+        const string altPolicy = "DiagAltViewers";
+        const string shellBearerPolicy = "ShellBearerOnly";
+
+        await using var app = await ShellTestHost.StartAsync(
+            dashboard =>
+                dashboard
+                    .WithHostAuthentication(host => host.ViewPolicy = shellBearerPolicy)
+                    .AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
+            new ShellTestHostOptions
+            {
+                Time = _time,
+                ConfigureServices = services =>
+                {
+                    services
+                        .AddAuthentication()
+                        .AddScheme<
+                            Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions,
+                            AltHeaderAuthHandler
+                        >(altScheme, _ => { });
+                    services
+                        .AddAuthorizationBuilder()
+                        .AddPolicy(shellBearerPolicy, policy =>
+                            policy.AddAuthenticationSchemes("HostBearer").RequireRole("ops")
+                        )
+                        .AddPolicy(altPolicy, policy =>
+                            policy.AddAuthenticationSchemes(altScheme).RequireRole("alt-viewer")
+                        );
+                    services.Configure<DiagModuleOptions>(options => options.ViewPolicy = altPolicy);
+                },
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        using var exchange = new HttpRequestMessage(HttpMethod.Post, ShellTestHost.SessionPath);
+        exchange.Headers.Add("X-Alt-User", "alt-viewer");
+        exchange.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        using var response = await client.SendAsync(exchange, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var setCookie = ShellTestHost.SetCookie(response, ShellTestHost.DefaultCookieName);
+        setCookie.Should().NotBeNull();
+        using var diag = await ShellTestHost.GetDiagAsync(client, ShellTestHost.Cookie(setCookie!), AbortToken);
+        diag.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_a_module_policy_is_not_registered()
+    {
+        var act = () =>
+            ShellTestHost.StartAsync(
+                dashboard =>
+                    dashboard.WithHostAuthentication().AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
+                new ShellTestHostOptions
+                {
+                    Time = _time,
+                    ConfigureServices = services =>
+                        services.Configure<DiagModuleOptions>(options => options.OperatePolicy = "MissingPolicy"),
+                },
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*MissingPolicy*");
+    }
+
+    [Fact]
+    public async Task should_not_allow_claims_from_another_scheme_to_satisfy_a_scheme_scoped_policy()
+    {
+        const string lowTrustScheme = "LowTrust";
+        const string highTrustScheme = "HighTrust";
+        const string viewPolicy = "ViewAnyTrusted";
+        const string operatePolicy = "OperateHighTrustOnly";
+
+        await using var app = await ShellTestHost.StartAsync(
+            dashboard =>
+                dashboard
+                    .WithHostAuthentication(host =>
+                    {
+                        host.ViewPolicy = viewPolicy;
+                        host.OperatePolicy = operatePolicy;
+                    })
+                    .AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
+            new ShellTestHostOptions
+            {
+                Time = _time,
+                ConfigureServices = services =>
+                {
+                    services
+                        .AddAuthentication()
+                        .AddScheme<
+                            Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions,
+                            AltHeaderAuthHandler
+                        >(lowTrustScheme, _ => { })
+                        .AddScheme<
+                            Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions,
+                            HighTrustHeaderAuthHandler
+                        >(highTrustScheme, _ => { });
+                    services
+                        .AddAuthorizationBuilder()
+                        .AddPolicy(viewPolicy, policy =>
+                            policy.AddAuthenticationSchemes(lowTrustScheme, highTrustScheme).RequireAuthenticatedUser()
+                        )
+                        .AddPolicy(operatePolicy, policy =>
+                            policy.AddAuthenticationSchemes(highTrustScheme).RequireRole("operator")
+                        );
+                },
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        // Sign in with LowTrust carrying Role="operator" and HighTrust carrying only Role="viewer".
+        using var exchange = new HttpRequestMessage(HttpMethod.Post, ShellTestHost.SessionPath);
+        exchange.Headers.Add("X-Alt-User", "operator");
+        exchange.Headers.Add("X-High-Trust-User", "viewer");
+        exchange.Headers.Add("X-Requested-With", "XMLHttpRequest");
+        using var response = await client.SendAsync(exchange, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var setCookie = ShellTestHost.SetCookie(response, ShellTestHost.DefaultCookieName);
+        setCookie.Should().NotBeNull();
+        var cookie = ShellTestHost.Cookie(setCookie!);
+
+        using var operate = await ShellTestHost.SendAsync(
+            client,
+            HttpMethod.Post,
+            "/headless/api/diag/requeue",
+            AbortToken,
+            cookie: cookie
+        );
+        operate.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    private sealed class HighTrustHeaderAuthHandler(
+        Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options,
+        Microsoft.Extensions.Logging.ILoggerFactory logger,
+        System.Text.Encodings.Web.UrlEncoder encoder
+    )
+        : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(
+            options,
+            logger,
+            encoder
+        )
+    {
+        protected override Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var user = Request.Headers["X-High-Trust-User"].ToString();
+            if (string.IsNullOrEmpty(user))
+            {
+                return Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult());
+            }
+
+            var identity = new System.Security.Claims.ClaimsIdentity(
+                [new(System.Security.Claims.ClaimTypes.Name, user), new(System.Security.Claims.ClaimTypes.Role, user)],
+                Scheme.Name
+            );
+
+            return Task.FromResult(
+                Microsoft.AspNetCore.Authentication.AuthenticateResult.Success(
+                    new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new(identity), Scheme.Name)
+                )
+            );
+        }
+    }
+
+    private sealed class AltHeaderAuthHandler(
+        Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options,
+        Microsoft.Extensions.Logging.ILoggerFactory logger,
+        System.Text.Encodings.Web.UrlEncoder encoder
+    )
+        : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(
+            options,
+            logger,
+            encoder
+        )
+    {
+        protected override Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var user = Request.Headers["X-Alt-User"].ToString();
+            if (string.IsNullOrEmpty(user))
+            {
+                return Task.FromResult(Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult());
+            }
+
+            var identity = new System.Security.Claims.ClaimsIdentity(
+                [new(System.Security.Claims.ClaimTypes.Name, user), new(System.Security.Claims.ClaimTypes.Role, user)],
+                Scheme.Name
+            );
+
+            return Task.FromResult(
+                Microsoft.AspNetCore.Authentication.AuthenticateResult.Success(
+                    new Microsoft.AspNetCore.Authentication.AuthenticationTicket(new(identity), Scheme.Name)
+                )
+            );
+        }
+    }
+
     private Task<WebApplication> _StartAsync()
     {
         return ShellTestHost.StartAsync(
