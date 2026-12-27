@@ -760,7 +760,7 @@ internal sealed class SettingManager(
         List<KeyValuePair<SettingDefinition, string?>>? encryptedWrites = null;
         if (writeProviders.Exists(static p => p.StoresEncryptedValues))
         {
-            encryptedWrites = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
+            encryptedWrites = [];
 
             foreach (var (setting, value) in requested)
             {

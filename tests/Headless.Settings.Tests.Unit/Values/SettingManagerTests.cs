@@ -1567,10 +1567,7 @@ public sealed class SettingManagerTests : TestBase
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<string>> DeleteAllAsync(
-            string? providerKey,
-            CancellationToken cancellationToken = default
-        )
+        public Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken)
         {
             StoredValue = null;
             return Task.FromResult<IReadOnlyList<string>>([]);

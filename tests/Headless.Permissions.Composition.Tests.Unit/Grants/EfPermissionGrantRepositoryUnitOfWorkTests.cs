@@ -693,11 +693,12 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
 
         Func<Task>[] calls =
         [
-            () => Repository.FindAsync(invalidName, "Role", "admin", AbortToken),
-            () => Repository.GetListAsync([invalidName], "Role", "admin", AbortToken),
-            () => Repository.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
+            async () => _ = await Repository.FindAsync(invalidName, "Role", "admin", AbortToken),
+            async () => _ = await Repository.GetListAsync([invalidName], "Role", "admin", AbortToken),
+            async () => _ = await Repository.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
             () => Repository.InsertAsync(badGrant, AbortToken),
-            () => Repository.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
+            async () =>
+                _ = await Repository.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
         ];
 
         // when / then

@@ -97,11 +97,18 @@ public sealed class TenantSettingValueProviderTests : TestBase
             () => _sut.SetAsync(setting, "v", providerKey: null, AbortToken),
             () => _sut.SetAllAsync([new(setting, "v")], providerKey: null, AbortToken),
             () => _sut.ClearAsync(setting, providerKey: null, AbortToken),
-            () => _sut.DeleteAllAsync(providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllAsync(providerKey: null, AbortToken),
             () => _sut.SetAllEnlistedAsync(unit, [new(setting, "v")], providerKey: null, AbortToken),
-            () => _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
-            () => _sut.SetAllVersionedAsync([new(setting, "v")], providerKey: null, "v1", AbortToken),
-            () => _sut.SetAllVersionedEnlistedAsync(unit, [new(setting, "v")], providerKey: null, "v1", AbortToken),
+            async () => _ = await _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
+            async () => _ = await _sut.SetAllVersionedAsync([new(setting, "v")], providerKey: null, "v1", AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedEnlistedAsync(
+                    unit,
+                    [new(setting, "v")],
+                    providerKey: null,
+                    "v1",
+                    AbortToken
+                ),
         ];
 
         // when / then

@@ -27,11 +27,11 @@ public sealed class RelationalSettingsRepositoryTests : TestBase
 
         Func<Task>[] calls =
         [
-            () => repo.FindAsync(invalidName, "Tenant", "t1", AbortToken),
-            () => repo.FindAllAsync(invalidName, "Tenant", "t1", AbortToken),
-            () => repo.GetListAsync([invalidName], "Tenant", "t1", AbortToken),
+            async () => _ = await repo.FindAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await repo.FindAllAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await repo.GetListAsync([invalidName], "Tenant", "t1", AbortToken),
             () => repo.InsertAsync(record, AbortToken),
-            () => repo.SaveIfVersionAsync([invalidName], "Tenant", "t1", "v1", [], [], [], AbortToken),
+            async () => _ = await repo.SaveIfVersionAsync([invalidName], "Tenant", "t1", "v1", [], [], [], AbortToken),
         ];
 
         // when / then
@@ -88,10 +88,10 @@ public sealed class RelationalSettingsRepositoryTests : TestBase
 
         Func<Task>[] calls =
         [
-            () => defRepo.GetListAsync(token),
+            async () => _ = await defRepo.GetListAsync(token),
             () => defRepo.SaveAsync([def], [], [], token),
-            () => valRepo.FindAsync("App.Theme", "Tenant", "t1", token),
-            () => valRepo.GetListAsync("Tenant", "t1", token),
+            async () => _ = await valRepo.FindAsync("App.Theme", "Tenant", "t1", token),
+            async () => _ = await valRepo.GetListAsync("Tenant", "t1", token),
             () => valRepo.SaveAsync([val], [], [], token),
         ];
 

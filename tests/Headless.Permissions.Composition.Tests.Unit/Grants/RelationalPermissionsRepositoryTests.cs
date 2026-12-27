@@ -29,11 +29,11 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
 
         Func<Task>[] calls =
         [
-            () => repo.FindAsync(invalidName, "Role", "admin", AbortToken),
-            () => repo.GetListAsync([invalidName], "Role", "admin", AbortToken),
-            () => repo.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
+            async () => _ = await repo.FindAsync(invalidName, "Role", "admin", AbortToken),
+            async () => _ = await repo.GetListAsync([invalidName], "Role", "admin", AbortToken),
+            async () => _ = await repo.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
             () => repo.InsertAsync(grant, AbortToken),
-            () => repo.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
+            async () => _ = await repo.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
         ];
 
         // when / then
@@ -58,11 +58,23 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
             Task
         >[] calls =
         [
-            (d, _, ct) => d.GetPermissionsListAsync(ct),
-            (d, _, ct) => d.GetGroupsListAsync(ct),
+            async (d, _, ct) =>
+            {
+                await d.GetPermissionsListAsync(ct);
+            },
+            async (d, _, ct) =>
+            {
+                await d.GetGroupsListAsync(ct);
+            },
             (d, _, ct) => d.SaveAsync([group], [], [], [], [], [], ct),
-            (_, g, ct) => g.FindAsync("Orders.Edit", "Role", "admin", ct),
-            (_, g, ct) => g.GetListAsync("Role", "admin", ct),
+            async (_, g, ct) =>
+            {
+                await g.FindAsync("Orders.Edit", "Role", "admin", ct);
+            },
+            async (_, g, ct) =>
+            {
+                await g.GetListAsync("Role", "admin", ct);
+            },
             (_, g, ct) => g.SaveAsync([grant], [], ct),
         ];
 

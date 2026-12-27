@@ -704,11 +704,12 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
 
         Func<Task>[] calls =
         [
-            () => Repository.FindAsync(invalidName, "Tenant", "t1", AbortToken),
-            () => Repository.FindAllAsync(invalidName, "Tenant", "t1", AbortToken),
-            () => Repository.GetListAsync([invalidName], "Tenant", "t1", AbortToken),
+            async () => _ = await Repository.FindAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await Repository.FindAllAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await Repository.GetListAsync([invalidName], "Tenant", "t1", AbortToken),
             () => Repository.InsertAsync(badRecord, AbortToken),
-            () => Repository.SaveIfVersionAsync([invalidName], "Tenant", "t1", "v1", [], [], [], AbortToken),
+            async () =>
+                _ = await Repository.SaveIfVersionAsync([invalidName], "Tenant", "t1", "v1", [], [], [], AbortToken),
         ];
 
         // when / then

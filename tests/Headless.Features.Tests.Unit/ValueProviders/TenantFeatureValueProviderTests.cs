@@ -124,11 +124,19 @@ public sealed class TenantFeatureValueProviderTests : TestBase
             () => _sut.SetAsync(feature, "true", providerKey: null, AbortToken),
             () => _sut.SetAllAsync([new(feature, "true")], providerKey: null, AbortToken),
             () => _sut.ClearAsync(feature, providerKey: null, AbortToken),
-            () => _sut.DeleteAllAsync(providerKey: null, AbortToken),
+            async () => _ = await _sut.DeleteAllAsync(providerKey: null, AbortToken),
             () => _sut.SetAllEnlistedAsync(unit, [new(feature, "true")], providerKey: null, AbortToken),
-            () => _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
-            () => _sut.SetAllVersionedAsync([new(feature, "true")], providerKey: null, "v1", AbortToken),
-            () => _sut.SetAllVersionedEnlistedAsync(unit, [new(feature, "true")], providerKey: null, "v1", AbortToken),
+            async () => _ = await _sut.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedAsync([new(feature, "true")], providerKey: null, "v1", AbortToken),
+            async () =>
+                _ = await _sut.SetAllVersionedEnlistedAsync(
+                    unit,
+                    [new(feature, "true")],
+                    providerKey: null,
+                    "v1",
+                    AbortToken
+                ),
         ];
 
         foreach (var call in calls)
