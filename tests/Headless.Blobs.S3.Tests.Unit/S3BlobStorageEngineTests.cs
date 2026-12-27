@@ -159,6 +159,52 @@ public sealed class S3BlobStorageEngineTests : TestBase
     }
 
     [Fact]
+    public async Task get_blob_info_and_download_strip_canonicalized_x_amz_meta_prefix_case_insensitively()
+    {
+        var expectedCreated = new DateTimeOffset(2026, 4, 5, 12, 0, 0, TimeSpan.Zero);
+        var headResponse = new GetObjectMetadataResponse
+        {
+            HttpStatusCode = HttpStatusCode.OK,
+            ContentLength = 5,
+            LastModified = _UnspecifiedLastModified,
+        };
+        headResponse.Metadata["X-Amz-Meta-Author"] = "alice";
+        headResponse.Metadata["X-Amz-Meta-Uploaddate"] = expectedCreated.ToString("O", CultureInfo.InvariantCulture);
+        headResponse.Metadata["X-Amz-Meta-Extension"] = ".txt";
+
+        _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
+            .Returns(headResponse);
+
+        var getResponse = new GetObjectResponse
+        {
+            HttpStatusCode = HttpStatusCode.OK,
+            ResponseStream = new MemoryStream("hello"u8.ToArray()),
+        };
+        getResponse.Headers.ContentLength = 5;
+        getResponse.Metadata["X-Amz-Meta-Author"] = "alice";
+        getResponse.Metadata["X-Amz-Meta-Uploaddate"] = expectedCreated.ToString("O", CultureInfo.InvariantCulture);
+        getResponse.Metadata["X-Amz-Meta-Extension"] = ".txt";
+
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>()).Returns(getResponse);
+
+        var sut = _CreateSut();
+        var location = new BlobLocation("bucket", "report.txt");
+
+        var info = await sut.GetBlobInfoAsync(location, AbortToken);
+        await using var download = await sut.OpenReadStreamAsync(location, AbortToken);
+
+        info.Should().NotBeNull();
+        info!.Created.Should().Be(expectedCreated);
+        info.Metadata.Should()
+            .Equal(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "alice" });
+
+        download.Should().NotBeNull();
+        download!
+            .Metadata.Should()
+            .Equal(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "alice" });
+    }
+
+    [Fact]
     public async Task upload_normalizes_bucket_and_preserves_object_key_path()
     {
         PutObjectRequest? captured = null;

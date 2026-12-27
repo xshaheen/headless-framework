@@ -100,7 +100,7 @@ internal class S3BlobStorage(
         if (!content.CanSeek)
         {
             // S3 PutObject needs a seekable stream of known length, so non-seekable content streams through a
-            // multipart upload over one pooled part buffer: a single PutObject when the content fits one part, and
+            // multipart upload over two pooled part buffers: a single PutObject when the content fits one part, and
             // S3-assembled parts otherwise, with no whole-content buffer in memory.
             await _UploadNonSeekableAsync(
                     bucket,
@@ -116,6 +116,21 @@ internal class S3BlobStorage(
         }
 
         content.Position = 0;
+
+        if (content.Length > _NonSeekablePartSize)
+        {
+            await _UploadSeekableMultipartAsync(
+                    bucket,
+                    objectKey,
+                    location,
+                    content,
+                    contentType,
+                    metadata,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
 
         var request = new PutObjectRequest
         {
@@ -387,12 +402,95 @@ internal class S3BlobStorage(
             ?? throw new InvalidOperationException("S3 initiated a multipart upload without returning an upload id.");
     }
 
-    private async ValueTask<PartETag> _UploadPartAsync(
+    private async ValueTask _UploadSeekableMultipartAsync(
+        string bucket,
+        string objectKey,
+        BlobLocation location,
+        Stream content,
+        string? contentType,
+        IReadOnlyDictionary<string, string>? metadata,
+        CancellationToken cancellationToken
+    )
+    {
+        var ranges = ComputeCopyPartRanges(content.Length);
+        var uploadId = await _InitiateMultipartAsync(
+                bucket,
+                objectKey,
+                location,
+                contentType,
+                metadata,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        try
+        {
+            var partETags = new List<PartETag>(ranges.Count);
+
+            for (var i = 0; i < ranges.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var (firstByte, lastByte) = ranges[i];
+                var partSize = lastByte - firstByte + 1;
+                var partNumber = i + 1;
+                var isLastPart = i == ranges.Count - 1;
+
+                await using var slice = new BoundedSeekableStream(content, firstByte, partSize);
+                partETags.Add(
+                    await _UploadPartStreamAsync(
+                            bucket,
+                            objectKey,
+                            uploadId,
+                            partNumber,
+                            slice,
+                            partSize,
+                            isLastPart,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                );
+            }
+
+            await _CompleteMultipartAsync(bucket, objectKey, uploadId, partETags, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await _AbortMultipartAsync(bucket, objectKey, uploadId).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private ValueTask<PartETag> _UploadPartAsync(
         string bucket,
         string objectKey,
         string uploadId,
         int partNumber,
         ReadOnlyMemory<byte> part,
+        bool isLastPart,
+        CancellationToken cancellationToken
+    )
+    {
+        return _UploadPartStreamAsync(
+            bucket,
+            objectKey,
+            uploadId,
+            partNumber,
+            new ReadOnlySequence<byte>(part).ToStream(),
+            part.Length,
+            isLastPart,
+            cancellationToken
+        );
+    }
+
+    private async ValueTask<PartETag> _UploadPartStreamAsync(
+        string bucket,
+        string objectKey,
+        string uploadId,
+        int partNumber,
+        Stream inputStream,
+        long partSize,
         bool isLastPart,
         CancellationToken cancellationToken
     )
@@ -403,9 +501,9 @@ internal class S3BlobStorage(
             Key = objectKey,
             UploadId = uploadId,
             PartNumber = partNumber,
-            PartSize = part.Length,
+            PartSize = partSize,
             IsLastPart = isLastPart,
-            InputStream = new ReadOnlySequence<byte>(part).ToStream(),
+            InputStream = inputStream,
             UseChunkEncoding = _options.UseChunkEncoding,
             DisablePayloadSigning = _options.DisablePayloadSigning,
         };
@@ -415,6 +513,125 @@ internal class S3BlobStorage(
         response.HttpStatusCode.EnsureSuccessStatusCode();
 
         return new PartETag(partNumber, response.ETag!);
+    }
+
+    /// <summary>
+    /// Exposes a fixed byte range of a seekable stream as an independent read-only stream so multipart uploads stream
+    /// directly from the caller's source without copying each part into memory and without closing the underlying stream.
+    /// </summary>
+    private sealed class BoundedSeekableStream : Stream
+    {
+#pragma warning disable CA2213 // False positive: non-owning slice over the caller's stream; disposing it leaves the caller's stream open.
+        private readonly Stream _inner;
+#pragma warning restore CA2213
+        private readonly long _offset;
+        private readonly long _length;
+        private long _position;
+
+        public BoundedSeekableStream(Stream inner, long offset, long length)
+        {
+            _inner = inner;
+            _offset = offset;
+            _length = length;
+            _inner.Position = offset;
+        }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => true;
+
+        public override bool CanWrite => false;
+
+        public override long Length => _length;
+
+        public override long Position
+        {
+            get => _position;
+            set
+            {
+                Argument.IsPositiveOrZero(value);
+                Argument.IsLessThanOrEqualTo(value, _length);
+                _position = value;
+                _inner.Position = _offset + value;
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var remaining = _length - _position;
+
+            if (remaining <= 0 || count <= 0)
+            {
+                return 0;
+            }
+
+            var toRead = (int)Math.Min(count, remaining);
+            var read = _inner.Read(buffer, offset, toRead);
+            _position += read;
+
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var remaining = _length - _position;
+
+            if (remaining <= 0 || buffer.IsEmpty)
+            {
+                return 0;
+            }
+
+            var slice = buffer.Length > remaining ? buffer[..(int)remaining] : buffer;
+            var read = _inner.Read(slice);
+            _position += read;
+
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var remaining = _length - _position;
+
+            if (remaining <= 0 || buffer.IsEmpty)
+            {
+                return 0;
+            }
+
+            var slice = buffer.Length > remaining ? buffer[..(int)remaining] : buffer;
+            var read = await _inner.ReadAsync(slice, cancellationToken).ConfigureAwait(false);
+            _position += read;
+
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            var target = origin switch
+            {
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => _position + offset,
+                SeekOrigin.End => _length + offset,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+            };
+
+            Position = target;
+
+            return _position;
+        }
+
+        public override void Flush() { }
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private async ValueTask _CompleteMultipartAsync(
@@ -1505,7 +1722,7 @@ internal class S3BlobStorage(
 
         foreach (var awsMetadataKey in metadata.Keys)
         {
-            var key = awsMetadataKey.StartsWith(_MetaDataHeaderPrefix, StringComparison.Ordinal)
+            var key = awsMetadataKey.StartsWith(_MetaDataHeaderPrefix, StringComparison.OrdinalIgnoreCase)
                 ? awsMetadataKey[_MetaDataHeaderPrefix.Length..]
                 : awsMetadataKey;
 
