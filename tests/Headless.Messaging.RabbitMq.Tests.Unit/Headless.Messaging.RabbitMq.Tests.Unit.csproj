@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\MessagingHostValidationTestsBase.cs" Link="MessagingHostValidationTestsBase.cs" />
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
   </ItemGroup>
   <ItemGroup>
@@ -12,6 +13,7 @@
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Messaging.Storage.InMemory\Headless.Messaging.Storage.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.RabbitMq\Headless.Messaging.RabbitMq.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>

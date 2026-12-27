@@ -12,11 +12,13 @@ namespace Headless.Messaging.RequestReply;
 /// processor, and on shutdown it fails every waiting call before it closes the listener.
 /// </summary>
 internal sealed class ReplyListenerHost(
-    IReplyTransport transport,
     ReplyDispatcher dispatcher,
     PendingRequests pending,
     [FromKeyedServices(MessagingOptions.BackoffClockServiceKey)] TimeProvider backoffClock,
-    ILogger<ReplyListenerHost> logger
+    ILogger<ReplyListenerHost> logger,
+    // Optional so that a container which validates on build accepts this host: AddRequestReply registers it on every
+    // transport, and bootstrap refuses one without a reply channel by name.
+    IReplyTransport? transport = null
 ) : IProcessingServer, IProcessingServerShutdown
 {
     private readonly TaskCompletionSource<IReplyListener> _ready = new(
@@ -36,7 +38,8 @@ internal sealed class ReplyListenerHost(
         IReplyListener listener;
         try
         {
-            listener = await transport.OpenListenerAsync(dispatcher.DispatchAsync, stoppingToken).ConfigureAwait(false);
+            var channel = transport ?? throw new InvalidOperationException("No IReplyTransport is registered.");
+            listener = await channel.OpenListenerAsync(dispatcher.DispatchAsync, stoppingToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {
@@ -66,6 +69,12 @@ internal sealed class ReplyListenerHost(
         if (_stopping)
         {
             throw Stopping();
+        }
+
+        // Bootstrap never starts a listener it cannot open, so waiting here would only run out the request's timeout.
+        if (transport is null)
+        {
+            throw new RequestNotSentException("The messaging transport has no reply channel, so no request is sent.");
         }
 
         IReplyListener listener;

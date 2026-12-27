@@ -2,13 +2,16 @@
 
 using System.Net;
 using Headless.Dashboard;
+using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -61,6 +64,34 @@ public sealed class MessagingModuleHostTests : TestBase
 
         // then
         (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddHeadlessMessaging");
+    }
+
+    [Fact]
+    public async Task should_build_a_host_with_jobs_and_both_dashboards_that_validates_every_registration()
+    {
+        // given
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Host.UseDefaultServiceProvider(options =>
+        {
+            options.ValidateOnBuild = true;
+            options.ValidateScopes = true;
+        });
+        builder.Services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.AddRequestReply();
+        });
+        builder.Services.AddHeadlessJobs(static _ => { });
+        builder.Services.AddHeadlessDashboard(dashboard =>
+            dashboard.WithNoAuth().AddJobs().AddMessaging(options => options.NodeName = "node-a")
+        );
+
+        // when
+        var act = () => builder.Build();
+
+        // then
+        await using var app = act.Should().NotThrow().Subject;
     }
 
     [Theory]

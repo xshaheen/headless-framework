@@ -237,9 +237,6 @@ public static class SetupMessaging
         services.TryAddSingleton<MessageStateObservers>();
         services.TryAddSingleton<IMessageSender, MessageSender>();
 
-        // Resolved only by a responder host, which bootstrap admits only on a transport that registers IReplyTransport.
-        services.TryAddSingleton<ReplySender>();
-
         // Every consuming host can be reached by a request, so every one can answer it, even with a fault only.
         services.TryAddSingleton<ResponderReplies>();
 

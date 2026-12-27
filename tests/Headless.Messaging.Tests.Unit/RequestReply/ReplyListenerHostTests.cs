@@ -24,8 +24,12 @@ public sealed class ReplyListenerHostTests : TestBase
 
     public ReplyListenerHostTests()
     {
-        _host = new ReplyListenerHost(
-            _transport,
+        _host = _CreateHost(_transport);
+    }
+
+    private ReplyListenerHost _CreateHost(IReplyTransport? transport)
+    {
+        return new ReplyListenerHost(
             new ReplyDispatcher(
                 _pending,
                 new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
@@ -33,8 +37,24 @@ public sealed class ReplyListenerHostTests : TestBase
             ),
             _pending,
             new FakeTimeProvider(),
-            NullLogger<ReplyListenerHost>.Instance
+            NullLogger<ReplyListenerHost>.Instance,
+            transport
         );
+    }
+
+    [Fact]
+    public async Task should_refuse_a_call_at_once_when_the_transport_has_no_reply_channel()
+    {
+        // given — a host of a transport with no reply channel, which bootstrap refuses and so never starts
+        await using var host = _CreateHost(transport: null);
+
+        // when
+        var wait = host.WaitForAddressAsync(AbortToken).AsTask();
+
+        // then — refused before it waits, rather than after the request's timeout
+        wait.IsFaulted.Should().BeTrue();
+        var refused = () => wait;
+        await refused.Should().ThrowAsync<RequestNotSentException>().WithMessage("*no reply channel*");
     }
 
     [Fact]
