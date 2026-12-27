@@ -404,6 +404,8 @@ public sealed partial class HybridCache
         // The coordinator's expected stamp identifies a snapshot from exactly one tier; route it to that tier so
         // its compare-and-set actually runs (a late factory must not resurrect a concurrently removed key).
         var (expectedL1Stamp, expectedL2Stamp) = _SplitStamp(entry.ExpectedConcurrencyStamp);
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
+        var writeTimestamp = _timeProvider.GetUtcNow();
 
         // Background path: the GetOrAdd factory write-through is the highest-value detach target. An L2-origin
         // concurrency stamp must stay on the synchronous guarded-tier-first path below: committing L1 before the
@@ -429,7 +431,16 @@ public sealed partial class HybridCache
             }
 
             _RunDetached(
-                () => _SetEntryL2TailAsync(key, entry, localPhysicalStamp, localConcurrencyStamp, expectedL2Stamp),
+                () =>
+                    _SetEntryL2TailAsync(
+                        key,
+                        entry,
+                        localPhysicalStamp,
+                        localConcurrencyStamp,
+                        expectedL2Stamp,
+                        writeGeneration,
+                        writeTimestamp
+                    ),
                 key
             );
 
@@ -493,7 +504,9 @@ public sealed partial class HybridCache
                             ExpectedConcurrencyStamp = null,
                         },
                         physicalStamp,
-                        concurrencyStamp
+                        concurrencyStamp,
+                        writeGeneration,
+                        writeTimestamp
                     );
                 }
                 finally
@@ -506,7 +519,8 @@ public sealed partial class HybridCache
                     await _PublishInvalidationAsync(
                             new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                             CancellationToken.None,
-                            queueOnFailure: true
+                            queueOnFailure: true,
+                            writeGeneration: writeGeneration
                         )
                         .ConfigureAwait(false);
                 }
@@ -520,7 +534,15 @@ public sealed partial class HybridCache
             }
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, l2WriteSucceeded, physicalStamp, concurrencyStamp)
+        await _ApplyL2WriteRecoveryAndPublishAsync(
+                key,
+                entry,
+                l2WriteSucceeded,
+                physicalStamp,
+                concurrencyStamp,
+                writeGeneration,
+                writeTimestamp
+            )
             .ConfigureAwait(false);
 
         return true;
@@ -639,7 +661,9 @@ public sealed partial class HybridCache
         CacheStoreEntryWrite<T> entry,
         DateTime? l1PhysicalStamp,
         string? l1ConcurrencyStamp,
-        string? expectedL2Stamp
+        string? expectedL2Stamp,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
     )
     {
         // Per-call tier control: skip the L2 write (and its recovery bookkeeping) when requested; the publish
@@ -664,7 +688,8 @@ public sealed partial class HybridCache
                 await _PublishInvalidationAsync(
                         new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                         CancellationToken.None,
-                        queueOnFailure: true
+                        queueOnFailure: true,
+                        writeGeneration: writeGeneration
                     )
                     .ConfigureAwait(false);
             }
@@ -672,7 +697,15 @@ public sealed partial class HybridCache
             return;
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, l2WriteSucceeded, l1PhysicalStamp, l1ConcurrencyStamp)
+        await _ApplyL2WriteRecoveryAndPublishAsync(
+                key,
+                entry,
+                l2WriteSucceeded,
+                l1PhysicalStamp,
+                l1ConcurrencyStamp,
+                writeGeneration,
+                writeTimestamp
+            )
             .ConfigureAwait(false);
     }
 
@@ -697,7 +730,9 @@ public sealed partial class HybridCache
         CacheStoreEntryWrite<T> entry,
         bool l2WriteSucceeded,
         DateTime? l1PhysicalStamp,
-        string? l1ConcurrencyStamp
+        string? l1ConcurrencyStamp,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
     )
     {
         // Only SkipDistributedCacheWrite suppresses auto-recovery: a write skipped because the L2 circuit breaker
@@ -706,7 +741,7 @@ public sealed partial class HybridCache
         {
             if (l2WriteSucceeded)
             {
-                RecoveryQueue.OnSuccessfulL2Operation(key);
+                RecoveryQueue.OnSuccessfulL2Operation(key, writeGeneration);
             }
             else
             {
@@ -726,7 +761,9 @@ public sealed partial class HybridCache
                             ExpectedConcurrencyStamp = null,
                         },
                         l1PhysicalStamp,
-                        l1ConcurrencyStamp
+                        l1ConcurrencyStamp,
+                        writeGeneration,
+                        writeTimestamp
                     );
                 }
                 finally
@@ -741,7 +778,8 @@ public sealed partial class HybridCache
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                     CancellationToken.None,
-                    queueOnFailure: true
+                    queueOnFailure: true,
+                    writeGeneration: writeGeneration
                 )
                 .ConfigureAwait(false);
         }

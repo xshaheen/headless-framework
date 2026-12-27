@@ -2397,6 +2397,327 @@ public sealed class InMemoryCacheTests : TestBase
 
     #endregion
 
+    #region Sets, Numeric Bounds, Compaction, Removal, CAS, and Disposal
+
+    [Fact]
+    public async Task should_roundtrip_non_string_and_mutable_sets_when_clone_values_is_enabled()
+    {
+        // given — CloneValues = true with default ShouldThrowOnSerializationError = true
+        using var cache = _CreateCache(new InMemoryCacheOptions { CloneValues = true });
+        var guid = Guid.NewGuid();
+        var mutable = new MutableSetMember { Value = 10 };
+
+        // when
+        (await cache.SetAddAsync("ints", [1, 2, 3], _DefaultExpiration, AbortToken)).Should().Be(3);
+        (await cache.SetAddAsync("guids", [guid], _DefaultExpiration, AbortToken)).Should().Be(1);
+        (await cache.SetAddAsync("mutable", [mutable], _DefaultExpiration, AbortToken)).Should().Be(1);
+        mutable.Value = 999;
+
+        // then
+        var ints = await cache.GetSetAsync<int>("ints", cancellationToken: AbortToken);
+        ints.HasValue.Should().BeTrue();
+        ints.Value.Should().BeEquivalentTo([1, 2, 3]);
+
+        var guids = await cache.GetSetAsync<Guid>("guids", cancellationToken: AbortToken);
+        guids.HasValue.Should().BeTrue();
+        guids.Value.Should().ContainSingle().Which.Should().Be(guid);
+
+        var readMutable = await cache.GetSetAsync<MutableSetMember>("mutable", cancellationToken: AbortToken);
+        readMutable.HasValue.Should().BeTrue();
+        readMutable.Value!.Single().Value.Should().Be(10, "CloneValues must isolate stored mutable set members");
+
+        (await cache.SetRemoveAsync("ints", [2], null, AbortToken)).Should().Be(1);
+        (await cache.GetSetAsync<int>("ints", cancellationToken: AbortToken)).Value.Should().BeEquivalentTo([1, 3]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_enforce_max_entry_size_on_numeric_and_set_writes(bool shouldThrow)
+    {
+        // given — MaxEntrySize = 10; SizeCalculator returns 20 for values >= 100 or sets with >= 2 items
+        using var cache = _CreateCache(
+            new InMemoryCacheOptions
+            {
+                MaxEntrySize = 10,
+                ShouldThrowOnMaxEntrySizeExceeded = shouldThrow,
+                SizeCalculator = static value =>
+                    value switch
+                    {
+                        long l => l >= 100 ? 20 : 5,
+                        IDictionary<string, DateTime?> d => d.Count * 6L,
+                        _ => 5,
+                    },
+            }
+        );
+
+        await cache.IncrementAsync("small-counter", 10L, _DefaultExpiration, AbortToken);
+        await cache.SetAddAsync("small-set", ["a"], _DefaultExpiration, AbortToken);
+
+        if (shouldThrow)
+        {
+            var incNew = () => cache.IncrementAsync("oversized-new", 200L, _DefaultExpiration, AbortToken).AsTask();
+            var incGrow = () => cache.IncrementAsync("small-counter", 100L, _DefaultExpiration, AbortToken).AsTask();
+            var setHigher = () =>
+                cache.SetIfHigherAsync("small-counter", 200L, _DefaultExpiration, AbortToken).AsTask();
+            var setNew = () => cache.SetAddAsync("oversized-set", ["a", "b"], _DefaultExpiration, AbortToken).AsTask();
+            var setGrow = () => cache.SetAddAsync("small-set", ["b"], _DefaultExpiration, AbortToken).AsTask();
+
+            await incNew.Should().ThrowAsync<MaxEntrySizeExceededException>();
+            await incGrow.Should().ThrowAsync<MaxEntrySizeExceededException>();
+            await setHigher.Should().ThrowAsync<MaxEntrySizeExceededException>();
+            await setNew.Should().ThrowAsync<MaxEntrySizeExceededException>();
+            await setGrow.Should().ThrowAsync<MaxEntrySizeExceededException>();
+        }
+        else
+        {
+            (await cache.IncrementAsync("oversized-new", 200L, _DefaultExpiration, AbortToken)).Should().Be(0L);
+            (await cache.ExistsAsync("oversized-new", AbortToken)).Should().BeFalse();
+
+            (await cache.IncrementAsync("small-counter", 100L, _DefaultExpiration, AbortToken)).Should().Be(0L);
+            (await cache.GetAsync<long>("small-counter", AbortToken)).Value.Should().Be(10L);
+
+            (await cache.SetIfHigherAsync("small-counter", 200L, _DefaultExpiration, AbortToken)).Should().Be(0L);
+            (await cache.GetAsync<long>("small-counter", AbortToken)).Value.Should().Be(10L);
+
+            (await cache.SetAddAsync("oversized-set", ["a", "b"], _DefaultExpiration, AbortToken)).Should().Be(0L);
+            (await cache.ExistsAsync("oversized-set", AbortToken)).Should().BeFalse();
+
+            (await cache.SetAddAsync("small-set", ["b"], _DefaultExpiration, AbortToken)).Should().Be(0L);
+            (await cache.GetSetAsync<string>("small-set", cancellationToken: AbortToken))
+                .Value.Should()
+                .BeEquivalentTo(["a"]);
+        }
+    }
+
+    [Fact]
+    public async Task should_shorten_set_outer_expiration_when_re_adding_member_with_shorter_ttl()
+    {
+        // given — member "a" added with infinite TTL, then overwritten with a 10-second TTL
+        using var cache = _CreateCache();
+        await cache.SetAddAsync("s", ["a"], expiration: null, AbortToken);
+        await cache.SetAddAsync("s", ["a"], TimeSpan.FromSeconds(10), AbortToken);
+
+        // when — time advances past the shortened 10-second TTL
+        _timeProvider.Advance(TimeSpan.FromSeconds(11));
+
+        // then — outer set entry is expired too (does not leak forever)
+        (await cache.ExistsAsync("s", AbortToken)).Should().BeFalse();
+        (await cache.GetExpirationAsync("s", AbortToken)).Should().BeNull();
+        (await cache.GetCountAsync("s", AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_count_already_expired_members_as_removed_in_set_remove()
+    {
+        // given — "a" expires in 10s, "b" keeps the outer set live for 60s
+        using var cache = _CreateCache();
+        await cache.SetAddAsync("s", ["a"], TimeSpan.FromSeconds(10), AbortToken);
+        await cache.SetAddAsync("s", ["b"], TimeSpan.FromSeconds(60), AbortToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(15));
+
+        // when — removing already-expired "a"
+        var removed = await cache.SetRemoveAsync("s", ["a"], expiration: null, AbortToken);
+
+        // then — expired member is pruned first, so removed count is 0 (matching Redis)
+        removed.Should().Be(0);
+        (await cache.GetSetAsync<string>("s", cancellationToken: AbortToken)).Value.Should().BeEquivalentTo(["b"]);
+    }
+
+    [Fact]
+    public async Task should_compact_immediately_under_evict_lru_on_replace_numeric_and_set_writes()
+    {
+        // given — EvictLru with MaxItems = 2 and a long MaintenanceInterval so only immediate compaction fires
+        using var cache = _CreateCache(
+            new InMemoryCacheOptions
+            {
+                MaxItems = 2,
+                CapacityPolicy = InMemoryCacheCapacityPolicy.EvictLru,
+                MaintenanceInterval = TimeSpan.FromHours(1),
+            }
+        );
+
+        await cache.IncrementAsync("k1", 1L, _DefaultExpiration, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.IncrementAsync("k2", 1L, _DefaultExpiration, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+
+        // when — numeric and set writes push count past MaxItems without waiting for MaintenanceInterval
+        await cache.IncrementAsync("k3", 1L, _DefaultExpiration, AbortToken);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().BeLessThanOrEqualTo(2);
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.SetAddAsync("k4", ["m1"], _DefaultExpiration, AbortToken);
+        (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().BeLessThanOrEqualTo(2);
+
+        // and — TryReplaceAsync / TryReplaceIfEqualAsync growing past MaxMemorySize compact immediately too
+        using var memCache = _CreateCache(
+            new InMemoryCacheOptions
+            {
+                MaxMemorySize = 100,
+                CapacityPolicy = InMemoryCacheCapacityPolicy.EvictLru,
+                MaintenanceInterval = TimeSpan.FromHours(1),
+                SizeCalculator = static v => v is string s ? s.Length : 10,
+            }
+        );
+        await memCache.UpsertAsync("a", new string('x', 40), _DefaultExpiration, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await memCache.UpsertAsync("b", new string('x', 40), _DefaultExpiration, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+
+        await memCache.TryReplaceAsync("b", new string('y', 80), _DefaultExpiration, AbortToken);
+        memCache.CurrentMemorySize.Should().BeLessThanOrEqualTo(100);
+    }
+
+    [Fact]
+    public async Task should_replace_null_or_non_numeric_value_on_set_if_higher_and_set_if_lower()
+    {
+        // given — keys holding cached null and non-numeric strings
+        using var cache = _CreateCache();
+        await cache.UpsertAsync<string>("null-high-long", null, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("text-high-double", "abc", _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync<string>("null-low-long", null, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("text-low-double", "abc", _DefaultExpiration, AbortToken);
+
+        // when / then — SetIfHigher/SetIfLower treat unconvertible/null entries as absent (store and return input)
+        (await cache.SetIfHigherAsync("null-high-long", 5L, _DefaultExpiration, AbortToken)).Should().Be(5L);
+        (await cache.GetAsync<long>("null-high-long", AbortToken)).Value.Should().Be(5L);
+
+        (await cache.SetIfHigherAsync("text-high-double", 5.5, _DefaultExpiration, AbortToken)).Should().Be(5.5);
+        (await cache.GetAsync<double>("text-high-double", AbortToken)).Value.Should().Be(5.5);
+
+        (await cache.SetIfLowerAsync("null-low-long", 7L, _DefaultExpiration, AbortToken)).Should().Be(7L);
+        (await cache.GetAsync<long>("null-low-long", AbortToken)).Value.Should().Be(7L);
+
+        (await cache.SetIfLowerAsync("text-low-double", 7.5, _DefaultExpiration, AbortToken)).Should().Be(7.5);
+        (await cache.GetAsync<double>("text-low-double", AbortToken)).Value.Should().Be(7.5);
+    }
+
+    [Fact]
+    public async Task should_not_count_or_emit_remove_for_expired_entries_in_remove_operations()
+    {
+        // given — expired entries not yet swept by maintenance
+        using var cache = _CreateCache(new InMemoryCacheOptions { MaintenanceInterval = TimeSpan.FromHours(1) });
+        await cache.UpsertAsync("p:1", "a", TimeSpan.FromSeconds(5), AbortToken);
+        await cache.UpsertAsync("p:2", "b", TimeSpan.FromSeconds(5), AbortToken);
+        await cache.UpsertAsync("single", "c", TimeSpan.FromSeconds(5), AbortToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(10));
+
+        var removeEventCount = 0;
+        var removedEvictionCount = 0;
+        using var removeSub = cache.Events.Remove.AddHandler(_ => Interlocked.Increment(ref removeEventCount));
+        using var evictSub = cache.Events.Eviction.AddHandler(args =>
+        {
+            if (args.Reason == CacheEvictionReason.Removed)
+            {
+                Interlocked.Increment(ref removedEvictionCount);
+            }
+        });
+
+        // when
+        var removedAll = await cache.RemoveAllAsync(["p:1"], AbortToken);
+        var removedPrefix = await cache.RemoveByPrefixAsync("p:", AbortToken);
+        var removedSingle = await cache.RemoveAsync("single", AbortToken);
+
+        // then — expired entries are never counted or reported as Removed
+        removedAll.Should().Be(0);
+        removedPrefix.Should().Be(0);
+        removedSingle.Should().BeFalse();
+        removeEventCount.Should().Be(0);
+        removedEvictionCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_return_false_instead_of_throwing_on_cas_with_cached_null_or_mismatched_type()
+    {
+        // given — keys storing null and a non-numeric string
+        using var cache = _CreateCache(new InMemoryCacheOptions { ShouldThrowOnSerializationError = false });
+        await cache.UpsertAsync<string>("null-key", null, _DefaultExpiration, AbortToken);
+        await cache.UpsertAsync("string-key", "abc", _DefaultExpiration, AbortToken);
+
+        // when / then — TryReplaceIfEqualAsync and RemoveIfEqualAsync return false instead of throwing
+        (await cache.TryReplaceIfEqualAsync<int>("null-key", 0, 1, _DefaultExpiration, AbortToken)).Should().BeFalse();
+        (await cache.TryReplaceIfEqualAsync<int>("string-key", 0, 1, _DefaultExpiration, AbortToken))
+            .Should()
+            .BeFalse();
+        (await cache.RemoveIfEqualAsync<int>("null-key", 0, AbortToken)).Should().BeFalse();
+        (await cache.RemoveIfEqualAsync<int>("string-key", 0, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_throw_ode_or_fault_maintenance_when_disposed_concurrently_with_writes_and_compaction()
+    {
+        // given — race Dispose() against concurrent writes that trigger compaction and maintenance scheduling.
+        // Without a cached _disposedToken, reads of _disposedCts.Token in _ScheduleMaintenance / _CompactAsync
+        // throw ObjectDisposedException after the write already passed _ThrowIfDisposed().
+        for (var i = 0; i < 200; i++)
+        {
+            var time = new FakeTimeProvider();
+            var cache = new InMemoryCache(
+                time,
+                new InMemoryCacheOptions
+                {
+                    MaxItems = 1,
+                    MaintenanceInterval = TimeSpan.FromTicks(1),
+                    CapacityPolicy = InMemoryCacheCapacityPolicy.EvictLru,
+                }
+            );
+            await cache.UpsertAsync("k1", "v1", _DefaultExpiration, AbortToken);
+            time.Advance(TimeSpan.FromMilliseconds(1));
+
+            using var gate = new ManualResetEventSlim(false);
+            var writer = Task.Run(
+                async () =>
+                {
+                    gate.Wait(AbortToken);
+                    try
+                    {
+                        await cache.UpsertAsync("k2", "v2", _DefaultExpiration, AbortToken);
+                    }
+                    catch (ObjectDisposedException ex)
+                        when (ex.ObjectName?.Contains(nameof(InMemoryCache), StringComparison.Ordinal) == true)
+                    {
+                        // Expected when Dispose() ran before _ThrowIfDisposed() at entry; a disposed
+                        // CancellationTokenSource ("CancellationTokenSource") leaking from internal scheduling is a bug.
+                    }
+                },
+                AbortToken
+            );
+
+            var seeder = Task.Run(
+                () =>
+                {
+                    gate.Wait(AbortToken);
+                    cache.SeedTagMarker("tag", time.GetUtcNow());
+                },
+                AbortToken
+            );
+
+            var disposer = Task.Run(
+                () =>
+                {
+                    gate.Wait(AbortToken);
+                    cache.Dispose();
+                },
+                AbortToken
+            );
+
+            gate.Set();
+            await Task.WhenAll(writer, seeder, disposer);
+        }
+    }
+
+    #endregion
+
+    private sealed class MutableSetMember
+    {
+        public int Value { get; set; }
+
+        public override bool Equals(object? obj) => obj is MutableSetMember other && Value == other.Value;
+
+        public override int GetHashCode() => Value.GetHashCode();
+    }
+
     private sealed class TestClass
     {
         public int Value { get; set; }

@@ -168,7 +168,7 @@ public sealed class ProductService(ICache cache, IProductRepository repository)
 - **A set's key.** `ExistsAsync`, `GetExpirationAsync`, `RemoveAsync`, and `ExpireAsync` treat the set as one entry. It exists while it has a live member, its expiration is that of its longest-lived member, and `ExpireAsync` removes it.
 - **`SetIfHigherAsync` and `SetIfLowerAsync`** return the difference (`new - old` or `old - new`) when they update, `0` when they do not, and the stored value when the key was absent. A `0` is ambiguous when `0` is a valid stored value; call `ExistsAsync` first when that matters.
 - **`RefreshAsync(key)`** re-arms a sliding entry without reading its value; see [Sliding expiration](caching/factory.md#sliding-expiration).
-- **Prefix operations** (`GetByPrefixAsync`, `RemoveByPrefixAsync`, `GetAllKeysByPrefixAsync`, `GetCountAsync`) see entries a tag or clear invalidated until they physically expire.
+- **Prefix and count operations.** `GetAllKeysByPrefixAsync`, `GetCountAsync`, and `RemoveByPrefixAsync` see physically present entries that a tag or clear invalidated until they expire. `GetByPrefixAsync` returns only logically live hits (excluding logically expired reserves and tag- or clear-invalidated entries).
 
 ### Helpers
 

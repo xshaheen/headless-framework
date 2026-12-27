@@ -34,6 +34,8 @@ public sealed partial class HybridCache
 
         _logger.LogSettingKey(key, expiration);
 
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
+
         // Background path: write L1 synchronously and detach the L2 write + publish. The caller's result no
         // longer reflects the L2 response, so we optimistically populate L1 (the additive write succeeded
         // locally) and return true. Capture every value the detached lambda needs before returning so it never
@@ -41,10 +43,14 @@ public sealed partial class HybridCache
         if (cacheOptions.AllowBackgroundDistributedCacheOperations)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, cancellationToken)
+            var writtenAt = _timeProvider.GetUtcNow();
+            var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, cancellationToken, writeGeneration)
                 .ConfigureAwait(false);
 
-            _RunDetached(() => _BackgroundScalarUpsertAsync(key, value, expiration, recovery), key);
+            _RunDetached(
+                () => _BackgroundScalarUpsertAsync(key, value, expiration, recovery, writeGeneration, writtenAt),
+                key
+            );
 
             _coordinator.EventsHub.OnSet(key);
 
@@ -68,7 +74,7 @@ public sealed partial class HybridCache
             try
             {
                 updated = await l2Cache.UpsertAsync(key, value, expiration, cancellationToken).ConfigureAwait(false);
-                RecoveryQueue?.OnSuccessfulL2Operation(key);
+                RecoveryQueue?.OnSuccessfulL2Operation(key, writeGeneration);
             }
             catch (Exception exception)
                 when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
@@ -97,7 +103,13 @@ public sealed partial class HybridCache
 
                 try
                 {
-                    var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, CancellationToken.None)
+                    var recovery = await _WriteLocalScalarAsync(
+                            key,
+                            value,
+                            localExpiration,
+                            CancellationToken.None,
+                            writeGeneration
+                        )
                         .ConfigureAwait(false);
                     await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery, holdsFlushGate: true)
                         .ConfigureAwait(false);
@@ -123,7 +135,8 @@ public sealed partial class HybridCache
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                 CancellationToken.None,
-                queueOnFailure: true
+                queueOnFailure: true,
+                writeGeneration: writeGeneration
             )
             .ConfigureAwait(false);
 
@@ -145,7 +158,9 @@ public sealed partial class HybridCache
         string key,
         T? value,
         TimeSpan? expiration,
-        ScalarUpsertSnapshot? recovery
+        ScalarUpsertSnapshot? recovery,
+        long? writeGeneration,
+        DateTimeOffset writtenAt
     )
     {
         if (!_IsDistributedCacheCircuitClosed())
@@ -157,7 +172,7 @@ public sealed partial class HybridCache
             try
             {
                 await l2Cache.UpsertAsync(key, value, expiration, CancellationToken.None).ConfigureAwait(false);
-                RecoveryQueue?.OnSuccessfulL2Operation(key);
+                RecoveryQueue?.OnSuccessfulL2Operation(key, writeGeneration);
             }
             catch (Exception exception)
                 when (!FactoryCacheCoordinator.IsCallerCancellation(exception, CancellationToken.None))
@@ -176,10 +191,11 @@ public sealed partial class HybridCache
                 {
                     InstanceId = _instanceId,
                     Key = key,
-                    Timestamp = recovery?.WrittenAt,
+                    Timestamp = recovery?.WrittenAt ?? writtenAt,
                 },
                 CancellationToken.None,
-                queueOnFailure: true
+                queueOnFailure: true,
+                writeGeneration: writeGeneration
             )
             .ConfigureAwait(false);
     }
@@ -832,6 +848,7 @@ public sealed partial class HybridCache
         cancellationToken.ThrowIfCancellationRequested();
 
         var items = value.AsArray();
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
 
         // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed later.
         var addedCount = await _RunL2WriteWithBreakerGuardAsync(
@@ -848,7 +865,7 @@ public sealed partial class HybridCache
         if (stored)
         {
             // A removal of this key that still waits for replay is older than these members and would delete them.
-            RecoveryQueue?.OnSuccessfulL2Operation(key);
+            RecoveryQueue?.OnSuccessfulL2Operation(key, writeGeneration);
         }
 
         // Sets live only in L2 (see _GetSetMembersAsync), but L1 can still hold a plain value stored under this key
@@ -861,7 +878,8 @@ public sealed partial class HybridCache
                 // one that takes its place, and a failed one has to wait in turn. An add that stored nothing dropped
                 // none, and queueing its message could replace a removal that is being replayed at this moment.
                 CancellationToken.None,
-                queueOnFailure: stored
+                queueOnFailure: stored,
+                writeGeneration: writeGeneration
             )
             .ConfigureAwait(false);
 
@@ -880,10 +898,11 @@ public sealed partial class HybridCache
         cancellationToken.ThrowIfCancellationRequested();
 
         bool removed;
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
 
         if (RecoveryQueue is not null && !_IsDistributedCacheCircuitClosed())
         {
-            _QueueRemoveRecovery(key);
+            _QueueRemoveRecovery(key, writeGeneration);
             removed = true;
         }
         else
@@ -891,7 +910,7 @@ public sealed partial class HybridCache
             try
             {
                 removed = await l2Cache.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-                RecoveryQueue?.OnSuccessfulL2Operation(key);
+                RecoveryQueue?.OnSuccessfulL2Operation(key, writeGeneration);
             }
             catch (Exception exception)
                 when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
@@ -916,7 +935,7 @@ public sealed partial class HybridCache
 
                 // Degraded mode: L1 is removed below, the L2 removal is queued for replay, and we conservatively
                 // report (and publish) the removal because the L2 state is unknown.
-                _QueueRemoveRecovery(key);
+                _QueueRemoveRecovery(key, writeGeneration);
                 removed = true;
             }
         }
@@ -929,7 +948,8 @@ public sealed partial class HybridCache
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
                     CancellationToken.None,
-                    queueOnFailure: true
+                    queueOnFailure: true,
+                    writeGeneration: writeGeneration
                 )
                 .ConfigureAwait(false);
 
@@ -947,10 +967,11 @@ public sealed partial class HybridCache
         cancellationToken.ThrowIfCancellationRequested();
 
         bool expired;
+        var writeGeneration = RecoveryQueue?.NextWriteGeneration();
 
         if (RecoveryQueue is not null && !_IsDistributedCacheCircuitClosed())
         {
-            _QueueExpireRecovery(key);
+            _QueueExpireRecovery(key, writeGeneration);
             expired = true;
         }
         else
@@ -958,7 +979,7 @@ public sealed partial class HybridCache
             try
             {
                 expired = await l2Cache.ExpireAsync(key, cancellationToken).ConfigureAwait(false);
-                RecoveryQueue?.OnSuccessfulL2Operation(key);
+                RecoveryQueue?.OnSuccessfulL2Operation(key, writeGeneration);
             }
             catch (Exception exception)
                 when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
@@ -983,7 +1004,7 @@ public sealed partial class HybridCache
 
                 // Degraded mode: L1 is expired below, the L2 expiration is queued for replay, and we conservatively
                 // report (and publish) the expiration because the L2 state is unknown — mirrors RemoveAsync.
-                _QueueExpireRecovery(key);
+                _QueueExpireRecovery(key, writeGeneration);
                 expired = true;
             }
         }
@@ -1003,7 +1024,8 @@ public sealed partial class HybridCache
                         Expire = true,
                     },
                     CancellationToken.None,
-                    queueOnFailure: true
+                    queueOnFailure: true,
+                    writeGeneration: writeGeneration
                 )
                 .ConfigureAwait(false);
         }
