@@ -647,6 +647,8 @@ public static class SetupJobs
                         MaxConcurrency = 1,
                         ClusterMaxConcurrency = 1,
                         OnOverlap = CronOverlapPolicy.Skip,
+                        // Failed retention passes retry on their next scheduled occurrence rather than re-running healthy targets immediately.
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                     },
                 }
             );

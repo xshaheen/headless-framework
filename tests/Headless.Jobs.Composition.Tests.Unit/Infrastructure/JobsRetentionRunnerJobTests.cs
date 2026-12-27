@@ -7,6 +7,7 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,6 +72,8 @@ public sealed class JobsRetentionRunnerJobTests : TestBase
         registration.OnOverlap.Should().Be(CronOverlapPolicy.Skip);
         registration.MaxConcurrency.Should().Be(1);
         registration.ClusterMaxConcurrency.Should().Be(1);
+        registration.FailurePolicy.Should().NotBeNull();
+        registration.FailurePolicy!().Should().BeOfType<NoRetryFailurePolicy>();
 
         await using var scope = provider.CreateAsyncScope();
         await registration.Delegate(
