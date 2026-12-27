@@ -44,6 +44,23 @@ public sealed record AssemblyInformation(
             Description: assembly.GetAssemblyDescription(),
             Company: assembly.GetAssemblyCompany(),
             Version: assembly.GetAssemblyVersion(),
-            CommitNumber: assembly.GetCommitVersion()?.Split('+', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()
+            CommitNumber: _ExtractCommitNumber(assembly.GetCommitVersion())
         ) { }
+
+    private static string? _ExtractCommitNumber(string? informationalVersion)
+    {
+        if (string.IsNullOrEmpty(informationalVersion))
+        {
+            return null;
+        }
+
+        var plusIndex = informationalVersion.AsSpan().LastIndexOf('+');
+        if (plusIndex < 0 || plusIndex == informationalVersion.Length - 1)
+        {
+            return null;
+        }
+
+        var commitNumber = informationalVersion[(plusIndex + 1)..];
+        return string.IsNullOrWhiteSpace(commitNumber) ? null : commitNumber;
+    }
 }

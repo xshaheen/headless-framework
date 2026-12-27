@@ -90,6 +90,7 @@ public static class HeadlessStreamExtensions
     {
         Argument.IsNotNull(stream);
         Argument.IsNotNull(encoding);
+        cancellationToken.ThrowIfCancellationRequested();
 
         stream.ResetPosition();
         using var reader = new StreamReader(stream, encoding, leaveOpen: true);
@@ -136,11 +137,28 @@ public static class HeadlessStreamExtensions
         }
 
         // Seekable streams expose their length, so read straight into an exact-size buffer and skip the
-        // MemoryStream + second ToArray() copy.
+        // MemoryStream + second ToArray() copy, trimming if the stream reaches EOF earlier than reported.
         if (stream.CanSeek)
         {
-            var buffer = new byte[checked((int)stream.Length)];
-            stream.ReadExactly(buffer);
+            var expectedLength = checked((int)stream.Length);
+            if (expectedLength == 0)
+            {
+                return [];
+            }
+
+            var buffer = new byte[expectedLength];
+            var totalRead = 0;
+
+            while (totalRead < expectedLength)
+            {
+                var bytesRead = stream.Read(buffer, totalRead, expectedLength - totalRead);
+                if (bytesRead == 0)
+                {
+                    return buffer[..totalRead];
+                }
+
+                totalRead += bytesRead;
+            }
 
             return buffer;
         }
@@ -163,6 +181,7 @@ public static class HeadlessStreamExtensions
     public static async Task<byte[]> GetAllBytesAsync(this Stream stream, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
 
         stream.ResetPosition();
 
@@ -172,11 +191,31 @@ public static class HeadlessStreamExtensions
         }
 
         // Seekable streams expose their length, so read straight into an exact-size buffer and skip the
-        // MemoryStream + second ToArray() copy.
+        // MemoryStream + second ToArray() copy, trimming if the stream reaches EOF earlier than reported.
         if (stream.CanSeek)
         {
-            var buffer = new byte[checked((int)stream.Length)];
-            await stream.ReadExactlyAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var expectedLength = checked((int)stream.Length);
+            if (expectedLength == 0)
+            {
+                return [];
+            }
+
+            var buffer = new byte[expectedLength];
+            var totalRead = 0;
+
+            while (totalRead < expectedLength)
+            {
+                var bytesRead = await stream
+                    .ReadAsync(buffer.AsMemory(totalRead, expectedLength - totalRead), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (bytesRead == 0)
+                {
+                    return buffer[..totalRead];
+                }
+
+                totalRead += bytesRead;
+            }
 
             return buffer;
         }
@@ -243,6 +282,7 @@ public static class HeadlessStreamExtensions
         cancellationToken.ThrowIfCancellationRequested();
         await using var writer = new StreamWriter(stream, encoding, leaveOpen: true);
         await writer.WriteAsync(text.AsMemory(), cancellationToken).ConfigureAwait(false);
+        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

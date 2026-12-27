@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using System.Runtime.Loader;
+using Headless.Checks;
 
 namespace Headless.Reflection;
 
@@ -47,7 +48,11 @@ public static class AssemblyHelper
     [RequiresUnreferencedCode("Loading assemblies from path might load types that cannot be statically analyzed.")]
     public static IReadOnlyList<Assembly> LoadAssemblies(string folderPath, SearchOption searchOption)
     {
-        return [.. GetAssemblyFiles(folderPath, searchOption).Select(AssemblyLoadContext.Default.LoadFromAssemblyPath)];
+        return
+        [
+            .. GetAssemblyFiles(folderPath, searchOption)
+                .Select(path => AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(path))),
+        ];
     }
 
     /// <summary>
@@ -175,6 +180,8 @@ public static class AssemblyHelper
         params object?[]? parameters
     )
     {
+        Argument.IsNotNull(assemblies);
+
         foreach (var assembly in assemblies)
         {
             InvokeAllStaticMethods(assembly, typeName, methodName, parameters);
@@ -182,8 +189,9 @@ public static class AssemblyHelper
     }
 
     /// <summary>
-    /// Finds public types in the assembly whose name equals <paramref name="typeName"/> and invokes their public
-    /// static method named <paramref name="methodName"/> with the supplied <paramref name="parameters"/>.
+    /// Finds publicly visible types in the assembly whose name equals <paramref name="typeName"/> and invokes their
+    /// public static method named <paramref name="methodName"/> matching <paramref name="parameters"/>. Dynamic
+    /// assemblies and unloadable types are skipped.
     /// </summary>
     /// <remarks>
     /// Use only with trusted assemblies. Invoking a public static method executes code from the target assembly.
@@ -192,6 +200,7 @@ public static class AssemblyHelper
     /// <param name="typeName">The exact (case-sensitive) name of the type whose static method is invoked.</param>
     /// <param name="methodName">The name of the public static method to invoke. Missing methods are skipped.</param>
     /// <param name="parameters">The arguments passed to each invoked method.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="assembly"/> is <see langword="null"/>.</exception>
     /// <exception cref="System.Reflection.TargetInvocationException">Thrown when an invoked method throws; the original exception is available via the inner exception.</exception>
     [RequiresUnreferencedCode("Invokes methods by name using reflection, which is not compatible with trimming.")]
     public static void InvokeAllStaticMethods(
@@ -201,14 +210,57 @@ public static class AssemblyHelper
         params object?[]? parameters
     )
     {
-        var methods = assembly
-            .GetExportedTypes()
-            .Where(type => type.IsPublic && string.Equals(type.Name, typeName, StringComparison.Ordinal))
-            .Select(type => type.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static));
+        Argument.IsNotNull(assembly);
 
-        foreach (var method in methods)
+        if (assembly.IsDynamic)
         {
-            method?.Invoke(obj: null, parameters);
+            return;
+        }
+
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+
+        foreach (var type in assembly.GetLoadableTypes())
+        {
+            if (
+                !type.IsVisible
+                || type.ContainsGenericParameters
+                || !string.Equals(type.Name, typeName, StringComparison.Ordinal)
+            )
+            {
+                continue;
+            }
+
+            var candidates = type.GetMethods(flags)
+                .Where(m => string.Equals(m.Name, methodName, StringComparison.Ordinal))
+                .ToArray();
+
+            if (candidates.Length == 0)
+            {
+                continue;
+            }
+
+            var args = parameters is null ? [] : (object?[])parameters.Clone();
+            MethodBase selected;
+
+            try
+            {
+                selected = Type.DefaultBinder.BindToMethod(
+                    flags,
+                    candidates,
+                    ref args,
+                    modifiers: null,
+                    culture: null,
+                    names: null,
+                    out _
+                );
+            }
+            catch (MissingMethodException)
+            {
+                // No overload matches the supplied parameters; skip this type just as missing methods are skipped.
+                continue;
+            }
+
+            selected.Invoke(obj: null, args);
         }
     }
 

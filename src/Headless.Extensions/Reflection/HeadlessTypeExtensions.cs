@@ -30,12 +30,80 @@ public static class HeadlessTypeExtensions
 
     private static string _BuildFriendlyTypeName(Type type)
     {
-        if (!type.IsGenericType)
+        if (type.IsArray)
+        {
+            var rank = type.GetArrayRank();
+            var suffix = rank == 1 ? "[]" : $"[{new string(',', rank - 1)}]";
+            return type.GetElementType()!.GetFriendlyTypeName() + suffix;
+        }
+
+        if (type.IsByRef)
+        {
+            return type.GetElementType()!.GetFriendlyTypeName() + "&";
+        }
+
+        if (type.IsPointer)
+        {
+            return type.GetElementType()!.GetFriendlyTypeName() + "*";
+        }
+
+        if (type.IsGenericParameter || !type.IsGenericType)
         {
             return type.Name;
         }
 
-        var typeName = type.Name;
+        var allGenericArguments = type.GetGenericArguments();
+        var chain = new List<Type>();
+
+        for (var current = type; current is not null; current = current.IsNested ? current.DeclaringType : null)
+        {
+            chain.Add(current);
+        }
+
+        chain.Reverse();
+
+        var hasGenericAncestor = chain.Count > 1 && chain.Take(chain.Count - 1).Any(t => t.IsGenericType);
+
+        if (!hasGenericAncestor)
+        {
+            return _FormatFriendlySegment(type, allGenericArguments, 0, allGenericArguments.Length);
+        }
+
+        var builder = new StringBuilder();
+        var argOffset = 0;
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append('.');
+            }
+
+            var segment = chain[i];
+            var ownArity = _GetOwnGenericArity(segment);
+            builder.Append(_FormatFriendlySegment(segment, allGenericArguments, argOffset, ownArity));
+            argOffset += ownArity;
+        }
+
+        return builder.ToString();
+    }
+
+    private static int _GetOwnGenericArity(Type type)
+    {
+        var name = type.Name;
+        var backtickIndex = name.IndexOf('`', StringComparison.Ordinal);
+
+        if (backtickIndex < 0)
+        {
+            return 0;
+        }
+
+        return int.TryParse(name.AsSpan(backtickIndex + 1), CultureInfo.InvariantCulture, out var arity) ? arity : 0;
+    }
+
+    private static string _FormatFriendlySegment(Type segment, Type[] allArguments, int offset, int count)
+    {
+        var typeName = segment.Name;
         var backtickIndex = typeName.IndexOf('`', StringComparison.Ordinal);
 
         if (backtickIndex > 0)
@@ -43,19 +111,21 @@ public static class HeadlessTypeExtensions
             typeName = typeName[..backtickIndex];
         }
 
-        // Build the "Name<Arg1, Arg2>" form with a StringBuilder instead of Select + string.Join + interpolation to
-        // avoid the intermediate enumerator/array and joined-string allocations. Produces the identical string.
-        var builder = new StringBuilder(typeName).Append('<');
-        var genericArguments = type.GetGenericArguments();
+        if (count == 0)
+        {
+            return typeName;
+        }
 
-        for (var i = 0; i < genericArguments.Length; i++)
+        var builder = new StringBuilder(typeName).Append('<');
+
+        for (var i = 0; i < count && offset + i < allArguments.Length; i++)
         {
             if (i > 0)
             {
                 builder.Append(", ");
             }
 
-            builder.Append(genericArguments[i].GetFriendlyTypeName());
+            builder.Append(allArguments[offset + i].GetFriendlyTypeName());
         }
 
         return builder.Append('>').ToString();
@@ -136,31 +206,41 @@ public static class HeadlessTypeExtensions
     /// <returns><see langword="true"/> when <paramref name="sourceType"/> (or its nullable inner type) matches or derives from <paramref name="testType"/>; otherwise <see langword="false"/>.</returns>
     public static bool IsOfType(this Type sourceType, Type testType)
     {
-        if (!sourceType.IsGenericType)
+        Argument.IsNotNull(sourceType);
+        Argument.IsNotNull(testType);
+
+        if (sourceType == testType || sourceType.IsSubclassOf(testType))
         {
-            return sourceType == testType || sourceType.IsSubclassOf(testType);
+            return true;
         }
 
-        if (sourceType.GetGenericTypeDefinition() != typeof(Nullable<>))
+        if (Nullable.GetUnderlyingType(sourceType) is { } innerType)
         {
-            return false;
+            return innerType == testType || innerType.IsSubclassOf(testType);
         }
 
-        var innerType = sourceType.GetInnerType()!;
-
-        return testType == innerType || innerType.IsSubclassOf(testType);
+        return false;
     }
 
     /// <summary>
-    /// Determines whether the type can be instantiated: it is non-abstract, not an interface, and not an open generic
-    /// type definition.
+    /// Determines whether the type can be instantiated: it is non-abstract, not an interface, not <see cref="void"/>,
+    /// not a pointer or by-ref type, and contains no open generic parameters.
     /// </summary>
     /// <param name="type">The type to inspect.</param>
     /// <returns><see langword="true"/> if an instance of <paramref name="type"/> can be created; otherwise <see langword="false"/>.</returns>
     public static bool IsInstantiable(this Type type)
     {
-        return type is { IsAbstract: false, IsInterface: false }
-            && (!type.IsGenericType || !type.IsGenericTypeDefinition);
+        Argument.IsNotNull(type);
+
+        return type
+                is {
+                    IsAbstract: false,
+                    IsInterface: false,
+                    ContainsGenericParameters: false,
+                    IsPointer: false,
+                    IsByRef: false,
+                }
+            && type != typeof(void);
     }
 
     /// <summary>Determines whether the type is a compiler-generated anonymous type.</summary>
@@ -272,7 +352,7 @@ public static class HeadlessTypeExtensions
     /// <returns><see langword="true"/> if <paramref name="type"/> is a closed <see cref="Task{TResult}"/>; otherwise <see langword="false"/>.</returns>
     public static bool IsTaskOfT(this Type type)
     {
-        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Task<>);
+        return type.IsConstructedGenericType && type.GetGenericTypeDefinition() == typeof(Task<>);
     }
 
     /// <summary>Determines whether the type is <see cref="Task"/> or <see cref="Task{TResult}"/>.</summary>
@@ -288,7 +368,7 @@ public static class HeadlessTypeExtensions
     /// <returns><see langword="true"/> if <paramref name="type"/> is a closed <see cref="ValueTask{TResult}"/>; otherwise <see langword="false"/>.</returns>
     public static bool IsValueTaskOfT(this Type type)
     {
-        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ValueTask<>);
+        return type.IsConstructedGenericType && type.GetGenericTypeDefinition() == typeof(ValueTask<>);
     }
 
     /// <summary>Determines whether the type is <see cref="ValueTask"/> or <see cref="ValueTask{TResult}"/>.</summary>

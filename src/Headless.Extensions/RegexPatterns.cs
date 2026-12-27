@@ -137,7 +137,7 @@ public static partial class RegexPatterns
 
     /// <summary>Matches both IPv4 and IPv6 addresses.</summary>
     [GeneratedRegex(
-        pattern: @"((^\s*((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\s*$)|(^\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))(%.+)?\s*$))",
+        pattern: @"((^((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\z)|(^((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:)))(%.+)?\z))",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
@@ -145,7 +145,7 @@ public static partial class RegexPatterns
 
     /// <summary>Matches a URL with an optional protocol prefix (<c>http://</c>, <c>https://</c>, <c>ftp://</c>, <c>file://</c>).</summary>
     [GeneratedRegex(
-        pattern: @"^((https?|ftp|file):\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})[\/\w \.-]*\/?\z",
+        pattern: @"^((https?|ftp|file):\/\/)?([0-9a-z\.-]+)\.([a-z\.]{2,6})[\/\w \.-]*\/?\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
@@ -194,7 +194,7 @@ public static partial class RegexPatterns
 
     /// <summary>Matches a complete XML or HTML tag, capturing the tag name in group 1.</summary>
     [GeneratedRegex(
-        pattern: @"^<(?<1>[a-z1-6]+)[^<]*(?:>(.*)<\/\1>| *\/>)$",
+        pattern: @"^<(?<1>[a-z1-6]+)[^<]*(?:>(.*)<\/\1>| *\/>)\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
@@ -208,18 +208,18 @@ public static partial class RegexPatterns
     )]
     public static partial Regex HtmlComments { get; }
 
-    /// <summary>Matches HTML <c>&lt;script&gt;</c> elements (including their content; singleline), e.g. to strip them from markup.</summary>
+    /// <summary>Matches HTML <c>&lt;script&gt;</c> elements (including their content; singleline, case-insensitive), e.g. to strip them from markup.</summary>
     [GeneratedRegex(
-        pattern: "(?s)<script.*?(/>|</script>)",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
+        pattern: @"(?s)<script\b.*?(?:/>|</script\s*>)",
+        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
     public static partial Regex HtmlScripts { get; }
 
-    /// <summary>Matches HTML <c>&lt;style&gt;</c> elements (including their content; singleline), e.g. to strip them from markup.</summary>
+    /// <summary>Matches HTML <c>&lt;style&gt;</c> elements (including their content; singleline, case-insensitive), e.g. to strip them from markup.</summary>
     [GeneratedRegex(
-        pattern: "(?s)<style.*?(/>|</style>)",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
+        pattern: @"(?s)<style\b.*?(?:/>|</style\s*>)",
+        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
     public static partial Regex HtmlStyles { get; }
@@ -231,7 +231,7 @@ public static partial class RegexPatterns
     /// <example>http://download.org/file.mov</example>
     /// <example>https://google.com/builder.example.com/2042/Bundle_develop_US.Localization_NP12416_2042.zip</example>
     [GeneratedRegex(
-        pattern: @"((\/|\\|\/\/|https?:\\\\|https?:\/\/)[a-z0-9 _@\-^!#$%&+={}.\/\\\[\]]+)+\.[a-z]+$",
+        pattern: @"^((\/|\\|\/\/|https?:\\\\|https?:\/\/)[a-z0-9 _@\-^!#$%&+={}.\/\\\[\]]+)+\.[a-z]+\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
@@ -263,7 +263,7 @@ public static partial class RegexPatterns
 
     /// <summary>Matches a date in <c>DD.MM.YYYY</c>, <c>DD-MM-YYYY</c>, or <c>DD/MM/YYYY</c> format with optional time component, validating day/month ranges including leap years.</summary>
     [GeneratedRegex(
-        pattern: @"^((((0?[1-9]|[12]\d|3[01])[\.\-\/](0?[13578]|1[02])[\.\-\/]((1[6-9]|[2-9]\d)?\d{2}))|((0?[1-9]|[12]\d|30)[\.\-\/](0?[13456789]|1[012])[\.\-\/]((1[6-9]|[2-9]\d)?\d{2}))|((0?[1-9]|1\d|2[0-8])[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9]\d)?\d{2}))|(29[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9]\d)?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))|(((0[1-9]|[12]\d|3[01])(0[13578]|1[02])((1[6-9]|[2-9]\d)?\d{2}))|((0[1-9]|[12]\d|30)(0[13456789]|1[012])((1[6-9]|[2-9]\d)?\d{2}))|((0[1-9]|1\d|2[0-8])02((1[6-9]|[2-9]\d)?\d{2}))|(2902((1[6-9]|[2-9]\d)?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))) ?((20|21|22|23|[01]\d|\d)(([:.][0-5]\d){1,2}))?\z",
+        pattern: @"^((((0?[1-9]|[12][0-9]|3[01])[\.\-\/](0?[13578]|1[02])[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0?[1-9]|[12][0-9]|30)[\.\-\/](0?[13456789]|1[012])[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0?[1-9]|1[0-9]|2[0-8])[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|(29[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9][0-9])?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))|(((0[1-9]|[12][0-9]|3[01])(0[13578]|1[02])((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0[1-9]|[12][0-9]|30)(0[13456789]|1[012])((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0[1-9]|1[0-9]|2[0-8])02((1[6-9]|[2-9][0-9])?[0-9]{2}))|(2902((1[6-9]|[2-9][0-9])?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))) ?((20|21|22|23|[01][0-9]|[0-9])(([:.][0-5][0-9]){1,2}))?\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
@@ -271,7 +271,7 @@ public static partial class RegexPatterns
 
     /// <summary>Matches an IPv4 address range in either dash notation (<c>a.b.c.d-e</c>) or CIDR notation (<c>a.b.c.d/prefix</c>).</summary>
     [GeneratedRegex(
-        pattern: @"^(?:\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?:-\d{1,3})?|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2})\z",
+        pattern: @"^(?:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[0-9]{1,3})?|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\/[0-9]{1,2})\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: MatchTimeoutMilliseconds
     )]
