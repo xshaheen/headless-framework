@@ -189,7 +189,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
 - The body stays readable after the call, so you can assert more of it, such as an error's `params`.
-- A Development host that answers exceptions with the developer error page sends HTML, not a problem. Build the test host with a production-style environment, as for the [HTTP assertion](#http-assertion).
+- A Development host that answers exceptions with the developer error page sends HTML, not a problem. Run the test host as `Test`, as for the [HTTP assertion](#http-assertion).
 
 **Verify:** the call passes for the response you expect, and fails with a message that quotes the body when you change `errorCode` to a code the endpoint does not return.
 
@@ -406,13 +406,15 @@ To start at a specific instant, use `new HeadlessTestServer<Program> { InitialTi
 | Constructor parameter | Default | Effect |
 | --- | --- | --- |
 | `configureTestServices` | `null` | DI registrations applied after the application's own. Register another `TimeProvider` here, such as `TimeProvider.System`, to run the host on that clock. |
-| `configureWebHost` | `null` | Web host settings, such as the environment and configuration values. |
+| `configureWebHost` | `null` | Web host settings, such as the environment and configuration values. Keep the environment `Development`, the default, or `Test`; see the note below the table. |
 | `configureHost` | `null` | Generic-host settings with no web-host equivalent: `UseDefaultServiceProvider(...)`, `ConfigureHostOptions(...)`, or a logging provider for `IHostBuilder`. Runs after `configureWebHost`, just before the host is built. |
 | `warmupTimeout` | 60 seconds | How long the gating warm-ups may take before a `TimeoutException` names each pending one. |
 | `setupResources` | `true` | Provisions every resource on start. Pass `false` for a test whose resources already exist or that tests the startup check. |
 | `seed` | `true` | Runs every seeder on start, so definitions and scheduled jobs exist before the tests. |
 | `verifyResources` | `true` | Verifies registered resources on start (`FailStart` and `GateReadiness`). Pass `false` for database-free host tests to call `services.DisableResourceStartupChecks()` before `configureTestServices`, so `configureTestServices` can still opt individual kinds back in. Propagates to `DeriveAsync`. |
 | `waitForWarmup` | `true` | Waits for gating `IWarmup` steps during `InitializeAsync()`. Pass `false` alongside `setupResources: false, seed: false, verifyResources: false` for database-free host tests whose store-backed warm-ups cannot finish without a database. Propagates to `DeriveAsync`. |
+
+With `setupResources` or `seed` on, the server runs deploy steps as the host starts, which only a `Development` or `Test` host accepts. Under any other environment name, `Testing` and `Staging` included, the start fails on the `Hosting.DeployStepsOnStartup` [development-only rule](utilities.md#development-only-rules). Pass `setupResources: false, seed: false`, or allow the rule, when a test needs such a name.
 
 `DatabaseResetOptions`, passed to `ConfigureDatabaseReset`, comes from `Headless.Testing.Database` (see [Options (`DatabaseResetOptions`)](#options-databaseresetoptions)):
 
@@ -1024,7 +1026,7 @@ await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
 - The cross-tenant request must answer 404 with the same content type and the same body, after `traceId`, `timestamp`, and `instance` are removed and each request's own path is replaced with a placeholder. Pass `ignoredMembers` for application-specific per-request members.
 - The `Func<HttpRequestMessage>` overload sends any verb or body.
 - Failure messages name the cause: a 2xx returned another tenant's resource, a bare 403 is an existence leak under the convention, and 403 `g:tenant_required` and 409 `g:cross_tenant_write` are reported as the framework answers they are.
-- Build the test host with a production-style environment. The common ASP.NET Core pattern calls `UseExceptionHandler()` only outside Development, so a Development host answers framework exceptions with the developer error page instead of the ProblemDetails bodies this assertion reads.
+- Run the test host as `Test`: `UseEnvironment("Test")`. The common ASP.NET Core pattern calls `UseExceptionHandler()` only outside Development, so a Development host answers framework exceptions with the developer error page instead of the ProblemDetails bodies this assertion reads.
 
 ---
 

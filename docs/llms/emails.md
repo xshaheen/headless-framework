@@ -582,7 +582,7 @@ while (!cancellationToken.IsCancellationRequested)
 // Program.cs
 builder.Services.AddHeadlessEmails(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // capture only, no file
     }
@@ -599,7 +599,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_welcome_email()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<IEmailCaptureStore>();
         var before = store.Version;
 
@@ -623,7 +623,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures the email, then appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. The file copy writes `MessageText` when present, else `MessageHtml`. Concurrent sends do not interleave.
 - A request with no body throws `InvalidOperationException`, as the real providers do, and a file that cannot be written throws its `IOException`. Both are captured first with `FailureError` set, so the inbox shows the failed attempt.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Emails.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development, as the setup above does.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `Emails.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development, as the setup above does.
 - `UseNoop()` discards every request and always returns `Succeeded()`. It never validates or captures the request.
 
 ---

@@ -480,6 +480,8 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 **Verify:** tests advancing `FakeTimeProvider` past `DefaultTimeToLive` observe `ChallengeVerifyFailureReason.Expired`.
 
+A host outside `Development` and `Test` that registers `UseInMemory()` fails to start until you allow the `Authentication.InMemory` [development-only rule](utilities.md#development-only-rules). Set a test host's environment to `Development` or `Test`.
+
 ---
 
 ## Headless.Authentication.PostgreSql

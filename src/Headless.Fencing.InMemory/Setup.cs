@@ -45,9 +45,9 @@ internal sealed class InMemoryFencingOptionsExtension(InMemoryLeaseStorage? shar
     {
         // The store's clock decides expiry, and sweeps and enlisted calls go through units of work, so both must
         // exist whether or not the host registered them.
-        services.AddProductionGuardRule(
-            ProductionGuardRules.FencingInMemory,
-            "In-memory leases fence only the callers in this process and disappear when it stops. Use a shared fencing provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.FencingInMemory,
+            "In-memory leases fence only the callers in this process and disappear when it stops. Use a shared fencing provider instead."
         );
         services.TryAddSingleton(TimeProvider.System);
         services.AddUnitOfWork();

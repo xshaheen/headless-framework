@@ -84,6 +84,10 @@ public static class SetupAuthenticationInMemory
                 );
             }
 
+            services.AddDevelopmentOnlyRule(
+                DevelopmentOnlyRules.AuthenticationInMemory,
+                "In-memory authentication storage loses every challenge, session, and TOTP authenticator on restart, and each replica sees only its own. Use a database authentication storage provider instead."
+            );
             services.TryAddSingleton<IChallengeStore, InMemoryChallengeStore>();
             services.TryAddSingleton<ISessionStore, InMemorySessionStore>();
             services.TryAddSingleton<ITotpStore, InMemoryTotpStore>();

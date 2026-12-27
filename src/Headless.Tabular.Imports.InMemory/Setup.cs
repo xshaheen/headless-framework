@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Tabular.Imports.InMemory;
 using Headless.Tabular.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,6 +29,10 @@ public static class SetupTabularImportsInMemory
     {
         public void AddServices(IServiceCollection services)
         {
+            services.AddDevelopmentOnlyRule(
+                DevelopmentOnlyRules.TabularImportsInMemory,
+                "The in-memory import ledger loses every run on restart, and each replica sees only its own. Use a database tabular import storage provider instead."
+            );
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<ITabularImportStore, InMemoryTabularImportStore>();
         }
