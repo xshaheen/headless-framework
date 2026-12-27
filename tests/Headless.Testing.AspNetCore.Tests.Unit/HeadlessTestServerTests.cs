@@ -525,11 +525,19 @@ public sealed class HeadlessTestServerTests : TestBase
                 AbortToken
             );
 
-            for (var i = 0; i < 10 && (!unobserved.Contains(control) || weakTask.IsAlive); i++)
+            for (var i = 0; i < 50; i++)
             {
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
                 GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+
+                if (unobserved.Contains(control) && !weakTask.IsAlive)
+                {
+                    break;
+                }
+
+                // real-wait: allow Task.WaitAsync's timer cleanup or queued continuations to release the task before retrying GC.
+                await Task.Delay(10, AbortToken);
             }
 
             weakTask.IsAlive.Should().BeFalse();
@@ -549,7 +557,8 @@ public sealed class HeadlessTestServerTests : TestBase
         server.AddReadinessCheck(
             _ =>
             {
-                tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Run continuations inline on the pool thread so Forget() observes the fault before returning.
+                tcs = new TaskCompletionSource();
                 return tcs.Task;
             },
             timeout: TimeSpan.FromMilliseconds(50)
@@ -557,9 +566,6 @@ public sealed class HeadlessTestServerTests : TestBase
 
         var act = async () => await server.InitializeAsync().Bounded();
         await act.Should().ThrowExactlyAsync<TimeoutException>();
-
-        // real-wait: allow Task.WaitAsync's CancellationPromise.Cleanup() on the timer thread to finish detaching.
-        await Task.Delay(20, AbortToken);
 
         var weakTask = new WeakReference(tcs!.Task, trackResurrection: true);
         tcs.SetException(fault);
