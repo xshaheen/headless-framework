@@ -212,7 +212,12 @@ Row-level retention for `TabularImportRuns` and `TabularImportRowResults` is opt
 
 ### Import job retries
 
-`UseJobsConfirm()` adds two jobs, `tabular.import-confirm` and `tabular.import-sweep`. Both declare `NoRetryFailurePolicy`, so neither retries, and `DefaultFailurePolicy` does not change that. The next sweep, 15 minutes later, repeats a failed one.
+`UseJobsConfirm()` adds two jobs. Each declares its own failure policy, so `DefaultFailurePolicy` changes neither.
+
+- **`tabular.import-confirm`** makes up to 5 delayed retries, from 30 seconds capped at 15 minutes, and resumes after the last committed row. A lease another execution holds (`g:tabular_import_lease_conflict`) and a handler this host does not register (`g:tabular_import_handler_not_found`) retry too. Any other `TabularException` fails the job at once, because the run is already `Failed` or does not exist. When the store cannot record that failure, `ExecuteConfirmAsync` throws the store's exception instead of the coded one, the run stays `Confirming`, and the job retries.
+- **Longer leases.** A worker that died keeps its lease until `ConfirmLeaseDuration` ends. The retries span at least 12 minutes, which covers the default of 5. When you raise the option above 10 minutes, replace the policy with `Tune("tabular.import-confirm", job => job.FailurePolicy(...))`.
+- **After the last retry** the job is `Failed` and the run stays `Confirming`. Repeating `ConfirmAsync` returns the same job while its idempotency key lives, so [requeue the job](jobs/failures.md#requeue-a-failed-job) once the cause is gone.
+- **`tabular.import-sweep`** does not retry. The next sweep, 15 minutes later, repeats a failed one.
 
 ### Error catalogs
 

@@ -14,9 +14,37 @@ public sealed record TabularImportConfirmArgs(string TenantId, string ImportId)
     public const string QueueName = "tabular.import-confirm";
 }
 
+/// <summary>
+/// Failure policy of the confirm job. Every execution holds its own lease and resumes after the last committed row, so
+/// any failure that leaves the run confirming is retried. The retries span more than the default
+/// <see cref="TabularImportsOptions.ConfirmLeaseDuration"/>, so a run whose worker died without releasing its lease is
+/// picked up once that lease ends.
+/// </summary>
+/// <remarks>
+/// Two coded failures leave the run confirming: a lease another execution holds, and a handler this host does not
+/// register, which another host may during a rolling deploy. Any other <see cref="TabularException"/> has settled the
+/// run as failed or found none to confirm. A retry would find the settled run, return, and record the failed import's
+/// job as succeeded.
+/// </remarks>
+internal sealed class TabularImportConfirmFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy
+            .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
+            .FailWhen(static ex =>
+                ex
+                    is TabularException
+                    {
+                        Code: not (
+                            TabularImportsErrors.Codes.TabularImportLeaseConflict
+                            or TabularImportsErrors.Codes.TabularImportHandlerNotFound
+                        )
+                    }
+            );
+}
+
 /// <summary>Headless background job that executes chunked commits for a confirmed tabular import.</summary>
-// No retry: the lease is held per host, so a second attempt on the same host is not fenced from the first.
-[Job("tabular.import-confirm", FailurePolicy = typeof(NoRetryFailurePolicy))]
+[Job("tabular.import-confirm", FailurePolicy = typeof(TabularImportConfirmFailurePolicy))]
 internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IJob<TabularImportConfirmArgs>
 {

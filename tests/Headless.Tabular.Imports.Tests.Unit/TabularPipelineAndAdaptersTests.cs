@@ -1077,6 +1077,73 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
     }
 
     [Fact]
+    public async Task should_throw_the_store_error_until_the_failed_run_is_recorded()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+
+        var innerServices = new ServiceCollection();
+        innerServices.AddHeadlessTabularImports(t => t.UseInMemory());
+        await using var innerSp = innerServices.BuildServiceProvider();
+        var interceptingStore = new HolderCapturingTabularImportStore(innerSp.GetRequiredService<ITabularImportStore>())
+        {
+            FailRecordingFailureOnce = true,
+        };
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+        services.AddSingleton<ITabularImportStore>(interceptingStore);
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "fail-unrecorded.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        await blobs.DeleteAsync(staged.StagedBlob, AbortToken);
+
+        // The missing file settles the run as Failed, but the store refuses to record that the first time.
+        var actFirst = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirst.Should().ThrowAsync<IOException>();
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Confirming);
+
+        // The lease is free again, so a retry runs at once, records the failure, and reports it by its code.
+        var actRetry = () => pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
+        var recordedFailure = await actRetry.Should().ThrowAsync<TabularException>();
+        recordedFailure.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportBlobMissing);
+        var recorded = await inspector.GetAsync(staged.ImportId, AbortToken);
+        recorded!.Status.Should().Be(TabularImportStatus.Failed);
+        recorded.FailureCode.Should().Be(TabularImportsErrors.Codes.TabularImportBlobMissing);
+    }
+
+    [Fact]
     public async Task should_confirm_with_job_and_outbox_for_max_length_ids_and_out_of_range_preview_ttl()
     {
         var maxTenantId = new string('t', TabularImportFieldLimits.TenantIdMaxLength);
@@ -1323,6 +1390,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
     {
         public List<string> Holders { get; } = [];
         public bool FailCompleteOnce { get; set; }
+        public bool FailRecordingFailureOnce { get; set; }
 
         public void ValidateEnlistment(Headless.UnitOfWork.IUnitOfWork unitOfWork) =>
             inner.ValidateEnlistment(unitOfWork);
@@ -1428,7 +1496,16 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             string failureCode,
             string failureMessage,
             CancellationToken cancellationToken = default
-        ) => inner.FailConfirmAsync(key, leaseGeneration, failureCode, failureMessage, cancellationToken);
+        )
+        {
+            if (FailRecordingFailureOnce)
+            {
+                FailRecordingFailureOnce = false;
+                return ValueTask.FromException<TabularImportRun>(new IOException("Simulated record failure."));
+            }
+
+            return inner.FailConfirmAsync(key, leaseGeneration, failureCode, failureMessage, cancellationToken);
+        }
 
         public ValueTask<bool> CancelAsync(TabularImportRunKey key, CancellationToken cancellationToken = default) =>
             inner.CancelAsync(key, cancellationToken);

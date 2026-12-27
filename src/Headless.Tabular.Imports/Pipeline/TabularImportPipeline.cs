@@ -557,7 +557,21 @@ internal sealed class TabularImportPipeline(
         }
         catch (TabularException ex)
         {
-            await _TryFailSafelyAsync(key, leaseGeneration, ex.Code, ex.Message).ConfigureAwait(false);
+            try
+            {
+                await store
+                    .FailConfirmAsync(key, leaseGeneration, ex.Code, ex.Message, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                // The run is still Confirming, so the caller must see a failure it retries, not the coded one that says
+                // the run is settled. With the lease released, that retry records the failure at once.
+                TabularLog.FailedToRecordTerminalFailure(logger, key.ImportId, ex.Code, ex);
+                await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
+                throw;
+            }
+
             throw;
         }
         catch (Exception ex)
@@ -622,25 +636,6 @@ internal sealed class TabularImportPipeline(
         catch (Exception ex)
         {
             TabularLog.FailedToReleaseConfirmLease(logger, key.ImportId, ex);
-        }
-    }
-
-    private async ValueTask _TryFailSafelyAsync(
-        TabularImportRunKey key,
-        long leaseGeneration,
-        string code,
-        string message
-    )
-    {
-        try
-        {
-            await store
-                .FailConfirmAsync(key, leaseGeneration, code, message, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            TabularLog.FailedToRecordTerminalFailure(logger, key.ImportId, ex);
         }
     }
 
@@ -741,9 +736,14 @@ internal static partial class TabularLog
     [LoggerMessage(
         EventId = 8102,
         Level = LogLevel.Warning,
-        Message = "Failed to record terminal failure state for tabular import '{ImportId}'."
+        Message = "Tabular import '{ImportId}' failed with '{Code}', but the store could not record the failure; the import stays confirming until a retry records it."
     )]
-    public static partial void FailedToRecordTerminalFailure(ILogger logger, string importId, Exception exception);
+    public static partial void FailedToRecordTerminalFailure(
+        ILogger logger,
+        string importId,
+        string code,
+        Exception exception
+    );
 
     [LoggerMessage(
         EventId = 8103,
