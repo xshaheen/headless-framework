@@ -96,15 +96,15 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         await _resolver.DidNotReceiveWithAnyArgs().GetEditionIdAsync(default!, AbortToken);
 
         // when "pro" changes
-        await sut.SetForEditionAsync(_Feature, "100", "pro");
+        await sut.SetForEditionAsync(_Feature, "100", "pro", AbortToken);
 
         // then acme keeps what was set for it
-        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("50");
+        (await sut.GetForTenantAsync(_Feature, _Tenant, cancellationToken: AbortToken)).Value.Should().Be("50");
 
         // and null returns acme to its edition
-        await sut.SetForTenantAsync(_Feature, null, _Tenant);
+        await sut.SetForTenantAsync(_Feature, null, _Tenant, AbortToken);
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().BeNull();
-        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("100");
+        (await sut.GetForTenantAsync(_Feature, _Tenant, cancellationToken: AbortToken)).Value.Should().Be("100");
     }
 
     [Fact]
@@ -112,18 +112,18 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
     {
         // given a "trial" edition set to 10, which the default already gives it
         var sut = _CreateManager(editionResolver: null);
-        await sut.SetForEditionAsync(_Feature, "10", "trial");
+        await sut.SetForEditionAsync(_Feature, "10", "trial", AbortToken);
 
         // when the default changes
         _definition.DefaultValue = "99";
 
         // then the edition keeps what was set for it
-        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("10");
+        (await sut.GetForEditionAsync(_Feature, "trial", cancellationToken: AbortToken)).Value.Should().Be("10");
 
         // and null returns the edition to the default
-        await sut.SetForEditionAsync(_Feature, null, "trial");
+        await sut.SetForEditionAsync(_Feature, null, "trial", AbortToken);
         _store.Find(_Feature, EditionFeatureValueProvider.ProviderName, "trial").Should().BeNull();
-        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("99");
+        (await sut.GetForEditionAsync(_Feature, "trial", cancellationToken: AbortToken)).Value.Should().Be("99");
     }
 
     [Fact]

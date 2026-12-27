@@ -432,6 +432,36 @@ public sealed class UserSettingManagerExtensionsTests : TestBase
             .SetAsync(values, SettingValueProviderNames.User, null, cancellationToken: AbortToken);
     }
 
+    [Fact]
+    public async Task should_reject_null_user_id_on_explicit_user_helpers()
+    {
+        // given
+        string[] names = ["S1"];
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
+
+        Func<Task>[] calls =
+        [
+            async () => _ = await _settingManager.IsTrueForUserAsync("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.IsFalseForUserAsync("S1", null!, cancellationToken: AbortToken),
+            async () =>
+                _ = await _settingManager.GetForUserAsync<TestSettings>("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetForUserAsync("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetAllForUserAsync((string)null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetAllForUserAsync(names, null!, cancellationToken: AbortToken),
+            () => _settingManager.SetForUserAsync("S1", "v1", null!, cancellationToken: AbortToken),
+            () => _settingManager.SetForUserAsync("S1", new TestSettings(), null!, cancellationToken: AbortToken),
+            () => _settingManager.SetAllForUserAsync(values, null!, cancellationToken: AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName("userId");
+        }
+
+        _settingManager.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion
 
     private sealed class TestSettings

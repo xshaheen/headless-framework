@@ -2,6 +2,7 @@
 
 using System.Data;
 using Headless.Features;
+using Headless.Hosting.Schema;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
@@ -29,6 +30,98 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
 
         ((await repository.FindAsync("Sample", "Tenant", "org-a", AbortToken))?.Id).Should().Be(first.Id);
         ((await repository.FindAsync("Sample", "Tenant", "Org-A", AbortToken))?.Id).Should().Be(second.Id);
+    }
+
+    [Fact]
+    public async Task should_keep_ordinally_distinct_feature_group_and_provider_names()
+    {
+        // given — upgrade from pre-step-4 schema holding existing rows, then re-run step 4 to verify idempotency
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        var current = host.Services.GetRequiredService<SchemaContribution>();
+        var ordinalNamesStep = current.Steps[^1];
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [.. current.Steps.Take(current.Steps.Count - 1)],
+            hostStateTables: current.HostStateTables,
+            objects: current.Objects
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+
+        var values = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<IFeatureDefinitionRecordRepository>();
+
+        var upperFeature = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "upper", "Plan", "t1");
+        var upperNullKey = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "upper-null", "Global", null);
+        var upperGroup = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "Billing", "Billing");
+        var upperDef = new FeatureDefinitionRecord(Guid.NewGuid(), "Billing", "Billing.Export", null, "Export");
+
+        await values.InsertAsync(upperFeature, AbortToken);
+        await values.InsertAsync(upperNullKey, AbortToken);
+        await definitions.SaveAsync([upperGroup], [], [], [upperDef], [], [], AbortToken);
+
+        var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
+        provisioned.Mismatches.Should().BeEmpty();
+        provisioned
+            .AppliedSteps.Should()
+            .Equal(new SchemaAppliedStep(_Schema, current.Feature, ordinalNamesStep.Version));
+
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var cmd = new SqlCommand(ordinalNamesStep.Sql, connection);
+            await cmd.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var lowerFeature = new FeatureValueRecord(Guid.NewGuid(), "reports.export", "lower", "Plan", "t1");
+        var lowerProvider = new FeatureValueRecord(Guid.NewGuid(), "Reports.Export", "lower-prov", "plan", "t1");
+        var lowerNullKey = new FeatureValueRecord(Guid.NewGuid(), "reports.export", "lower-null", "Global", null);
+        var lowerGroup = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "billing", "billing");
+        var lowerDef = new FeatureDefinitionRecord(Guid.NewGuid(), "billing", "billing.export", null, "export");
+
+        // when
+        await values.InsertAsync(lowerFeature, AbortToken);
+        await values.InsertAsync(lowerProvider, AbortToken);
+        await values.InsertAsync(lowerNullKey, AbortToken);
+        await definitions.SaveAsync([lowerGroup], [], [], [lowerDef], [], [], AbortToken);
+
+        // then
+        var foundUpperFeature = await values.FindAsync("Reports.Export", "Plan", "t1", AbortToken);
+        foundUpperFeature.Should().NotBeNull();
+        foundUpperFeature.Id.Should().Be(upperFeature.Id);
+        foundUpperFeature.Value.Should().Be("upper");
+
+        var foundLowerFeature = await values.FindAsync("reports.export", "Plan", "t1", AbortToken);
+        foundLowerFeature.Should().NotBeNull();
+        foundLowerFeature.Id.Should().Be(lowerFeature.Id);
+        foundLowerFeature.Value.Should().Be("lower");
+
+        var foundLowerProvider = await values.FindAsync("Reports.Export", "plan", "t1", AbortToken);
+        foundLowerProvider.Should().NotBeNull();
+        foundLowerProvider.Id.Should().Be(lowerProvider.Id);
+        foundLowerProvider.Value.Should().Be("lower-prov");
+
+        var foundUpperNullKey = await values.FindAsync("Reports.Export", "Global", null, AbortToken);
+        foundUpperNullKey.Should().NotBeNull();
+        foundUpperNullKey.Id.Should().Be(upperNullKey.Id);
+        foundUpperNullKey.Value.Should().Be("upper-null");
+
+        var foundLowerNullKey = await values.FindAsync("reports.export", "Global", null, AbortToken);
+        foundLowerNullKey.Should().NotBeNull();
+        foundLowerNullKey.Id.Should().Be(lowerNullKey.Id);
+        foundLowerNullKey.Value.Should().Be("lower-null");
+
+        (await definitions.GetGroupsListAsync(AbortToken))
+            .Select(x => x.Name)
+            .Should()
+            .BeEquivalentTo(["Billing", "billing"]);
+        (await definitions.GetFeaturesListAsync(AbortToken))
+            .Select(x => (x.GroupName, x.Name))
+            .Should()
+            .BeEquivalentTo([("Billing", "Billing.Export"), ("billing", "billing.export")]);
     }
 
     [Fact]

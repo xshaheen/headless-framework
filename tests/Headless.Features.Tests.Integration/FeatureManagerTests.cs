@@ -31,7 +31,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when
-        var act = () => featureManager.GetForEditionAsync(featureName, editionId);
+        var act = () => featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
 
         // then
         await act.Should()
@@ -49,7 +49,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         var featureManager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
 
         // when
-        var features = await featureManager.GetAllForEditionAsync("AnyEditionId");
+        var features = await featureManager.GetAllForEditionAsync("AnyEditionId", cancellationToken: AbortToken);
 
         // then
         features.Should().BeEmpty();
@@ -70,7 +70,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
 
         // when
         var features = await featureManager.GetAllDefaultAsync(cancellationToken: AbortToken);
-        var feature = await featureManager.GetDefaultAsync(oneOfFeatures.Name);
+        var feature = await featureManager.GetDefaultAsync(oneOfFeatures.Name, cancellationToken: AbortToken);
 
         // then
         features.Should().HaveCount(16);
@@ -98,8 +98,12 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when
-        var features = await featureManager.GetAllForEditionAsync(editionId);
-        var feature = await featureManager.GetForEditionAsync(oneOfFeatures.Name, editionId);
+        var features = await featureManager.GetAllForEditionAsync(editionId, cancellationToken: AbortToken);
+        var feature = await featureManager.GetForEditionAsync(
+            oneOfFeatures.Name,
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then
         features.Should().HaveCount(16);
@@ -124,8 +128,17 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when
-        var features = await featureManager.GetAllForEditionAsync(editionId, fallback: false);
-        var feature = await featureManager.GetForEditionAsync(oneOfFeatures.Name, editionId, fallback: false);
+        var features = await featureManager.GetAllForEditionAsync(
+            editionId,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
+        var feature = await featureManager.GetForEditionAsync(
+            oneOfFeatures.Name,
+            editionId,
+            fallback: false,
+            cancellationToken: AbortToken
+        );
 
         // then
         features.Should().BeEmpty();
@@ -149,7 +162,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // pre conditions: not granted
-        var feature = await featureManager.GetForEditionAsync(featureName, editionId);
+        var feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
         feature.Should().NotBeNull();
         feature.Value.Should().Be("false");
         feature.Name.Should().Be(featureName);
@@ -157,15 +170,15 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         feature.Provider.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
         feature.Provider.Key.Should().BeNull();
 
-        var features = await featureManager.GetAllForEditionAsync(feature.Provider.Key);
+        var features = await featureManager.GetAllForEditionAsync(editionId, cancellationToken: AbortToken);
         features.Should().ContainSingle();
         features[0].Should().BeEquivalentTo(feature);
 
         // when: grant
-        await featureManager.GrantToEditionAsync(featureName, editionId);
+        await featureManager.GrantToEditionAsync(featureName, editionId, AbortToken);
 
         // then: granted
-        feature = await featureManager.GetForEditionAsync(featureName, editionId);
+        feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
         feature.Should().NotBeNull();
         feature.Value.Should().Be("true");
         feature.Name.Should().Be(featureName);
@@ -173,15 +186,15 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         feature.Provider.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
         feature.Provider.Key.Should().Be(editionId);
 
-        features = await featureManager.GetAllForEditionAsync(feature.Provider.Key);
+        features = await featureManager.GetAllForEditionAsync(feature.Provider.Key, cancellationToken: AbortToken);
         features.Should().ContainSingle();
         features[0].Should().BeEquivalentTo(feature);
 
         // when: revoke
-        await featureManager.RevokeFromEditionAsync(featureName, editionId);
+        await featureManager.RevokeFromEditionAsync(featureName, editionId, AbortToken);
 
         // then: revoked
-        feature = await featureManager.GetForEditionAsync(featureName, editionId);
+        feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
         feature.Should().NotBeNull();
         feature.Value.Should().Be("false");
         feature.Name.Should().Be(featureName);
@@ -200,7 +213,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         var featureManager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
         var valueRepository = scope.ServiceProvider.GetRequiredService<IFeatureValueRecordRepository>();
         const string editionId = "AnyEditionId";
-        await featureManager.GrantToEditionAsync("Feature2", editionId);
+        await featureManager.GrantToEditionAsync("Feature2", editionId, AbortToken);
 
         // when
         await featureManager.SetAsync(
@@ -211,8 +224,10 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         );
 
         // then
-        (await featureManager.GetForEditionAsync("Feature1", editionId)).Value.Should().Be("true");
-        var feature2 = await featureManager.GetForEditionAsync("Feature2", editionId);
+        (await featureManager.GetForEditionAsync("Feature1", editionId, cancellationToken: AbortToken))
+            .Value.Should()
+            .Be("true");
+        var feature2 = await featureManager.GetForEditionAsync("Feature2", editionId, cancellationToken: AbortToken);
         feature2.Value.Should().Be("false");
         feature2.Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
         var stored = await valueRepository.GetListAsync(
@@ -332,18 +347,26 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when: change dynamic feature value in host1
-        await featureManager1.GrantToEditionAsync(host2Feature, editionId);
+        await featureManager1.GrantToEditionAsync(host2Feature, editionId, AbortToken);
 
         // then: dynamic feature value should be available in both hosts
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
-        (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("true");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+            .Value.Should()
+            .Be("true");
+        (await featureManager2.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+            .Value.Should()
+            .Be("true");
 
         // when: change dynamic feature value in host2
-        await featureManager2.RevokeFromEditionAsync(host2Feature, editionId);
+        await featureManager2.RevokeFromEditionAsync(host2Feature, editionId, AbortToken);
 
         // then: dynamic feature value should be changed
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
-        (await featureManager2.GetForEditionAsync(host2Feature, editionId)).Value.Should().Be("false");
+        (await featureManager1.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+            .Value.Should()
+            .Be("false");
+        (await featureManager2.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+            .Value.Should()
+            .Be("false");
     }
 
     private HostApplicationBuilder _CreateDynamicEnabledHostBuilder<T>()

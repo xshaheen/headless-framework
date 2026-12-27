@@ -265,7 +265,7 @@ public static class FeatureManagerExtensions
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="name"/>, <paramref name="providerName"/>, or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task GrantAsync(
             string name,
@@ -274,6 +274,8 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(providerKey);
+
             return featureManager.SetAsync(name, "true", providerName, providerKey, cancellationToken);
         }
 
@@ -282,7 +284,7 @@ public static class FeatureManagerExtensions
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, <paramref name="providerName"/>, or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task GrantAsync(
             IReadOnlyCollection<string> names,
@@ -292,6 +294,7 @@ public static class FeatureManagerExtensions
         )
         {
             Argument.IsNotNull(names);
+            Argument.IsNotNull(providerKey);
 
             var values = new Dictionary<string, string?>(names.Count, StringComparer.Ordinal);
 
@@ -309,7 +312,7 @@ public static class FeatureManagerExtensions
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="name"/>, <paramref name="providerName"/>, or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task RevokeAsync(
             string name,
@@ -318,6 +321,8 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(providerKey);
+
             return featureManager.SetAsync(name, "false", providerName, providerKey, cancellationToken);
         }
 
@@ -326,7 +331,7 @@ public static class FeatureManagerExtensions
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="names"/>, any element of <paramref name="names"/>, <paramref name="providerName"/>, or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, the provider is not registered, or the provider is read-only.</exception>
         public Task RevokeAsync(
             IReadOnlyCollection<string> names,
@@ -336,6 +341,7 @@ public static class FeatureManagerExtensions
         )
         {
             Argument.IsNotNull(names);
+            Argument.IsNotNull(providerKey);
 
             var values = new Dictionary<string, string?>(names.Count, StringComparer.Ordinal);
 

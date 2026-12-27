@@ -200,4 +200,30 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         record.ExtraProperties["BoolProp"].Should().Be(true);
         record.ExtraProperties["NullProp"].Should().BeNull();
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Custom,A")]
+    public void should_refuse_blank_or_separator_provider_name_and_name_the_setting(string? badProvider)
+    {
+        // given
+        var setting = new SettingDefinition("App.Theme");
+        setting.Providers.Add("Global");
+        setting.Providers.Add(badProvider!);
+
+        // when
+        var act = () => _sut.Serialize(setting);
+
+        // then
+        if (badProvider is null)
+        {
+            act.Should().Throw<ArgumentNullException>().WithMessage("*App.Theme*");
+        }
+        else
+        {
+            act.Should().Throw<ArgumentException>().WithMessage("*App.Theme*");
+        }
+    }
 }

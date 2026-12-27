@@ -20,13 +20,18 @@ public sealed class PermissionsRequirement : IAuthorizationRequirement
     /// <param name="requiresAll">
     /// <see langword="true"/> to require every permission; <see langword="false"/> to require at least one.
     /// </param>
-    /// <exception cref="ArgumentNullException"><paramref name="permissionNames"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="permissionNames"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="permissionNames"/> or any element of <paramref name="permissionNames"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="permissionNames"/> is empty or contains an empty or white-space permission name.</exception>
     public PermissionsRequirement(string[] permissionNames, bool requiresAll)
     {
         // An empty all-of set is vacuously satisfied and would authorize every caller, so it is refused here rather
         // than at request time.
         Argument.IsNotNullOrEmpty(permissionNames);
+
+        foreach (var permissionName in permissionNames)
+        {
+            Argument.IsNotNullOrWhiteSpace(permissionName, paramName: nameof(permissionNames));
+        }
 
         // The batch grant lookup keys its result by name, so a repeated name would fail every request with a 500.
         PermissionNames = [.. permissionNames.Distinct(StringComparer.Ordinal)];

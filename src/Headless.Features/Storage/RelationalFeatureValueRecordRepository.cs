@@ -72,16 +72,17 @@ internal sealed class RelationalFeatureValueRecordRepository(
     /// <inheritdoc/>
     public async Task<FeatureValueRecord?> FindAsync(
         string name,
-        string? providerName,
+        string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(providerName);
         _ValidateScope(providerName, providerKey);
 
         // The unique indexes allow one row per scope; the order picks the same one if a schema lacks them.
         var sql =
-            $"{_select} WHERE {_name} = @Name AND {_NullSafeEquals(_providerName, "ProviderName")} "
+            $"{_select} WHERE {_name} = @Name AND {_providerName} = @ProviderName "
             + $"AND {_NullSafeEquals(_providerKey, "ProviderKey")} ORDER BY {tables.Column("Id")};";
 
         var rows = await _ReadAsync(

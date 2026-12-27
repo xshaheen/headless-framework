@@ -94,5 +94,6 @@ internal sealed class FeatureManagementOptionsValidator : AbstractValidator<Feat
         RuleFor(x => x.FeaturesHashCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonFeaturesUpdatedStampCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonFeaturesUpdatedStampCacheKey).NotEmpty();
+        RuleFor(x => x.FeatureValueCacheName).NotEmpty().When(x => !string.IsNullOrEmpty(x.FeatureValueCacheName));
     }
 }

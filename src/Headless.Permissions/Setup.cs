@@ -193,7 +193,8 @@ public static class SetupPermissions
             sp.GetRequiredService<IOptions<PermissionManagementOptions>>(),
             sp.GetRequiredService<IOptions<PermissionManagementProvidersOptions>>(),
             sp.GetRequiredService<TimeProvider>(),
-            OptionalAnnouncementBus.Resolve(sp)
+            OptionalAnnouncementBus.Resolve(sp),
+            sp.GetService<ILogger<DynamicPermissionDefinitionStore>>()
         ));
         services.TryAddSingleton<IPermissionDefinitionManager, PermissionDefinitionManager>();
 

@@ -128,7 +128,145 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
         (refreshed?.DefaultValue).Should().Be("dark");
     }
 
-    private DynamicSettingDefinitionStore _CreateStore(FakeTimeProvider? clock = null)
+    [Fact]
+    public async Task should_not_delete_a_declared_setting_even_when_listed_in_deleted_settings()
+    {
+        // given
+        var providers = new SettingManagementProvidersOptions();
+        providers.DeletedSettings.Add("App.Theme");
+
+        var stored = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            "App.Theme",
+            "App.Theme",
+            null,
+            "dark",
+            null,
+            false,
+            true,
+            false
+        );
+        var declared = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            "App.Theme",
+            "App.Theme",
+            null,
+            "dark",
+            null,
+            false,
+            true,
+            false
+        );
+
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>(null, false));
+        _staticStore.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer.Serialize(Arg.Any<IEnumerable<SettingDefinition>>()).Returns([declared]);
+        _repository.GetListAsync(Arg.Any<CancellationToken>()).Returns([stored]);
+
+        using var sut = _CreateStore(providers: providers);
+
+        // when
+        await sut.SaveAsync(AbortToken);
+
+        // then
+        await _repository.DidNotReceiveWithAnyArgs().SaveAsync(default!, default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_compute_same_hash_regardless_of_deleted_setting_order()
+    {
+        // given
+        string? savedHash = null;
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>("settings:TestApp_hash", Arg.Any<CancellationToken>())
+            .Returns(_ => new CacheValue<string>(savedHash, savedHash is not null));
+        _cache
+            .UpsertAsync(
+                "settings:TestApp_hash",
+                Arg.Do<string?>(h => savedHash = h),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        _staticStore.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer.Serialize(Arg.Any<IEnumerable<SettingDefinition>>()).Returns([]);
+        _repository.GetListAsync(Arg.Any<CancellationToken>()).Returns([]);
+
+        var providersA = new SettingManagementProvidersOptions();
+        providersA.DeletedSettings.Add("SettingB");
+        providersA.DeletedSettings.Add("SettingA");
+
+        var providersB = new SettingManagementProvidersOptions();
+        providersB.DeletedSettings.Add("SettingA");
+        providersB.DeletedSettings.Add("SettingB");
+
+        using var storeA = _CreateStore(providers: providersA);
+        using var storeB = _CreateStore(providers: providersB);
+
+        // when
+        await storeA.SaveAsync(AbortToken);
+        await storeB.SaveAsync(AbortToken);
+
+        // then
+        await _repository.Received(1).GetListAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_compute_different_hash_for_deleted_setting_sets_with_separator_collision()
+    {
+        // given
+        string? savedHash = null;
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>("settings:TestApp_hash", Arg.Any<CancellationToken>())
+            .Returns(_ => new CacheValue<string>(savedHash, savedHash is not null));
+        _cache
+            .UpsertAsync(
+                "settings:TestApp_hash",
+                Arg.Do<string?>(h => savedHash = h),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        _staticStore.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer.Serialize(Arg.Any<IEnumerable<SettingDefinition>>()).Returns([]);
+        _repository.GetListAsync(Arg.Any<CancellationToken>()).Returns([]);
+
+        var providersSingle = new SettingManagementProvidersOptions();
+        providersSingle.DeletedSettings.Add("a,b");
+
+        var providersPair = new SettingManagementProvidersOptions();
+        providersPair.DeletedSettings.Add("a");
+        providersPair.DeletedSettings.Add("b");
+
+        using var storeSingle = _CreateStore(providers: providersSingle);
+        using var storePair = _CreateStore(providers: providersPair);
+
+        // when
+        await storeSingle.SaveAsync(AbortToken);
+        await storePair.SaveAsync(AbortToken);
+
+        // then
+        await _repository.Received(2).GetListAsync(Arg.Any<CancellationToken>());
+    }
+
+    private DynamicSettingDefinitionStore _CreateStore(
+        FakeTimeProvider? clock = null,
+        SettingManagementProvidersOptions? providers = null
+    )
     {
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(_ => Guid.NewGuid());
@@ -144,7 +282,7 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             guidGenerator,
             application,
             Options.Create(_options),
-            Options.Create(new SettingManagementProvidersOptions()),
+            Options.Create(providers ?? new SettingManagementProvidersOptions()),
             clock ?? new FakeTimeProvider()
         );
     }

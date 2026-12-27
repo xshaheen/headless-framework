@@ -65,13 +65,17 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
-        var scopesStep = current.Steps[^1];
+        var scopesIndex = current
+            .Steps.Select((step, index) => (step, index))
+            .Single(x => x.step.Description.Contains("scope lock table", StringComparison.Ordinal))
+            .index;
+        var expectedSteps = current.Steps.Skip(scopesIndex).ToList();
         var earlier = new SchemaContribution(
             current.Feature,
             current.Dialect,
             current.CreateConnection,
             current.Schema,
-            [.. current.Steps.Take(current.Steps.Count - 1)],
+            [.. current.Steps.Take(scopesIndex)],
             hostStateTables: current.HostStateTables,
             objects: [.. current.Objects.Take(current.Objects.Count - 1)]
         );
@@ -94,7 +98,9 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
 
         // then the value is still there, and its scope can be written although no lock row existed for it
         provisioned.Mismatches.Should().BeEmpty();
-        provisioned.AppliedSteps.Should().Equal(new SchemaAppliedStep(_Schema, current.Feature, scopesStep.Version));
+        provisioned
+            .AppliedSteps.Should()
+            .Equal(expectedSteps.Select(s => new SchemaAppliedStep(_Schema, current.Feature, s.Version)));
         var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
         await repository.InsertAsync(
             new SettingValueRecord(Guid.NewGuid(), "Added", "new", "Tenant", "t1"),

@@ -66,5 +66,48 @@ public sealed class ConfigureOptionsTests
         act.Should().Throw<OptionsValidationException>();
     }
 
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    public void should_reject_whitespace_feature_value_cache_name(string cacheName)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessFeatures(setup =>
+        {
+            setup.ConfigureOptions(options => options.FeatureValueCacheName = cacheName);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<FeatureManagementOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("features")]
+    public void should_allow_null_empty_or_named_feature_value_cache_name(string? cacheName)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessFeatures(setup =>
+        {
+            setup.ConfigureOptions(options => options.FeatureValueCacheName = cacheName);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var options = provider.GetRequiredService<IOptions<FeatureManagementOptions>>().Value;
+
+        // then
+        options.FeatureValueCacheName.Should().Be(cacheName);
+    }
+
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

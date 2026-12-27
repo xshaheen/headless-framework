@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Settings;
 
 /// <summary>Extensions on <see cref="ISettingManager"/> that scope queries to the <see cref="SettingValueProviderNames.User"/> provider.</summary>
@@ -14,6 +16,7 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns><see langword="true"/> if the user's value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public async Task<bool> IsTrueForUserAsync(
             string name,
             string userId,
@@ -21,6 +24,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return await settingManager
                 .IsTrueAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -48,6 +53,7 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns><see langword="true"/> if the user's value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public async Task<bool> IsFalseForUserAsync(
             string name,
             string userId,
@@ -55,6 +61,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return await settingManager
                 .IsFalseAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -83,6 +91,7 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>The deserialized value, or <see langword="default"/> when no value is found for the user.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task<T?> GetForUserAsync<T>(
             string name,
             string userId,
@@ -90,6 +99,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.GetAsync<T>(
                 name,
                 SettingValueProviderNames.User,
@@ -126,6 +137,7 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>The setting value string, or <see langword="null"/> if no value is set for the user.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public async Task<string?> GetForUserAsync(
             string name,
             string userId,
@@ -133,6 +145,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             var settingValue = await settingManager
                 .GetAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -163,12 +177,15 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a user value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>A read-only list of <see cref="SettingValue"/> instances for the specified user.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task<IReadOnlyList<SettingValue>> GetAllForUserAsync(
             string userId,
             bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.GetAllAsync(SettingValueProviderNames.User, userId, fallback, cancellationToken);
         }
 
@@ -178,6 +195,7 @@ public static class UserSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a user value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task<IReadOnlyList<SettingValue>> GetAllForUserAsync(
             IReadOnlyCollection<string> settingNames,
             string userId,
@@ -185,6 +203,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.GetAllAsync(
                 settingNames,
                 SettingValueProviderNames.User,
@@ -236,6 +256,7 @@ public static class UserSettingManagerExtensions
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="userId">The identifier of the user for which the setting is stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task SetForUserAsync(
             string name,
             string? value,
@@ -243,6 +264,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
@@ -267,6 +290,7 @@ public static class UserSettingManagerExtensions
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
         /// <param name="userId">The identifier of the user for which the setting is stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task SetForUserAsync<T>(
             string name,
             T? value,
@@ -274,6 +298,8 @@ public static class UserSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
@@ -303,12 +329,15 @@ public static class UserSettingManagerExtensions
         /// </param>
         /// <param name="userId">The identifier of the user for which the settings are stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="userId"/> is <see langword="null"/>.</exception>
         public Task SetAllForUserAsync(
             IReadOnlyDictionary<string, string?> values,
             string userId,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
         }
 

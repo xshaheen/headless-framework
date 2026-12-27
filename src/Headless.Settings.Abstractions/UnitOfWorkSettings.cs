@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Serializer;
 using Headless.UnitOfWork;
 
@@ -160,6 +161,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task SetForTenantAsync(
         string settingName,
         string? value,
@@ -167,6 +169,8 @@ public sealed class UnitOfWorkSettings
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
@@ -176,6 +180,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="userId" /> is <see langword="null" />.</exception>
     public Task SetForUserAsync(
         string settingName,
         string? value,
@@ -183,6 +188,8 @@ public sealed class UnitOfWorkSettings
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(userId);
+
         return SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken);
     }
 
@@ -200,6 +207,8 @@ public sealed class UnitOfWorkSettings
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(providerKey);
+
         return _settings.DeleteAsync(_unitOfWork, providerName, providerKey, cancellationToken);
     }
 }

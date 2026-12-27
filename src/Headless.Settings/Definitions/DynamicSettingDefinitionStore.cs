@@ -316,10 +316,12 @@ internal sealed class DynamicSettingDefinitionStore(
         var newRecords = new List<SettingDefinitionRecord>();
         var changedRecords = new List<(SettingDefinitionRecord Stored, SettingDefinitionRecord Declared)>();
         var deletedRecords = new List<SettingDefinitionRecord>();
+        var declaredSettingNames = new HashSet<string>(StringComparer.Ordinal);
 
         // Handle new and changed records
         foreach (var record in settingRecords)
         {
+            declaredSettingNames.Add(record.Name);
             var dbSettingRecord = dbRecordsMap.GetOrDefault(record.Name);
 
             if (dbSettingRecord is null)
@@ -340,7 +342,11 @@ internal sealed class DynamicSettingDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedSettings.Count != 0)
         {
-            deletedRecords.AddRange(dbRecordsMap.Values.Where(x => _providers.DeletedSettings.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedSettings.Contains(x.Name) && !declaredSettingNames.Contains(x.Name)
+                )
+            );
         }
 
         return (newRecords, changedRecords, deletedRecords);
@@ -354,7 +360,9 @@ internal sealed class DynamicSettingDefinitionStore(
         stringBuilder.AppendLine(JsonSerializer.Serialize(settingRecords, _jsonSerializerOptions));
 
         stringBuilder.Append("DeletedSetting:");
-        stringBuilder.Append(deletedSettings.JoinAsString(","));
+        stringBuilder.Append(
+            JsonSerializer.Serialize(deletedSettings.Order(StringComparer.Ordinal), _jsonSerializerOptions)
+        );
 
         return stringBuilder.ToString().ToSha256();
     }

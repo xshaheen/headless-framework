@@ -18,9 +18,10 @@ public static class HeadlessFeaturesModelBuilderExtensions
         /// <summary>
         /// Applies the Headless features entity configurations, resolving <see cref="FeaturesStorageOptions"/>
         /// from the <paramref name="context"/>'s service provider and the naming style from its database provider
-        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps provider keys with a binary
-        /// collation so keys that differ in case or accent identify separate scopes. Call from <c>OnModelCreating</c> with
-        /// <c>modelBuilder.ConfigureHeadlessFeatures(this)</c> to avoid injecting the options into the context.
+        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps feature, group, and provider names and
+        /// provider keys with a binary collation so values that differ in case or accent stay distinct. Call from
+        /// <c>OnModelCreating</c> with <c>modelBuilder.ConfigureHeadlessFeatures(this)</c> to avoid injecting the
+        /// options into the context.
         /// </summary>
         /// <param name="context">The <see cref="DbContext"/> whose service provider supplies <see cref="FeaturesStorageOptions"/>.</param>
         /// <returns>The same <see cref="ModelBuilder"/> instance for chaining.</returns>
@@ -36,11 +37,35 @@ public static class HeadlessFeaturesModelBuilderExtensions
 
             modelBuilder.ConfigureHeadlessFeatures(options, style);
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureValueRecord>().Property(x => x.Name),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureValueRecord>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<FeatureValueRecord>().Property(x => x.ProviderKey),
                 provider
             );
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureValueScope>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<FeatureValueScope>().Property(x => x.ProviderKey),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureDefinitionRecord>().Property(x => x.GroupName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureDefinitionRecord>().Property(x => x.Name),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureGroupDefinitionRecord>().Property(x => x.Name),
                 provider
             );
 
@@ -56,9 +81,12 @@ public static class HeadlessFeaturesModelBuilderExtensions
         /// <c>HeadlessStorageNaming.ForProvider(Database.ProviderName)</c> to derive it.
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance for chaining.</returns>
-        /// <remarks>On SQL Server, explicitly map <see cref="FeatureValueRecord.ProviderKey"/> and
-        /// <see cref="FeatureValueScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using this
-        /// overload.</remarks>
+        /// <remarks>On SQL Server, explicitly map <see cref="FeatureValueRecord.Name"/>,
+        /// <see cref="FeatureValueRecord.ProviderName"/>, <see cref="FeatureValueRecord.ProviderKey"/>,
+        /// <see cref="FeatureValueScope.ProviderName"/>, <see cref="FeatureValueScope.ProviderKey"/>,
+        /// <see cref="FeatureDefinitionRecord.GroupName"/>, <see cref="FeatureDefinitionRecord.Name"/>, and
+        /// <see cref="FeatureGroupDefinitionRecord.Name"/> with the <c>Latin1_General_100_BIN2</c> collation when using
+        /// this overload.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
         public ModelBuilder ConfigureHeadlessFeatures(FeaturesStorageOptions options, StorageNamingStyle style)
         {

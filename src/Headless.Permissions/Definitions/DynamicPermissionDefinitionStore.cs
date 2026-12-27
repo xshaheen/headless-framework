@@ -7,6 +7,8 @@ using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Serializer.Modifiers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Nito.AsyncEx;
 
@@ -31,9 +33,13 @@ internal sealed class DynamicPermissionDefinitionStore(
     IOptions<PermissionManagementOptions> optionsAccessor,
     IOptions<PermissionManagementProvidersOptions> providersAccessor,
     TimeProvider timeProvider,
-    IBus? messagePublisher = null
+    IBus? messagePublisher = null,
+    ILogger<DynamicPermissionDefinitionStore>? logger = null
 ) : IDynamicPermissionDefinitionStore, IDisposable
 {
+    private readonly ILogger<DynamicPermissionDefinitionStore> _logger = logger
+        ?? NullLogger<DynamicPermissionDefinitionStore>.Instance;
+
     // A system message: a change made from host scope carries no tenant, and its announcement must still reach peers
     // when the host requires a tenant on every publish.
     private static readonly PublishOptions _ChangedPublishOptions = new() { IsSystemMessage = true };
@@ -212,6 +218,7 @@ internal sealed class DynamicPermissionDefinitionStore(
         var permissionsByParent = permissionRecords
             .Where(p => p.ParentName is not null)
             .ToLookup(p => p.ParentName!, StringComparer.Ordinal);
+        var storedPermissionNames = permissionRecords.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
 
         foreach (var permissionGroupRecord in permissionGroupRecords)
         {
@@ -226,8 +233,23 @@ internal sealed class DynamicPermissionDefinitionStore(
 
             foreach (var permissionRecord in permissionsByGroup[permissionGroup.Name])
             {
-                if (permissionRecord.ParentName == null)
+                if (permissionRecord.ParentName is null)
                 {
+                    _UpdateInMemoryStoreCacheAddFeatureRecursively(
+                        permissionGroup,
+                        permissionRecord,
+                        permissionsByParent,
+                        newPermissionCache
+                    );
+                }
+                else if (!storedPermissionNames.Contains(permissionRecord.ParentName))
+                {
+                    _logger.LogOrphanedPermissionDefinition(
+                        permissionRecord.Name,
+                        permissionRecord.ParentName,
+                        permissionGroup.Name
+                    );
+
                     _UpdateInMemoryStoreCacheAddFeatureRecursively(
                         permissionGroup,
                         permissionRecord,
@@ -513,9 +535,11 @@ internal sealed class DynamicPermissionDefinitionStore(
         var changedRecords =
             new List<(PermissionGroupDefinitionRecord Stored, PermissionGroupDefinitionRecord Declared)>();
         var deletedRecords = new List<PermissionGroupDefinitionRecord>();
+        var declaredGroupNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var permissionGroupRecord in permissionGroupRecords)
         {
+            declaredGroupNames.Add(permissionGroupRecord.Name);
             var dbRecord = dbRecordsMap.GetOrDefault(permissionGroupRecord.Name);
 
             if (dbRecord is null) // New
@@ -536,7 +560,11 @@ internal sealed class DynamicPermissionDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedPermissionGroups.Count != 0)
         {
-            deletedRecords.AddRange(dbRecords.Where(x => _providers.DeletedPermissionGroups.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecords.Where(x =>
+                    _providers.DeletedPermissionGroups.Contains(x.Name) && !declaredGroupNames.Contains(x.Name)
+                )
+            );
         }
 
         return (newRecords, changedRecords, deletedRecords);
@@ -558,10 +586,14 @@ internal sealed class DynamicPermissionDefinitionStore(
         stringBuilder.AppendLine(JsonSerializer.Serialize(permissionRecords, _JsonSerializerOptions));
 
         stringBuilder.Append("DeletedPermissionGroups:");
-        stringBuilder.AppendLine(deletedPermissionGroups.JoinAsString(","));
+        stringBuilder.AppendLine(
+            JsonSerializer.Serialize(deletedPermissionGroups.Order(StringComparer.Ordinal), _JsonSerializerOptions)
+        );
 
         stringBuilder.Append("DeletedPermission:");
-        stringBuilder.Append(deletedPermissions.JoinAsString(","));
+        stringBuilder.Append(
+            JsonSerializer.Serialize(deletedPermissions.Order(StringComparer.Ordinal), _JsonSerializerOptions)
+        );
 
         return stringBuilder.ToString().ToSha256();
     }
@@ -578,6 +610,7 @@ internal sealed class DynamicPermissionDefinitionStore(
         var newRecords = new List<PermissionDefinitionRecord>();
         var changedRecords = new List<(PermissionDefinitionRecord Stored, PermissionDefinitionRecord Declared)>();
         var deletedRecords = new List<PermissionDefinitionRecord>();
+        var declaredPermissionNames = new HashSet<string>(StringComparer.Ordinal);
 
         var dbRecords = await repository.GetPermissionsListAsync(cancellationToken).ConfigureAwait(false);
         var dbRecordsMap = dbRecords.ToDictionary(x => x.Name, StringComparer.Ordinal);
@@ -585,6 +618,7 @@ internal sealed class DynamicPermissionDefinitionStore(
         // Handle new and changed records
         foreach (var permissionRecord in permissionRecords)
         {
+            declaredPermissionNames.Add(permissionRecord.Name);
             var dbRecord = dbRecordsMap.GetOrDefault(permissionRecord.Name);
 
             if (dbRecord is null) // New
@@ -605,13 +639,20 @@ internal sealed class DynamicPermissionDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedPermissions.Count != 0)
         {
-            deletedRecords.AddRange(dbRecordsMap.Values.Where(x => _providers.DeletedPermissions.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedPermissions.Contains(x.Name) && !declaredPermissionNames.Contains(x.Name)
+                )
+            );
         }
 
         if (_providers.DeletedPermissionGroups.Count != 0)
         {
             deletedRecords.AddIfNotContains(
-                dbRecordsMap.Values.Where(x => _providers.DeletedPermissionGroups.Contains(x.GroupName))
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedPermissionGroups.Contains(x.GroupName)
+                    && !declaredPermissionNames.Contains(x.Name)
+                )
             );
         }
 
@@ -688,4 +729,20 @@ public interface IDynamicPermissionDefinitionStore
     /// <exception cref="InvalidOperationException">Thrown when the cross-application common distributed lock cannot
     /// be acquired during the write phase.</exception>
     Task SaveAsync(CancellationToken cancellationToken = default);
+}
+
+internal static partial class DynamicPermissionDefinitionStoreLog
+{
+    [LoggerMessage(
+        EventId = 13,
+        EventName = "OrphanedPermissionDefinition",
+        Level = LogLevel.Warning,
+        Message = "Stored permission definition '{PermissionName}' references missing parent '{ParentName}'; attaching it at the top of group '{GroupName}'"
+    )]
+    internal static partial void LogOrphanedPermissionDefinition(
+        this ILogger logger,
+        string permissionName,
+        string parentName,
+        string groupName
+    );
 }

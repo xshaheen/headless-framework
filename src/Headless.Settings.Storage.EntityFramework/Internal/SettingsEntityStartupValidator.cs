@@ -23,7 +23,8 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
 {
     /// <summary>
     /// Verifies that <see cref="SettingValueRecord"/>, <see cref="SettingValueScope"/>, and
-    /// <see cref="SettingDefinitionRecord"/> are registered in the EF model and that SQL Server compares provider keys with binary collation.
+    /// <see cref="SettingDefinitionRecord"/> are registered in the EF model and that SQL Server compares setting
+    /// and provider names and provider keys with binary collation.
     /// </summary>
     /// <param name="cancellationToken">Token to observe for cancellation.</param>
     /// <exception cref="InvalidOperationException">
@@ -49,6 +50,24 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
             context,
             typeof(SettingValueRecord),
             nameof(SettingValueRecord.ProviderKey),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingValueRecord),
+            nameof(SettingValueRecord.Name),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingValueRecord),
+            nameof(SettingValueRecord.ProviderName),
+            nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(SettingDefinitionRecord),
+            nameof(SettingDefinitionRecord.Name),
             nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
         );
     }

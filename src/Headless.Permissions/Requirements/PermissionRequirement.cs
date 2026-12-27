@@ -15,7 +15,7 @@ namespace Headless.Permissions;
 public sealed class PermissionRequirement(string permissionName) : IAuthorizationRequirement
 {
     /// <summary>The permission name that the current user must be granted.</summary>
-    public string PermissionName { get; } = Argument.IsNotNull(permissionName);
+    public string PermissionName { get; } = Argument.IsNotNullOrWhiteSpace(permissionName);
 
     public override string ToString()
     {

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Settings;
 
 /// <summary>Extensions on <see cref="ISettingManager"/> that scope queries to the <see cref="SettingValueProviderNames.Tenant"/> provider.</summary>
@@ -14,6 +16,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no tenant value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns><see langword="true"/> if the tenant's value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public async Task<bool> IsTrueForTenantAsync(
             string name,
             string tenantId,
@@ -21,6 +24,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return await settingManager
                 .IsTrueAsync(name, SettingValueProviderNames.Tenant, tenantId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -48,6 +53,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no tenant value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns><see langword="true"/> if the tenant's value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public async Task<bool> IsFalseForTenantAsync(
             string name,
             string tenantId,
@@ -55,6 +61,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return await settingManager
                 .IsFalseAsync(name, SettingValueProviderNames.Tenant, tenantId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -83,6 +91,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no tenant value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>The deserialized value, or <see langword="default"/> when no value is found for the tenant.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task<T?> GetForTenantAsync<T>(
             string name,
             string tenantId,
@@ -90,6 +99,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.GetAsync<T>(
                 name,
                 SettingValueProviderNames.Tenant,
@@ -126,6 +137,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no tenant value is found.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>The setting value string, or <see langword="null"/> if no value is set for the tenant.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public async Task<string?> GetForTenantAsync(
             string name,
             string tenantId,
@@ -133,6 +145,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             var settingValue = await settingManager
                 .GetAsync(name, SettingValueProviderNames.Tenant, tenantId, fallback, cancellationToken)
                 .ConfigureAwait(false);
@@ -163,12 +177,15 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a tenant value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>A read-only list of <see cref="SettingValue"/> instances for the specified tenant.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task<IReadOnlyList<SettingValue>> GetAllForTenantAsync(
             string tenantId,
             bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.GetAllAsync(SettingValueProviderNames.Tenant, tenantId, fallback, cancellationToken);
         }
 
@@ -178,6 +195,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a tenant value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task<IReadOnlyList<SettingValue>> GetAllForTenantAsync(
             IReadOnlyCollection<string> settingNames,
             string tenantId,
@@ -185,6 +203,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.GetAllAsync(
                 settingNames,
                 SettingValueProviderNames.Tenant,
@@ -236,6 +256,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="tenantId">The identifier of the tenant for which the setting is stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task SetForTenantAsync(
             string name,
             string? value,
@@ -243,6 +264,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.SetAsync(name, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
@@ -287,6 +310,7 @@ public static class TenantSettingManagerExtensions
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
         /// <param name="tenantId">The identifier of the tenant for which the setting is stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task SetForTenantAsync<T>(
             string name,
             T? value,
@@ -294,6 +318,8 @@ public static class TenantSettingManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.SetAsync(name, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
@@ -344,12 +370,15 @@ public static class TenantSettingManagerExtensions
         /// </param>
         /// <param name="tenantId">The identifier of the tenant for which the settings are stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
         public Task SetAllForTenantAsync(
             IReadOnlyDictionary<string, string?> values,
             string tenantId,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(tenantId);
+
             return settingManager.SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 

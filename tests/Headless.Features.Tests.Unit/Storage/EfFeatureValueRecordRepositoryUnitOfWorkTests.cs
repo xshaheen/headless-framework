@@ -420,6 +420,24 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         }
     }
 
+    [Fact]
+    public async Task should_require_non_nullable_provider_name_on_find_async()
+    {
+        // given
+        var method = typeof(IFeatureValueRecordRepository).GetMethod(nameof(IFeatureValueRecordRepository.FindAsync))!;
+        var providerNameParam = method
+            .GetParameters()
+            .Single(static p => string.Equals(p.Name, "providerName", StringComparison.Ordinal));
+        var nullability = new System.Reflection.NullabilityInfoContext().Create(providerNameParam);
+
+        // when
+        var act = () => Repository.FindAsync("Reports", null!, "t1", AbortToken);
+
+        // then
+        nullability.ReadState.Should().Be(System.Reflection.NullabilityState.NotNull);
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("providerName");
+    }
+
     private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, string? Value)[] values)
     {
         return _Store()

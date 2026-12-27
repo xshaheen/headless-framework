@@ -10,14 +10,22 @@ public static class DefaultValueFeatureManagerExtensions
     /// <param name="featureManager">The feature manager.</param>
     /// <param name="name">The feature name.</param>
     /// <param name="fallback">When <see langword="true"/>, falls back to other providers if the default-value provider has no value.</param>
+    /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A <see cref="FeatureValue"/> from the <c>DefaultValue</c> provider.</returns>
     public static Task<FeatureValue> GetDefaultAsync(
         this IFeatureManager featureManager,
         string name,
-        bool fallback = true
+        bool fallback = true,
+        CancellationToken cancellationToken = default
     )
     {
-        return featureManager.GetAsync(name, FeatureValueProviderNames.DefaultValue, providerKey: null, fallback);
+        return featureManager.GetAsync(
+            name,
+            FeatureValueProviderNames.DefaultValue,
+            providerKey: null,
+            fallback,
+            cancellationToken
+        );
     }
 
     /// <summary>Gets all feature values from the default-value provider.</summary>

@@ -48,11 +48,13 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     /// <inheritdoc/>
     public async Task<FeatureValueRecord?> FindAsync(
         string name,
-        string? providerName,
+        string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(providerName);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
