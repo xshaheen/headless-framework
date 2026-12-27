@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.Sockets;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -94,7 +95,10 @@ public sealed class SqlServerTransientFaultTests(SqlServerTestFixture fixture) :
         // then: the driver reports a statement-level error, and only its last connection attempt tells of the outage
         failure.Number.Should().Be(0);
         failure.Class.Should().Be(11);
-        failure.InnerException.Should().BeOfType<SqlException>().Which.InnerException.Should().BeNull();
+        var attempt = failure.InnerException.Should().BeOfType<SqlException>().Which;
+        // The driver may report the close under an error code that an earlier call left on its thread, over that code's
+        // Win32Exception. Only an I/O error would make this a reset connection, which is a different case.
+        (attempt.InnerException is IOException or SocketException).Should().BeFalse();
         RelationalTransientFaults.IsTransient(failure, CancellationToken.None).Should().BeTrue();
     }
 }
