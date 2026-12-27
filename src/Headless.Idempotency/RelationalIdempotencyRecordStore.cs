@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Transactions;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Sql;
@@ -292,6 +293,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
     public async ValueTask<IUnitOfWork> BeginOwnedUnitAsync(CancellationToken cancellationToken = default)
     {
+        // The unit commits on its own, so its connection must not open inside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         var connection = _storage.CreateConnection();
 
         try

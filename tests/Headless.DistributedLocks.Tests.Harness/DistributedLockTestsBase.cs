@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.Testing.Tests;
@@ -83,6 +84,41 @@ public abstract class DistributedLockTestsBase : TestBase
             },
             AbortToken
         );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_hold_a_lock_when_a_callers_transaction_scope_ends(bool completes)
+    {
+        var lockProvider = GetLockProvider();
+        var first = Faker.Random.String2(3, 20);
+        var second = Faker.Random.String2(3, 20);
+        IDistributedLease firstLease;
+        IDistributedLease secondLease;
+
+        // Two leases, because a provider that holds each on its own connection would ask the scope for a distributed
+        // transaction once both joined it.
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            firstLease = await lockProvider.AcquireAsync(first, cancellationToken: AbortToken);
+            secondLease = await lockProvider.AcquireAsync(second, cancellationToken: AbortToken);
+
+            if (completes)
+            {
+                scope.Complete();
+            }
+        }
+
+        await using (firstLease)
+        await using (secondLease)
+        {
+            (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeTrue();
+            (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeTrue();
+        }
+
+        (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
+        (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
     }
 
     [Fact]

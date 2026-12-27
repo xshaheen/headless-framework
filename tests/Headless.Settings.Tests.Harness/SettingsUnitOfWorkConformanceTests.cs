@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Context;
@@ -15,6 +16,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
 
@@ -23,7 +25,8 @@ namespace Tests;
 /// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an
 /// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write. The
 /// versioned scenarios also run on the EF Core store over the same tables: of two saves from one version, one succeeds,
-/// whatever the units' isolation.
+/// whatever the units' isolation. On both stores, a definition save and every read given no unit stay outside a caller's
+/// <see cref="TransactionScope" />.
 /// </summary>
 public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : ISettingsStorageFixture
@@ -641,6 +644,68 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // then a replay cannot skip the check either
         unit.IsRetryPrevented.Should().BeTrue();
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal(null, "ar");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_saved_definitions_when_a_callers_transaction_scope_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+        var definition = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            _Setting,
+            _Setting,
+            description: null,
+            defaultValue: null,
+            providers: null,
+            isVisibleToClients: false,
+            isInherited: true,
+            isEncrypted: false
+        );
+
+        // when (the read comes first, because one that joined the scope would hold locks the save then waits for)
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await definitions.GetListAsync(AbortToken)).Should().BeEmpty();
+            await definitions.SaveAsync([definition], [], [], AbortToken);
+        }
+
+        // then
+        (await definitions.GetListAsync(AbortToken)).Should().ContainSingle().Which.Name.Should().Be(_Setting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_stores_are_read_inside_it(
+        bool entityFramework
+    )
+    {
+        // given (the caller's own connection joins the scope, as a repository's connection does)
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var values = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+
+        // when (a read that joined too would make this a distributed commit, which fails here on either database)
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var connection = await _OpenAsync(fixture.ConnectionString);
+            await values.FindAsync(_Setting, SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.FindAllAsync(_Setting, SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.GetListAsync([.. _Group], SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.GetListAsync(SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await definitions.GetListAsync(AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     /// <summary>

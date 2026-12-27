@@ -3,6 +3,7 @@
 using System.Data;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Transactions;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
@@ -2244,6 +2245,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         Argument.IsPositive(maxBatchSize);
+
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
 
         var purgedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
         (DateTimeOffset PurgeAfter, Guid Id)? cursor = null;

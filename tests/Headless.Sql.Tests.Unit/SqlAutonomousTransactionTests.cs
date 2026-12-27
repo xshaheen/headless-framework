@@ -1,9 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
+using System.Transactions;
 using Headless.Sql;
 using Headless.Testing.Tests;
 using Headless.Threading;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
 
@@ -55,6 +56,73 @@ public sealed class SqlAutonomousTransactionTests : TestBase
         await run.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(operation));
         await retry.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(operation));
         connections.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_run_outside_a_callers_transaction_scope(bool isCompleted)
+    {
+        var ranOutside = false;
+        using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+
+        if (isCompleted)
+        {
+            // From here until the scope ends, reading the ambient transaction throws.
+            scope.Complete();
+        }
+
+        var result = await SqlAutonomousTransaction.RetryAsync(
+            "test.call",
+            async (_, _) =>
+            {
+                await Task.Yield();
+                ranOutside = Transaction.Current is null;
+
+                return 42;
+            },
+            TimeProvider.System,
+            cancellationToken: AbortToken
+        );
+
+        result.Should().Be(42);
+        ranOutside.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_leave_a_callers_thread_bound_transaction_scope_in_place()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ranOutside = false;
+        Task<int> call;
+
+        // A scope without the async-flow option belongs to its thread, so only the start of the call runs inside it.
+        using (new TransactionScope())
+        {
+            var callers = Transaction.Current;
+
+            call = SqlAutonomousTransaction
+                .RetryAsync(
+                    "test.call",
+                    async (_, _) =>
+                    {
+                        ranOutside = Transaction.Current is null;
+                        await release.Task;
+
+                        return 42;
+                    },
+                    TimeProvider.System,
+                    cancellationToken: AbortToken
+                )
+                .AsTask();
+
+            Transaction.Current.Should().Be(callers);
+        }
+
+        release.SetResult();
+
+        (await call).Should().Be(42);
+        ranOutside.Should().BeTrue();
     }
 
     public static TheoryData<string> TransientFaults => ["driver-flag", "40001", "40P01"];

@@ -100,10 +100,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .OrderBy(x => x.Id)
                         .FirstOrDefaultAsync(
@@ -122,10 +121,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
                         .ToListAsync(ct),
@@ -155,10 +153,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             return [];
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .Where(s => s.ProviderName == providerName && providerKeys.Contains(s.ProviderKey))
                         .ToListAsync(ct),
@@ -182,10 +179,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         Argument.IsPortableKey(providerKeyPrefix);
 
         var pattern = SqlLikePattern.StartsWith(providerKeyPrefix);
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .Where(s =>
                             s.ProviderName == providerName
@@ -208,10 +204,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .Where(s =>
                             names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
@@ -233,10 +228,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     _Grants(db)
                         .Where(s =>
                             names.Contains(s.Name)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.EntityFramework;
 using Headless.Testing.Tests;
@@ -160,6 +161,53 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
 
         // then
         (await _CountAuditRowsAsync("action", "strict.writer")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_keep_every_own_connection_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        using var host = await _StartHostAsync(MissingTransactionStrategy.Continue);
+        await using var scope = host.Services.CreateAsyncScope();
+        var reader = scope.ServiceProvider.GetRequiredService<IReadAuditLog<StrictAuditDbContext>>();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<StrictAuditDbContext>>();
+        var writer = scope.ServiceProvider.GetRequiredService<IAuditLogWriter<StrictAuditDbContext>>();
+
+        // when — the read comes first, because one that joined the scope would hold locks the writes then wait for
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var before = await reader.QueryAsync(new AuditLogQuery { Action = "scope.writer" }, AbortToken);
+            before.Items.Should().BeEmpty();
+            await writer.WriteAsync(new AuditLogWriteRequest { Action = "scope.writer" }, AbortToken);
+            await auditLog.LogAsync(new AuditLogWriteRequest { Action = "scope.log" }, AbortToken);
+        }
+
+        // then
+        (await _CountAuditRowsAsync("action", "scope.writer")).Should().Be(1);
+        (await _CountAuditRowsAsync("action", "scope.log")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_log_is_read_inside_it()
+    {
+        // given
+        using var host = await _StartHostAsync(MissingTransactionStrategy.Continue);
+        await using var services = host.Services.CreateAsyncScope();
+        var db = services.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
+        var reader = services.ServiceProvider.GetRequiredService<IReadAuditLog<StrictAuditDbContext>>();
+
+        // when — a read that joined beside the caller's own connection would make the commit a distributed one, and
+        // PostgreSQL refuses it only then
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await db.Database.OpenConnectionAsync(AbortToken);
+            await reader.QueryAsync(new AuditLogQuery { Action = "scope.read" }, AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     [Fact]

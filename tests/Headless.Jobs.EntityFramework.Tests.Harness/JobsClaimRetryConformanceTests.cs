@@ -139,7 +139,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     }
 
     [Fact]
-    public virtual async Task reading_inside_a_caller_transaction_does_not_retry_a_deadlock()
+    public virtual async Task reading_inside_a_callers_transaction_scope_retries_a_deadlock()
     {
         var ct = AbortToken;
         var fault = new _CountingReadFaultInterceptor(
@@ -148,35 +148,24 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             CreateTransientClaimFailure
         );
         await using var host = await fixture.StartHostAsync(
-            "read-caller-tx-no-retry",
+            "read-caller-scope-retry",
             start: false,
             interceptor: fault,
             cancellationToken: ct
         );
-        var isRetryingStrategy = await _UsesRetryingExecutionStrategyAsync(host.Services, ct);
         var joinId = Guid.NewGuid();
         fault.Arm();
 
-        using var allowed = StrategyOwnedTransactions.AllowCallerTransaction();
         using var scope = new TransactionScope(
             TransactionScopeOption.Required,
             TransactionScopeAsyncFlowOption.Enabled
         );
 
-        var act = () => host.Persistence.GetJoinBranchesAsync(joinId, ct);
-        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
+        var branches = await host.Persistence.GetJoinBranchesAsync(joinId, ct);
 
-        if (isRetryingStrategy)
-        {
-            // EF Core's retrying execution strategies reject ambient TransactionScope before executing any command.
-            ex.Should().BeOfType<InvalidOperationException>();
-            fault.AttemptCount.Should().Be(0);
-        }
-        else
-        {
-            _ContainsInjectedFailure(ex).Should().BeTrue();
-            fault.AttemptCount.Should().Be(1, "a deadlock inside a caller's transaction must not retry on its own");
-        }
+        branches.Should().BeEmpty();
+        fault.AttemptCount.Should().Be(2, "the read never joins the caller's scope, so its deadlock is safe to retry");
+        fault.InjectedFailureCount.Should().Be(1);
     }
 
     [Fact]

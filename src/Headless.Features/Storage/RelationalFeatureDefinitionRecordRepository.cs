@@ -59,7 +59,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     {
         var result = new List<FeatureDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectFeatures);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -92,7 +92,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     {
         var result = new List<FeatureGroupDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectGroups);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -118,7 +118,7 @@ internal sealed class RelationalFeatureDefinitionRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         await _InsertManyAsync(

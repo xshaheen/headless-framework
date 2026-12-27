@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Hosting;
@@ -46,7 +47,7 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
         );
 
         await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
         command.CommandText = $"SELECT {function}(@Cutoff);";
@@ -85,7 +86,7 @@ internal static class PostgreSqlAuditLogPartitionCommands
         );
 
         await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
         command.CommandText = $"SELECT {function}(@From, @MonthsAhead);";
@@ -105,7 +106,7 @@ internal static class PostgreSqlAuditLogPartitionCommands
     )
     {
         await using var connection = table.Dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
         command.CommandText = """

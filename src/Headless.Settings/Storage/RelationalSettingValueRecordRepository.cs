@@ -274,7 +274,7 @@ internal sealed class RelationalSettingValueRecordRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
                     // save then reads what the other one committed instead of failing.
@@ -488,7 +488,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         }
 
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await _HoldAsync(connection, transaction, _Scopes(inserted, updated, deleted), cancellationToken)
             .ConfigureAwait(false);
@@ -753,7 +753,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);
     }

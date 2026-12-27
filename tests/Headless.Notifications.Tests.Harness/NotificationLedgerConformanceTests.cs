@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Fencing;
 using Headless.Hosting.Schema;
 using Headless.Notifications;
@@ -84,6 +85,25 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
         recordA!.Id.Should().Be(first.SendId!.Value);
         recordA.SendStatus.Should().Be(NotificationSendStatus.Pending);
         recordA.DeliveryStatus.Should().Be(NotificationDeliveryStatus.None);
+    }
+
+    [Fact]
+    public async Task should_keep_a_ledger_row_when_a_callers_transaction_scope_rolls_back()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var key = _Key("", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-1");
+        NotificationLedgerInsertResult first;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            first = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
+        }
+
+        var second = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
+
+        first.Inserted.Should().BeTrue();
+        second.Inserted.Should().BeFalse("a second row would notify the recipient again");
     }
 
     [Fact]

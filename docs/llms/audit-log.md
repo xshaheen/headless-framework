@@ -124,6 +124,7 @@ PostgreSQL and SQL Server storage write with their own SQL. To commit with the c
 - With `Throw`, startup fails when `Headless.EntityFramework` is not registered, because every write would throw. A driver mismatch throws on the first write.
 - With `Throw`, call `LogAsync` inside a transaction or unit of work on the context, such as `IUnitOfWorkFactory.RunAsync(db, …)` or after `db.Database.BeginTransactionAsync()`.
 - A row `LogAsync` writes inside a transaction is invisible to other connections until the caller commits, and it is gone after a rollback.
+- A `TransactionScope` is not a transaction on the context. With only a scope open, `Continue` commits the row at once, and the row stays when the scope rolls back. `Throw` throws.
 
 Choose by what the trail must guarantee:
 

@@ -2,7 +2,9 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Fencing;
@@ -119,12 +121,41 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        return claimStrategy.ClaimTimeJobsAsync(timeJobs, cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimeJobsAsync(timeJobs, cancellationToken),
+            cancellationToken
+        );
     }
 
     public IAsyncEnumerable<TimeJobEntity> QueueTimedOutTimeJobsAsync(CancellationToken cancellationToken)
     {
-        return claimStrategy.ClaimTimedOutTimeJobsAsync(cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimedOutTimeJobsAsync(cancellationToken),
+            cancellationToken
+        );
+    }
+
+    // A claim commits on its own, so no step of it may join the caller's TransactionScope. The scope that keeps a step
+    // out ends before the row is handed over, because the caller's code runs between two steps.
+    private static async IAsyncEnumerable<TRow> _ClaimOutsideCallerScopeAsync<TRow>(
+        IAsyncEnumerable<TRow> claims,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        await using var claim = claims.GetAsyncEnumerator(cancellationToken);
+
+        while (true)
+        {
+            using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                if (!await claim.MoveNextAsync().ConfigureAwait(false))
+                {
+                    yield break;
+                }
+            }
+
+            yield return claim.Current;
+        }
     }
 
     public async Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
@@ -2911,7 +2942,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         for (var retry = 0; ; retry++)
         {
             ISqlDialect? dialect = null;
-            var inCallerTransaction = System.Transactions.Transaction.Current is not null;
+            var inCallerTransaction = false;
             TimeSpan? pendingDelay = null;
             CancellationTokenSource? budgetCts = null;
             CancellationTokenSource? attemptCts = null;
@@ -2934,11 +2965,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 var attemptToken = attemptCts?.Token ?? cancellationToken;
                 try
                 {
+                    // The call commits on its own, so the caller's TransactionScope must not be able to undo it.
+                    using var _ = new TransactionScope(
+                        TransactionScopeOption.Suppress,
+                        TransactionScopeAsyncFlowOption.Enabled
+                    );
                     await using var dbContext = await DbContextFactory
                         .CreateDbContextAsync(attemptToken)
                         .ConfigureAwait(false);
 
-                    inCallerTransaction = inCallerTransaction || _HasCallerTransaction(dbContext);
+                    inCallerTransaction = _HasCallerTransaction(dbContext);
                     dialect = JobsSqlDialects.ResolveForRetry(dbContext);
 
                     return await operation(dbContext, attemptToken).ConfigureAwait(false);
@@ -2994,7 +3030,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     private static bool _HasCallerTransaction(DbContext dbContext) =>
         dbContext.Database.CurrentTransaction is not null
-        || System.Transactions.Transaction.Current is not null
         || (
             dbContext.Database.GetService<IDbContextTransactionManager>() is ITransactionEnlistmentManager enlistment
             && enlistment.EnlistedTransaction is not null
@@ -4217,6 +4252,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -5344,6 +5381,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsPositive(request.InitialDelay);
         Argument.IsGreaterThanOrEqualTo(request.MaximumDelay, request.InitialDelay);
 
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -5786,6 +5825,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -6194,7 +6235,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
-        return claimStrategy.ClaimTimedOutCronJobOccurrencesAsync(cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimedOutCronJobOccurrencesAsync(cancellationToken),
+            cancellationToken
+        );
     }
 
     public async Task<JobReclaimCounts> ReleaseDeadNodeOccurrenceResourcesAsync(
@@ -6334,6 +6378,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -6651,7 +6697,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
-        return claimStrategy.ClaimCronJobOccurrencesAsync(cronJobOccurrences, cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimCronJobOccurrencesAsync(cronJobOccurrences, cancellationToken),
+            cancellationToken
+        );
     }
 
     public Task<CronJobOccurrenceEntity<TCronJob>> GetEarliestAvailableCronOccurrenceAsync(

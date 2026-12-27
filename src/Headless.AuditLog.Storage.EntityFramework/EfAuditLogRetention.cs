@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -24,6 +25,8 @@ internal class EfAuditLogRetention<TContext>(
 
         var cutoff = (timeProvider.GetUtcNow() - olderThan).UtcDateTime;
 
+        // The purge commits on its own, so the caller's TransactionScope must not be able to undo it.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)

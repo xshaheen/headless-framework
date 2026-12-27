@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
+using Headless.Context;
 using Headless.Hosting;
+using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -73,11 +76,39 @@ public sealed class SqlServerEntityFrameworkAuditLogAppendOnlyTests(SqlServerAud
         (await _ActionsAsync()).Should().Equal("recent");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_a_write_and_a_purge_when_a_callers_transaction_scope_rolls_back(bool retryOnFailure)
+    {
+        // given
+        await using var services = await _CreateAsync(retryOnFailure);
+        await _AddAsync(services, ("expired", _Expired));
+        var reader = services.GetRequiredService<IReadAuditLog<AuditDbContext>>();
+        var retention = services.GetRequiredService<IAuditLogRetention<AuditDbContext>>();
+        var writer = services.GetRequiredService<IAuditLogWriter<AuditDbContext>>();
+
+        // when - the read comes first, because one that joined the scope would hold locks the others then wait for
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var before = await reader.QueryAsync(new AuditLogQuery { Action = "expired" }, AbortToken);
+            before.Items.Should().ContainSingle();
+            (await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken)).Should().Be(1);
+            await writer.WriteAsync(new AuditLogWriteRequest { Action = "login.denied" }, AbortToken);
+        }
+
+        // then
+        (await _ActionsAsync()).Should().Equal("login.denied");
+    }
+
     private async Task<ServiceProvider> _CreateAsync(bool retryOnFailure)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
+        services.AddSingleton(Substitute.For<ICurrentUser>());
+        services.AddSingleton(Substitute.For<ICurrentTenant>());
+        services.AddSingleton(Substitute.For<ICorrelationIdProvider>());
         services.AddDbContextFactory<AuditDbContext>(options =>
             options.UseSqlServer(fixture.ConnectionString, sqlServer =>
             {

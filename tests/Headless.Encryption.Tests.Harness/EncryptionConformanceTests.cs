@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Encryption;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
@@ -78,6 +79,23 @@ public abstract class EncryptionConformanceTests<TFixture>(TFixture fixture) : T
         frames.Select(f => f.KeyId).Distinct().Should().ContainSingle().Which.Should().Be(keys[0].KeyId);
         (await hostB.Encryptor.DecryptStringAsync(frames[0], context, AbortToken)).Should().Be(_NationalId);
         (await hostA.Encryptor.DecryptStringAsync(frames[1], context, AbortToken)).Should().Be(_NationalId);
+    }
+
+    [Fact]
+    public virtual async Task should_keep_a_new_data_key_when_a_callers_transaction_scope_rolls_back()
+    {
+        await using var hostA = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        await using var hostB = await Fixture.CreateHostAsync(_SharedTable, cancellationToken: AbortToken);
+        var context = new FieldContext(_Purpose) { Scope = _Scope("rolled-back") };
+        EncryptedValue encrypted;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            encrypted = await hostA.Encryptor.EncryptAsync(_NationalId, context, AbortToken);
+        }
+
+        // Host A cached the key when it created it, so only another host shows whether the table still holds it.
+        (await hostB.Encryptor.DecryptStringAsync(encrypted, context, AbortToken)).Should().Be(_NationalId);
     }
 
     [Fact]

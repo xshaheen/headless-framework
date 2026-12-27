@@ -18,10 +18,9 @@ internal sealed class EfFeatureDefinitionRecordRepository<TContext>(IDbContextFa
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct => db.Set<FeatureGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<FeatureGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -30,10 +29,9 @@ internal sealed class EfFeatureDefinitionRecordRepository<TContext>(IDbContextFa
     /// <inheritdoc/>
     public async Task<List<FeatureDefinitionRecord>> GetFeaturesListAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct => db.Set<FeatureDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<FeatureDefinitionRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);

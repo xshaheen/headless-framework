@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Checks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -16,6 +17,8 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
 {
     public async Task<int> EnsureAsync(CancellationToken cancellationToken = default)
     {
+        // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         return await PostgreSqlEfAuditLogFunctions
@@ -32,6 +35,8 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
     {
         Argument.IsPositive(olderThan);
 
+        // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         return await PostgreSqlEfAuditLogFunctions

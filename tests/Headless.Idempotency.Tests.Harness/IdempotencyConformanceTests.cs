@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using System.Transactions;
 using Headless.Idempotency;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -98,6 +99,25 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             stored.Generation.Should().Be(admitted[0].Generation);
             stored.LeaseExpiresAt.Should().NotBeNull();
         }
+    }
+
+    [Fact]
+    public virtual async Task should_admit_a_key_once_when_a_callers_transaction_scope_rolls_back()
+    {
+        var key = CreateKey();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+        IdempotentAdmission first;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            first = await AdmitAsync(host, key);
+        }
+
+        var second = await AdmitAsync(host, key);
+
+        first.IsAdmitted.Should().BeTrue();
+        second.Disposition.Should().Be(IdempotentDisposition.InFlight, "the first attempt is still running");
+        second.Generation.Should().Be(first.Generation);
     }
 
     [Fact]

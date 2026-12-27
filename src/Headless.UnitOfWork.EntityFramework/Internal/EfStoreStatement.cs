@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.UnitOfWork.Internal;
@@ -16,6 +17,28 @@ namespace Headless.UnitOfWork.Internal;
 /// </remarks>
 internal static class EfStoreStatement
 {
+    /// <summary>
+    /// Runs one statement, or several that may safely repeat together, on a context of its own, outside the caller's
+    /// <see cref="TransactionScope" />.
+    /// </summary>
+    /// <remarks>
+    /// A read that joined the scope would keep its locks until the scope ends, and the store's next write, which runs on
+    /// a connection of its own, would wait for them.
+    /// </remarks>
+    public static async Task<TResult> RunAutonomousStatementAsync<TContext, TResult>(
+        this IDbContextFactory<TContext> contextFactory,
+        Func<TContext, CancellationToken, Task<TResult>> statement,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        // Around the whole call, because a retrying execution strategy also refuses to run while a scope is current.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await context.RunStatementAsync(ct => statement(context, ct), cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Runs one statement, or several that may safely repeat together, on <paramref name="context" />.</summary>
     public static async Task<TResult> RunStatementAsync<TResult>(
         this DbContext context,

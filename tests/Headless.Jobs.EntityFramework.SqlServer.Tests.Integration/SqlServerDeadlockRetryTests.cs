@@ -242,35 +242,28 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
-    public async Task time_job_requeue_inside_a_callers_transaction_surfaces_real_sql_server_deadlock()
+    public async Task time_job_requeue_inside_a_callers_transaction_scope_retries_real_sql_server_deadlock()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("sql-deadlock-ambient-requeue", ct);
         var id = await _SeedFailedTimeJobAsync(ct);
 
-        var act = () =>
-            _LoseDeadlockOverTimeJobAsync(
-                id,
-                JobStatus.Failed,
-                async () =>
-                {
-                    // The competitor connects outside this scope, which only the requeue joins.
-                    using var allowed = StrategyOwnedTransactions.AllowCallerTransaction();
-                    using var scope = new TransactionScope(
-                        TransactionScopeOption.Required,
-                        new TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted },
-                        TransactionScopeAsyncFlowOption.Enabled
-                    );
-                    return await host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct);
-                },
-                ct
-            );
+        var outcome = await _LoseDeadlockOverTimeJobAsync(
+            id,
+            JobStatus.Failed,
+            async () =>
+            {
+                // The scope rolls back, and the requeue stays: it never joins the scope, so its deadlock ended nothing
+                // of the caller's.
+                using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
 
-        // EF wraps the fault; a second attempt on the ended transaction would report another error.
-        var thrown = (await act.Should().ThrowAsync<Exception>()).Which;
-        var fault = (thrown as SqlException ?? thrown.InnerException).Should().BeOfType<SqlException>().Which;
-        fault.Number.Should().Be(1205);
-        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Failed);
+                return await host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct);
+            },
+            ct
+        );
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Idle);
     }
 
     [Fact]

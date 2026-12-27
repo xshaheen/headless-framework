@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Sql;
@@ -27,7 +28,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         var dialect = table.Dialect;
 
         await using var connection = dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         if (statements.Enable is not null)

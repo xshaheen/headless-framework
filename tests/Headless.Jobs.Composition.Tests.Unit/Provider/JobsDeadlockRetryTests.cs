@@ -93,7 +93,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_retry_time_job_renewal_inside_ambient_transaction_scope()
+    public async Task should_retry_time_job_renewal_inside_a_callers_transaction_scope()
     {
         await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
         var owner = harness.Owner.DisplayOwner;
@@ -101,10 +101,15 @@ public sealed class JobsDeadlockRetryTests : TestBase
         await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
 
         var attempts = 0;
+        var openedInTheScope = false;
         harness.OnConnectionOpening = () =>
         {
-            Interlocked.Increment(ref attempts);
-            throw new _FakeDeadlockException();
+            openedInTheScope |= Transaction.Current is not null;
+
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
         };
 
         using var scope = new TransactionScope(
@@ -112,16 +117,15 @@ public sealed class JobsDeadlockRetryTests : TestBase
             TransactionScopeAsyncFlowOption.Enabled
         );
 
-        var act = () =>
-            harness.Store.RenewTimeJobLeaseAsync(
-                JobsLeaseTables.TimeJob(jobId, 1),
-                owner,
-                slideDescendants: false,
-                AbortToken
-            );
+        var result = await harness
+            .Store.RenewTimeJobLeaseAsync(JobsLeaseTables.TimeJob(jobId, 1), owner, slideDescendants: false, AbortToken)
+            .Bounded();
 
-        await act.Should().ThrowAsync<_FakeDeadlockException>();
-        attempts.Should().Be(1, "a deadlock inside a caller's ambient transaction must not retry on its own");
+        attempts
+            .Should()
+            .Be(2, "the renewal never joins the caller's scope, so its deadlock ended nothing of the caller's");
+        openedInTheScope.Should().BeFalse("a connection joins the scope that is current while it opens");
+        result.Should().Be(JobLeaseRenewalResult.Active);
     }
 
     [Fact]
@@ -658,15 +662,20 @@ public sealed class JobsDeadlockRetryTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_retry_time_job_requeue_inside_ambient_transaction_scope()
+    public async Task should_retry_time_job_requeue_inside_a_callers_transaction_scope()
     {
         await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
         var (jobId, _, _) = await harness.SeedFailedRunsAsync(isPaused: false, AbortToken);
         var attempts = 0;
+        var openedInTheScope = false;
         harness.OnConnectionOpening = () =>
         {
-            Interlocked.Increment(ref attempts);
-            throw new _FakeDeadlockException();
+            openedInTheScope |= Transaction.Current is not null;
+
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
         };
 
         using var scope = new TransactionScope(
@@ -674,10 +683,11 @@ public sealed class JobsDeadlockRetryTests : TestBase
             TransactionScopeAsyncFlowOption.Enabled
         );
 
-        var act = () => harness.Store.RequeueTimeJobAsync(jobId, traceParent: null, AbortToken);
+        var outcome = await harness.Store.RequeueTimeJobAsync(jobId, traceParent: null, AbortToken).Bounded();
 
-        await act.Should().ThrowAsync<_FakeDeadlockException>();
-        attempts.Should().Be(1, "the deadlock ended the caller's transaction, so only the caller can run it again");
+        attempts.Should().BeGreaterThan(1, "the requeue never joins the caller's scope, so the store runs it again");
+        openedInTheScope.Should().BeFalse("a connection joins the scope that is current while it opens");
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
     }
 
     [Fact]

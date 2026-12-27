@@ -973,7 +973,7 @@ internal sealed partial class RelationalDataStorage
         );
 
         await using var connection = _CreateConnection();
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         // Explicit, so the selection runs at READ COMMITTED whatever a pooled session last used: SQL Server refuses to
         // skip locked rows at a stricter level.
         await using var transaction = await connection

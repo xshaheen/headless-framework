@@ -53,10 +53,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<FeatureValueRecord>()
                         .AsNoTracking()
                         .OrderBy(x => x.Id)
@@ -77,21 +76,27 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
+                {
+                    var query = db.Set<FeatureValueRecord>().AsNoTracking().Where(s => s.Name == name);
 
-        var query = db.Set<FeatureValueRecord>().AsNoTracking().Where(s => s.Name == name);
+                    if (providerName != null)
+                    {
+                        query = query.Where(s => s.ProviderName == providerName);
+                    }
 
-        if (providerName != null)
-        {
-            query = query.Where(s => s.ProviderName == providerName);
-        }
+                    if (providerKey != null)
+                    {
+                        query = query.Where(s => s.ProviderKey == providerKey);
+                    }
 
-        if (providerKey != null)
-        {
-            query = query.Where(s => s.ProviderKey == providerKey);
-        }
-
-        return await db.RunStatementAsync(ct => query.ToListAsync(ct), cancellationToken).ConfigureAwait(false);
+                    return query.ToListAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -102,10 +107,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<FeatureValueRecord>()
                         .AsNoTracking()
                         .Where(s =>
@@ -124,10 +128,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct =>
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) =>
                     db.Set<FeatureValueRecord>()
                         .AsNoTracking()
                         .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)

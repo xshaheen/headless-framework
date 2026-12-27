@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Sql;
 using Headless.Threading;
 using Microsoft.EntityFrameworkCore;
@@ -38,6 +39,9 @@ internal static partial class JobsClaimRetry
     )
         where TDbContext : DbContext
     {
+        // A claim commits on its own, so the caller's TransactionScope must not be able to undo it.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+
         // The claim owns its retry. The context's configured strategy (EnableRetryOnFailure) would refuse the attempt's
         // transaction, or replay a commit fault this retry deliberately surfaces, so the claim runs under a strategy
         // that never retries. EF runs every strategy nested inside an executing one as a pass-through.
