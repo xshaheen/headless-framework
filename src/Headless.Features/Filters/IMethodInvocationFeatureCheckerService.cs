@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Reflection;
+using Headless.Checks;
 
 namespace Headless.Features;
 
@@ -14,6 +15,7 @@ public interface IMethodInvocationFeatureCheckerService
     /// </summary>
     /// <param name="context">The context describing the method being checked.</param>
     /// <param name="cancellationToken">The abort token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="context"/> or <see cref="MethodInvocationFeatureCheckerContext.Method"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A required feature is not enabled.</exception>
     Task CheckAsync(MethodInvocationFeatureCheckerContext context, CancellationToken cancellationToken = default);
 }
@@ -40,6 +42,9 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(context.Method);
+
         var requirements = _RequirementsCache.GetOrAdd(context.Method, static method => _ResolveRequirements(method));
 
         if (requirements.IsCheckDisabled)
@@ -61,22 +66,49 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
 
     private static FeatureRequirements _ResolveRequirements(MethodInfo methodInfo)
     {
-        var methodAttributes = methodInfo.GetCustomAttributes(inherit: true);
+        List<RequiresFeatureAttribute> methodRequirements = [];
 
-        foreach (var attribute in methodAttributes)
+        foreach (var level in _EnumerateMethodOverrideChain(methodInfo))
         {
-            if (attribute is DisableFeatureCheckAttribute)
+            var declared = level.GetCustomAttributes(inherit: false);
+            var hasDisable = false;
+
+            foreach (var attribute in declared)
             {
-                return new FeatureRequirements(IsCheckDisabled: true, Required: []);
+                if (attribute is DisableFeatureCheckAttribute)
+                {
+                    hasDisable = true;
+                    break;
+                }
+            }
+
+            if (hasDisable)
+            {
+                if (methodRequirements.Count == 0)
+                {
+                    return new FeatureRequirements(IsCheckDisabled: true, Required: []);
+                }
+
+                // A more-derived override declared [RequiresFeature], which wins over an inherited
+                // [DisableFeatureCheck]; stop walking so requirements below the base opt-out do not leak past it.
+                break;
+            }
+
+            foreach (var attribute in declared)
+            {
+                if (attribute is RequiresFeatureAttribute requiresFeature)
+                {
+                    methodRequirements.Add(requiresFeature);
+                }
             }
         }
 
-        var attributes = methodAttributes.OfType<RequiresFeatureAttribute>();
+        IEnumerable<RequiresFeatureAttribute> attributes = methodRequirements;
 
-        if (methodInfo.IsPublic)
+        if (methodInfo.IsPublic && methodInfo.DeclaringType is { } declaringType)
         {
-            var requiresFeatureAttributes = methodInfo
-                .DeclaringType!.GetCustomAttributes(inherit: true)
+            var requiresFeatureAttributes = declaringType
+                .GetCustomAttributes(inherit: true)
                 .OfType<RequiresFeatureAttribute>();
 
             // Union, not Concat: Attribute equality is value-based, so a requirement declared identically on
@@ -85,6 +117,47 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
         }
 
         return new FeatureRequirements(IsCheckDisabled: false, Required: [.. attributes]);
+    }
+
+    private static IEnumerable<MethodInfo> _EnumerateMethodOverrideChain(MethodInfo methodInfo)
+    {
+        yield return methodInfo;
+
+        if (!methodInfo.IsVirtual || methodInfo.DeclaringType is not { } declaringType)
+        {
+            yield break;
+        }
+
+        var target = methodInfo.IsGenericMethod ? methodInfo.GetGenericMethodDefinition() : methodInfo;
+        var root = target.GetBaseDefinition();
+
+        if (root == target || root.DeclaringType is not { } rootDeclaringType)
+        {
+            yield break;
+        }
+
+        const BindingFlags flags =
+            BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        for (
+            var type = declaringType.BaseType;
+            type is not null && rootDeclaringType.IsAssignableFrom(type);
+            type = type.BaseType
+        )
+        {
+            foreach (var candidate in type.GetMethods(flags))
+            {
+                if (
+                    candidate.IsVirtual
+                    && string.Equals(candidate.Name, methodInfo.Name, StringComparison.Ordinal)
+                    && candidate.GetBaseDefinition() == root
+                )
+                {
+                    yield return candidate;
+                    break;
+                }
+            }
+        }
     }
 
     private readonly record struct FeatureRequirements(bool IsCheckDisabled, RequiresFeatureAttribute[] Required);

@@ -23,7 +23,7 @@ internal sealed class SettingDefinitionSerializer(
     /// <inheritdoc/>
     public SettingDefinitionRecord Serialize(SettingDefinition setting)
     {
-        var providers = _SerializeProviders(setting.Providers);
+        var providers = _SerializeProviders(setting.Providers, setting.Name);
         _EnsureFits(setting.Name, _lengths.SettingDefinitionsNameMaxLength);
         _EnsureFits(setting.DisplayName, _lengths.SettingDefinitionsDisplayNameMaxLength);
         _EnsureFits(setting.Description, _lengths.SettingDefinitionsDescriptionMaxLength);
@@ -111,9 +111,28 @@ internal sealed class SettingDefinitionSerializer(
         }
     }
 
-    private static string? _SerializeProviders(List<string> providers)
+    private static string? _SerializeProviders(List<string> providers, string settingName)
     {
-        return providers.Count != 0 ? providers.JoinAsString(",") : null;
+        if (providers.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (var provider in providers)
+        {
+            Argument.IsNotNullOrWhiteSpace(
+                provider,
+                message: $"Setting '{settingName}' declares a blank provider name.",
+                paramName: nameof(providers)
+            );
+            Argument.IsTrue(
+                !provider.Contains(',', StringComparison.Ordinal),
+                $"Provider name '{provider}' on setting '{settingName}' cannot contain ','.",
+                paramName: nameof(providers)
+            );
+        }
+
+        return providers.JoinAsString(',');
     }
 }
 

@@ -23,6 +23,7 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
     private const string _AdvisoryMetadataStep = "4";
     private const string _OrdinalProviderKeyStep = "5";
     private const string _ScopesStep = "6";
+    private const string _OrdinalNamesStep = "7";
     private const string _TenantProviderIndex = "IX_PermissionGrants_TenantId_ProviderName_ProviderKey";
     private const string _ProviderIndex = "IX_PermissionGrants_ProviderName_ProviderKey";
 
@@ -119,9 +120,16 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
     private static string[] _MissingSteps(string release) =>
         release switch
         {
-            "0.80.0" => [_OrdinalProviderKeyStep, _ScopesStep],
-            "0.69.0" => [_AdvisoryMetadataStep, _OrdinalProviderKeyStep, _ScopesStep],
-            _ => [_TenantProviderIndexStep, _AdvisoryMetadataStep, _OrdinalProviderKeyStep, _ScopesStep],
+            "0.80.0" => [_OrdinalProviderKeyStep, _ScopesStep, _OrdinalNamesStep],
+            "0.69.0" => [_AdvisoryMetadataStep, _OrdinalProviderKeyStep, _ScopesStep, _OrdinalNamesStep],
+            _ =>
+            [
+                _TenantProviderIndexStep,
+                _AdvisoryMetadataStep,
+                _OrdinalProviderKeyStep,
+                _ScopesStep,
+                _OrdinalNamesStep,
+            ],
         };
 
     // The contribution as the release built it: each release omits the steps added after it, and

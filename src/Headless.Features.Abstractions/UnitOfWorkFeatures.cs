@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.UnitOfWork;
 
 namespace Headless.Features;
@@ -33,7 +34,10 @@ public sealed class UnitOfWorkFeatures
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined, or the provider is not registered or is read-only.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the write, or the target provider requires an active scope key (such as <c>"Edition"</c>
+    /// when no edition is active) and <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
         string name,
@@ -55,7 +59,10 @@ public sealed class UnitOfWorkFeatures
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the write, or the target provider requires an active scope key (such as <c>"Edition"</c>
+    /// when no edition is active) and <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
@@ -92,7 +99,10 @@ public sealed class UnitOfWorkFeatures
     /// the unit back: the database may already have ended its transaction.
     /// </exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the write, or the target provider requires an active scope key (such as <c>"Edition"</c>
+    /// when no edition is active) and <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider or the configured storage cannot write a versioned group inside a unit of work, or more than one
     /// provider is registered under the name.
@@ -121,6 +131,7 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task SetForTenantAsync(
         string name,
         string? value,
@@ -128,6 +139,8 @@ public sealed class UnitOfWorkFeatures
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
@@ -136,8 +149,11 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task GrantToTenantAsync(string name, string tenantId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(name, "true", FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
@@ -146,8 +162,11 @@ public sealed class UnitOfWorkFeatures
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
     public Task RevokeFromTenantAsync(string name, string tenantId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(tenantId);
+
         return SetAsync(name, "false", FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
@@ -157,6 +176,7 @@ public sealed class UnitOfWorkFeatures
     /// <param name="editionId">The edition id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="editionId" /> is <see langword="null" />.</exception>
     public Task SetForEditionAsync(
         string name,
         string? value,
@@ -164,6 +184,8 @@ public sealed class UnitOfWorkFeatures
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(editionId);
+
         return SetAsync(name, value, FeatureValueProviderNames.Edition, editionId, cancellationToken);
     }
 
@@ -181,6 +203,8 @@ public sealed class UnitOfWorkFeatures
     /// <exception cref="NotSupportedException">A writable provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(providerKey);
+
         return _features.DeleteAsync(_unitOfWork, providerName, providerKey, cancellationToken);
     }
 }

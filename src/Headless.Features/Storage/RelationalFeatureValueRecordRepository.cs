@@ -72,16 +72,17 @@ internal sealed class RelationalFeatureValueRecordRepository(
     /// <inheritdoc/>
     public async Task<FeatureValueRecord?> FindAsync(
         string name,
-        string? providerName,
+        string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(providerName);
         _ValidateScope(providerName, providerKey);
 
         // The unique indexes allow one row per scope; the order picks the same one if a schema lacks them.
         var sql =
-            $"{_select} WHERE {_name} = @Name AND {_NullSafeEquals(_providerName, "ProviderName")} "
+            $"{_select} WHERE {_name} = @Name AND {_providerName} = @ProviderName "
             + $"AND {_NullSafeEquals(_providerKey, "ProviderKey")} ORDER BY {tables.Column("Id")};";
 
         var rows = await _ReadAsync(
@@ -729,20 +730,11 @@ internal sealed class RelationalFeatureValueRecordRepository(
         });
     }
 
-    private static void _ValidateScope(string? providerName, string? providerKey)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsPortableKey(providerKey);
-    }
+    private static void _ValidateScope(string? providerName, string? providerKey) =>
+        FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
-    private static void _ValidateInsertedScopes(IReadOnlyCollection<FeatureValueRecord> inserted)
-    {
-        // Validate the whole batch before its first write so a caller-owned unit cannot keep a partial insert.
-        foreach (var record in inserted)
-        {
-            _ValidateScope(record.ProviderName, record.ProviderKey);
-        }
-    }
+    private static void _ValidateInsertedScopes(IReadOnlyCollection<FeatureValueRecord> inserted) =>
+        FeatureValueScopeValidation.ValidateInsertedScopes(inserted);
 
     private void _AddScope(DbCommand command, string providerName, string? providerKey)
     {

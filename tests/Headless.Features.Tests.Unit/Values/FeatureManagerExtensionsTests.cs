@@ -399,5 +399,155 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             .GetAllAsync(names, FeatureValueProviderNames.DefaultValue, null, false, AbortToken);
     }
 
+    [Fact]
+    public void should_expose_trailing_optional_cancellation_token_on_every_scoped_async_extension()
+    {
+        // given
+        Type[] extensionTypes =
+        [
+            typeof(EditionFeatureManagerExtensions),
+            typeof(TenantFeatureManagerExtensions),
+            typeof(DefaultValueFeatureManagerExtensions),
+        ];
+
+        // when
+        var missingTokenMethods = extensionTypes
+            .SelectMany(t =>
+                t.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                    .Where(m =>
+                    {
+                        if (!typeof(Task).IsAssignableFrom(m.ReturnType))
+                        {
+                            return false;
+                        }
+
+                        var parameters = m.GetParameters();
+                        return parameters.Length == 0
+                            || parameters[^1].ParameterType != typeof(CancellationToken)
+                            || !parameters[^1].HasDefaultValue;
+                    })
+                    .Select(m => $"{t.Name}.{m.Name}({string.Join(", ", m.GetParameters().Select(p => p.Name))})")
+            )
+            .ToList();
+
+        // then
+        missingTokenMethods.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_forward_cancellation_token_on_scoped_single_and_all_extensions()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var token = cts.Token;
+
+        // when
+        await _featureManager.GetForEditionAsync("F1", "ed-1", fallback: false, cancellationToken: token);
+        await _featureManager.GetAllForEditionAsync("ed-1", fallback: false, cancellationToken: token);
+        await _featureManager.SetForEditionAsync("F1", "v1", "ed-1", cancellationToken: token);
+        await _featureManager.GrantToEditionAsync("F1", "ed-1", cancellationToken: token);
+        await _featureManager.RevokeFromEditionAsync("F1", "ed-1", cancellationToken: token);
+
+        await _featureManager.GetForTenantAsync("F1", "t-1", fallback: false, cancellationToken: token);
+        await _featureManager.GetAllForTenantAsync("t-1", fallback: false, cancellationToken: token);
+        await _featureManager.SetForTenantAsync("F1", "v1", "t-1", cancellationToken: token);
+        await _featureManager.GrantToTenantAsync("F1", "t-1", cancellationToken: token);
+        await _featureManager.RevokeFromTenantAsync("F1", "t-1", cancellationToken: token);
+
+        await _featureManager.GetDefaultAsync("F1", fallback: false, cancellationToken: token);
+
+        // then
+        await _featureManager.Received(1).GetAsync("F1", FeatureValueProviderNames.Edition, "ed-1", false, token);
+        await _featureManager.Received(1).GetAllAsync(FeatureValueProviderNames.Edition, "ed-1", false, token);
+        await _featureManager.Received(1).SetAsync("F1", "v1", FeatureValueProviderNames.Edition, "ed-1", token);
+        await _featureManager.Received(1).SetAsync("F1", "true", FeatureValueProviderNames.Edition, "ed-1", token);
+        await _featureManager.Received(1).SetAsync("F1", "false", FeatureValueProviderNames.Edition, "ed-1", token);
+
+        await _featureManager.Received(1).GetAsync("F1", FeatureValueProviderNames.Tenant, "t-1", false, token);
+        await _featureManager.Received(1).GetAllAsync(FeatureValueProviderNames.Tenant, "t-1", false, token);
+        await _featureManager.Received(1).SetAsync("F1", "v1", FeatureValueProviderNames.Tenant, "t-1", token);
+        await _featureManager.Received(1).SetAsync("F1", "true", FeatureValueProviderNames.Tenant, "t-1", token);
+        await _featureManager.Received(1).SetAsync("F1", "false", FeatureValueProviderNames.Tenant, "t-1", token);
+
+        await _featureManager.Received(1).GetAsync("F1", FeatureValueProviderNames.DefaultValue, null, false, token);
+    }
+
+    [Fact]
+    public async Task should_reject_null_explicit_scope_keys_without_calling_manager()
+    {
+        // given
+        string[] names = ["F1"];
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["F1"] = "true" };
+
+        (Func<Task> Call, string ParamName)[] cases =
+        [
+            (
+                async () => _ = await _featureManager.GetForTenantAsync("F1", null!, cancellationToken: AbortToken),
+                "tenantId"
+            ),
+            (
+                async () =>
+                    _ = await _featureManager.GetAllForTenantAsync((string)null!, cancellationToken: AbortToken),
+                "tenantId"
+            ),
+            (
+                async () => _ = await _featureManager.GetAllForTenantAsync(names, null!, cancellationToken: AbortToken),
+                "tenantId"
+            ),
+            (() => _featureManager.SetForTenantAsync("F1", "true", null!, AbortToken), "tenantId"),
+            (() => _featureManager.SetAllForTenantAsync(values, null!, AbortToken), "tenantId"),
+            (() => _featureManager.DeleteForTenantAsync(null!, AbortToken), "tenantId"),
+            (() => _featureManager.GrantToTenantAsync("F1", null!, AbortToken), "tenantId"),
+            (() => _featureManager.GrantToTenantAsync(names, null!, AbortToken), "tenantId"),
+            (() => _featureManager.RevokeFromTenantAsync("F1", null!, AbortToken), "tenantId"),
+            (() => _featureManager.RevokeFromTenantAsync(names, null!, AbortToken), "tenantId"),
+            (
+                async () => _ = await _featureManager.GetForEditionAsync("F1", null!, cancellationToken: AbortToken),
+                "editionId"
+            ),
+            (
+                async () =>
+                    _ = await _featureManager.GetAllForEditionAsync((string)null!, cancellationToken: AbortToken),
+                "editionId"
+            ),
+            (
+                async () =>
+                    _ = await _featureManager.GetAllForEditionAsync(names, null!, cancellationToken: AbortToken),
+                "editionId"
+            ),
+            (() => _featureManager.DeleteForEditionAsync(null!, AbortToken), "editionId"),
+            (() => _featureManager.SetForEditionAsync("F1", "true", null!, AbortToken), "editionId"),
+            (() => _featureManager.SetAllForEditionAsync(values, null!, AbortToken), "editionId"),
+            (() => _featureManager.GrantToEditionAsync("F1", null!, AbortToken), "editionId"),
+            (() => _featureManager.GrantToEditionAsync(names, null!, AbortToken), "editionId"),
+            (() => _featureManager.RevokeFromEditionAsync("F1", null!, AbortToken), "editionId"),
+            (() => _featureManager.RevokeFromEditionAsync(names, null!, AbortToken), "editionId"),
+            (
+                () => _featureManager.GrantAsync("F1", FeatureValueProviderNames.Tenant, null!, AbortToken),
+                "providerKey"
+            ),
+            (
+                () => _featureManager.GrantAsync(names, FeatureValueProviderNames.Tenant, null!, AbortToken),
+                "providerKey"
+            ),
+            (
+                () => _featureManager.RevokeAsync("F1", FeatureValueProviderNames.Tenant, null!, AbortToken),
+                "providerKey"
+            ),
+            (
+                () => _featureManager.RevokeAsync(names, FeatureValueProviderNames.Tenant, null!, AbortToken),
+                "providerKey"
+            ),
+        ];
+
+        // when / then
+        foreach (var (call, paramName) in cases)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName(paramName);
+        }
+
+        _featureManager.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion Scoped batch extensions
 }

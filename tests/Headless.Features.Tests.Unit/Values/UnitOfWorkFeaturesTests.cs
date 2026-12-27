@@ -96,6 +96,31 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessFeatures*");
     }
 
+    [Fact]
+    public async Task should_reject_null_explicit_scope_keys_without_calling_unit_feature()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkFeatures>().Returns(_feature);
+        var features = _unit.Features;
+
+        (Func<Task> Call, string ParamName)[] cases =
+        [
+            (() => features.SetForTenantAsync("Seats", "5", null!, AbortToken), "tenantId"),
+            (() => features.GrantToTenantAsync("Api", null!, AbortToken), "tenantId"),
+            (() => features.RevokeFromTenantAsync("Sso", null!, AbortToken), "tenantId"),
+            (() => features.SetForEditionAsync("Seats", "50", null!, AbortToken), "editionId"),
+            (() => features.DeleteAsync("Tenant", null!, AbortToken), "providerKey"),
+        ];
+
+        // when / then
+        foreach (var (call, paramName) in cases)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName(paramName);
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
     private static IReadOnlyDictionary<string, string?> _One(string name, string value)
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>

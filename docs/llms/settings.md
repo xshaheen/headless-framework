@@ -118,7 +118,7 @@ Scoped helpers on `ISettingManager`:
 - `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch), `GetInConfigurationAsync`, `GetAllInConfigurationAsync` (all or named batch).
 - `IsTrueAsync`, `IsFalseAsync`, `GetAsync<T>` (deserializes JSON), and `SetAsync<T>` (serializes to JSON).
 
-The tenant or user id comes after the name and the value, as in `SetForTenantAsync(name, value, tenantId)` and `GetForUserAsync(name, userId)`. All of them are strings, so a call that passes the id first compiles. It then throws `ConflictException` with `g:setting_not_defined`, and the message names the id instead of a setting.
+The tenant or user id comes after the name and the value, as in `SetForTenantAsync(name, value, tenantId)` and `GetForUserAsync(name, userId)`. All of them are strings, so a call that passes the id first compiles. It then throws `ConflictException` with `g:setting_not_defined`, and the message names the id instead of a setting. Every explicit `*ForTenantAsync` and `*ForUserAsync` helper (and the corresponding `unit.Settings` helpers) rejects a `null` id with `ArgumentNullException` instead of acting on the ambient tenant or user; use the `*ForCurrentTenant*` / `*ForCurrentUser*` or `*ForTenantOrGlobalAsync` helpers when no explicit id is supplied.
 
 A non-generic scoped `Get*` helper returns the raw `string?`. A generic `Get*<T>` helper deserializes the JSON value to `T`. The `GetAll*` helpers return `IReadOnlyList<SettingValue>`.
 
@@ -129,7 +129,7 @@ Resolved values are cached in the registered `ICache` for `ValueCacheExpiration`
 - A write through `ISettingManager`, the EF `ISettingValueRecordRepository`, or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
 - When a `unit.Settings` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `ISettingValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
 - When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `SettingChangedMessage`. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration` or until a retry clears it.
-- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value.
+- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value. Repeating `unit.Settings.DeleteAsync` does the same repair after its commit, and logs a fault as warning `FailedToCheckSettingCacheAfterDelete` instead of throwing it.
 - A retried `DeleteAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until `ValueCacheExpiration`. It is served only if the definition returns before then, or to a direct `ISettingValueStore` read. Clear it with `ISettingValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `SettingChangedMessage` lists the names.
 - The cache keeps the last committed value even when two writers' cache updates land in the opposite order to their commits. Each write costs one extra repository read for that.
 - A hybrid cache's peers learn of a write through its backplane, so the window between nodes is the backplane's.
@@ -472,12 +472,12 @@ Set them with `setup.ConfigureOptions()` (binding `Headless:Settings`), `setup.C
 | `ValueCacheExpiration` | 5 hours | Lifetime of a cached value. Bounds how long a write that bypasses the cache stays invisible |
 | `IsDynamicSettingStoreEnabled` | `false` | Read definitions from the database. See [Static and dynamic definition stores](#static-and-dynamic-definition-stores) |
 | `SaveStaticSettingsToDatabase` | `true` | The `SettingDefinitions` seeder saves static definitions when the host seeds |
-| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |
+| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked. `TimeSpan.Zero` re-checks the stamp on every read; a negative value is refused at startup |
 | `CrossApplicationsCommonLockKey` | `settings:common_update_lock` | Distributed lock key for definition saves shared across applications |
 | `CrossApplicationsCommonLockExpiration`, `ApplicationSaveLockExpiration` | 10 minutes | Lock lifetimes for definition saves |
 | `CrossApplicationsCommonLockAcquireTimeout`, `ApplicationSaveLockAcquireTimeout` | 5 minutes | How long a definition save waits for its lock |
 
-The validator rejects an empty lock key and a zero or negative expiry.
+The validator rejects an empty lock key, a negative `DynamicDefinitionsMemoryCacheExpiration`, and a zero or negative value for every other expiry.
 
 #### SettingsStorageOptions
 
@@ -592,9 +592,9 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 
 - Register a singleton `IDbContextFactory<TContext>`: `AddDbContextFactory<TContext>()` or `AddPooledDbContextFactory<TContext>()` for a plain `DbContext`, or `AddHeadlessDbContext<TContext>()` or `AddHeadlessDbContextPool<TContext>()` for a `HeadlessDbContext`. All four register a singleton factory by default.
 - `modelBuilder.ConfigureHeadlessSettings(this)` reads `SettingsStorageOptions` from the context's service provider and picks the naming style from the database provider: snake_case on Npgsql, PascalCase elsewhere. When you already hold the options, call `ConfigureHeadlessSettings(options, HeadlessStorageNaming.ForProvider(Database.ProviderName))` (namespace `Headless.Hosting`).
-- On SQL Server, `ConfigureHeadlessSettings(this)` sets `SettingValueRecord.ProviderKey` to `Latin1_General_100_BIN2` so keys that differ in case or accent identify separate scopes. It sets the same collation on `SettingValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `SettingsStorageOptions` directly or map the entities yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row column. Without the collation, writes to keys that differ only in case wait for each other.
-- Startup throws `InvalidOperationException` if the SQL Server model gives `SettingValueRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the column inherits it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering the column. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
+- On SQL Server, `ConfigureHeadlessSettings(this)` sets `Latin1_General_100_BIN2` on `SettingValueRecord.Name`, `SettingValueRecord.ProviderName`, `SettingValueRecord.ProviderKey`, and `SettingDefinitionRecord.Name` so names and keys that differ in case or accent stay distinct. It sets the same collation on `SettingValueScope.ProviderName` and `SettingValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `SettingsStorageOptions` directly or map the entities yourself, set those column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row columns. Without the collation on the lock table, writes to scopes that differ only in case wait for each other.
+- Startup throws `InvalidOperationException` if the SQL Server model gives any of those value or definition columns a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering `ProviderKey`. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
 - `SettingsStorageOptions` defaults: `Schema = "headless"`, shared by every Headless feature (see [Shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)). Table names default by convention. See [Column lengths](#column-lengths).
 - Identifier names are validated against cross-provider rules.
 
@@ -652,7 +652,7 @@ builder.Services.AddHeadlessSettings(setup =>
 | Option | Default | Description |
 | --- | --- | --- |
 | `ConnectionString` | `""` | PostgreSQL connection string. Required |
-| `CommandTimeout` | 30 seconds | Timeout for each command |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
@@ -708,13 +708,13 @@ builder.Services.AddHeadlessSettings(setup =>
 | Option | Default | Description |
 | --- | --- | --- |
 | `ConnectionString` | `""` | SQL Server connection string. Required |
-| `CommandTimeout` | 30 seconds | Timeout for each command |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
 ### Design and runtime behavior
 
-- The schema is four steps, `Settings/1` (tables), `Settings/2` (indexes), `Settings/3` (ordinal provider key collation, which rebuilds the value indexes), and `Settings/4` (scope lock table), that `resources provision` applies. Names are PascalCase.
+- The schema is five steps, `Settings/1` (tables), `Settings/2` (indexes), `Settings/3` (ordinal provider key collation, which rebuilds the value indexes), `Settings/4` (scope lock table), and `Settings/5` (ordinal setting and provider names, which rebuilds the indexes and the scope table's primary key), that `resources provision` applies. Names are PascalCase.
 - A host start only verifies the steps and fails fast when one is missing.
 - SQL Server ignores trailing spaces when it compares keys. The store refuses such keys on every provider, so a value never resolves differently between PostgreSQL and SQL Server.
 - A direct call to this provider's value repository bypasses the value cache. Write through `ISettingManager` or `unit.Settings`.

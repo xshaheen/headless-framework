@@ -99,7 +99,7 @@ Place a custom provider with one of two calls. Both work whether they run before
 
 ### Edition resolution outside a request
 
-The `Edition` provider reads the edition of the ambient tenant. It takes the edition claim (`UserClaimTypes.EditionId`) from the current principal only when that principal belongs to the tenant: its `tenant_id` claim matches `ICurrentTenant.Id` or is absent, and the manager has not switched to another tenant for the call.
+The `Edition` provider reads the edition of the ambient tenant. It takes the edition claim (`UserClaimTypes.EditionId`) from the current principal only when that principal belongs to the tenant: its `tenant_id` claim matches `ICurrentTenant.Id` or is absent (which also lets a host-only or single-tenant app carry per-user editions without a tenant), and the manager has not switched to another tenant for the call.
 
 Otherwise, and whenever no principal exists (a job or a message consumer restores the tenant, not the principal, and a worker host registers no `ICurrentPrincipalAccessor`), the provider calls your `ITenantEditionResolver`, if you registered one:
 
@@ -107,7 +107,7 @@ Otherwise, and whenever no principal exists (a job or a message consumer restore
 builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
 ```
 
-`ITenantEditionResolver.GetEditionIdAsync(tenantId, cancellationToken)` maps a tenant id to its edition id. Without a resolver, those reads see no edition value. The framework calls the resolver when a requested feature still needs an edition value. Cache its answer if resolving the edition requires I/O.
+`ITenantEditionResolver.GetEditionIdAsync(tenantId, cancellationToken)` maps a tenant id to its edition id. Without a resolver, those reads see no edition value. The framework calls the resolver when a requested feature still needs an edition value. Cache its answer if resolving the edition requires I/O. A write to `Edition` without a provider key goes to the active edition. When none is active, it throws `InvalidOperationException`: pass the edition id instead.
 
 `GetForTenantAsync(name, tenantId)` and `GetAllForTenantAsync(tenantId)` with fallback read the edition of `tenantId`, not the caller's. A write for a named tenant stores the value it receives and never asks for that tenant's edition.
 
@@ -115,7 +115,7 @@ builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
 
 By default, definitions come only from code, built once and held in memory.
 
-Set `IsDynamicFeatureStoreEnabled = true` only when definitions must change at runtime without a redeploy. The dynamic store then reads definitions from the database and caches them in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), coordinating instances through a distributed cache stamp and a distributed lock. The `FeatureDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With the dynamic store off, the warm-up does nothing and does not hold readiness.
+Set `IsDynamicFeatureStoreEnabled = true` only when definitions must change at runtime without a redeploy. The dynamic store then reads definitions from the database and caches them in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds; `TimeSpan.Zero` re-checks the stamp on every read, and a negative value is refused at startup), coordinating instances through a distributed cache stamp and a distributed lock. The `FeatureDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With the dynamic store off, the warm-up does nothing and does not hold readiness.
 
 ### Value caching
 
@@ -125,7 +125,7 @@ Resolved values are cached in the registered `ICache`, or in the named cache `Fe
 - A write through `unit.Features` updates the cache only after its unit commits. A rolled-back unit leaves the cache unchanged.
 - When a `unit.Features` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `IFeatureValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateFeatureCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires (5 hours).
 - When any other `IFeatureManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. A delete that throws this way has already published its `FeatureChangedMessage`. When the removal fails too, it logs error `FailedToRemoveFeatureCacheAfterFailedSync`, and the old value stays cached until the entry expires or until a retry clears it.
-- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value.
+- Retry a delete that threw until it succeeds. The retry clears the deleted values the first call left cached, also when another writer has added a value to the scope in between, and `DeleteAsync(providerName, providerKey)` announces the names it cleared. It keeps throwing while the shared tier of a hybrid cache cannot be reached. The one exception is a scope delete on another instance: it trusts each name its local tier already holds as empty and does not check that name's shared entry, so retry on the instance that threw. When a fault hides the entries from a scope delete, or another caller reads the scope while the delete runs, it also announces defined names that may have held no value. Repeating `unit.Features.DeleteAsync` does the same repair after its commit, and logs a fault as warning `FailedToCheckFeatureCacheAfterDelete` instead of throwing it.
 - A retried `DeleteAsync(providerName, providerKey)` clears only names that still have a definition. A deleted value whose definition is gone stays cached until the entry expires. It is served only if the definition returns before then, or to a direct `IFeatureValueStore` read. Clear it with `IFeatureValueStore.DeleteAsync(name, providerName, providerKey)`. The first call's `FeatureChangedMessage` lists the names.
 - A direct write to the EF `IFeatureValueRecordRepository` also updates the cache.
 - A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale.
@@ -378,7 +378,7 @@ public sealed class TenantOnboardingService(IFeatureManager features)
 - `GetAllAsync(providerName, …)`, `GetAllAsync(featureNames, providerName, …)`, `GetAllForTenantAsync`, `GetAllForEditionAsync`, and `GetAllDefaultAsync` read one provider's values (all definitions or a named batch) and return `IReadOnlyList<FeatureValue>`.
 - Extension members on `IFeatureManager`: `IsEnabledAsync`, `GetAsync<T>`, `EnsureEnabledAsync`, `GrantAsync`, `RevokeAsync` (single name or batch). The multi-name `IsEnabledAsync(requiresAll, featureNames)` and `EnsureEnabledAsync(requiresAll, featureNames)` read every name in one `GetAllAsync` call.
 - `EnsureEnabledAsync` throws `ConflictException` for a disabled feature. The Headless exception handler returns it as 409 with error code `g:feature_currently_not_available` (`FeatureErrors.Codes.FeatureCurrentlyNotAvailable`).
-- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` (single or batch), `RevokeFromTenantAsync` (single or batch), `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`, `*FromEditionAsync`). Default members: `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch).
+- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` (single or batch), `RevokeFromTenantAsync` (single or batch), `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`, `*FromEditionAsync`). Default members: `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch). Every explicit-key helper (`*ForTenant*`, `*ToTenant*`, `*FromTenant*`, `*ForEdition*`, `*ToEdition*`, `*FromEdition*`, `GrantAsync`, `RevokeAsync`, and the corresponding `unit.Features` helpers) rejects a `null` identifier with `ArgumentNullException` instead of falling back to the ambient tenant or edition.
 - `FeatureValueProviderNames` holds the constants `Tenant`, `Edition`, and `DefaultValue`.
 - `FeatureGroupDefinition.GetFlatFeatures()` lists a group's features depth first.
 
@@ -443,14 +443,14 @@ services.AddHeadlessFeatures(setup =>
         // Enable the dynamic definition store (default: false)
         options.IsDynamicFeatureStoreEnabled = false;
 
-        // How long dynamic definitions stay in the in-process cache before the distributed stamp is re-checked (default: 30 seconds)
+        // How long dynamic definitions stay in the in-process cache before the distributed stamp is re-checked (default: 30 seconds; TimeSpan.Zero re-checks on every read, negative refused at startup)
         options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.FromSeconds(30);
     });
     setup.UseEntityFramework<AppDbContext>();
 });
 ```
 
-The validator rejects an empty lock key and a zero or negative expiry.
+The validator rejects an empty lock key, a negative `DynamicDefinitionsMemoryCacheExpiration`, a zero or negative value for every other expiry, and a white-space-only `FeatureValueCacheName`.
 
 #### FeaturesStorageOptions
 
@@ -552,7 +552,7 @@ It resolves for the principal and tenant in the `PrincipalContext`, not the ambi
 A feature gate is an ASP.NET Core authorization requirement. `AddHeadlessFeatures` plus the host's ordinary `AddAuthorization()` and `UseAuthorization()` enforce it. No other registration exists.
 
 - **Declare a gate.** Use `[RequiresFeature]` on a controller, an action, or a Minimal API handler. Use `.WithMetadata(new RequiresFeatureAttribute(...))` on an endpoint, a route group, or `MapControllers()`. Or use a policy: `.RequireAuthorization(policy => policy.RequireFeatures(...))`, or `options.AddPolicy("Reports", policy => policy.RequireFeatures("Reports"))`.
-- **Several names.** `RequiresFeatureAttribute` passes when any listed feature is on. Set `IsAnd = true` to require all. `RequireFeatures(requiresAll: true, ...)` does the same for a policy. An attribute with no names adds no requirement. A `FeatureRequirement` with no names throws `ArgumentException`.
+- **Several names.** `RequiresFeatureAttribute` passes when any listed feature is on. Set `IsAnd = true` to require all. `RequireFeatures(requiresAll: true, ...)` does the same for a policy. An attribute with no names adds no requirement. A `FeatureRequirement` with no names, or with a null or white-space name, throws `ArgumentException` (`ArgumentNullException` for a null array or element).
 - **Stacking.** Each attribute or policy adds its own requirement. A controller gate and an action gate, or a group gate and an endpoint gate, must both pass.
 - **Opt out.** `[DisableFeatureCheck]` on an action or handler, or `.WithMetadata(new DisableFeatureCheckAttribute())`, skips every feature requirement on that endpoint, however it was declared. Other policies still apply.
 - **Which shape.** The attribute and metadata shapes keep the fallback policy in force on the endpoint. `RequireAuthorization(policy => ...)` gives the endpoint its own authorization data, so the fallback policy no longer applies there. Prefer the metadata shape when the fallback policy matters.
@@ -562,7 +562,7 @@ A feature gate is an ASP.NET Core authorization requirement. `AddHeadlessFeature
 - **403 at the endpoint, 409 in code.** The endpoint gate fails like any authorization requirement. `IFeatureManager.EnsureEnabledAsync` in application code is a business rule: it throws `ConflictException`, returned as 409 with `g:feature_currently_not_available`.
 - **Fail-closed wiring.** When the host never calls `UseAuthorization()`, `WebApplication` adds the authorization middleware itself. A host that never calls `AddAuthorization()` fails at startup instead of serving gated endpoints unchecked. `AddControllers()` calls `AddAuthorization()` for you.
 - **Middleware order.** Call `UseAuthorization()` after `UseRouting()`, and `UseStatusCodesRewriter()` before it. A host that calls `UseRouting()` without `UseAuthorization()`, or with the implicit middleware ahead of routing, skips feature requirements.
-- **Outside HTTP.** An interceptor or a job checks the same attributes through `IMethodInvocationFeatureCheckerService.CheckAsync(context, cancellationToken)`, which reads the `[RequiresFeature]` attributes of a method and, for a public method, its declaring type. Or call `IFeatureManager.EnsureEnabledAsync` directly.
+- **Outside HTTP.** An interceptor or a job checks the same attributes through `IMethodInvocationFeatureCheckerService.CheckAsync(context, cancellationToken)`, which reads the `[RequiresFeature]` attributes of a method and, for a public method with a declaring type, its declaring type. On an override chain, an attribute declared directly on the method wins over one it inherits from a base method. Or call `IFeatureManager.EnsureEnabledAsync` directly.
 - **Cost.** One request reads every feature its requirements name in one `GetAllAsync` call.
 
 ```csharp
@@ -652,9 +652,9 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 
 - `ConfigureHeadlessFeatures(this)` reads `FeaturesStorageOptions` from the context's service provider and picks the naming style from the database provider: snake_case on Npgsql, PascalCase on every other provider.
 - `ConfigureHeadlessFeatures(FeaturesStorageOptions options, StorageNamingStyle style)` takes options you already hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessFeatures(this)` sets `FeatureValueRecord.ProviderKey` to `Latin1_General_100_BIN2` so keys that differ in case or accent identify separate scopes. It sets the same collation on `FeatureValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `FeaturesStorageOptions` directly or map the entities yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row column. Without the collation, writes to keys that differ only in case wait for each other.
-- Startup throws `InvalidOperationException` if the SQL Server model gives `FeatureValueRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the column inherits it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering the column. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
+- On SQL Server, `ConfigureHeadlessFeatures(this)` sets `Latin1_General_100_BIN2` on `FeatureValueRecord.Name`, `FeatureValueRecord.ProviderName`, `FeatureValueRecord.ProviderKey`, `FeatureDefinitionRecord.GroupName`, `FeatureDefinitionRecord.Name`, and `FeatureGroupDefinitionRecord.Name` so names and keys that differ in case or accent stay distinct. It sets the same collation on `FeatureValueScope.ProviderName` and `FeatureValueScope.ProviderKey`, so those scopes also have separate lock rows. If you pass `FeaturesStorageOptions` directly or map the entities yourself, set those column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the lock-row columns. Without the collation on the lock table, writes to scopes that differ only in case wait for each other.
+- Startup throws `InvalidOperationException` if the SQL Server model gives any of those value or definition columns a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `ProviderKey IS NULL` before altering `ProviderKey`. Recreate the index afterward. EF Core only rebuilds indexes that list `ProviderKey` as a key or included column.
 - `FeaturesStorageOptions` defaults: `Schema = "headless"`, the schema every Headless feature shares (see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features)). Table names default to `feature_values`, `feature_value_scopes`, `feature_definitions`, and `feature_group_definitions` on PostgreSQL, and `FeatureValues`, `FeatureValueScopes`, `FeatureDefinitions`, and `FeatureGroupDefinitions` elsewhere. See [Column lengths](#column-lengths).
 - Identifier names are validated against SQL Server rules, the stricter set.
 
@@ -714,7 +714,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | PostgreSQL connection string (required). |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
@@ -771,11 +771,11 @@ builder.Services.AddHeadlessFeatures(setup =>
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | SQL Server connection string (required). |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
 ### Runtime behavior
 
-- `resources provision` applies three schema steps through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables, indexes, and table types), `Features/2` (ordinal provider key collation, which rebuilds the value indexes), and `Features/3` (scope lock table). Names are PascalCase.
+- `resources provision` applies four schema steps through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts): `Features/1` (tables, indexes, and table types), `Features/2` (ordinal provider key collation, which rebuilds the value indexes), `Features/3` (scope lock table), and `Features/4` (ordinal feature, group, and provider names, which rebuilds the indexes and the scope table's primary key). Names are PascalCase.
 - The host start only verifies the steps. See [Resource provisioning](utilities.md#resource-provisioning).

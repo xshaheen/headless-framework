@@ -31,11 +31,16 @@ public sealed class FeatureRequirement : IAuthorizationRequirement
     /// <param name="requiresAll">
     /// <see langword="true"/> to require every feature; <see langword="false"/> to require at least one.
     /// </param>
-    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="featureNames"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or any element of <paramref name="featureNames"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="featureNames"/> is empty or contains an empty or white-space feature name.</exception>
     public FeatureRequirement(string[] featureNames, bool requiresAll)
     {
         Argument.IsNotNullOrEmpty(featureNames);
+
+        foreach (var featureName in featureNames)
+        {
+            Argument.IsNotNullOrWhiteSpace(featureName, paramName: nameof(featureNames));
+        }
 
         FeatureNames = featureNames;
         RequiresAll = requiresAll;

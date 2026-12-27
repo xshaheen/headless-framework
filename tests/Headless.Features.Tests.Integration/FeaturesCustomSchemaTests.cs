@@ -100,8 +100,12 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         const string value = "true";
 
         // when
-        await featureManager.SetForEditionAsync(_FeatureName, value, editionId);
-        var storedValue = await featureManager.GetForEditionAsync(_FeatureName, editionId);
+        await featureManager.SetForEditionAsync(_FeatureName, value, editionId, cancellationToken: AbortToken);
+        var storedValue = await featureManager.GetForEditionAsync(
+            _FeatureName,
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then
         storedValue.Value.Should().Be(value);

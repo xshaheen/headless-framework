@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Features;
+using Headless.Features.PostgreSql;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -287,6 +288,22 @@ public sealed class FeaturesStorageOptionsTests
         scopeEntity.Should().NotBeNull();
         scopeEntity!.GetSchema().Should().Be("custom_features");
         scopeEntity.GetTableName().Should().Be("custom_feature_value_scopes");
+    }
+
+    [Theory]
+    [InlineData(500, 1)]
+    [InlineData(1500, 2)]
+    [InlineData(30000, 30)]
+    public void should_round_up_relational_command_timeout_to_whole_seconds(int milliseconds, int expectedSeconds)
+    {
+        // given
+        var options = new PostgreSqlFeaturesOptions { CommandTimeout = TimeSpan.FromMilliseconds(milliseconds) };
+
+        // when
+        var seconds = options.CommandTimeoutSeconds;
+
+        // then
+        seconds.Should().Be(expectedSeconds);
     }
 
     private sealed class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(options);

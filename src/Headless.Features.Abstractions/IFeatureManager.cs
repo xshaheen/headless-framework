@@ -107,6 +107,10 @@ public interface IFeatureManager
     /// <exception cref="Headless.Primitives.ConflictException">
     /// The feature is not defined, the specified provider is not registered, or the provider is read-only.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The target provider requires an active scope key (such as <c>"Edition"</c> when no edition is active) and
+    /// <paramref name="providerKey"/> is <see langword="null"/>.
+    /// </exception>
     Task SetAsync(
         string name,
         string? value,
@@ -137,6 +141,10 @@ public interface IFeatureManager
     /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature in <paramref name="values"/> is not defined, the specified provider is not registered, or the
     /// provider is read-only.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The target provider requires an active scope key (such as <c>"Edition"</c> when no edition is active) and
+    /// <paramref name="providerKey"/> is <see langword="null"/>.
     /// </exception>
     Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
@@ -215,6 +223,10 @@ public interface IFeatureManager
     /// </exception>
     /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The target provider requires an active scope key (such as <c>"Edition"</c> when no edition is active) and
+    /// <paramref name="providerKey"/> is <see langword="null"/>.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.

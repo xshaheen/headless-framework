@@ -23,7 +23,10 @@ public interface IEnlistableFeatureValueProvider : IFeatureValueProvider
     /// <param name="values">The feature definitions and the values to store.</param>
     /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
-    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the writes, or this provider requires a provider key (for example an edition write),
+    /// <paramref name="providerKey"/> is <see langword="null"/>, and no scope key is active.
+    /// </exception>
     Task SetAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,
@@ -39,7 +42,10 @@ public interface IEnlistableFeatureValueProvider : IFeatureValueProvider
     /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
-    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the delete, or this provider requires a provider key (for example an edition write),
+    /// <paramref name="providerKey"/> is <see langword="null"/>, and no scope key is active.
+    /// </exception>
     Task<IReadOnlyList<string>> DeleteAllEnlistedAsync(
         IUnitOfWork unitOfWork,
         string? providerKey,
@@ -57,7 +63,10 @@ public interface IEnlistableFeatureValueProvider : IFeatureValueProvider
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
     /// <exception cref="System.Data.DBConcurrencyException">The group changed after the version was read.</exception>
-    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit cannot host the writes, or this provider requires a provider key (for example an edition write),
+    /// <paramref name="providerKey"/> is <see langword="null"/>, and no scope key is active.
+    /// </exception>
     /// <exception cref="NotSupportedException">This provider cannot write a versioned group inside a unit of work.</exception>
     Task<string> SetAllVersionedEnlistedAsync(
         IUnitOfWork unitOfWork,

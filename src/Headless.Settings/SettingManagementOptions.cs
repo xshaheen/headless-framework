@@ -64,7 +64,8 @@ public sealed class SettingManagementOptions
 
     /// <summary>
     /// Gets or sets how long the local in-memory definition cache is considered fresh before re-checking
-    /// the distributed stamp. Default: 30 seconds.
+    /// the distributed stamp. <see cref="TimeSpan.Zero"/> re-checks the stamp on every read; a negative value is
+    /// refused at startup. Default: 30 seconds.
     /// </summary>
     public TimeSpan DynamicDefinitionsMemoryCacheExpiration { get; set; } = TimeSpan.FromSeconds(30);
 }
@@ -83,5 +84,6 @@ internal sealed class SettingManagementOptionsValidator : AbstractValidator<Sett
         RuleFor(x => x.SettingsHashCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonSettingsUpdatedStampCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonSettingsUpdatedStampCacheKey).NotEmpty();
+        RuleFor(x => x.DynamicDefinitionsMemoryCacheExpiration).GreaterThanOrEqualTo(TimeSpan.Zero);
     }
 }

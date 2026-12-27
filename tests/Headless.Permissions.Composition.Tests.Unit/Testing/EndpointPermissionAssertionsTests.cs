@@ -219,6 +219,12 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [InlineData("anonymous-base-controller", "GET /mvc/derived (")]
     [InlineData("anonymous-controller-over-authorized-base", null)]
     [InlineData("anonymous-action-in-authorized-map-controllers", null)]
+    [InlineData("three-level-anonymous-mid-override", "GET /mvc/override-voided (")]
+    [InlineData("three-level-authorize-mid-override-under-anonymous-base", "GET /mvc/override-mid-voided (")]
+    [InlineData("three-level-authorize-mid-override-opened-by-leaf", null)]
+    [InlineData("generic-base-anonymous-mid-override", "GET /mvc/generic-override-voided (")]
+    [InlineData("non-overridden-action", null)]
+    [InlineData("new-hiding-action-over-anonymous-base-method", null)]
     public async Task should_apply_allow_anonymous_by_scope_on_controller_actions(string shape, string? failingEndpoint)
     {
         // given
@@ -228,6 +234,15 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "anonymous-controller" => [typeof(AnonymousControllerWithPermissionAction)],
                 "anonymous-base-controller" => [typeof(PermissionOverAnonymousBaseController)],
                 "anonymous-controller-over-authorized-base" => [typeof(AnonymousOverPermissionBaseController)],
+                "three-level-anonymous-mid-override" => [typeof(LeafOverrideWithPermissionController)],
+                "three-level-authorize-mid-override-under-anonymous-base" =>
+                [
+                    typeof(LeafPassThroughOverAuthorizedMidController),
+                ],
+                "three-level-authorize-mid-override-opened-by-leaf" => [typeof(LeafOpenOverAuthorizedMidController)],
+                "generic-base-anonymous-mid-override" => [typeof(GenericLeafOverrideController)],
+                "non-overridden-action" => [typeof(NonOverriddenPermissionController)],
+                "new-hiding-action-over-anonymous-base-method" => [typeof(NewHidingPermissionController)],
                 "anonymous-map-controllers" or "anonymous-group-map-controllers" =>
                 [
                     typeof(PermissionActionController),
@@ -513,5 +528,98 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpGet("admin")]
         [Authorize(_RegisteredPolicy)]
         public string Admin() => "admin";
+    }
+
+    public abstract class GrandBaseOverrideController : ControllerBase
+    {
+        public virtual string Get() => "grand";
+    }
+
+    public abstract class MidAnonymousOverrideController : GrandBaseOverrideController
+    {
+        [AllowAnonymous]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-voided")]
+    public sealed class LeafOverrideWithPermissionController : MidAnonymousOverrideController
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class GrandAnonymousOverrideController : ControllerBase
+    {
+        [AllowAnonymous]
+        public virtual string Get() => "grand";
+    }
+
+    public abstract class MidAuthorizedOverrideController : GrandAnonymousOverrideController
+    {
+        [Authorize(_Permission)]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-mid-voided")]
+    public sealed class LeafPassThroughOverAuthorizedMidController : MidAuthorizedOverrideController
+    {
+        [HttpGet]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class MidAuthorizedOverPlainGrandController : GrandBaseOverrideController
+    {
+        [Authorize(_Permission)]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-mid-opened")]
+    public sealed class LeafOpenOverAuthorizedMidController : MidAuthorizedOverPlainGrandController
+    {
+        [HttpGet]
+        [AllowAnonymous]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class GenericGrandBaseController<T> : ControllerBase
+    {
+        public virtual string Get() => typeof(T).Name;
+    }
+
+    public abstract class GenericMidAnonymousController<T> : GenericGrandBaseController<T>
+    {
+        [AllowAnonymous]
+        public override string Get() => typeof(T).Name;
+    }
+
+    [Route("mvc/generic-override-voided")]
+    public sealed class GenericLeafOverrideController : GenericMidAnonymousController<string>
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public override string Get() => "leaf";
+    }
+
+    [Route("mvc/non-overridden")]
+    public sealed class NonOverriddenPermissionController : ControllerBase
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public string Get() => "plain";
+    }
+
+    public abstract class BaseAnonymousHidableController : ControllerBase
+    {
+        [AllowAnonymous]
+        public string Get() => "base";
+    }
+
+    [Route("mvc/new-hiding")]
+    public sealed class NewHidingPermissionController : BaseAnonymousHidableController
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public new string Get() => "derived";
     }
 }

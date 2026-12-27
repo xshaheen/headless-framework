@@ -5,6 +5,8 @@ using Headless.Caching;
 using Headless.Context;
 using Headless.DistributedLocks;
 using Headless.Serializer.Modifiers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Nito.AsyncEx;
 
@@ -25,9 +27,12 @@ internal sealed class DynamicFeatureDefinitionStore(
     IHostIdentityAccessor application,
     IOptions<FeatureManagementOptions> optionsAccessor,
     IOptions<FeatureManagementProvidersOptions> providersAccessor,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    ILogger<DynamicFeatureDefinitionStore>? logger = null
 ) : IDynamicFeatureDefinitionStore, IDisposable
 {
+    private readonly ILogger<DynamicFeatureDefinitionStore> _logger = logger
+        ?? NullLogger<DynamicFeatureDefinitionStore>.Instance;
     private readonly FeatureManagementOptions _options = optionsAccessor.Value;
     private readonly FeatureManagementProvidersOptions _providers = providersAccessor.Value;
 
@@ -119,8 +124,9 @@ internal sealed class DynamicFeatureDefinitionStore(
 
     #region Get Helpers
 
+    private const long _NeverCheckedTimestamp = long.MinValue;
     private string? _cacheStamp;
-    private DateTimeOffset? _lastCheckTime;
+    private long _lastCheckTimestamp = _NeverCheckedTimestamp;
     private readonly SemaphoreSlim _syncSemaphore = new(1, 1);
     private volatile ImmutableDictionary<string, FeatureDefinition> _featureMemoryCache = ImmutableDictionary<
         string,
@@ -143,14 +149,15 @@ internal sealed class DynamicFeatureDefinitionStore(
 
         if (string.Equals(cacheStamp, _cacheStamp, StringComparison.Ordinal))
         {
-            _lastCheckTime = timeProvider.GetUtcNow();
+            Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
 
             return;
         }
 
         await _UpdateInMemoryStoreCacheAsync(cancellationToken).ConfigureAwait(false);
         _cacheStamp = cacheStamp;
-        _lastCheckTime = timeProvider.GetUtcNow();
+        // Release-publish after the cache swaps so lock-free readers observing the fresh timestamp see the new caches.
+        Volatile.Write(ref _lastCheckTimestamp, timeProvider.GetTimestamp());
     }
 
     private async Task<string> _GetOrSetDistributedCacheStampAsync(CancellationToken cancellationToken)
@@ -207,6 +214,7 @@ internal sealed class DynamicFeatureDefinitionStore(
         var featuresByParent = featureRecords
             .Where(p => p.ParentName is not null)
             .ToLookup(p => p.ParentName!, StringComparer.Ordinal);
+        var storedFeatureNames = featureRecords.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
 
         foreach (var featureGroupRecord in featureGroupRecords)
         {
@@ -223,6 +231,21 @@ internal sealed class DynamicFeatureDefinitionStore(
             {
                 if (featureRecord.ParentName is null)
                 {
+                    _UpdateInMemoryStoreCacheAddFeatureRecursively(
+                        featureGroup,
+                        featureRecord,
+                        featuresByParent,
+                        newFeatureCache
+                    );
+                }
+                else if (!storedFeatureNames.Contains(featureRecord.ParentName))
+                {
+                    _logger.LogOrphanedFeatureDefinition(
+                        featureRecord.Name,
+                        featureRecord.ParentName,
+                        featureGroup.Name
+                    );
+
                     _UpdateInMemoryStoreCacheAddFeatureRecursively(
                         featureGroup,
                         featureRecord,
@@ -282,14 +305,17 @@ internal sealed class DynamicFeatureDefinitionStore(
 
     private bool _IsUpdateMemoryCacheRequired()
     {
-        if (_lastCheckTime is null)
+        var lastCheckTimestamp = Volatile.Read(ref _lastCheckTimestamp);
+
+        if (lastCheckTimestamp == _NeverCheckedTimestamp)
         {
             return true;
         }
 
-        var elapsedSinceLastCheck = timeProvider.GetUtcNow().Subtract(_lastCheckTime.Value);
+        var elapsedSinceLastCheck = timeProvider.GetElapsedTime(lastCheckTimestamp);
 
-        return elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
+        return elapsedSinceLastCheck < TimeSpan.Zero
+            || elapsedSinceLastCheck >= _options.DynamicDefinitionsMemoryCacheExpiration;
     }
 
     /// <summary>Releases the internal semaphore used to synchronize in-process cache refreshes.</summary>
@@ -468,9 +494,11 @@ internal sealed class DynamicFeatureDefinitionStore(
         var newRecords = new List<FeatureGroupDefinitionRecord>();
         var changedRecords = new List<(FeatureGroupDefinitionRecord Stored, FeatureGroupDefinitionRecord Declared)>();
         var deletedRecords = new List<FeatureGroupDefinitionRecord>();
+        var declaredGroupNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var featureGroupRecord in featureGroupRecords)
         {
+            declaredGroupNames.Add(featureGroupRecord.Name);
             var dbRecord = dbRecordsMap.GetOrDefault(featureGroupRecord.Name);
 
             if (dbRecord is null)
@@ -491,7 +519,11 @@ internal sealed class DynamicFeatureDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedFeatureGroups.Count != 0)
         {
-            deletedRecords.AddRange(dbRecords.Where(x => _providers.DeletedFeatureGroups.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecords.Where(x =>
+                    _providers.DeletedFeatureGroups.Contains(x.Name) && !declaredGroupNames.Contains(x.Name)
+                )
+            );
         }
 
         return (newRecords, changedRecords, deletedRecords);
@@ -509,10 +541,12 @@ internal sealed class DynamicFeatureDefinitionStore(
         var newRecords = new List<FeatureDefinitionRecord>();
         var changedRecords = new List<(FeatureDefinitionRecord Stored, FeatureDefinitionRecord Declared)>();
         var deletedRecords = new List<FeatureDefinitionRecord>();
+        var declaredFeatureNames = new HashSet<string>(StringComparer.Ordinal);
 
         // Handle new and changed records
         foreach (var featureRecord in featureRecords)
         {
+            declaredFeatureNames.Add(featureRecord.Name);
             var dbRecord = dbRecordsMap.GetOrDefault(featureRecord.Name);
 
             if (dbRecord is null) // New
@@ -533,13 +567,19 @@ internal sealed class DynamicFeatureDefinitionStore(
         // Handle deleted records
         if (_providers.DeletedFeatures.Count != 0)
         {
-            deletedRecords.AddRange(dbRecordsMap.Values.Where(x => _providers.DeletedFeatures.Contains(x.Name)));
+            deletedRecords.AddRange(
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedFeatures.Contains(x.Name) && !declaredFeatureNames.Contains(x.Name)
+                )
+            );
         }
 
         if (_providers.DeletedFeatureGroups.Count != 0)
         {
             deletedRecords.AddIfNotContains(
-                dbRecordsMap.Values.Where(x => _providers.DeletedFeatureGroups.Contains(x.GroupName))
+                dbRecordsMap.Values.Where(x =>
+                    _providers.DeletedFeatureGroups.Contains(x.GroupName) && !declaredFeatureNames.Contains(x.Name)
+                )
             );
         }
 
@@ -562,10 +602,14 @@ internal sealed class DynamicFeatureDefinitionStore(
         stringBuilder.AppendLine(JsonSerializer.Serialize(featureRecords, _JsonSerializerOptions));
 
         stringBuilder.Append("DeletedFeatureGroups:");
-        stringBuilder.AppendLine(deletedFeatureGroups.JoinAsString(","));
+        stringBuilder.AppendLine(
+            JsonSerializer.Serialize(deletedFeatureGroups.Order(StringComparer.Ordinal), _JsonSerializerOptions)
+        );
 
         stringBuilder.Append("DeletedFeature:");
-        stringBuilder.Append(deletedFeatures.JoinAsString(","));
+        stringBuilder.Append(
+            JsonSerializer.Serialize(deletedFeatures.Order(StringComparer.Ordinal), _JsonSerializerOptions)
+        );
 
         return stringBuilder.ToString().ToSha256();
     }
@@ -633,4 +677,20 @@ public interface IDynamicFeatureDefinitionStore
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <exception cref="InvalidOperationException">Thrown when the distributed lock required for the save operation cannot be acquired.</exception>
     Task SaveAsync(CancellationToken cancellationToken = default);
+}
+
+internal static partial class DynamicFeatureDefinitionStoreLog
+{
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "OrphanedFeatureDefinition",
+        Level = LogLevel.Warning,
+        Message = "Stored feature definition '{FeatureName}' references missing parent '{ParentName}'; attaching it at the top of group '{GroupName}'"
+    )]
+    internal static partial void LogOrphanedFeatureDefinition(
+        this ILogger logger,
+        string featureName,
+        string parentName,
+        string groupName
+    );
 }

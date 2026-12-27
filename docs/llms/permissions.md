@@ -126,9 +126,9 @@ Each provider returns one state per permission:
 The grant store caches each grant status in the registered `ICache`, keyed by the current tenant id. A check for tenant A never returns a cached result for tenant B.
 
 - **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
-- **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
+- **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`. When a delete cannot load permission definitions to check for stale entries, it logs warning `FailedToCheckGrantCacheAfterDelete`, and those entries stay cached until `GrantCacheExpiration` or until the delete is repeated.
 - **Concurrent writers.** When a concurrent writer inserts or deletes one of the batch's rows during a grant or revoke, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins. A `unit.Permissions` write makes one attempt, because a failed statement can end the unit's transaction.
-- **Retrying a single write.** Granting or revoking one permission refreshes the cached status even when the database already holds the requested decision.
+- **Retrying a write or delete.** Repeating a grant, revoke, unset, or delete repairs the cached statuses even when the database already holds the requested state. An unset repairs every name you pass, and `DeleteAsync` every defined permission of the users or roles you pass. The `unit.Permissions` forms do the same after their unit commits. `DeleteByProviderKeyPrefixAsync` repairs only the users or roles whose rows it still finds. After a cache outage during a prefix delete, call `IPermissionGrantStore.RefreshAsync(providerName, providerKey)` for each key that the delete removed; `IPermissionGrantStore.DeleteByProviderKeyPrefixAsync` returns those keys.
 - **Races resolve to the last commit.** A check that read the rows before a concurrent write never overwrites the newer status. Two writes to one grant leave the last committed status cached. Each write costs one extra repository read to guarantee this.
 - **Bypassing writes go stale.** A direct EF `IPermissionGrantRepository` write updates the cache too. Raw SQL, a direct `DbContext` write, or a direct PostgreSQL or SQL Server repository call does not, and the old status stays cached for `PermissionManagementOptions.GrantCacheExpiration` (default 5 hours).
 - **Force a reload.** A long-lived consumer that must see such a write sooner, such as a streaming connection that checks a credential per event, calls `IPermissionGrantStore.RefreshAsync(providerName, providerKey)`. It reloads every grant of that user or role and replaces the cached statuses. When the reload fails or is cancelled, it removes those cached statuses and then throws the fault, so the next check loads from storage. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`.
@@ -519,10 +519,10 @@ public sealed class UserConfigFactory(
 
 ```csharp
 // In a data seeder or IHostedService:
-await seedHelper.GrantAllPermissionsToRoleAsync("admin", tenantId: null, ct);
+await seedHelper.GrantAllPermissionsToRoleAsync("admin", cancellationToken: ct);
 ```
 
-`IGrantPermissionsSeedHelper.GrantAllPermissionsToRoleAsync` grants a role every permission that allows the `Role` provider. It skips permissions that already have a grant record, so it is idempotent.
+`IGrantPermissionsSeedHelper.GrantAllPermissionsToRoleAsync` grants a role every permission that allows the `Role` provider. It leaves permissions that already have a grant or explicit denial record untouched, so a stored denial stays a denial and repeated runs are idempotent. A run also refreshes the role's cached grant statuses. When `tenantId` is `null`, it runs under the ambient tenant; a caller inside a tenant scope that wants to seed the host role calls it inside `currentTenant.Change(null)`. A blank `roleName` or `tenantId` throws `ArgumentException`. Concurrent writes to the same role are retried up to three attempts before throwing `DBConcurrencyException`.
 
 **Verify:** after the seeder runs, `IsGrantedAsync` for a user in the role returns `true`.
 
@@ -536,7 +536,7 @@ Configure with `setup.ConfigureOptions(...)` (also an `(options, IServiceProvide
 | --- | --- | --- |
 | `GrantCacheExpiration` | 5 hours | How long a cached grant status lives. Bounds staleness after a write that bypasses the store |
 | `IsDynamicPermissionStoreEnabled` | `false` | Turns on the database-backed definition store |
-| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |
+| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked. `TimeSpan.Zero` re-checks the stamp on every read; a negative value is refused at startup |
 | `SaveStaticPermissionsToDatabase` | `true` | Whether the `PermissionDefinitions` seeder saves static definitions |
 | `PolicyNamePrefix` | `null` | Only names with this prefix (ordinal) resolve as permissions. `null` resolves any defined name. Empty or white space fails validation |
 | `CrossApplicationsCommonLockKey` | `permissions:common_update_lock` | Distributed-lock key for definition saves across applications |
@@ -687,9 +687,9 @@ If your context derives from `HeadlessDbContext`, call `builder.Services.AddHead
 - `setup.UseEntityFramework<TContext>()` registers the EF storage provider.
 - `modelBuilder.ConfigureHeadlessPermissions(DbContext context)` maps the entities. It reads `PermissionsStorageOptions` from the context's service provider and picks snake_case on Npgsql, PascalCase on every other provider.
 - `modelBuilder.ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)` maps them from options you hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` and `PermissionGrantRecord.ProviderKey` to `Latin1_General_100_BIN2`, so values that differ in case or accent identify separate tenants, roles, or users: a grant to `admin` never applies to `Admin`. It sets the same collation on `PermissionGrantScope.TenantId` and `PermissionGrantScope.ProviderKey`, so those targets also have separate lock rows. If you pass `PermissionsStorageOptions` directly or map the entities yourself, set the four column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the two lock-row columns. Without the collation, writes to keys that differ only in case wait for each other.
-- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` or `PermissionGrantRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration for both columns. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering `TenantId`. Recreate the index afterward. EF Core only rebuilds indexes that list the altered column as a key or included column, and that index lists `ProviderKey` but not `TenantId`.
+- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `Latin1_General_100_BIN2` on `PermissionGrantRecord.TenantId`, `Name`, `ProviderName`, and `ProviderKey`; `PermissionGrantScope.TenantId`, `ProviderName`, and `ProviderKey`; `PermissionDefinitionRecord.GroupName`, `Name`, and `ParentName`; and `PermissionGroupDefinitionRecord.Name`, so values that differ in case or accent stay distinct: a grant to `admin` never applies to `Admin`, and `Orders.Edit` stays distinct from `orders.edit`. If you pass `PermissionsStorageOptions` directly or map the entities yourself, set those column collations with `UseCollation("Latin1_General_100_BIN2")`. Startup does not check the three lock-row columns. Without the collation on them, writes to keys that differ only in case wait for each other.
+- Startup throws `InvalidOperationException` if the SQL Server model gives any of those grant, definition, or group columns a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration for those columns. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering `TenantId`. Recreate the index afterward. EF Core only rebuilds indexes that list the altered column as a key or included column, and that index lists `Name`, `ProviderName`, and `ProviderKey` but not `TenantId`.
 
 ### Design and runtime behavior
 
@@ -754,7 +754,7 @@ Run `dotnet app.dll resources provision` (or `deploy`) on every release. It appl
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | Npgsql connection string. Required. |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Configure schema and table names through `PermissionsStorageOptions` with `setup.ConfigureStorage(...)`. Table names are checked against PostgreSQL identifier rules.
 
@@ -798,7 +798,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 `UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), `Permissions/4` (advisory metadata columns on definitions), `Permissions/5` (ordinal provider key collation, which rebuilds the grant indexes), and `Permissions/6` (scope lock table) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), `Permissions/4` (advisory metadata columns on definitions), `Permissions/5` (ordinal provider key collation, which rebuilds the grant indexes), `Permissions/6` (scope lock table), and `Permissions/7` (ordinal collation for permission, group, parent, and provider names, rebuilding the affected indexes and scope key) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 
@@ -809,7 +809,7 @@ Run `dotnet app.dll resources provision` (or `deploy`) on every release. It appl
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | SQL Server connection string. Required. |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Configure schema and table names through `PermissionsStorageOptions` with `setup.ConfigureStorage(...)`. Table names are checked against SQL Server identifier rules.
 
