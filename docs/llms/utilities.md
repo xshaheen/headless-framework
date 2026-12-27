@@ -520,6 +520,7 @@ return await app.RunHeadlessAsync(args);
 | `resources <subcommand>` | Provisions, verifies, purges, deletes, lists, or reports resources ([Resource provisioning](#resource-provisioning)) | No |
 | `seed [verify\|list]` | Runs or verifies the seeders ([Database seeders](#database-seeders)) | No |
 | `deploy` | Runs `resources provision`, then `seed`, and stops at the first that fails. Takes no arguments; run the two verbs separately for filters or a timeout. | No |
+| `retention <run\|list>` | Lists registered [operational retention](#operational-retention) targets or runs one or all enabled targets once (`--target <name>`, `--timeout <seconds>`) | No |
 | A verb registered with `AddHostCommand` | Runs that `IHostCommand`, such as `keys` from `Headless.Encryption` ([Add a verb](#add-a-verb)) | No |
 | Anything else | Runs the host as `RunAsync` does | Yes |
 
@@ -1116,6 +1117,32 @@ The host records how long it takes to start and to become ready under the `Headl
 The two process-start measurements are skipped on a platform that does not report the process start time, such as browser WebAssembly. No measurement carries an exception message or a configuration value.
 
 **Verify:** run the host with `metrics.AddHostingInstrumentation()` and the console or OTLP exporter, start it, and read one `headless.hosting.start.duration` point, one `headless.hosting.ready.duration` point once `/health` reports the `warmup` check `Healthy`, and one `headless.hosting.warmup.duration` point per warm-up attempt. In a test, record the meter with `TelemetryRecorder(HostingDiagnostics.MeterName)` from `Headless.Testing` and assert on `recorder.Of("headless.hosting.ready.duration")` after `WaitForWarmupAsync` returns.
+
+### Operational retention
+
+Framework persistence modules register bounded-batch row purgers as `IRetentionTarget` implementations (`services.AddRetentionTarget<TTarget>()`). `IRetentionRunner` discovers every registered target, isolates failures per target, and exposes three ways to drive retention without coupling storage packages to a scheduler:
+
+1. **Scheduled via `Headless.Jobs`:** when any `IRetentionTarget` is registered in a host that calls `AddHeadlessJobs`, `Headless.Jobs` registers the recurring job `headless.retention` (default cron `0 0 * * * *`, `CronOverlapPolicy.Skip`) to run `IRetentionRunner.RunAllAsync`. Configure or disable it via `JobsRetentionOptions.ScheduleCron` and `EnableRetentionJob`.
+2. **External cron / Kubernetes CronJob:** invoke the built-in host verb without starting the host: `dotnet MyApp.dll retention list`, `dotnet MyApp.dll retention run`, or `dotnet MyApp.dll retention run --target notifications.sends --timeout 60`. `retention run` exits `0` when every targeted pass succeeds or is skipped, `1` when any target fails, and `2` on invalid arguments or an unknown `--target`.
+3. **In-process:** inject `IRetentionRunner` and call `ListTargetsAsync`, `RunAllAsync`, or `RunAsync(targetName)`.
+
+Shared option types in `Headless.Hosting`:
+
+- `RetentionBatchOptions`: `BatchSize` (default `500`, range `1..4_000`), `MaxBatchesPerRun` (default `20`, range `1..1_000`), `MaxRunDuration` (default `30s`, range `(0, 10m]`). Validated by `RetentionBatchOptionsValidator`.
+- `RetentionPolicyOptions`: adds `Window` (`TimeSpan?`, default `null` — opt-in disabled, max `36,500` days) alongside the same batching bounds. Validated by `RetentionPolicyOptionsValidator`.
+- `RetentionDrainRunner.RunAsync(...)`: shared loop that stops on the first partial batch (`deleted < batchSize`), at `MaxBatchesPerRun`, or when `MaxRunDuration` elapses on monotonic `TimeProvider` timestamps.
+
+Retention metrics publish under the `Headless.Retention` meter (`RetentionDiagnostics.MeterName`). Subscribe with `metrics.AddRetentionInstrumentation()` (namespace `OpenTelemetry.Metrics`); `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.retention.deleted` | Counter | `{row}` | `headless.retention.target` | Rows deleted by a retention target pass (recorded only when count > 0). |
+| `headless.retention.duration` | Histogram | `ms` | `headless.retention.target`, `headless.retention.outcome` (`succeeded`, `failed`) | Monotonic wall duration of one target pass. |
+| `headless.retention.failures` | Counter | `{run}` | `headless.retention.target` | Target passes that ended with an unhandled exception. |
+
+Logs and metrics carry only canonical target names and aggregate counts — never tenant IDs, user keys, or row payloads.
+
+**Verify:** run `dotnet MyApp.dll retention list` to confirm each expected target and its `Enabled`/`Disabled` state, then run `dotnet MyApp.dll retention run --target <name>` and confirm exit code `0`.
 
 ### Required services
 

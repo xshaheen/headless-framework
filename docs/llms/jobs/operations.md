@@ -227,6 +227,10 @@ options.SetWorkflowRetention(TimeSpan.FromDays(7));
 | `ConfigureRetention`: `Failed` | `null` (kept forever) | Standalone time jobs, plain chains, and cron occurrences in `Failed` |
 | `ConfigureRetention`: `CronOccurrenceSucceeded` | `null` (follows `Succeeded`) | Cron occurrences in the `Succeeded` window's statuses |
 | `ConfigureRetention`: `CronOccurrenceFailed` | `null` (follows `Failed`) | `Failed` cron occurrences |
+| `ConfigureRetention`: `BatchSize` | `500` (`1..4_000`) | Maximum finished chains or cron occurrences deleted per database batch |
+| `ConfigureRetention`: `MaxBatchesPerRun` | `20` (`1..1_000`) | Maximum batches executed per fallback retention pass |
+| `ConfigureRetention`: `ScheduleCron` | `"0 0 * * * *"` | Cron expression for the built-in `headless.retention` job that runs `IRetentionRunner.RunAllAsync` |
+| `ConfigureRetention`: `EnableRetentionJob` | `true` | Registers `headless.retention` (`CronOverlapPolicy.Skip`) whenever any `IRetentionTarget` is present in DI; set `false` when running `retention run` externally |
 | `SetWorkflowRetention(TimeSpan)` | off (`null`, kept forever) | Workflows in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) once `PurgeAfter` passes |
 
 ### Standalone jobs and cron occurrences
@@ -239,7 +243,9 @@ When a cron occurrence window is set, it replaces the general window for occurre
 - **Chains.** A chain is deleted whole, once every member is finished and past the window of its own status. Until then every member stays.
 - **Kept whatever their age.** `Idle`, `Queued`, and `InProgress` runs, [keyed jobs](scheduling.md), and workflow members, which follow `SetWorkflowRetention`.
 - **Cron occurrences.** Whatever the windows, each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
-- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes.
+- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to `BatchSize` (default 500) chains or occurrences, and executes at most `MaxBatchesPerRun` (default 20) batches per pass. A large backlog therefore drains over several passes.
+- **Built-in `headless.retention` cron job.** Whenever the host registers any `IRetentionTarget` (such as `tabular.imports`, `notifications.sends`, `authentication.sessions`, `authentication.challenges`, `idempotency.records`, `fencing.leases`, `audit_log`, or a custom target) and `EnableRetentionJob` is `true`, `AddHeadlessJobs` registers the recurring job `headless.retention` on `ScheduleCron` (default hourly `0 0 * * * *`, `CronOverlapPolicy.Skip`) to execute `IRetentionRunner.RunAllAsync`. When no `IRetentionTarget` is registered, no job is added.
+- **Metrics.** Finished-run and workflow retention emit `headless.jobs.retention.deleted` (`{row}`) with `headless.jobs.retention.category` set to `time_job`, `cron_occurrence`, or `workflow` on the `Headless.Jobs` meter. Target passes run by `headless.retention` emit metrics on the `Headless.Retention` meter ([Operational retention](../utilities.md#operational-retention)).
 - **Idempotent enqueues.** A duplicate enqueue returns the first run's id. When the idempotency window outlives the retention window, that id may name a run that was already deleted.
 
 ### Workflows
