@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
@@ -130,6 +131,11 @@ internal static class EfStoreSave
             return await save(context, cancellationToken).ConfigureAwait(false);
         }
 
+        // EF Core opens no transaction inside a TransactionScope, and SQLite cannot join the scope's own.
+        using var scope = new TransactionScope(
+            TransactionScopeOption.Suppress,
+            TransactionScopeAsyncFlowOption.Enabled
+        );
         var behavior = database.AutoTransactionBehavior;
         database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
 

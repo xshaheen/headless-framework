@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Transactions;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Headless.Testing.Tests;
@@ -180,6 +181,32 @@ public sealed class EfStoreSaveTests : TestBase
                 })
                 .AddInterceptors(file)
         );
+
+        // when
+        var rows = managed
+            ? await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<ManagedDbContext>>(), file)
+            : await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<PlainDbContext>>(), file);
+
+        // then
+        rows.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_save_a_change_to_one_row_inside_a_transaction_scope_when_another_connection_is_reading_the_sqlite_file(
+        bool managed
+    )
+    {
+        // given: EF Core refuses to use SQLite inside a TransactionScope, unless the application turns that off
+        await using var file = new SqliteFileBeingRead();
+        await using var services = _CreateServices(options =>
+            options
+                .UseSqlite(file.ConnectionString)
+                .AddInterceptors(file)
+                .ConfigureWarnings(warnings => warnings.Ignore(RelationalEventId.AmbientTransactionWarning))
+        );
+        using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
 
         // when
         var rows = managed

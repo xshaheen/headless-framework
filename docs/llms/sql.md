@@ -350,7 +350,7 @@ SQLite has no row locks, no `SKIP LOCKED`, no advisory locks, no schemas, and no
 
 **Use WAL journal mode.** Run `PRAGMA journal_mode=WAL;` once on the database file. The setting is stored in the file, so later connections inherit it. In WAL mode, readers read the last committed state while a writer commits, instead of blocking during each commit. That helps every read outside a store transaction, such as the Idempotency peek. Writers stay serialized.
 
-In the default rollback-journal mode, a commit waits for every read in progress on the file, for up to the `Default Timeout`. A statement with `RETURNING` outside a transaction is the exception, and an EF Core `SaveChangesAsync` that writes one row can send one. While another connection reads the file, its commit fails at once. `Microsoft.Data.Sqlite` 11.0 before 11.0.3 can hide that failure: the save then reports success and stores nothing. If you cannot use WAL mode, run such a save or statement in a transaction.
+In the default rollback-journal mode, a commit waits for every read in progress on the file, for up to the `Default Timeout`. No new read can start while it waits. A statement with `RETURNING` outside a transaction is the exception, and an EF Core `SaveChangesAsync` that writes one row can send one. While another connection reads the file, its commit fails at once. `Microsoft.Data.Sqlite` 11.0 before 11.0.3 can hide that failure: the save then reports success and stores nothing. If you cannot use WAL mode, run such a save or statement in a transaction.
 
 WAL mode has these trade-offs:
 
