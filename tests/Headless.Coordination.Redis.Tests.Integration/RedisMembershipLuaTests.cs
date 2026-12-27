@@ -50,12 +50,12 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
         var liveKey = _LiveKey(cluster);
+        var genMirrorKey = _GenMirrorKey(cluster);
         var genKey = _GenKey(cluster, firstIdentity.NodeId);
-        var generationField = _GenerationField(firstIdentity.NodeId);
 
         var firstGeneration = firstIdentity.Incarnation.ToString();
         (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeTrue();
-        (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(firstGeneration);
+        (await db.HashGetAsync(genMirrorKey, firstIdentity.NodeId.Value)).ToString().Should().Be(firstGeneration);
         (await db.StringGetAsync(genKey)).ToString().Should().Be(firstGeneration);
 
         // The fixture's RedisKnownNodeRetention is clamped up to at least the node's
@@ -65,7 +65,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         (await first.Membership.GetLivenessSnapshotAsync(AbortToken)).Should().BeEmpty();
 
         (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeFalse();
-        (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(firstGeneration);
+        (await db.HashGetAsync(genMirrorKey, firstIdentity.NodeId.Value)).ToString().Should().Be(firstGeneration);
         (await db.SortedSetScoreAsync(liveKey, firstIdentity.ToString())).Should().BeNull();
         (await db.StringGetAsync(genKey)).ToString().Should().Be(firstGeneration);
 
@@ -83,7 +83,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
         staleAccepted.Should().BeFalse();
         live.Should().Equal([secondIdentity]);
-        (await db.HashGetAsync(knownKey, generationField))
+        (await db.HashGetAsync(genMirrorKey, firstIdentity.NodeId.Value))
             .ToString()
             .Should()
             .Be(secondIdentity.Incarnation.ToString());
@@ -98,12 +98,12 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await using var node = await fixture.CreateShortRetentionNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
+        var genMirrorKey = _GenMirrorKey(cluster);
         var genKey = _GenKey(cluster, identity.NodeId);
-        var generationField = _GenerationField(identity.NodeId);
 
         var generation = identity.Incarnation.ToString();
         (await db.HashExistsAsync(knownKey, identity.ToString())).Should().BeTrue();
-        (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(generation);
+        (await db.HashGetAsync(genMirrorKey, identity.NodeId.Value)).ToString().Should().Be(generation);
         (await db.StringGetAsync(genKey)).ToString().Should().Be(generation);
 
         // The fixture's RedisKnownNodeRetention is clamped up to at least the node's
@@ -113,7 +113,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await node.Services.GetRequiredService<RedisMembershipStore>().CleanupAsync(AbortToken);
 
         (await db.HashExistsAsync(knownKey, identity.ToString())).Should().BeFalse();
-        (await db.HashExistsAsync(knownKey, generationField)).Should().BeFalse();
+        (await db.HashExistsAsync(genMirrorKey, identity.NodeId.Value)).Should().BeFalse();
         (await db.StringGetAsync(genKey)).ToString().Should().Be(generation);
     }
 
@@ -129,6 +129,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
+        var genMirrorKey = _GenMirrorKey(cluster);
 
         // An hour is far past DeadThreshold + DeadRetentionWindow, the age at which incarnation 2's store prunes.
         await _AgeBeatAsync(db, knownKey, firstIdentity, TimeSpan.FromHours(1));
@@ -136,12 +137,10 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
-        var generationField = _GenerationField(firstIdentity.NodeId);
-
         secondIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
         (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeTrue();
         (await db.HashExistsAsync(knownKey, secondIdentity.ToString())).Should().BeTrue();
-        (await db.HashGetAsync(knownKey, generationField))
+        (await db.HashGetAsync(genMirrorKey, firstIdentity.NodeId.Value))
             .ToString()
             .Should()
             .Be(secondIdentity.Incarnation.ToString());
@@ -160,7 +159,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         // Incarnation 1 is pruned, but the live incarnation 2 keeps the shared node-id's mirror in place.
         (await db.HashExistsAsync(knownKey, firstIdentity.ToString())).Should().BeFalse();
         (await db.HashExistsAsync(knownKey, secondIdentity.ToString())).Should().BeTrue();
-        (await db.HashGetAsync(knownKey, generationField))
+        (await db.HashGetAsync(genMirrorKey, firstIdentity.NodeId.Value))
             .ToString()
             .Should()
             .Be(secondIdentity.Incarnation.ToString());
@@ -173,14 +172,13 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var db = fixture.ConnectionMultiplexer.GetDatabase();
         await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
-        var knownKey = _KnownKey(cluster);
+        var genMirrorKey = _GenMirrorKey(cluster);
         var genKey = _GenKey(cluster, identity.NodeId);
-        var generationField = _GenerationField(identity.NodeId);
 
         _ = await db.StringIncrementAsync(genKey);
         _ = await db.HashSetAsync(
-            knownKey,
-            generationField,
+            genMirrorKey,
+            identity.NodeId.Value,
             (identity.Incarnation.Value + 1).ToString(CultureInfo.InvariantCulture)
         );
 
@@ -200,15 +198,17 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var db = fixture.ConnectionMultiplexer.GetDatabase();
         await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
-        var knownKey = _KnownKey(cluster);
-        var generationField = _GenerationField(identity.NodeId);
+        var genMirrorKey = _GenMirrorKey(cluster);
 
-        _ = await db.HashDeleteAsync(knownKey, generationField);
+        _ = await db.HashDeleteAsync(genMirrorKey, identity.NodeId.Value);
 
         var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Alive);
-        (await db.HashGetAsync(knownKey, generationField)).ToString().Should().Be(identity.Incarnation.ToString());
+        (await db.HashGetAsync(genMirrorKey, identity.NodeId.Value))
+            .ToString()
+            .Should()
+            .Be(identity.Incarnation.ToString());
     }
 
     [Fact]
@@ -221,6 +221,109 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Alive);
+    }
+
+    [Fact]
+    public async Task should_not_collide_between_generation_prefix_node_id_and_node_id_containing_at_incarnation()
+    {
+        // A node named "__gen:a" with incarnation N has member key "__gen:a@N". A second node named "a@N" has
+        // generation mirror "__gen:a@N" when mirrors share the :known hash. Both are valid NodeIds and must coexist
+        // cleanly across reads, targeted reads, live reads, and leave.
+        var cluster = _Cluster();
+        await using var nodeB = await fixture.CreateLongLivedNodeAsync(cluster, "__gen:a", AbortToken);
+        var identityB = await nodeB.Membership.RegisterAsync(AbortToken);
+
+        await using var nodeA = await fixture.CreateLongLivedNodeAsync(
+            cluster,
+            $"a@{identityB.Incarnation.Value.ToString(CultureInfo.InvariantCulture)}",
+            AbortToken
+        );
+        var identityA = await nodeA.Membership.RegisterAsync(AbortToken);
+
+        var store = nodeA.Services.GetRequiredService<IMembershipStore>();
+
+        var snapshot = await store.ReadLivenessAsync(AbortToken);
+        var live = await store.ReadLiveNodesAsync(AbortToken);
+        var stateA = await store.ReadNodeLivenessAsync(identityA, AbortToken);
+        var stateB = await store.ReadNodeLivenessAsync(identityB, AbortToken);
+
+        snapshot.Should().Contain(x => x.Identity == identityA && x.State == NodeLivenessState.Alive);
+        snapshot.Should().Contain(x => x.Identity == identityB && x.State == NodeLivenessState.Alive);
+        live.Should().Contain(identityA).And.Contain(identityB);
+        stateA.Should().Be(NodeLivenessState.Alive);
+        stateB.Should().Be(NodeLivenessState.Alive);
+
+        await store.LeaveAsync(identityB, AbortToken);
+        (await store.ReadNodeLivenessAsync(identityB, AbortToken)).Should().Be(NodeLivenessState.Dead);
+        (await store.ReadNodeLivenessAsync(identityA, AbortToken)).Should().Be(NodeLivenessState.Alive);
+    }
+
+    [Fact]
+    public async Task should_keep_left_node_dead_across_backward_clock_step_and_ignore_repeated_or_terminal_leaves()
+    {
+        var cluster = _Cluster();
+        var db = fixture.ConnectionMultiplexer.GetDatabase();
+        var knownKey = _KnownKey(cluster);
+
+        // 1) Graceful leave must survive a backward Redis clock step (simulated by advancing stored last_beat_ms).
+        await using var leftNode = await fixture.CreateLongLivedNodeAsync(cluster, "node-left", AbortToken);
+        var leftIdentity = await leftNode.Membership.RegisterAsync(AbortToken);
+        var store = leftNode.Services.GetRequiredService<IMembershipStore>();
+
+        await store.LeaveAsync(leftIdentity, AbortToken);
+
+        // Simulate a 10-second backward Redis clock step after leave: ageMs < hardMs, yet the node must stay Dead.
+        await _AgeBeatAsync(db, knownKey, leftIdentity, TimeSpan.FromSeconds(-10));
+        var snapshotAfterClockStep = await store.ReadLivenessAsync(AbortToken);
+        snapshotAfterClockStep
+            .Should()
+            .ContainSingle(x => x.Identity == leftIdentity && x.State == NodeLivenessState.Dead);
+        (await store.ReadNodeLivenessAsync(leftIdentity, AbortToken)).Should().Be(NodeLivenessState.Dead);
+
+        // 2) Repeated leave must be a no-op and preserve last_beat_ms (not extend retention).
+        await _AgeBeatAsync(db, knownKey, leftIdentity, TimeSpan.FromMinutes(1));
+        var beforeRepeatLeave = JsonNode.Parse((await db.HashGetAsync(knownKey, leftIdentity.ToString())).ToString())![
+            "last_beat_ms"
+        ]!.GetValue<long>();
+
+        await store.LeaveAsync(leftIdentity, AbortToken);
+
+        var afterRepeatLeave = JsonNode.Parse((await db.HashGetAsync(knownKey, leftIdentity.ToString())).ToString())![
+            "last_beat_ms"
+        ]!.GetValue<long>();
+        afterRepeatLeave.Should().Be(beforeRepeatLeave);
+
+        // 3) Leave on an already-dead (by timeout) incarnation must be a no-op and preserve last_beat_ms.
+        await using var deadNode = await fixture.CreateLongLivedNodeAsync(cluster, "node-dead", AbortToken);
+        var deadIdentity = await deadNode.Membership.RegisterAsync(AbortToken);
+        await _AgeBeatAsync(db, knownKey, deadIdentity, TimeSpan.FromMinutes(5));
+        var beforeDeadLeave = JsonNode.Parse((await db.HashGetAsync(knownKey, deadIdentity.ToString())).ToString())![
+            "last_beat_ms"
+        ]!.GetValue<long>();
+
+        await store.LeaveAsync(deadIdentity, AbortToken);
+
+        var afterDeadLeave = JsonNode.Parse((await db.HashGetAsync(knownKey, deadIdentity.ToString())).ToString())![
+            "last_beat_ms"
+        ]!.GetValue<long>();
+        afterDeadLeave.Should().Be(beforeDeadLeave);
+
+        // 4) Leave on a superseded incarnation must be a no-op and preserve its stored last_beat_ms.
+        await using var superseded = await fixture.CreateLongLivedNodeAsync(cluster, "node-sup", AbortToken);
+        var supersededIdentity = await superseded.Membership.RegisterAsync(AbortToken);
+        await using var current = await fixture.CreateLongLivedNodeAsync(cluster, "node-sup", AbortToken);
+        _ = await current.Membership.RegisterAsync(AbortToken);
+        await _AgeBeatAsync(db, knownKey, supersededIdentity, TimeSpan.FromMinutes(5));
+        var beforeSupersededLeave = JsonNode.Parse(
+            (await db.HashGetAsync(knownKey, supersededIdentity.ToString())).ToString()
+        )!["last_beat_ms"]!.GetValue<long>();
+
+        await store.LeaveAsync(supersededIdentity, AbortToken);
+
+        var afterSupersededLeave = JsonNode.Parse(
+            (await db.HashGetAsync(knownKey, supersededIdentity.ToString())).ToString()
+        )!["last_beat_ms"]!.GetValue<long>();
+        afterSupersededLeave.Should().Be(beforeSupersededLeave);
     }
 
     [Fact]
@@ -297,17 +400,16 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
-        var knownKey = _KnownKey(cluster);
-        var generationField = _GenerationField(identity.NodeId);
+        var genMirrorKey = _GenMirrorKey(cluster);
 
         // Drop the generation mirror: the targeted read must fall back to the authoritative gen: key.
-        _ = await db.HashDeleteAsync(knownKey, generationField);
+        _ = await db.HashDeleteAsync(genMirrorKey, identity.NodeId.Value);
 
         var state = await store.ReadNodeLivenessAsync(identity, AbortToken);
 
         state.Should().Be(NodeLivenessState.Alive);
         // Unlike the snapshot read, the targeted read is write-free: it must NOT repair the mirror.
-        (await db.HashExistsAsync(knownKey, generationField)).Should().BeFalse();
+        (await db.HashExistsAsync(genMirrorKey, identity.NodeId.Value)).Should().BeFalse();
     }
 
     [Fact]
@@ -370,7 +472,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
 
         thirdIdentity.Incarnation.Value.Should().BeGreaterThan(firstIdentity.Incarnation.Value);
         thirdIdentity.Incarnation.Value.Should().BeGreaterThan(secondIdentity.Incarnation.Value);
-        (await db.HashGetAsync(_KnownKey(cluster), _GenerationField(thirdIdentity.NodeId)))
+        (await db.HashGetAsync(_GenMirrorKey(cluster), thirdIdentity.NodeId.Value))
             .ToString()
             .Should()
             .Be(thirdIdentity.Incarnation.ToString(), "the generation mirror must hold the exact decimal");
@@ -476,14 +578,14 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         return $"coordination:{{{cluster}}}:live";
     }
 
+    private static RedisKey _GenMirrorKey(string cluster)
+    {
+        return $"coordination:{{{cluster}}}:gen-mirror";
+    }
+
     private static RedisKey _GenKey(string cluster, NodeId nodeId)
     {
         return $"coordination:{{{cluster}}}:gen:{nodeId.Value}";
-    }
-
-    private static RedisValue _GenerationField(NodeId nodeId)
-    {
-        return "__gen:" + nodeId.Value;
     }
 
     // Stands in for an arbitrary non-coordination Redis script to prove the loader warms coordination
