@@ -16,6 +16,13 @@ namespace Headless.Hosting;
 /// Seeders run one at a time, each after the seeders it names in <see cref="DependsOn" />, and otherwise in
 /// registration order. Make <see cref="SeedAsync" /> idempotent: it runs on every deployment.
 /// </para>
+/// <para>
+/// Each seeder runs in a DI scope of its own, disposed when it ends, so it never sees another seeder's scoped services,
+/// such as the entities a <c>DbContext</c> tracks. Pass data between seeders through the store. The instance whose
+/// <see cref="Name" /> and <see cref="DependsOn" /> are read is not the one that seeds, so keep both free of side effects
+/// and share no instance state with <see cref="SeedAsync" />. Keep the constructor cheap: every registered seeder is built
+/// again for each one that runs.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public interface ISeeder

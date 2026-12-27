@@ -39,9 +39,9 @@ internal sealed class SeedStartupService(
             .VerifyAsync(services, ResourceStartupCheck.FailStart, cancellationToken)
             .ConfigureAwait(false);
 
-        await using var scope = services.CreateAsyncScope();
+        var seeders = await SeedRunner.PlanAsync(services).ConfigureAwait(false);
         var outcomes = await SeedRunner
-            .RunAsync(SeedRunner.Ordered(scope.ServiceProvider), timeout: null, cancellationToken)
+            .RunAsync(services, seeders, timeout: null, cancellationToken)
             .ConfigureAwait(false);
         SeedRunner.ThrowIfFailed(outcomes);
     }
