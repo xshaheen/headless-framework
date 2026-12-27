@@ -84,9 +84,9 @@ internal static class JobsViews
             Target = Ref(moduleId, CronJobKind, cronJob.Id.ToString()),
             Version = cronJob.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
             Projection = JsonSerializer.SerializeToElement(
-                // No last run: a change of the definition says nothing about its occurrences, and leaving the field
-                // out keeps the one a view already holds.
-                JobsCronJobView.From(cronJob, preview, nextFires: [], lastRun: null),
+                // No next fires and no last run: a change of the definition leaves the fields a view already holds
+                // intact.
+                JobsCronJobView.From(cronJob, preview, nextFires: null, lastRun: null),
                 JobsDashboardJsonContext.Default.JobsCronJobView
             ),
             // A paused cron job and a resumed one change what Needs you shows about its function.
@@ -424,6 +424,10 @@ internal sealed record JobsAttemptList(IReadOnlyList<JobsAttemptView> Items);
 /// A cron job as its list row and page show it; the next fires are filled on the page only, and the last run on the
 /// list and the page, never in a stream change.
 /// </summary>
+/// <param name="NextFires">
+/// The next scheduled fires; empty for a paused cron job or a list that did not ask for them, and
+/// <see langword="null"/>, left out of the JSON, in a stream change so a change leaves the fires a view already holds.
+/// </param>
 /// <param name="LastRun">
 /// The latest occurrence that started or ended; <see langword="null"/>, and left out of the JSON, for a cron job that
 /// never ran and in a stream change, so a change leaves the last run a view already holds.
@@ -443,7 +447,7 @@ internal sealed record JobsCronJobView(
     int Retries,
     DateTimeOffset NextDueAt,
     string? ValidationMessage,
-    IReadOnlyList<DateTimeOffset> NextFires,
+    IReadOnlyList<DateTimeOffset>? NextFires,
     JobsCronLastRunView? LastRun,
     string Version
 )
@@ -451,7 +455,7 @@ internal sealed record JobsCronJobView(
     public static JobsCronJobView From(
         CronJobEntity cronJob,
         CronSchedulePreview? preview,
-        IReadOnlyList<DateTimeOffset> nextFires,
+        IReadOnlyList<DateTimeOffset>? nextFires,
         CronJobLastRun? lastRun
     ) =>
         new(
@@ -802,8 +806,11 @@ internal sealed record JobsWorkflowCompensationView(
     DateTimeOffset? ExecutedAt
 )
 {
-    public static JobsWorkflowCompensationView From(JobWorkflowCompensationItem item) =>
-        new(
+    public static JobsWorkflowCompensationView From(JobWorkflowCompensationItem item)
+    {
+        var (_, message, _) = JobsViews.ReadException(item.ExceptionMessage);
+
+        return new(
             item.DescriptorId,
             item.StepId,
             item.StepName,
@@ -819,13 +826,14 @@ internal sealed record JobsWorkflowCompensationView(
             item.Retries,
             item.RetryCount,
             item.FailureFingerprint,
-            item.ExceptionMessage,
+            message,
             item.WaivedBy,
             item.WaivedReason,
             item.WaivedAt,
             item.CreatedAt,
             item.ExecutedAt
         );
+    }
 }
 
 internal sealed record JobsWorkflowCompensationCursor(Guid StepId, int Ordinal);

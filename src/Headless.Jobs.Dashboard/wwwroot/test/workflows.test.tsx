@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
@@ -245,11 +245,10 @@ describe('jobs workflows view and repair panel', () => {
     await actor.click(within(panel).getByRole('button', { name: 'Resume compensation' }))
     await actor.type(within(panel).getByLabelText('Reason'), 'Gateway recovered')
     await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
-    expect(
-      await within(panel).findByText(
-        'Workflow state changed before your action was applied (revision conflict). Reloaded latest state.',
-      ),
-    ).toBeTruthy()
+    expect(await within(panel).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Revision conflict The latest state is shown.',
+    )
 
     // Skip uses reloaded revision 5 and exposes target undo job ID in accessible name & confirmation.
     await actor.click(within(panel).getByRole('button', { name: 'Skip compensation orders.refund-payment (undo-1)' }))
@@ -772,7 +771,7 @@ describe('jobs workflows view and repair panel', () => {
                 diagnostics: 'Reset 2 step(s) from 1 frontier root(s).',
               }),
             ]
-            return { rows: [{ id: workflowId, outcome: 'Done' }] }
+            return { rows: [{ id: workflowId, outcome: 'done' }] }
           }
           return undefined
         },
@@ -795,11 +794,10 @@ describe('jobs workflows view and repair panel', () => {
     await actor.type(reasonInput, 'Gateway recovered')
     await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
 
-    expect(
-      await within(panel).findByText(
-        'Workflow state changed before your action was applied (revision conflict). Reloaded latest state.',
-      ),
-    ).toBeTruthy()
+    expect(await within(panel).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Workflow revision changed. The latest state is shown.',
+    )
 
     // Second attempt submits against reloaded revision 3 and succeeds.
     await actor.click(within(panel).getByRole('button', { name: 'Retry workflow' }))
@@ -875,5 +873,366 @@ describe('jobs workflows view and repair panel', () => {
     const panel = await screen.findByRole('region', { name: `Workflow ${workflowId}` })
     const retryButton = within(panel).getByRole('button', { name: 'Retry workflow' })
     expect(retryButton.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('removes a loaded workflow in place on a server removal change and ignores an off-page removal without notice', async () => {
+    const items = [
+      makeWorkflow({ id: 'wf-0001', name: 'order-checkout-1' }),
+      makeWorkflow({ id: 'wf-0002', name: 'order-checkout-2' }),
+    ]
+    let listRequests = 0
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            listRequests += 1
+            return { items, count: items.length, countCapped: false, snapshotAt: now.toISOString() }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'workflows' },
+    )
+
+    await screen.findByRole('row', { name: /order-checkout-1/ })
+    await screen.findByRole('row', { name: /order-checkout-2/ })
+    const before = listRequests
+
+    // Off-page workflow removal arrives with kind 'workflow', projection null, and RemovedVersion.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-off-page',
+      version: '9223372036854775807',
+      projection: null,
+    })
+
+    await vi.advanceTimersByTimeAsync(50)
+    expect(screen.queryByText(/new workflow/i)).toBeNull()
+    expect(listRequests).toBe(before)
+
+    // Loaded workflow removal drops the row in place without reloading the list or announcing a new workflow.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-0001',
+      version: '9223372036854775807',
+      projection: null,
+    })
+
+    await waitFor(() => expect(screen.queryByRole('row', { name: /order-checkout-1/ })).toBeNull())
+    expect(screen.getByRole('row', { name: /order-checkout-2/ })).toBeTruthy()
+    expect(screen.queryByText(/new workflow/i)).toBeNull()
+    expect(listRequests).toBe(before)
+  })
+
+  it('refreshes the list, attention items, and counts when a repair finishes after switching to another workflow', async () => {
+    const actor = user()
+    const wfA = makeWorkflow({ id: 'wf-switch-a', name: 'order-switch-a' })
+    const wfB = makeWorkflow({ id: 'wf-switch-b', name: 'order-switch-b' })
+    let releaseRepair: ((value: unknown) => void) | undefined
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [wfA, wfB], count: 2, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-switch-a') {
+            return makeDetail({ id: 'wf-switch-a', name: 'order-switch-a' })
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-switch-b') {
+            return makeDetail({ id: 'wf-switch-b', name: 'order-switch-b' })
+          }
+          if (request.method === 'GET' && /^jobs\/workflows\/wf-switch-[ab]\/compensations$/.test(request.path)) {
+            return { items: [], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && /^jobs\/workflows\/wf-switch-[ab]\/events$/.test(request.path)) {
+            return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.resolve-workflow') {
+            return new Promise((resolve) => {
+              releaseRepair = resolve
+            })
+          }
+          return undefined
+        },
+      },
+      { path: '' },
+    )
+
+    // Visit Dashboard first so shell attention and counts are cached under staleTime: Infinity.
+    await waitFor(() => {
+      expect(view.requests.some((r) => r.path === 'needs-you')).toBe(true)
+      expect(view.requests.some((r) => r.path === 'counts')).toBe(true)
+    })
+
+    await act(() => view.navigate('workflows'))
+    await actor.click(await screen.findByRole('row', { name: /order-switch-a/ }))
+    const panelA = await screen.findByRole('region', { name: 'Workflow wf-switch-a' })
+    await actor.click(within(panelA).getByRole('button', { name: 'Resolve workflow' }))
+    await actor.type(await within(panelA).findByLabelText('Reason'), 'Confirmed out of band')
+    await actor.click(within(panelA).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(releaseRepair).toBeDefined())
+
+    // Switch to workflow B before the repair finishes.
+    await actor.click(screen.getByRole('row', { name: /order-switch-b/ }))
+    await screen.findByRole('region', { name: 'Workflow wf-switch-b' })
+
+    const listBefore = view.requests.filter((r) => r.method === 'GET' && r.path === 'jobs/workflows').length
+    const countsBefore = view.requests.filter((r) => r.method === 'GET' && r.path === 'counts').length
+    const attentionBefore = view.requests.filter((r) => r.method === 'GET' && r.path === 'needs-you').length
+
+    releaseRepair!({ rows: [{ id: 'wf-switch-a', outcome: 'done' }] })
+
+    await waitFor(() => {
+      expect(view.requests.filter((r) => r.method === 'GET' && r.path === 'jobs/workflows').length).toBeGreaterThan(
+        listBefore,
+      )
+      expect(view.requests.filter((r) => r.method === 'GET' && r.path === 'counts').length).toBeGreaterThan(
+        countsBefore,
+      )
+    })
+
+    // Return to Dashboard: invalidated attention cache must re-read needs-you.
+    await act(() => view.navigate(''))
+    await waitFor(() => {
+      expect(view.requests.filter((r) => r.method === 'GET' && r.path === 'needs-you').length).toBeGreaterThan(
+        attentionBefore,
+      )
+    })
+  })
+
+  it('reports a failed repair row as an alert, keeps the reason form, refreshes state, and succeeds on retry', async () => {
+    const actor = user()
+    const wf = makeWorkflow({ id: 'wf-fail-row', name: 'order-fail-row' })
+    let detail = makeDetail({ id: 'wf-fail-row', name: 'order-fail-row', revision: 4 })
+    let attempts = 0
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [wf], count: 1, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-fail-row') {
+            return detail
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-fail-row/compensations') {
+            return { items: [], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-fail-row/events') {
+            return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.resolve-workflow') {
+            attempts += 1
+            if (attempts === 1) {
+              return { rows: [{ id: 'wf-fail-row', outcome: 'failed', reason: 'Store timed out before committing.' }] }
+            }
+            detail = makeDetail({
+              id: 'wf-fail-row',
+              name: 'order-fail-row',
+              revision: 5,
+              status: 'Resolved',
+              availableActions: [],
+            })
+            return { rows: [{ id: 'wf-fail-row', outcome: 'done' }] }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /order-fail-row/ }))
+    const panel = await screen.findByRole('region', { name: 'Workflow wf-fail-row' })
+    await actor.click(within(panel).getByRole('button', { name: 'Resolve workflow' }))
+    const reasonBox = await within(panel).findByLabelText('Reason')
+    await actor.type(reasonBox, 'Finance signed off')
+
+    const listBefore = view.requests.filter((r) => r.method === 'GET' && r.path === 'jobs/workflows').length
+    const detailBefore = view.requests.filter(
+      (r) => r.method === 'GET' && r.path === 'jobs/workflows/wf-fail-row',
+    ).length
+
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+
+    // Failed row must appear as an alert, never as success, keep the typed reason, and re-read workflow and list.
+    const alert = await within(panel).findByRole('alert')
+    expect(alert.textContent).toContain('Store timed out before committing.')
+    expect(within(panel).queryByText('Workflow marked Resolved.')).toBeNull()
+    expect((within(panel).getByLabelText('Reason') as HTMLInputElement).value).toBe('Finance signed off')
+    await waitFor(() => {
+      expect(view.requests.filter((r) => r.method === 'GET' && r.path === 'jobs/workflows').length).toBeGreaterThan(
+        listBefore,
+      )
+      expect(
+        view.requests.filter((r) => r.method === 'GET' && r.path === 'jobs/workflows/wf-fail-row').length,
+      ).toBeGreaterThan(detailBefore)
+    })
+
+    // Confirming again with the preserved reason succeeds and closes the form.
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+    const doneBanner = await within(panel).findByText('Workflow marked Resolved.')
+    expect(doneBanner.closest('[role="status"]')).toBeTruthy()
+    expect(within(panel).queryByLabelText('Reason')).toBeNull()
+  })
+
+  it('keeps the panel open with a gone message on 404 for ?open= and when an open workflow disappears', async () => {
+    const actor = user()
+    const present = makeWorkflow({ id: 'wf-present', name: 'order-present' })
+    let presentDeleted = false
+
+    open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [present], count: 1, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-missing') {
+            throw new DashboardApiError(404, 'Not found')
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-present') {
+            if (presentDeleted) {
+              throw new DashboardApiError(404, 'Not found')
+            }
+            return makeDetail({ id: 'wf-present', name: 'order-present' })
+          }
+          if (request.method === 'GET' && /\/(compensations|events)$/.test(request.path)) {
+            return { items: [], hasMore: false, snapshotAt: now.toISOString() }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows?open=wf-missing' },
+    )
+
+    // Unknown ?open= id keeps the panel open with the gone message until closed.
+    const missingPanel = await screen.findByRole('region', { name: 'Workflow wf-missing' })
+    expect(await within(missingPanel).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'This workflow no longer exists.',
+    )
+
+    await actor.click(within(missingPanel).getByRole('button', { name: 'Close details' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Workflow wf-missing' })).toBeNull())
+
+    // Opening a workflow that then disappears replaces the panel body with the gone message.
+    await actor.click(await screen.findByRole('row', { name: /order-present/ }))
+    const presentPanel = await screen.findByRole('region', { name: 'Workflow wf-present' })
+    expect(within(presentPanel).getByText('order-present')).toBeTruthy()
+
+    presentDeleted = true
+    await actor.click(within(presentPanel).getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => {
+      const updatedPanel = screen.getByRole('region', { name: 'Workflow wf-present' })
+      expect(within(updatedPanel).getByRole('alert')).toHaveProperty('textContent', 'This workflow no longer exists.')
+    })
+  })
+
+  it('shows only one error alert when a refresh fails on the workflow page', async () => {
+    const actor = user()
+    let failNext = false
+
+    open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-page-err') {
+            if (failNext) {
+              throw new DashboardApiError(500, 'Store unavailable')
+            }
+            return makeDetail({ id: 'wf-page-err', name: 'order-page-err' })
+          }
+          if (request.method === 'GET' && /\/(compensations|events)$/.test(request.path)) {
+            return { items: [], hasMore: false, snapshotAt: now.toISOString() }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows/wf-page-err' },
+    )
+
+    const panel = await screen.findByRole('region', { name: 'Workflow wf-page-err' })
+    failNext = true
+    await actor.click(within(panel).getByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert')
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0]!.textContent).toContain('Store unavailable')
+      expect(alerts[0]!.textContent).toContain('What is shown is from the last successful read.')
+    })
+  })
+
+  it('preserves a capped header count on row removal and filter exit while still decrementing an exact count', async () => {
+    const cap1 = makeWorkflow({ id: 'wf-cap-1', name: 'order-cap-1', status: 'Running' })
+    const cap2 = makeWorkflow({ id: 'wf-cap-2', name: 'order-cap-2', status: 'Running' })
+    const exact1 = makeWorkflow({ id: 'wf-exact-1', name: 'order-exact-1', status: 'Failed' })
+    const exact2 = makeWorkflow({ id: 'wf-exact-2', name: 'order-exact-2', status: 'Failed' })
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            if (request.query?.status === 'Running') {
+              return { items: [cap1, cap2], count: 10_000, countCapped: true, snapshotAt: now.toISOString() }
+            }
+            if (request.query?.status === 'Failed') {
+              return { items: [exact1, exact2], count: 2, countCapped: false, snapshotAt: now.toISOString() }
+            }
+            return { items: [], count: 0, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows?status=Running' },
+    )
+
+    await screen.findByRole('row', { name: /order-cap-1/ })
+    expect(screen.getByText('10,000+')).toBeTruthy()
+
+    // Row leaves the active filter: capped count stays at 10,000+.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-cap-1',
+      version: '5',
+      projection: { ...cap1, status: 'Succeeded', revision: 5 },
+    })
+    await waitFor(() => expect(screen.queryByRole('row', { name: /order-cap-1/ })).toBeNull())
+    expect(screen.getByText('10,000+')).toBeTruthy()
+
+    // Row is removed: capped count still stays at 10,000+.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-cap-2',
+      version: '9223372036854775807',
+      projection: null,
+    })
+    await waitFor(() => expect(screen.queryByRole('row', { name: /order-cap-2/ })).toBeNull())
+    expect(screen.getByText('10,000+')).toBeTruthy()
+
+    // Switch to an uncapped filter: exact count still decrements by one.
+    await act(() => view.navigate('workflows?status=Failed'))
+    await screen.findByRole('row', { name: /order-exact-1/ })
+    expect(screen.getByRole('heading', { level: 1, name: 'Workflows' }).parentElement?.textContent).toContain('2')
+
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-exact-1',
+      version: '9223372036854775807',
+      projection: null,
+    })
+    await waitFor(() => expect(screen.queryByRole('row', { name: /order-exact-1/ })).toBeNull())
+    expect(screen.getByRole('heading', { level: 1, name: 'Workflows' }).parentElement?.textContent).toContain('1')
   })
 })

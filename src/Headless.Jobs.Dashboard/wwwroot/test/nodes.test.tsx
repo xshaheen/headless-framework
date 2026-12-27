@@ -226,4 +226,32 @@ describe('jobs servers', () => {
     const button = within(panel).getByRole('button', { name: 'Stop scheduler' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
   })
+
+  it('shows fresh servers on a second visit, polls every 15 s while open, and stops polling while paused', async () => {
+    const live = [node({ identity: 'node-a', isLocal: true, maxConcurrency: 16, running: 2 })]
+    const view = open({ nodes: live }, { path: 'nodes' })
+    const reads = () => view.requests.filter((request) => request.path === 'jobs/nodes').length
+
+    expect((await screen.findByRole('row', { name: /node-a/ })).textContent).toContain('2 of 16 busy')
+
+    await act(() => view.navigate('functions'))
+    await screen.findByRole('heading', { level: 1, name: 'Functions' })
+
+    live[0] = { ...live[0]!, running: 5 }
+    await act(() => view.navigate('nodes'))
+    await waitFor(() => expect(screen.getByRole('row', { name: /node-a/ }).textContent).toContain('5 of 16 busy'))
+
+    live[0] = { ...live[0]!, running: 7 }
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+    await waitFor(() => expect(screen.getByRole('row', { name: /node-a/ }).textContent).toContain('7 of 16 busy'))
+
+    const beforePause = reads()
+    view.stream.setPaused(true)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(reads()).toBe(beforePause)
+
+    view.stream.setPaused(false)
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+    await waitFor(() => expect(reads()).toBeGreaterThan(beforePause))
+  })
 })

@@ -114,14 +114,13 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
             return (UnknownState, reason);
         }
 
-        var payload = JsonSerializer.Deserialize(
-            response.Body,
-            JobsDashboardJsonContext.Default.JobsPeerSchedulerState
+        var payload = _ReadPeerJson(response.Body, static body =>
+            JsonSerializer.Deserialize(body, JobsDashboardJsonContext.Default.JobsPeerSchedulerState)
         );
 
         if (payload is null)
         {
-            return (UnknownState, PeerState.NotAnswering.Describe(peer.Name));
+            return (UnknownState, $"Node {peer.Name} sent an answer this node cannot read.");
         }
 
         if (!payload.RunsScheduler)
@@ -192,12 +191,25 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
 
         if (response.IsSuccess)
         {
-            var rows = JsonSerializer.Deserialize<PeerRows>(response.Body, _JsonOptions);
-            var row = rows?.Rows is [var first, ..]
-                ? first
-                : new DashboardRowResult { Id = peerIdentity, Outcome = DashboardRowOutcome.Done };
+            var rows = _ReadPeerJson(response.Body, static payload =>
+                JsonSerializer.Deserialize<PeerRows>(payload, _JsonOptions)
+            );
 
-            return (row, Refused: false);
+            if (rows?.Rows is [{ } first, ..])
+            {
+                return (first, Refused: false);
+            }
+
+            return (
+                new DashboardRowResult
+                {
+                    Id = peerIdentity,
+                    Outcome = DashboardRowOutcome.Failed,
+                    Reason =
+                        $"Node {peer.Name} took the command, but its answer cannot be read. Check the node before you send it again.",
+                },
+                Refused: false
+            );
         }
 
         var reason = response.Answered
@@ -210,6 +222,9 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
                 ? DashboardRowOutcome.Skipped
                 : DashboardRowOutcome.Failed;
 
+        // A lost reply may mean the peer already ran the command, so report a failed row rather than a refusal.
+        var refused = response.State != PeerState.NotAnswering;
+
         return (
             new DashboardRowResult
             {
@@ -217,8 +232,26 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
                 Outcome = outcome,
                 Reason = reason,
             },
-            Refused: true
+            Refused: refused
         );
+    }
+
+    // A proxy in front of the peer can answer 200 with a page of its own instead of the expected JSON payload.
+    private static T? _ReadPeerJson<T>(byte[] body, Func<byte[], T?> deserialize)
+    {
+        if (body.Length == 0)
+        {
+            return default;
+        }
+
+        try
+        {
+            return deserialize(body);
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
     }
 
     private static string? _Detail(ForwardResponse response)

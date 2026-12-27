@@ -45,6 +45,137 @@ describe('jobs cron job page', () => {
     ])
   })
 
+  it('keeps cached next fires after an off-page change, reads them again on reopen, and sends one read on first open', async () => {
+    const job = cronJob({ nextFires: fires })
+    const updatedFires = [
+      '2026-11-06T03:00:00Z',
+      '2026-11-07T03:00:00Z',
+      '2026-11-08T03:00:00Z',
+      '2026-11-09T03:00:00Z',
+      '2026-11-10T03:00:00Z',
+    ]
+    let current: CronJob = job
+    let resolveReload: ((value: CronJob) => void) | undefined
+    let reads = 0
+    const view = open(
+      {
+        cronJobs: [job],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${job.id}`) {
+            reads += 1
+
+            if (reads === 2) {
+              return new Promise<CronJob>((resolve) => {
+                resolveReload = resolve
+              })
+            }
+
+            return current
+          }
+
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${job.id}` },
+    )
+
+    const initialList = await screen.findByRole('list', { name: 'Next fires, Europe/Berlin' })
+    expect(within(initialList).getAllByRole('listitem')).toHaveLength(5)
+    expect(reads).toBe(1)
+
+    await act(() => view.navigate('cron-jobs'))
+    await screen.findByRole('row', { name: /reports\.nightly/ })
+
+    current = { ...job, expression: '0 4 * * *', reading: 'At 04:00', nextFires: updatedFires, version: '2' }
+    const projection: Record<string, unknown> = { ...current }
+    delete projection.nextFires
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        id: job.id,
+        topic: 'jobs.cron-job',
+        version: '2',
+        projection,
+      }),
+    )
+
+    await act(() => view.navigate(`cron-jobs/${job.id}`))
+
+    // Cached fires appear immediately while the page re-reads the updated schedule.
+    const cachedList = await screen.findByRole('list', { name: 'Next fires, Europe/Berlin' })
+    expect(within(cachedList).getAllByRole('listitem')[0]?.textContent).toBe(
+      'Nov 6, 2026, 02:00:00 GMT+01:00 Europe/Berlin',
+    )
+    await waitFor(() => expect(reads).toBe(2))
+
+    act(() => resolveReload?.(current))
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('list', { name: 'Next fires, Europe/Berlin' })).getAllByRole('listitem')[0]
+          ?.textContent,
+      ).toBe('Nov 6, 2026, 04:00:00 GMT+01:00 Europe/Berlin'),
+    )
+  })
+
+  it('shows a resumed cron job’s next fires as loading, then as unread, and never as none', async () => {
+    const actor = user()
+    const paused = cronJob({ isPaused: true })
+    const resumed: CronJob = { ...paused, isPaused: false, nextFires: fires, version: '2' }
+    let failReread: ((reason: Error) => void) | undefined
+    let reads = 0
+    const view = open(
+      {
+        cronJobs: [paused],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${paused.id}`) {
+            reads += 1
+
+            if (reads === 2) {
+              return new Promise<CronJob>((_, reject) => {
+                failReread = reject
+              })
+            }
+
+            return reads === 1 ? paused : resumed
+          }
+
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${paused.id}` },
+    )
+
+    await screen.findByText('No fires scheduled. Resume the cron job to schedule its next fires.')
+
+    const projection: Record<string, unknown> = { ...resumed }
+    delete projection.nextFires
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        id: paused.id,
+        topic: 'jobs.cron-job',
+        version: '2',
+        projection,
+      }),
+    )
+
+    expect(await screen.findByRole('status', { name: 'Loading the next fires' })).toBeTruthy()
+    expect(screen.queryByText('No fires scheduled.')).toBeNull()
+
+    await act(async () => failReread?.(new DashboardApiError(500, 'Store unavailable')))
+
+    expect(await screen.findByText('The next fires could not be read.')).toBeTruthy()
+    expect(screen.queryByText('No fires scheduled.')).toBeNull()
+
+    await actor.click(screen.getByRole('button', { name: 'Retry' }))
+
+    const list = await screen.findByRole('list', { name: 'Next fires, Europe/Berlin' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(5)
+  })
+
   it('shows the scheduler zone in an editable cron job’s Time zone when it stores none of its own', async () => {
     const job = cronJob({ timeZoneId: '' })
     open({ cronJobs: [job] }, { path: `cron-jobs/${job.id}` })
@@ -250,6 +381,28 @@ describe('jobs recurring jobs list', () => {
     await act(() => vi.advanceTimersByTimeAsync(1_000))
 
     const succeeded = await within(row).findByRole('link', { name: 'Last run of reports.nightly: Succeeded' })
+    expect(succeeded.closest('[role="gridcell"]')?.textContent).toBe('Succeeded · 12 min. ago')
+  })
+
+  it('reads recurring jobs once on first visit and refreshes Last run after returning from Dashboard', async () => {
+    const job = cronJob()
+    const running = run('InProgress', { kind: 'CronJobOccurrence', cronJobId: job.id })
+    const cronJobs: CronJob[] = [{ ...job, lastRun: { id: running.id, status: 'InProgress' } }]
+    const view = open({ cronJobs }, { path: 'cron-jobs' })
+
+    const row = await screen.findByRole('row', { name: /reports\.nightly/ })
+    expect(within(row).getByRole('link', { name: 'Last run of reports.nightly: In progress' })).toBeTruthy()
+    expect(view.requests.filter((request) => request.path === 'jobs/cron-jobs')).toHaveLength(1)
+
+    // Dashboard keeps jobs.cron-job subscribed, so returning does not trigger a topic resubscribe.
+    await act(() => view.navigate(''))
+    await screen.findByRole('heading', { level: 1, name: 'Dashboard' })
+
+    cronJobs[0] = { ...job, lastRun: { id: running.id, status: 'Succeeded', executedAt: '2026-11-05T09:47:30Z' } }
+
+    await act(() => view.navigate('cron-jobs'))
+    const returnedRow = await screen.findByRole('row', { name: /reports\.nightly/ })
+    const succeeded = await within(returnedRow).findByRole('link', { name: 'Last run of reports.nightly: Succeeded' })
     expect(succeeded.closest('[role="gridcell"]')?.textContent).toBe('Succeeded · 12 min. ago')
   })
 
@@ -515,6 +668,44 @@ describe('jobs recurring jobs list', () => {
     expect(within(await screen.findByRole('alertdialog')).getByText('2 stored occurrences go with it')).toBeTruthy()
   })
 
+  it('holds runs live on the Schedule tab and re-reads stored occurrences on first visit once and on return', async () => {
+    const actor = user()
+    const job = cronJob()
+    const runs = [run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id })]
+    const view = open({ cronJobs: [job], runs }, { path: `cron-jobs/${job.id}` })
+
+    const remove = await screen.findByRole('button', { name: 'Delete' })
+    await waitFor(() => expect(remove.getAttribute('aria-disabled')).toBeNull())
+    const counted = () =>
+      view.requests.filter(
+        (request) =>
+          request.path === 'jobs/runs' && request.query?.cronJobId === job.id && request.query?.limit === '1',
+      ).length
+    expect(counted()).toBe(1)
+    expect(view.stream.topics()).toContain('jobs.run')
+
+    // While staying on the default Schedule tab, a new occurrence updates the delete dialog count.
+    const second = run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id })
+    runs.push(second)
+    act(() => view.stream.push('change', change(second)))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+
+    await actor.click(remove)
+    const firstDialog = await screen.findByRole('alertdialog')
+    expect(within(firstDialog).getByText('2 stored occurrences go with it')).toBeTruthy()
+    await actor.click(within(firstDialog).getByRole('button', { name: 'Back' }))
+
+    // Leave the cron job page while another occurrence is stored, then return: Delete shows the fresh count.
+    await act(() => view.navigate('nodes'))
+    runs.push(run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id }))
+    await act(() => view.navigate(`cron-jobs/${job.id}`))
+
+    const backRemove = await screen.findByRole('button', { name: 'Delete' })
+    await waitFor(() => expect(backRemove.getAttribute('aria-disabled')).toBeNull())
+    await actor.click(backRemove)
+    expect(within(await screen.findByRole('alertdialog')).getByText('3 stored occurrences go with it')).toBeTruthy()
+  })
+
   it('counts the stored occurrences once for a burst of run changes, after it settles', async () => {
     const job = cronJob()
     const view = open({ cronJobs: [job], runs: [] }, { path: `cron-jobs/${job.id}` })
@@ -664,5 +855,279 @@ describe('jobs recurring jobs list', () => {
 
     expect(await screen.findByText('de-DE')).toBeTruthy()
     expect(screen.getByText('ar-EG')).toBeTruthy()
+  })
+
+  it('opens a cron job whose time zone the browser does not know, keeps its id visible, and renders its fires', async () => {
+    const job = cronJob({ timeZoneId: 'Egypt Standard Time', nextFires: fires })
+    open({ cronJobs: [job] }, { path: `cron-jobs/${job.id}` })
+
+    const zone = await screen.findByRole('textbox', { name: 'Time zone' })
+    expect(zone).toHaveProperty('value', 'Egypt Standard Time')
+    const list = await screen.findByRole('list', { name: 'Next fires, Egypt Standard Time' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(5)
+  })
+
+  it('previews a recurring job in the add form when the server returns a time zone the browser does not know', async () => {
+    const actor = user()
+    open(
+      {
+        extra: (request) =>
+          request.path === 'jobs/cron-preview'
+            ? {
+                timeZoneId: 'Egypt Standard Time',
+                reading: 'At 02:00',
+                nextFires: ['2026-11-06T00:00:00Z'],
+              }
+            : undefined,
+      },
+      { path: 'cron-jobs' },
+    )
+
+    await actor.click(await screen.findByRole('button', { name: 'Add recurring job' }))
+    const form = await screen.findByRole('region', { name: 'Add recurring job' })
+    await actor.type(within(form).getByRole('textbox', { name: /Expression/ }), '0 2 * * *')
+
+    const list = await within(form).findByRole('list', { name: 'Next fires, Egypt Standard Time' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('commits a valid zone with the stored expression after an invalid expression was refused', async () => {
+    const actor = user()
+    const job = cronJob({ timeZoneId: 'Europe/Berlin' })
+    const view = open(
+      {
+        cronJobs: [job],
+        extra: (request) => {
+          if (request.path === 'jobs/cron-preview' && request.query?.expression === '61 * * * *') {
+            return {
+              timeZoneId: 'Europe/Berlin',
+              nextFires: [],
+              validationMessage: 'Minute 61 is out of range (0-59).',
+            }
+          }
+
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.edit-cron') {
+            return { rows: [{ id: job.id, outcome: 'done' }] }
+          }
+
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${job.id}` },
+    )
+
+    const expression = await screen.findByRole('textbox', { name: 'Expression' })
+    await actor.clear(expression)
+    await actor.type(expression, '61 * * * *{Enter}')
+    expect((await screen.findByRole('alert')).textContent).toBe('Minute 61 is out of range (0-59).')
+
+    const zone = screen.getByRole('textbox', { name: 'Time zone' })
+    await actor.clear(zone)
+    await actor.type(zone, 'UTC{Enter}')
+
+    await waitFor(() =>
+      expect(view.requests.find((request) => request.path === 'jobs/commands/jobs.edit-cron')?.body).toMatchObject({
+        ids: [job.id],
+        arguments: { expression: '0 2 * * *', timeZoneId: 'UTC' },
+      }),
+    )
+  })
+
+  it('keeps both sequential edits before stream arrival and preserves another operator’s expression', async () => {
+    const actor = user()
+    const stored = cronJob({ expression: '0 2 * * *', timeZoneId: 'Europe/Berlin' })
+    const edits: unknown[] = []
+    open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${stored.id}`) {
+            return { ...stored }
+          }
+
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.edit-cron') {
+            const args = (request.body as { arguments: { expression: string; timeZoneId?: string } }).arguments
+            edits.push(args)
+            stored.expression = args.expression
+            stored.timeZoneId = args.timeZoneId ?? ''
+
+            return { rows: [{ id: stored.id, outcome: 'done' }] }
+          }
+
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${stored.id}` },
+    )
+
+    const expression = await screen.findByRole('textbox', { name: 'Expression' })
+    await actor.clear(expression)
+    await actor.type(expression, '0 3 * * *{Enter}')
+    await waitFor(() => expect(edits).toHaveLength(1))
+
+    // Commit a zone edit before the first edit's stream change arrives.
+    const zone = screen.getByRole('textbox', { name: 'Time zone' })
+    await actor.clear(zone)
+    await actor.type(zone, 'UTC{Enter}')
+    await waitFor(() => expect(edits).toHaveLength(2))
+    expect(edits[1]).toEqual({ expression: '0 3 * * *', timeZoneId: 'UTC' })
+
+    // Another operator changes the expression on the server before we edit the zone.
+    stored.expression = '*/10 * * * *'
+    await actor.clear(zone)
+    await actor.type(zone, 'America/New_York{Enter}')
+    await waitFor(() => expect(edits).toHaveLength(3))
+    expect(edits[2]).toEqual({ expression: '*/10 * * * *', timeZoneId: 'America/New_York' })
+  })
+
+  it('re-requests previews for repeated expressions and reports preview failures in the form and inline fields', async () => {
+    const actor = user()
+    let failPreview = false
+    const view = open(
+      {
+        cronJobs: [cronJob({ timeZoneId: 'Europe/Berlin' })],
+        extra: (request) => {
+          if (request.path === 'jobs/cron-preview') {
+            if (failPreview) {
+              throw new DashboardApiError(500, 'Preview service unavailable.')
+            }
+
+            return {
+              timeZoneId: 'Europe/Berlin',
+              reading: `Reading ${request.query?.expression}`,
+              nextFires: ['2026-11-06T01:00:00Z'],
+            }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'cron-jobs' },
+    )
+
+    await actor.click(await screen.findByRole('button', { name: 'Add recurring job' }))
+    const form = await screen.findByRole('region', { name: 'Add recurring job' })
+    const expression = within(form).getByRole('textbox', { name: /Expression/ })
+
+    await actor.type(expression, '0 2 * * *')
+    await within(form).findByText('Reading 0 2 * * *')
+    await actor.clear(expression)
+    await actor.type(expression, '0 3 * * *')
+    await within(form).findByText('Reading 0 3 * * *')
+    await actor.clear(expression)
+    await actor.type(expression, '0 2 * * *')
+    await waitFor(() =>
+      expect(
+        view.requests.filter(
+          (request) => request.path === 'jobs/cron-preview' && request.query?.expression === '0 2 * * *',
+        ).length,
+      ).toBe(2),
+    )
+
+    failPreview = true
+    await actor.clear(expression)
+    await actor.type(expression, '0 4 * * *')
+    expect(await within(form).findByText('Preview service unavailable.')).toBeTruthy()
+
+    failPreview = false
+    await actor.click(within(form).getByRole('button', { name: 'Retry' }))
+    expect(await within(form).findByText('Reading 0 4 * * *')).toBeTruthy()
+
+    // Inline field preview also reports a 500 failure instead of staying blank.
+    await actor.click(within(form).getByRole('button', { name: 'Cancel' }))
+    await actor.click(await screen.findByRole('row', { name: /reports\.nightly/ }))
+    failPreview = true
+    const inlineExpression = await screen.findByRole('textbox', { name: 'Expression' })
+    await actor.clear(inlineExpression)
+    await actor.type(inlineExpression, '0 5 * * *')
+    await act(() => vi.advanceTimersByTimeAsync(300))
+    expect(await screen.findByText('Preview service unavailable.')).toBeTruthy()
+  })
+
+  it('shows a kept error and retry in the recurring jobs panel when the detail read fails with a 500', async () => {
+    const actor = user()
+    const job = cronJob({ nextFires: fires.slice(0, 2) })
+    let failDetail = true
+
+    open(
+      {
+        cronJobs: [job],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${job.id}`) {
+            if (failDetail) {
+              throw new DashboardApiError(500, 'Store unavailable')
+            }
+            return job
+          }
+          return undefined
+        },
+      },
+      { path: 'cron-jobs' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /reports\.nightly/ }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Store unavailable')
+    expect(alert.textContent).toContain('What is shown is from the last successful read.')
+
+    const panel = screen.getByRole('region', { name: `Cron job ${job.id}` })
+    expect(within(panel).getByText('Nightly report')).toBeTruthy()
+    expect(within(panel).getByText('The next fires could not be read.')).toBeTruthy()
+    expect(within(panel).queryByText('No fires scheduled.')).toBeNull()
+
+    failDetail = false
+    await actor.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(within(panel).queryByText('The next fires could not be read.')).toBeNull()
+    expect(within(panel).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('follows live stream changes on a cron job page opened with uppercase GUID and matches undashed ?open= in the list', async () => {
+    const canonicalId = 'c0000000-0000-0000-0000-000000000001'
+    const upperId = canonicalId.toUpperCase()
+    const undashedId = canonicalId.replaceAll('-', '')
+    let current = cronJob({ id: canonicalId, isPaused: false, nextFires: fires.slice(0, 2), version: '1' })
+
+    const view = open(
+      {
+        cronJobs: [current],
+        extra: (request) => {
+          if (
+            request.method === 'GET' &&
+            (request.path === `jobs/cron-jobs/${canonicalId}` ||
+              request.path === `jobs/cron-jobs/${upperId}` ||
+              request.path === `jobs/cron-jobs/${undashedId}`)
+          ) {
+            return current
+          }
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${upperId}` },
+    )
+
+    const page = await screen.findByRole('region', { name: `Cron job ${canonicalId}` })
+    expect(within(page).getByText('Active')).toBeTruthy()
+
+    // Live change arrives with canonical lowercase dashed GUID.
+    current = { ...current, isPaused: true, version: '2' }
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        topic: 'jobs.cron-job',
+        id: canonicalId,
+        version: '2',
+        projection: { ...current, nextFires: undefined },
+      }),
+    )
+
+    await waitFor(() => expect(within(page).getAllByText('Paused').length).toBeGreaterThan(0))
+
+    // Opening the list with an undashed ?open= id matches the row in the list and requests the canonical id.
+    await act(() => view.navigate(`cron-jobs?open=${undashedId}`))
+    const panel = await screen.findByRole('region', { name: `Cron job ${canonicalId}` })
+    expect(within(panel).getByText('Nightly report')).toBeTruthy()
+    expect(view.requests.some((request) => request.path === `jobs/cron-jobs/${undashedId}`)).toBe(false)
   })
 })

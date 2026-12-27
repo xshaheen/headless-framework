@@ -19,8 +19,7 @@ import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery, useQueryClient } from '@headless/dashboard-sdk/query'
 import { AttentionIcon, PlayIcon, RecurringIcon } from '@headless/dashboard-sdk/icons'
 import { Link, useNavigate } from '@headless/dashboard-sdk/router'
-import { useStreamEvent } from '@headless/dashboard-sdk/stream'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { StatusDistribution, useRunsPerDay } from '../insight.tsx'
 import { cronJobsTopic, fetchCronJobs, workerCapacity, type CronJob } from '../cron.ts'
 import {
@@ -31,7 +30,9 @@ import {
   useJobsAttention,
   useJobsCounts,
   useNodes,
-  useSettledRefetch,
+  useRefetchOnMount,
+  useRunRemovals,
+  useRunsReread,
   type AttentionItem,
 } from '../parts.tsx'
 import {
@@ -40,7 +41,6 @@ import {
   readFilter,
   readRunProjection,
   runsTopic,
-  useCronOccurrenceRemovals,
   useJobsCommands,
   usePending,
   viewOnlyReason,
@@ -119,31 +119,23 @@ function ProcessingNow() {
   const { api } = useDashboard()
   const module = useModule()
   const format = useFormat()
-  const client = useQueryClient()
-  useCronOccurrenceRemovals()
+  useRunRemovals()
   const runs = useDashboardKeysetList<Run>({
     topic: runsTopic,
     params: processingFilter,
     fetchPage: (cursor) => fetchRuns(api, processingFilter, cursor),
   })
   const arrived = useNewRows<Run>(runsTopic, (run) => run.status === 'InProgress')
-  const refetch = useRef<ReturnType<typeof setTimeout>>(undefined)
 
+  useRefetchOnMount(runs.query.refetch)
   // A run another cached list holds (All runs, Queued) is patched there rather than arriving as new, so it never
   // reaches this list: a change that moves a run into or out of In progress refetches the card, once per burst.
   // A progress tick of a listed run moves nothing, so it only patches.
-  useStreamEvent('change', (change) => {
+  useRunsReread(listKey(runsTopic, processingFilter), (change) => {
     const listed = runs.rows.some((run) => run.id === change.id)
 
-    if (change.topic === runsTopic && change.projection && (change.projection.status === 'InProgress') !== listed) {
-      clearTimeout(refetch.current)
-      refetch.current = setTimeout(
-        () => void client.invalidateQueries({ queryKey: listKey(runsTopic, processingFilter) }),
-        250,
-      )
-    }
+    return Boolean(change.projection && (change.projection.status === 'InProgress') !== listed)
   })
-  useEffect(() => () => clearTimeout(refetch.current), [])
   const commands = useJobsCommands()
   const pending = usePending()
   const running = runs.rows.filter((run) => run.status === 'InProgress')
@@ -230,7 +222,6 @@ function ProcessingNow() {
  */
 function useNextTimeJob() {
   const { api } = useDashboard()
-  const reread = useSettledRefetch(['jobs', 'next-time-job'])
   const next = useQuery({
     queryKey: ['jobs', 'next-time-job'],
     queryFn: async () => {
@@ -249,12 +240,14 @@ function useNextTimeJob() {
 
       return answer.items[0] ?? null
     },
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 
   // Read again when the shown job moves on, or a waiting time job is due sooner; a progress tick of another run is not.
   // A change with no projection says neither, so it is read again in case it is a time job due sooner. A burst of such
   // changes, such as a bulk requeue, reads once.
-  useStreamEvent('change', (change) => {
+  useRunsReread(['jobs', 'next-time-job'], (change) => {
     const shown = next.data
     const run = readRunProjection(change.projection)
     const sooner =
@@ -264,9 +257,7 @@ function useNextTimeJob() {
         run.scheduledAt !== undefined &&
         (!shown?.scheduledAt || Date.parse(run.scheduledAt) < Date.parse(shown.scheduledAt)))
 
-    if (change.topic === runsTopic && (change.id === shown?.id || sooner)) {
-      reread()
-    }
+    return change.id === shown?.id || sooner
   })
 
   return next

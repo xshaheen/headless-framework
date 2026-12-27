@@ -1,23 +1,9 @@
 import type { DashboardStateRole } from '@headless/dashboard-sdk'
-import type { RowResult } from '@headless/dashboard-sdk/commands'
+import { createCommandsApi } from '@headless/dashboard-sdk/commands'
 import type { DashboardApi } from '@headless/dashboard-sdk/data'
 import type { RunStatus } from './runs.ts'
 
 export const workflowsTopic = 'jobs.workflow'
-
-const dashedGuidPattern = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?$/i
-const undashedGuidPattern = /^\{?([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})\}?$/i
-
-/** Normalizes any accepted GUID route/query representation into canonical lowercase dashed form for SSE matching. */
-export function normalizeWorkflowId(raw: string): string {
-  const trimmed = raw.trim()
-  const match = dashedGuidPattern.exec(trimmed) ?? undashedGuidPattern.exec(trimmed)
-  if (!match) {
-    return trimmed
-  }
-
-  return `${match[1]}-${match[2]}-${match[3]}-${match[4]}-${match[5]}`.toLowerCase()
-}
 
 export const workflowStatuses = [
   'Running',
@@ -158,9 +144,11 @@ export interface WorkflowEventList {
   snapshotAt: string
 }
 
-export interface WorkflowCommandResponse {
-  rows: RowResult[]
-}
+export type WorkflowRepair =
+  | { kind: 'resume'; workflowId: string; expectedRevision: number }
+  | { kind: 'resolve'; workflowId: string; expectedRevision: number }
+  | { kind: 'retry'; workflowId: string; expectedRevision: number }
+  | { kind: 'skip'; workflowId: string; expectedRevision: number; compensationJobId: string; fn: string }
 
 export function workflowStatusLabel(status: WorkflowStatus): string {
   switch (status) {
@@ -191,6 +179,15 @@ export function workflowStatusRole(status: WorkflowStatus): DashboardStateRole {
 
 export function workflowStatusMark(status: WorkflowStatus): { tone: DashboardStateRole; label: string } {
   return { tone: workflowStatusRole(status), label: workflowStatusLabel(status) }
+}
+
+export function lowerWorkflowCount(pages: readonly WorkflowList[]): WorkflowList[] {
+  // A capped count is a floor the server stopped at, so it stays.
+  return pages.map((page, index) =>
+    index === 0 && page.count !== undefined && !page.countCapped
+      ? { ...page, count: Math.max(0, page.count - 1) }
+      : page,
+  )
 }
 
 export function eventKindLabel(kind: WorkflowEventKind): string {
@@ -293,60 +290,29 @@ export function fetchWorkflowEvents(
   })
 }
 
-export function resumeCompensation(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
-  return api.request<WorkflowCommandResponse>({
-    method: 'POST',
-    path: 'jobs/commands/jobs.resume-compensation',
-    body: {
-      ids: [workflowId],
-      arguments: { expectedRevision },
-      reason,
-      confirmed: true,
-    },
-  })
+const repairCommands: Readonly<Record<WorkflowRepair['kind'], string>> = {
+  resume: 'resume-compensation',
+  skip: 'skip-compensation',
+  resolve: 'resolve-workflow',
+  retry: 'retry-workflow',
 }
 
-export function skipCompensation(
-  api: DashboardApi,
-  workflowId: string,
-  compensationJobId: string,
-  expectedRevision: number,
-  reason: string,
-) {
-  return api.request<WorkflowCommandResponse>({
-    method: 'POST',
-    path: 'jobs/commands/jobs.skip-compensation',
-    body: {
-      ids: [workflowId],
-      arguments: { expectedRevision, compensationJobId },
-      reason,
-      confirmed: true,
-    },
+/**
+ * Sends one repair, and throws unless the server reports it done: a store that fails during a repair answers 200 with a
+ * `failed` row, which must not read as success.
+ */
+export async function runWorkflowRepair(api: DashboardApi, moduleId: string, repair: WorkflowRepair, reason: string) {
+  const [row] = await createCommandsApi(api, moduleId).run(`${moduleId}.${repairCommands[repair.kind]}`, {
+    ids: [repair.workflowId],
+    arguments:
+      repair.kind === 'skip'
+        ? { expectedRevision: repair.expectedRevision, compensationJobId: repair.compensationJobId }
+        : { expectedRevision: repair.expectedRevision },
+    reason,
+    confirmed: true,
   })
-}
 
-export function resolveWorkflow(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
-  return api.request<WorkflowCommandResponse>({
-    method: 'POST',
-    path: 'jobs/commands/jobs.resolve-workflow',
-    body: {
-      ids: [workflowId],
-      arguments: { expectedRevision },
-      reason,
-      confirmed: true,
-    },
-  })
-}
-
-export function retryWorkflow(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
-  return api.request<WorkflowCommandResponse>({
-    method: 'POST',
-    path: 'jobs/commands/jobs.retry-workflow',
-    body: {
-      ids: [workflowId],
-      arguments: { expectedRevision },
-      reason,
-      confirmed: true,
-    },
-  })
+  if (!row || row.outcome !== 'done') {
+    throw new Error(row?.reason ?? 'The server did not apply the repair.')
+  }
 }

@@ -23,34 +23,25 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@headle
 import { Link } from '@headless/dashboard-sdk/router'
 import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { runsTopic, statusLabel } from './runs.ts'
+import { normalizeGuid, runsTopic, statusLabel } from './runs.ts'
 import {
   eventKindLabel,
   fetchWorkflow,
   fetchWorkflowCompensations,
   fetchWorkflowEvents,
-  normalizeWorkflowId,
-  resolveWorkflow,
-  resumeCompensation,
-  retryWorkflow,
-  skipCompensation,
+  runWorkflowRepair,
   workflowStatusMark,
   workflowsTopic,
   type WaivedCompensation,
   type WorkflowCompensationItem,
   type WorkflowDetail,
   type WorkflowEventItem,
+  type WorkflowRepair,
 } from './workflows.ts'
 
 const compensationsPageSize = 50
 const eventsPageSize = 50
 const needsOperatePermissionReason = 'Needs operate permission'
-
-type PendingRepair =
-  | { kind: 'resume'; workflowId: string; expectedRevision: number }
-  | { kind: 'resolve'; workflowId: string; expectedRevision: number }
-  | { kind: 'retry'; workflowId: string; expectedRevision: number }
-  | { kind: 'skip'; workflowId: string; expectedRevision: number; compensationJobId: string; fn: string }
 
 function formatCounts(counts: Record<string, number> | undefined, formatNumber: (value: number) => string) {
   if (!counts) {
@@ -69,20 +60,19 @@ export function WorkflowPanel({
   workflowId,
   page,
   onMutated,
-  onNotFound,
 }: {
   workflowId: string
   page?: boolean
   onMutated?: () => void
-  onNotFound?: () => void
 }) {
   const { api } = useDashboard()
-  const { canOperate } = useModule()
+  const module = useModule()
+  const { canOperate } = module
   const format = useFormat()
   const client = useQueryClient()
-  const normalizedWorkflowId = normalizeWorkflowId(workflowId)
+  const normalizedWorkflowId = normalizeGuid(workflowId)
   const [failedOnly, setFailedOnly] = useState(false)
-  const [pendingRepair, setPendingRepair] = useState<PendingRepair | null>(null)
+  const [pendingRepair, setPendingRepair] = useState<WorkflowRepair | null>(null)
   const [reason, setReason] = useState('')
   const [repairFeedback, setRepairFeedback] = useState<{ tone: 'error' | 'ok'; message: string } | null>(null)
   const currentWorkflowIdRef = useRef(normalizedWorkflowId)
@@ -110,12 +100,6 @@ export function WorkflowPanel({
     staleTime: 0,
     refetchOnMount: 'always',
   })
-
-  useEffect(() => {
-    if (detail.error instanceof DashboardApiError && detail.error.status === 404) {
-      onNotFound?.()
-    }
-  }, [detail.error, onNotFound])
 
   const compensations = useInfiniteQuery({
     queryKey: ['jobs', 'workflow-compensations', normalizedWorkflowId, failedOnly],
@@ -189,43 +173,38 @@ export function WorkflowPanel({
     }
   }, [events.isFetching, events.refetch])
 
-  const canonicalTargetId = detail.data ? normalizeWorkflowId(detail.data.id) : normalizedWorkflowId
+  const canonicalTargetId = detail.data ? normalizeGuid(detail.data.id) : normalizedWorkflowId
 
   // Stay fresh while connected: refresh whenever a workflow or member run change arrives or the stream reconnects.
   useTopics([workflowsTopic, runsTopic])
   useStreamEvent('subscribed', refreshAll)
   useStreamEvent('change', (change) => {
-    if (change.topic === workflowsTopic && normalizeWorkflowId(change.id) === canonicalTargetId) {
+    if (change.topic === workflowsTopic && normalizeGuid(change.id) === canonicalTargetId) {
       refreshAll()
     } else if (change.topic === runsTopic) {
       const projection = change.projection as { workflowId?: string } | undefined
-      if (projection?.workflowId && normalizeWorkflowId(projection.workflowId) === canonicalTargetId) {
+      if (projection?.workflowId && normalizeGuid(projection.workflowId) === canonicalTargetId) {
         refreshAll()
       }
     }
   })
 
   const repairMutation = useMutation({
-    mutationFn: async (input: { action: PendingRepair; text: string }) => {
-      switch (input.action.kind) {
-        case 'resume':
-          return resumeCompensation(api, input.action.workflowId, input.action.expectedRevision, input.text)
-        case 'skip':
-          return skipCompensation(
-            api,
-            input.action.workflowId,
-            input.action.compensationJobId,
-            input.action.expectedRevision,
-            input.text,
-          )
-        case 'resolve':
-          return resolveWorkflow(api, input.action.workflowId, input.action.expectedRevision, input.text)
-        case 'retry':
-          return retryWorkflow(api, input.action.workflowId, input.action.expectedRevision, input.text)
-      }
+    mutationFn: (input: { action: WorkflowRepair; text: string }) =>
+      runWorkflowRepair(api, module.id, input.action, input.text),
+    onSettled: (_data, _err, vars) => {
+      const targetId = normalizeGuid(vars.action.workflowId)
+      // Re-read after both successes and failures: a failed row can follow a store write whose reply was lost.
+      void client.invalidateQueries({ queryKey: ['jobs', 'workflow', targetId] })
+      void client.invalidateQueries({ queryKey: ['jobs', 'workflow-compensations', targetId] })
+      void client.invalidateQueries({ queryKey: ['jobs', 'workflow-events', targetId] })
+      void client.invalidateQueries({ queryKey: ['jobs', 'workflows'] })
+      void client.invalidateQueries({ queryKey: ['shell', 'attention'] })
+      void client.invalidateQueries({ queryKey: ['shell', 'counts'] })
+      onMutated?.()
     },
-    onSuccess: (_response, vars) => {
-      if (currentWorkflowIdRef.current !== normalizeWorkflowId(vars.action.workflowId)) {
+    onSuccess: (_data, vars) => {
+      if (currentWorkflowIdRef.current !== normalizeGuid(vars.action.workflowId)) {
         return
       }
 
@@ -240,26 +219,19 @@ export function WorkflowPanel({
               ? 'Workflow reopened for retry.'
               : 'Workflow marked Resolved.'
       setRepairFeedback({ tone: 'ok', message: label })
-      refreshAll()
-      void client.invalidateQueries({ queryKey: ['jobs', 'workflows'] })
-      void client.invalidateQueries({ queryKey: ['shell', 'attention'] })
-      void client.invalidateQueries({ queryKey: ['shell', 'counts'] })
-      onMutated?.()
     },
     onError: (err, vars) => {
-      if (currentWorkflowIdRef.current !== normalizeWorkflowId(vars.action.workflowId)) {
+      if (currentWorkflowIdRef.current !== normalizeGuid(vars.action.workflowId)) {
         return
       }
 
       if (err instanceof DashboardApiError && err.status === 409) {
         setRepairFeedback({
           tone: 'error',
-          message: 'Workflow state changed before your action was applied (revision conflict). Reloaded latest state.',
+          message: `${err.message} The latest state is shown.`,
         })
         setPendingRepair(null)
         setReason('')
-        refreshAll()
-        onMutated?.()
         return
       }
 
@@ -310,8 +282,15 @@ export function WorkflowPanel({
     return merged
   }, [events.data?.pages])
 
-  if (detail.isError && !detail.data) {
-    return <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
+  // A read that finds the workflow gone keeps the data it read before, so the 404 wins over that data.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
+
+  if (gone) {
+    return (
+      <DetailPanel label={`Workflow ${normalizedWorkflowId}`} name="Workflow" id={normalizedWorkflowId}>
+        <EmptyState role="alert" title="This workflow no longer exists." />
+      </DetailPanel>
+    )
   }
 
   const compensationsTabLabel = compensations.data
@@ -352,7 +331,15 @@ export function WorkflowPanel({
 
         const repairControls = (
           <>
-            {repairFeedback ? <Banner>{repairFeedback.message}</Banner> : null}
+            {repairFeedback ? (
+              repairFeedback.tone === 'error' ? (
+                <Banner tone="error">
+                  <span role="alert">{repairFeedback.message}</span>
+                </Banner>
+              ) : (
+                <Banner role="status">{repairFeedback.message}</Banner>
+              )
+            ) : null}
             {activePendingRepair ? (
               <RepairReasonForm
                 pendingRepair={activePendingRepair}
@@ -753,7 +740,7 @@ function RepairReasonForm({
   onSubmit,
   isSubmitting,
 }: {
-  pendingRepair: PendingRepair
+  pendingRepair: WorkflowRepair
   currentRevision: number
   reason: string
   setReason: (value: string) => void
@@ -804,6 +791,7 @@ function RepairReasonForm({
           value={reason}
           onChange={setReason}
           description="Explain why this repair action is safe to apply"
+          maxLength={1000}
         />
         <Actions>
           <Button onPress={onSubmit} isDisabled={isSubmitting || reason.trim().length === 0}>

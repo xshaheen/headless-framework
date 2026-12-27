@@ -142,7 +142,7 @@ internal sealed class JobsChangeSource(
                 return JobsViews.Change(_moduleId, workflow);
             }
 
-            return _Gone(JobsViews.WorkflowKind, change.Id, JobsViews.RemovedVersion);
+            return JobsViews.Removed(_moduleId, JobsViews.WorkflowKind, change.Id);
         }
 
         if (change.Kind == JobChangeKind.CronJob)
@@ -154,7 +154,7 @@ internal sealed class JobsChangeSource(
                 return JobsViews.Change(_moduleId, cronJob, preview);
             }
 
-            return _Gone(JobsViews.CronJobKind, change.Id, change.Version.ToString(CultureInfo.InvariantCulture));
+            return JobsViews.Removed(_moduleId, JobsViews.CronJobKind, change.Id);
         }
 
         var runs = change.Kind == JobChangeKind.TimeJob ? timeJobs : occurrences;
@@ -164,12 +164,6 @@ internal sealed class JobsChangeSource(
             return JobsViews.Change(_moduleId, run, affectsAttention: true);
         }
 
-        return _Gone(JobsViews.RunKind, change.Id, change.Version.ToString(CultureInfo.InvariantCulture));
+        return JobsViews.Removed(_moduleId, JobsViews.RunKind, change.Id);
     }
-
-    private DashboardChange _Gone(string kind, Guid id, string version) =>
-        JobsViews.Removed(_moduleId, kind, id) with
-        {
-            Version = version,
-        };
 }

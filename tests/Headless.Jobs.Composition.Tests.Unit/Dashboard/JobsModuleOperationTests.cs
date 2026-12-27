@@ -172,7 +172,12 @@ public sealed class JobsModuleOperationTests : TestBase
         chunk.Rows.Should().ContainSingle().Which.Id.Should().Be(failed.Id.ToString());
         (await node.Store.GetJobRunAsync(failed.Id, AbortToken)).Should().BeNull();
         (await node.Store.GetJobRunAsync(running.Id, AbortToken)).Should().NotBeNull();
-        node.Published.For(failed.Id).Should().ContainSingle().Which.Projection.Should().BeNull();
+        var published = node.Published.For(failed.Id);
+        published.Should().HaveCount(2).And.OnlyContain(change => change.Projection == null);
+        published
+            .Select(change => change.Target.Kind)
+            .Should()
+            .BeEquivalentTo([JobsViews.RunKind, JobsViews.WorkflowKind]);
     }
 
     [Fact]

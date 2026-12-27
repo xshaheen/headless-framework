@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
-import { functions, now, open, user } from './fake-server.ts'
+import { change, functions, now, open, run, user } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -97,5 +97,35 @@ describe('jobs functions list', () => {
     const panel = await screen.findByRole('region', { name: 'Function mail.send' })
     expect(within(panel).queryByRole('button', { name: 'Close details' })).toBeNull()
     expect(within(panel).queryByRole('link', { name: 'Open in its own page' })).toBeNull()
+  })
+
+  it('shows fresh counts on a second visit and reads again after a run change', async () => {
+    const items = [{ ...functions[0]!, succeeded: 10, failed: 2 }]
+    const view = open({ functions: items }, { path: 'functions' })
+
+    const firstRow = await screen.findByRole('row', { name: /billing\.charge/ })
+    expect([...firstRow.children].map((cell) => cell.textContent)).toContain('10')
+
+    await act(() => view.navigate('nodes'))
+    await screen.findByRole('heading', { level: 1, name: 'Servers' })
+
+    items[0] = { ...items[0]!, succeeded: 14, failed: 3 }
+    await act(() => view.navigate('functions'))
+
+    await waitFor(() =>
+      expect(
+        [...screen.getByRole('row', { name: /billing\.charge/ }).children].map((cell) => cell.textContent),
+      ).toContain('14'),
+    )
+
+    items[0] = { ...items[0]!, succeeded: 19, failed: 3 }
+    act(() => view.stream.push('change', change(run('Succeeded', { version: '2' }))))
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+
+    await waitFor(() =>
+      expect(
+        [...screen.getByRole('row', { name: /billing\.charge/ }).children].map((cell) => cell.textContent),
+      ).toContain('19'),
+    )
   })
 })

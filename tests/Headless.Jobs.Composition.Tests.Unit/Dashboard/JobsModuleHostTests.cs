@@ -6,6 +6,7 @@ using System.Text.Json;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Dashboard;
@@ -783,6 +784,94 @@ public sealed class JobsModuleHostTests : TestBase
             .Be(rule);
     }
 
+    [Theory]
+    [InlineData("/time-jobs", """{ "function": "billing.charge" }""")]
+    [InlineData("/cron-jobs", """{ "function": "report.build", "expression": "0 0 * * * *" }""")]
+    public async Task should_refuse_create_with_400_on_body_when_schedule_middleware_throws_job_validation_exception(
+        string route,
+        string json
+    )
+    {
+        // given: a schedule middleware that rejects creation with JobValidationException
+        await using var app = await JobsDashboardHttpHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            addJobs: false,
+            configure: services =>
+            {
+                services.AddSingleton<RefusingScheduleMiddleware>();
+                services.AddHeadlessJobs(jobs =>
+                    jobs.DisableBackgroundServices()
+                        .AddModule<DashboardTestJobs>()
+                        .Tune(JobsModuleNode.Charge, tune => tune.UseScheduleMiddleware<RefusingScheduleMiddleware>())
+                        .Tune(JobsModuleNode.Report, tune => tune.UseScheduleMiddleware<RefusingScheduleMiddleware>())
+                );
+            }
+        );
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + route,
+            JsonElement.Parse(json),
+            cookie,
+            AbortToken
+        );
+
+        // then
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["body"] = "invalid" });
+        (await JobsDashboardHttpHost.ReadAsync(refused, AbortToken))
+            .GetProperty("detail")
+            .GetString()
+            .Should()
+            .Be("Schedule refused by host policy.");
+    }
+
+    [Theory]
+    [InlineData("/time-jobs", """{ "function": "billing.charge" }""")]
+    [InlineData("/cron-jobs", """{ "function": "report.build", "expression": "0 0 * * * *" }""")]
+    public async Task should_not_turn_an_unexpected_writer_argument_exception_into_400(string route, string json)
+    {
+        // given: a writer throwing an ArgumentException whose ParamName is neither 'function' nor 'json'
+        var writer = Substitute.For<IJobsDashboardWriter>();
+        writer
+            .AddTimeJobAsync(Arg.Any<JobsDashboardTimeJobDraft>(), Arg.Any<CancellationToken>())
+            .Returns<Task<Guid>>(_ => _ThrowUnexpectedStoreArgument("storeKey"));
+        writer
+            .AddCronJobAsync(Arg.Any<JobsDashboardCronJobDraft>(), Arg.Any<CancellationToken>())
+            .Returns<Task<Guid>>(_ => _ThrowUnexpectedStoreArgument("storeKey"));
+
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.Replace(ServiceDescriptor.Scoped<IJobsDashboardWriter>(_ => writer))
+        );
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        var act = async () =>
+        {
+            using var response = await JobsDashboardHttpHost.PostAsync(
+                client,
+                JobsDashboardHttpHost.Api + route,
+                JsonElement.Parse(json),
+                cookie,
+                AbortToken
+            );
+        };
+
+        // then: the unexpected store failure is not misreported as a 400 validation error
+        (await act.Should().ThrowAsync<ArgumentException>()).Which.ParamName.Should().Be("storeKey");
+    }
+
+    private static Task<Guid> _ThrowUnexpectedStoreArgument(string storeKey) =>
+        throw new ArgumentException("Unexpected store parameter failure.", nameof(storeKey));
+
     [Fact]
     public async Task should_fail_at_startup_naming_add_headless_jobs_when_jobs_is_not_registered()
     {
@@ -791,5 +880,14 @@ public sealed class JobsModuleHostTests : TestBase
 
         // then
         (await start.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain("AddHeadlessJobs");
+    }
+
+    private sealed class RefusingScheduleMiddleware : IJobScheduleMiddleware
+    {
+        public Task InvokeAsync(
+            JobScheduleContext context,
+            JobScheduleNext next,
+            CancellationToken cancellationToken = default
+        ) => throw new JobValidationException("Schedule refused by host policy.");
     }
 }

@@ -418,7 +418,7 @@ export function server({
     }
 
     if (request.method === 'GET' && request.path === 'jobs/functions') {
-      return { items: registered }
+      return { items: [...registered] }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {

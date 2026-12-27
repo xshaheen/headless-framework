@@ -29,7 +29,13 @@ import {
   Timestamp,
   TrendChip,
 } from '@headless/dashboard-sdk/components'
-import { DashboardApiError, useDashboardObject, type CappedCount } from '@headless/dashboard-sdk/data'
+import {
+  DashboardApiError,
+  listKey,
+  objectKey,
+  useDashboardObject,
+  type CappedCount,
+} from '@headless/dashboard-sdk/data'
 import {
   AttentionIcon,
   CalendarIcon,
@@ -48,16 +54,27 @@ import {
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery, useQueryClient, type QueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
-import { useModuleStale, useStreamStatus } from '@headless/dashboard-sdk/stream'
+import {
+  useModuleStale,
+  useStreamEvent,
+  useStreamPaused,
+  useStreamStatus,
+  useTopics,
+  type StreamChange,
+} from '@headless/dashboard-sdk/stream'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { fetchFunctions, fetchNodes } from './cron.ts'
 import { RunProgress } from './progress.tsx'
 import {
   attemptTones,
+  branchSummary,
+  cronOccurrencesTopic,
+  dropCronOccurrences,
   fetchAttempts,
   fetchRun,
-  branchSummary,
+  hasCachedDependentRun,
   isFinished,
+  isRemovalChange,
   joinPolicyLabel,
   kindLabel,
   markDone,
@@ -133,18 +150,128 @@ export function useSettledRefetch(queryKey: readonly unknown[]) {
   }
 }
 
-/** The registered functions, one cached answer for the runs list, the add forms, and the Functions views. */
+/**
+ * Keeps a query under a module-owned key fresh from run changes: holds `runsTopic` live, schedules a settled reread
+ * for each run change `moves` accepts (every one when omitted), and rereads once when `subscribed` reports `runsTopic`
+ * newly live so changes sent before the subscription opened are not missed. Callers pair this with
+ * `staleTime: 0, refetchOnMount: 'always'` so returning to the view also reads changes missed while away.
+ */
+export function useRunsReread(queryKey: readonly unknown[], moves?: (change: StreamChange) => boolean) {
+  const reread = useSettledRefetch(queryKey)
+
+  useTopics([runsTopic])
+  useStreamEvent('change', (change) => {
+    if (change.topic === runsTopic && (!moves || moves(change))) {
+      reread()
+    }
+  })
+  useStreamEvent('subscribed', ({ added }) => {
+    if (added.includes(runsTopic)) {
+      reread()
+    }
+  })
+}
+
+/**
+ * Reads an SDK list or object query again when its view opens (or switches to another `key`), because those hooks
+ * inherit `staleTime: Infinity` and have no `refetchOnMount` option. `cancelRefetch: false` joins a cold first fetch
+ * already in flight instead of sending a second request.
+ */
+export function useRefetchOnMount(refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>, key?: string) {
+  useEffect(() => {
+    void refetch({ cancelRefetch: false })
+  }, [key, refetch])
+}
+
+const runListsKey = listKey(runsTopic)
+const runObjectsPrefix = objectKey(runsTopic, '').slice(0, 2)
+
+/**
+ * Keeps cached run lists and the open run free of removed rows while the calling view is mounted: a deleted cron
+ * job's occurrences drop in place from one {@link cronOccurrencesTopic} change, and a removed time job re-reads run
+ * lists and the open run once per burst whenever the cache holds any chain step or workflow member whose cascade the
+ * browser cannot trace from the root id alone. When returning to a run list after the SDK's 5 s topic grace period
+ * dropped `cronOccurrencesTopic` while `runsTopic` stayed live, `subscribed` re-reads cached run lists and open runs
+ * so occurrences deleted while away are dropped; when `runsTopic` is also newly subscribed, the SDK already refetches
+ * them.
+ */
+export function useRunRemovals() {
+  const client = useQueryClient()
+  const rereadLists = useSettledRefetch(runListsKey)
+  const rereadRuns = useSettledRefetch(runObjectsPrefix)
+
+  useTopics([cronOccurrencesTopic])
+  // The shell's cache binding also files a cron-occurrences change as a new row of that topic; no list reads that
+  // topic, so it never shows.
+  useStreamEvent('change', (change) => {
+    if (change.topic === cronOccurrencesTopic) {
+      dropCronOccurrences(client, change.id)
+      return
+    }
+
+    if (change.topic === runsTopic && isRemovalChange(change) && hasCachedDependentRun(client)) {
+      rereadLists()
+      rereadRuns()
+    }
+  })
+  useStreamEvent('subscribed', ({ added }) => {
+    if (added.includes(cronOccurrencesTopic) && !added.includes(runsTopic)) {
+      rereadLists()
+      rereadRuns()
+    }
+  })
+}
+
+const OVERVIEW_STALE_MS = 60_000
+const NODES_POLL_MS = 15_000
+
+/**
+ * The registered functions, cached for a minute for views that only need the names (the runs filter and the add
+ * forms), so visiting Runs does not re-run the 24-hour counts query on every navigation.
+ */
 export function useFunctions() {
   const { api } = useDashboard()
 
-  return useQuery({ queryKey: ['jobs', 'functions'], queryFn: () => fetchFunctions(api) })
+  return useQuery({
+    queryKey: ['jobs', 'functions'],
+    queryFn: () => fetchFunctions(api),
+    staleTime: OVERVIEW_STALE_MS,
+  })
 }
 
-/** The live nodes, one cached answer for the Servers view and the dashboard's worker total. */
-export function useNodes() {
+/**
+ * The registered functions with their live 24-hour counts, for the Functions views and Recurring jobs: reads on every
+ * mount and again after run changes settle or `runsTopic` goes live.
+ */
+export function useLiveFunctions() {
   const { api } = useDashboard()
 
-  return useQuery({ queryKey: ['jobs', 'nodes'], queryFn: () => fetchNodes(api) })
+  useRunsReread(['jobs', 'functions'])
+
+  return useQuery({
+    queryKey: ['jobs', 'functions'],
+    queryFn: () => fetchFunctions(api),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  })
+}
+
+/**
+ * The live nodes, read on every mount because heartbeats publish no stream change. Pass `{ poll: true }` on the
+ * Servers view to poll every 15 s while live updates are not paused; the Dashboard worker total leaves polling off
+ * because every read asks each peer for its scheduler state.
+ */
+export function useNodes(options?: { poll?: boolean }) {
+  const { api } = useDashboard()
+  const isPaused = useStreamPaused()
+
+  return useQuery({
+    queryKey: ['jobs', 'nodes'],
+    queryFn: () => fetchNodes(api),
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchInterval: options?.poll && !isPaused ? NODES_POLL_MS : false,
+  })
 }
 
 /** `Stale` while the stream is down or the server reports the Jobs changes stopped; the data on screen is kept. */
@@ -260,8 +387,6 @@ interface FigureComparison {
   value?: number | null
   higherIsBetter?: boolean
 }
-
-const OVERVIEW_STALE_MS = 60_000
 
 /** The query key of the Jobs Overview figures. */
 export const figuresKey = ['jobs', 'figures']
@@ -549,6 +674,11 @@ export function RunFields({ run }: { run: Run }) {
   )
 }
 
+/** A run that has not started: idle, or queued for a worker. Only such a run can be edited. */
+function isRunWaiting(run: Pick<Run, 'status'>) {
+  return run.status === 'Idle' || run.status === 'Queued'
+}
+
 type Attempted = Pick<Run, 'status' | 'retryCount' | 'retries' | 'node'>
 
 /**
@@ -558,7 +688,7 @@ type Attempted = Pick<Run, 'status' | 'retryCount' | 'retries' | 'node'>
  * two cannot disagree.
  */
 function attemptsOf(run: Attempted) {
-  const isWaiting = run.status === 'Idle' || run.status === 'Queued'
+  const isWaiting = isRunWaiting(run)
   // A skipped run's handler never ran, and a cancelled run no node holds was cancelled before one picked it up: the
   // store stamps the cancel time as its scheduled time, so only the missing node tells it from a run that started.
   const neverRan = run.status === 'Skipped' || (run.status === 'Cancelled' && !run.node)
@@ -704,6 +834,7 @@ function useOpenRun(page: boolean | undefined) {
  */
 export function RunActions({ run, pending, page }: { run: Run; pending: Pending; page?: boolean }) {
   const module = useModule()
+  const client = useQueryClient()
   const commands = useJobsCommands()
   const refusal = useAllowedActions('run', [run])
   const openRun = useOpenRun(page)
@@ -721,8 +852,17 @@ export function RunActions({ run, pending, page }: { run: Run; pending: Pending;
       }
     }
 
-    // An edit keeps the run's status, so it has no pending word; its change arrives on the stream like any other.
-    return name === 'edit' ? undefined : markDone(pending, versions, name)
+    if (name === 'edit') {
+      // An edit keeps the run's status, so it has no pending word; invalidate the cached payload so an open Arguments
+      // tab reads the new arguments right away.
+      return (rows: readonly RowResult[]) => {
+        if (rows.some((row) => row.outcome === 'done')) {
+          void client.invalidateQueries({ queryKey: runPayloadKey(module.id, run.id) })
+        }
+      }
+    }
+
+    return markDone(pending, versions, name)
   }
 
   const action = (
@@ -769,18 +909,22 @@ interface PayloadAnswer {
   headers?: Readonly<Record<string, string>>
 }
 
+function runPayloadKey(moduleId: string, runId: string) {
+  return ['payload', moduleId, 'run', runId] as const
+}
+
 /**
- * The run's arguments, already redacted by the server's formatter, read once the panel opens so the Arguments tab
- * shows only for a run that stored some. `null` is a run that stored none, which the server answers with 404; an edit
- * can give it some, so the next panel asks again. A user without the payload permission sends no read, because the
- * server would refuse it.
+ * The run's arguments, already redacted by the server's formatter, read each time the panel opens so edits show on the
+ * next visit and the Arguments tab appears only for a run that stored some. `null` is a run that stored none, which
+ * the server answers with 404. A user without the payload permission sends no read, because the server would refuse
+ * it.
  */
 function useRunPayload(runId: string, enabled = true) {
   const { api } = useDashboard()
   const module = useModule()
 
   return useQuery({
-    queryKey: ['payload', module.id, 'run', runId],
+    queryKey: runPayloadKey(module.id, runId),
     queryFn: async () => {
       try {
         return await api.request<PayloadAnswer>({
@@ -798,7 +942,8 @@ function useRunPayload(runId: string, enabled = true) {
     },
     enabled: enabled && module.canReadPayload,
     retry: false,
-    staleTime: (query) => (query.state.data === null ? 0 : Infinity),
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 }
 
@@ -959,6 +1104,25 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // Wait payloads are hidden in the dashboard; skip the payload query for wait runs so no Arguments tab appears.
   const isWait = Boolean(run.signalName)
   const payload = useRunPayload(run.id, !isWait)
+  const { refetch: refetchPayload } = payload
+  const seenRun = useRef(run)
+
+  // Another operator's edit shows only as a newer version of a run that waits, and one change can carry both that edit
+  // and the run's start. A run that has started cannot be edited, so its progress changes read nothing.
+  useEffect(() => {
+    const previous = seenRun.current
+    seenRun.current = run
+
+    if (
+      !isWait &&
+      canReadPayload &&
+      previous.id === run.id &&
+      previous.version !== run.version &&
+      (isRunWaiting(previous) || isRunWaiting(run))
+    ) {
+      void refetchPayload()
+    }
+  }, [run, isWait, canReadPayload, refetchPayload])
   // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
   const withheld =
     !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))

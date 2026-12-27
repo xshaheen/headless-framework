@@ -577,7 +577,14 @@ internal sealed class JobsCommands(
                     return _Skipped(id, "Changed since the Operation was confirmed");
                 }
 
-                _publisher.PublishRemoved(changeKind, target.Id);
+                if (target.Kind == JobRunKind.TimeJob)
+                {
+                    _publisher.PublishTimeJobRemoved(target.Id);
+                }
+                else
+                {
+                    _publisher.PublishRemoved(changeKind, target.Id);
+                }
 
                 return _Done(id);
             }
@@ -782,7 +789,14 @@ internal sealed class JobsCommands(
             return (_Skipped(id, "Changed while deleting — try again"), true);
         }
 
-        _publisher.PublishRemoved(_ChangeKind(run.Kind), run.Id);
+        if (run.Kind == JobRunKind.TimeJob)
+        {
+            _publisher.PublishTimeJobRemoved(run.Id);
+        }
+        else
+        {
+            _publisher.PublishRemoved(_ChangeKind(run.Kind), run.Id);
+        }
 
         return (_Done(id), false);
     }
@@ -872,7 +886,8 @@ internal sealed class JobsCommands(
         }
 
         var expression = _Text(request.Arguments, ExpressionArgument) ?? string.Empty;
-        var zone = _Text(request.Arguments, TimeZoneArgument);
+        var rawZone = _Text(request.Arguments, TimeZoneArgument);
+        var zone = string.IsNullOrWhiteSpace(rawZone) ? null : rawZone;
         var preview = _reader.Preview(expression, zone, _timeProvider.GetUtcNow(), count: 1);
 
         if (!preview.IsValid)
@@ -1431,11 +1446,15 @@ internal sealed class JobsCommands(
             ? value.GetString()
             : null;
 
+    // The shell's whole-number check accepts tokens with a zero fractional part such as 1.0,
+    // while TryGetInt64 rejects any token with a decimal point, so read through decimal.
     private static long? _WholeLong(IReadOnlyDictionary<string, JsonElement> arguments, string name) =>
         arguments.TryGetValue(name, out var value)
         && value.ValueKind == JsonValueKind.Number
-        && value.TryGetInt64(out var parsed)
-            ? parsed
+        && value.TryGetDecimal(out var whole)
+        && decimal.Truncate(whole) == whole
+        && whole is >= long.MinValue and <= long.MaxValue
+            ? (long)whole
             : null;
 
     private async Task<(string? Resume, string? Skip, string? Resolve, string? Retry)> _WorkflowRefusalsAsync(
@@ -1594,7 +1613,13 @@ internal sealed class JobsCommands(
         // NameIdentifier or sub claim before refusing unidentified principals.
         string? candidate = !IsPlaceholder(identity.Name)
             ? identity.Name
-            : user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? user.FindFirst("sub")?.Value;
+            : user.FindFirst(c =>
+                string.Equals(c.Type, System.Security.Claims.ClaimTypes.NameIdentifier, StringComparison.Ordinal)
+                && !IsPlaceholder(c.Value)
+            )?.Value
+                ?? user.FindFirst(c =>
+                    string.Equals(c.Type, "sub", StringComparison.Ordinal) && !IsPlaceholder(c.Value)
+                )?.Value;
 
         if (IsPlaceholder(candidate))
         {

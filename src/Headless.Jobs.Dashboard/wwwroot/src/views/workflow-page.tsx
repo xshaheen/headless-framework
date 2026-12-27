@@ -1,16 +1,17 @@
 import { useDashboard } from '@headless/dashboard-sdk'
-import { EmptyState, QueryState, usePageTitle } from '@headless/dashboard-sdk/components'
+import { EmptyState, usePageTitle } from '@headless/dashboard-sdk/components'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { RunsIcon } from '@headless/dashboard-sdk/icons'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link, useParams } from '@headless/dashboard-sdk/router'
 import { StaleNotice } from '../parts.tsx'
+import { normalizeGuid } from '../runs.ts'
 import { WorkflowPanel } from '../workflow-panel.tsx'
-import { fetchWorkflow, normalizeWorkflowId } from '../workflows.ts'
+import { fetchWorkflow } from '../workflows.ts'
 
 export default function WorkflowPage() {
   const { api } = useDashboard()
-  const workflowId = normalizeWorkflowId(useParams().workflowId ?? '')
+  const workflowId = normalizeGuid(useParams().workflowId ?? '')
   const workflow = useQuery({
     queryKey: ['jobs', 'workflow', workflowId],
     queryFn: () => fetchWorkflow(api, workflowId),
@@ -46,13 +47,9 @@ export default function WorkflowPage() {
   }
 
   return (
-    <QueryState query={workflow} label="Loading the workflow" rows={4}>
-      {() => (
-        <>
-          <StaleNotice what="this workflow" onRefresh={() => void workflow.refetch()} failed={workflow.isError} />
-          <WorkflowPanel key={workflowId} workflowId={workflowId} page />
-        </>
-      )}
-    </QueryState>
+    <>
+      <StaleNotice what="this workflow" onRefresh={() => void workflow.refetch()} failed={workflow.isError} />
+      <WorkflowPanel key={workflowId} workflowId={workflowId} page />
+    </>
   )
 }

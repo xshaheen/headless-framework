@@ -85,6 +85,17 @@ internal sealed class JobsChangePublisher : IAsyncDisposable
         _publisher.Publish(JobsViews.Removed(JobsDashboardOptions.ModuleId, JobsViews.CronOccurrencesKind, id));
     }
 
+    /// <summary>
+    /// Publishes that a time job is gone together with the workflow that shares its root id, so open workflow views
+    /// drop the deleted workflow without an extra store read; a view that holds no such workflow ignores the second
+    /// change.
+    /// </summary>
+    public void PublishTimeJobRemoved(Guid id)
+    {
+        _publisher.Publish(JobsViews.Removed(JobsDashboardOptions.ModuleId, JobsViews.RunKind, id));
+        _publisher.Publish(JobsViews.Removed(JobsDashboardOptions.ModuleId, JobsViews.WorkflowKind, id));
+    }
+
     /// <summary>Reads a row back now and publishes it, for a write this module made itself.</summary>
     public async Task PublishAsync(
         JobChangeKind kind,

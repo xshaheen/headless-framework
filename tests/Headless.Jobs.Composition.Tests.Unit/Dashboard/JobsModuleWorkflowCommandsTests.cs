@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Dashboard;
@@ -135,6 +136,126 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
         (await node.Store.GetWorkflowAsync(workflowId, AbortToken)).Should().BeNull();
         (await node.Store.GetJobRunAsync(rootId, AbortToken)).Should().BeNull();
         (await node.Store.GetJobRunAsync(childId, AbortToken)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("command", true)]
+    [InlineData("operation", true)]
+    [InlineData("manager", true)]
+    [InlineData("command", false)]
+    [InlineData("operation", false)]
+    [InlineData("manager", false)]
+    public async Task should_publish_run_and_workflow_removals_when_deleting_a_workflow_or_chain_root(
+        string path,
+        bool isWorkflow
+    )
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        Guid rootId;
+
+        if (isWorkflow)
+        {
+            var (workflowId, wfRootId, childId, completionId) = await _AddWorkflowAsync(node.Store, failed: false);
+            await _FinishWorkflowMembersAsync(node.Store, wfRootId, childId);
+            _time.Advance(TimeSpan.FromSeconds(5));
+            await _CompleteWorkflowAsync(node.Store, workflowId, completionId);
+            rootId = wfRootId;
+        }
+        else
+        {
+            var now = _time.GetUtcNow();
+            rootId = Guid.NewGuid();
+            var childId = Guid.NewGuid();
+            var child = new TimeJobEntity
+            {
+                Id = childId,
+                ParentId = rootId,
+                Function = JobsModuleNode.Report,
+                RunCondition = RunCondition.OnSuccess,
+                Status = JobStatus.Succeeded,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            var root = new TimeJobEntity
+            {
+                Id = rootId,
+                Function = JobsModuleNode.Charge,
+                ScheduledAt = now.AddMinutes(-5),
+                Status = JobStatus.Succeeded,
+                CreatedAt = now,
+                UpdatedAt = now,
+                Children = [child],
+            };
+            await node.Store.AddTimeJobsAsync([root], AbortToken);
+        }
+
+        switch (path)
+        {
+            case "command":
+            {
+                var deleted = await node.Module.ExecuteAsync(_Command("jobs.delete", rootId), AbortToken);
+                deleted.Refusal.Should().BeNull();
+                deleted.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+                break;
+            }
+            case "operation":
+            {
+                var filter = isWorkflow
+                    ? JsonSerializer.SerializeToElement(new { })
+                    : JsonSerializer.SerializeToElement(new { functions = new[] { JobsModuleNode.Charge } });
+                var scope = await node.Module.PrepareAsync(
+                    new DashboardOperationScopeRequest
+                    {
+                        CommandId = "jobs.delete",
+                        Filter = filter,
+                        CountLimit = 100,
+                        SampleSize = 10,
+                        CanReadPayload = true,
+                        User = _User,
+                    },
+                    AbortToken
+                );
+                var chunk = await node.Module.RunChunkAsync(
+                    new DashboardOperationChunkRequest
+                    {
+                        CommandId = "jobs.delete",
+                        Filter = filter,
+                        HighWaterMark = scope.HighWaterMark,
+                        ChunkSize = 10,
+                        CanReadPayload = true,
+                        User = _User,
+                    },
+                    AbortToken
+                );
+                chunk
+                    .Rows.Should()
+                    .Contain(row => row.Id == rootId.ToString() && row.Outcome == DashboardRowOutcome.Done);
+                break;
+            }
+            case "manager":
+            {
+                var manager = node.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+                var deleted = await manager.DeleteAsync(rootId, AbortToken);
+                deleted.IsSucceeded.Should().BeTrue();
+                break;
+            }
+        }
+
+        var changes = node.Published.For(rootId);
+        changes
+            .Should()
+            .ContainSingle(change =>
+                change.Target.Kind == JobsViews.RunKind
+                && change.Projection == null
+                && change.Version == JobsViews.RemovedVersion
+            );
+        changes
+            .Should()
+            .ContainSingle(change =>
+                change.Target.Kind == JobsViews.WorkflowKind
+                && change.Projection == null
+                && change.Version == JobsViews.RemovedVersion
+            );
     }
 
     [Fact]
@@ -344,6 +465,204 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
         afterDeadline.Should().NotBeNull();
         afterDeadline!.DeadlineAt.Should().Be(deadlineAt);
         afterDeadline.AvailableActions.HasFlag(JobWorkflowActions.Cancel).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("anonymous")]
+    [InlineData("host-user")]
+    public async Task should_fall_back_to_sub_claim_when_name_identifier_is_blank_or_placeholder(string nameIdentifier)
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        var (workflowId, revision) = await _AddCompensationFailedWorkflowAsync(node.Store);
+
+        var identity = new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.Name, "anonymous"),
+                new Claim(ClaimTypes.NameIdentifier, nameIdentifier),
+                new Claim("sub", "ops-sub-42"),
+            ],
+            "test"
+        );
+        var user = new ClaimsPrincipal(identity);
+
+        var request = new DashboardCommandRequest
+        {
+            CommandId = "jobs.resolve-workflow",
+            Ids = [workflowId.ToString()],
+            Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["expectedRevision"] = JsonSerializer.SerializeToElement(revision),
+            },
+            Reason = "resolved manually after review",
+            Channel = DashboardChannels.Ui,
+            User = user,
+        };
+
+        var result = await node.Module.ExecuteAsync(request, AbortToken);
+
+        result.Refusal.Should().BeNull();
+        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+
+        var events = await node.Store.GetWorkflowEventsAsync(
+            workflowId,
+            afterRevision: 0,
+            limit: 50,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            cancellationToken: AbortToken
+        );
+        events.Should().Contain(e => string.Equals(e.Actor, "ops-sub-42", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_accept_whole_number_decimal_expected_revision_and_refuse_fractional_or_overflowing_values()
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        var (workflowId, revision) = await _AddCompensationFailedWorkflowAsync(node.Store);
+
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "ops-lead")], "test"));
+
+        foreach (var badJson in new[] { "1.5", "9223372036854775808" })
+        {
+            using var doc = JsonDocument.Parse(badJson);
+            var badRequest = new DashboardCommandRequest
+            {
+                CommandId = "jobs.resolve-workflow",
+                Ids = [workflowId.ToString()],
+                Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+                {
+                    ["expectedRevision"] = doc.RootElement.Clone(),
+                },
+                Reason = "check bad revision",
+                Channel = DashboardChannels.Ui,
+                User = user,
+            };
+
+            var badResult = await node.Module.ExecuteAsync(badRequest, AbortToken);
+            badResult.Refusal.Should().Be("Expected revision must be a positive integer.", because: badJson);
+        }
+
+        using var wholeDoc = JsonDocument.Parse($"{revision}.0");
+        var wholeRequest = new DashboardCommandRequest
+        {
+            CommandId = "jobs.resolve-workflow",
+            Ids = [workflowId.ToString()],
+            Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["expectedRevision"] = wholeDoc.RootElement.Clone(),
+            },
+            Reason = "resolve with whole decimal revision",
+            Channel = DashboardChannels.Ui,
+            User = user,
+        };
+
+        var result = await node.Module.ExecuteAsync(wholeRequest, AbortToken);
+        result.Refusal.Should().BeNull();
+        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+    }
+
+    private async Task<(Guid WorkflowId, long Revision)> _AddCompensationFailedWorkflowAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store
+    )
+    {
+        var now = _time.GetUtcNow();
+        var rootId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var root = new TimeJobEntity
+        {
+            Id = rootId,
+            WorkflowId = rootId,
+            Function = "orders.charge",
+            ScheduledAt = now,
+            Status = JobStatus.Idle,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = rootId,
+            Function = JobContract.WorkflowCompletionFunction,
+            ScheduledAt = now,
+            Status = JobStatus.Idle,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = rootId,
+            Name = "dashboard-repair-workflow",
+            RootFunction = "orders.charge",
+            Status = JobWorkflowStatus.Running,
+            CreatedAt = now,
+        };
+        var staticComp = new JobCompensationDescriptorEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = rootId,
+            StepId = rootId,
+            Ordinal = 1,
+            IsStatic = true,
+            IsArmed = false,
+            Function = "orders.refund",
+            ContractVersion = JobContract.InitialVersion,
+            Retries = 0,
+            State = JobCompensationDescriptorState.Pending,
+            CreatedAt = now,
+        };
+
+        await store.AddWorkflowAsync(
+            instance,
+            root,
+            completion,
+            [staticComp],
+            deadlineDuration: null,
+            seeder: null,
+            AbortToken
+        );
+
+        var rootClaim = (await store.AcquireImmediateTimeJobsAsync([rootId], AbortToken)).Single();
+        var rootLease = JobsLeaseTables.TimeJob(rootClaim.Id, rootClaim.Lease.Generation);
+        (await store.ArmStaticCompensationAsync(rootLease, rootId, AbortToken))
+            .Should()
+            .Be(JobCompensationArmOutcome.Armed);
+        var failRoot = new JobExecutionState
+        {
+            JobId = rootClaim.Id,
+            FunctionName = rootClaim.Function,
+            ClaimOwner = rootClaim.Lease.Holder!,
+            ClaimGeneration = rootClaim.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Failed);
+        (await store.UpdateTimeJobAsync(failRoot, AbortToken)).Should().Be(1);
+        await _CompleteWorkflowAsync(store, rootId, completionId, expectFinalTransition: false);
+
+        var compItems = await store.GetWorkflowCompensationsAsync(
+            rootId,
+            failedOnly: false,
+            limit: 10,
+            cancellationToken: AbortToken
+        );
+        var undoId = compItems.Single().UndoJobId!.Value;
+        var undoClaim = (await store.AcquireImmediateTimeJobsAsync([undoId], AbortToken)).Single();
+        var failUndo = new JobExecutionState
+        {
+            JobId = undoClaim.Id,
+            FunctionName = undoClaim.Function,
+            ClaimOwner = undoClaim.Lease.Holder!,
+            ClaimGeneration = undoClaim.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Failed);
+        (await store.UpdateTimeJobAsync(failUndo, AbortToken)).Should().Be(1);
+        await _CompleteWorkflowAsync(store, rootId, completionId, expectFinalTransition: false);
+
+        var workflow = await store.GetWorkflowAsync(rootId, AbortToken);
+        workflow.Should().NotBeNull();
+        workflow!.Status.Should().Be(JobWorkflowStatus.CompensationFailed);
+        return (rootId, workflow.Revision);
     }
 
     private async Task<(Guid WorkflowId, Guid RootId, Guid ChildId, Guid CompletionId)> _AddWorkflowAsync(

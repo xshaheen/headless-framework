@@ -9,10 +9,29 @@ import {
   type DashboardListPage,
 } from '@headless/dashboard-sdk/data'
 import type { ListPageRequest, ListRange, ListSort } from '@headless/dashboard-sdk/table'
-import { useQuery, useQueryClient, type QueryClient } from '@headless/dashboard-sdk/query'
+import { useQuery, type QueryClient } from '@headless/dashboard-sdk/query'
 import { useNavigate } from '@headless/dashboard-sdk/router'
-import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
+import type { StreamChange } from '@headless/dashboard-sdk/stream'
 import { useState } from 'react'
+
+const dashedGuidPattern = /^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i
+const undashedGuidPattern = /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i
+
+/** Normalizes any accepted GUID route or query representation into canonical lowercase dashed form. */
+export function normalizeGuid(raw: string): string {
+  const trimmed = raw.trim()
+  const unwrapped =
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('(') && trimmed.endsWith(')'))
+      ? trimmed.slice(1, -1)
+      : trimmed
+  const match = dashedGuidPattern.exec(unwrapped) ?? undashedGuidPattern.exec(unwrapped)
+
+  if (!match) {
+    return trimmed
+  }
+
+  return `${match[1]}-${match[2]}-${match[3]}-${match[4]}-${match[5]}`.toLowerCase()
+}
 
 export const runKinds = ['TimeJob', 'CronJobOccurrence'] as const
 
@@ -136,7 +155,8 @@ export interface Attempt {
  * rides in history state (`{ correlationId }`) so the id never reaches a URL.
  */
 export interface RunFilter {
-  kind: string
+  /** A known run kind, or empty for every kind; `readFilter` drops a name the server would not read as one. */
+  kind: RunKind | ''
   function: string
   /** A known run status, or empty for every status; `readFilter` drops a name the server would not read as one. */
   status: RunStatus | ''
@@ -165,12 +185,14 @@ export function readFilter(params: URLSearchParams, state?: unknown): RunFilter 
   const filter = { ...emptyFilter }
 
   for (const name of filterNames) {
-    if (name !== 'status' && name !== 'correlationId') {
+    if (name !== 'kind' && name !== 'status' && name !== 'cronJobId' && name !== 'correlationId') {
       filter[name] = params.get(name) ?? ''
     }
   }
 
+  filter.kind = readKind(params.get('kind') ?? '')
   filter.status = readStatus(params.get('status') ?? '')
+  filter.cronJobId = normalizeGuid(params.get('cronJobId') ?? '')
   filter.correlationId = readCorrelationState(state)
 
   return filter
@@ -184,6 +206,14 @@ export function readCorrelationState(state: unknown) {
     typeof state.correlationId === 'string'
     ? state.correlationId
     : ''
+}
+
+/**
+ * The run kind `value` names, read case-insensitively as the server reads it, so `timejob` is `TimeJob`; `''` for no
+ * kind or one no run has, which the list then reads as every kind rather than a filter nothing can match.
+ */
+function readKind(value: string): RunKind | '' {
+  return runKinds.find((kind) => kind.toLowerCase() === value.toLowerCase()) ?? ''
 }
 
 /**
@@ -418,21 +448,47 @@ function lowerCount(page: DashboardListPage<Run>, dropped: number): DashboardLis
     : page
 }
 
-/**
- * Keeps the cached run lists free of a deleted cron job's occurrences while the calling view is mounted: the server
- * announces them as one change on {@link cronOccurrencesTopic} rather than one removal per run.
- */
-export function useCronOccurrenceRemovals() {
-  const client = useQueryClient()
+/** The version the server stamps on every removal change (`JobsViews.RemovedVersion`). */
+const removedVersion = '9223372036854775807'
 
-  useTopics([cronOccurrencesTopic])
-  // The shell's cache binding also files the change as a new row of this topic; no list reads that topic, so it never
-  // shows.
-  useStreamEvent('change', (change) => {
-    if (change.topic === cronOccurrencesTopic) {
-      dropCronOccurrences(client, change.id)
+/**
+ * Whether a stream change announces that the object is gone rather than merely changed: no projection and the
+ * server's removal version, because a bare change with another version only asks views to read the row again.
+ */
+export function isRemovalChange(change: Pick<StreamChange, 'projection' | 'version'>) {
+  return !change.projection && change.version === removedVersion
+}
+
+function isDependentRun(value: unknown) {
+  return (
+    isRecord(value) &&
+    ((typeof value.parentId === 'string' && value.parentId.length > 0) ||
+      (typeof value.workflowId === 'string' && value.workflowId.length > 0))
+  )
+}
+
+/**
+ * Whether any cached run list or run holds a chain step or workflow member: descendant rows name their parent rather
+ * than the root, so a removed run cannot be matched to them in place and must re-read those caches.
+ */
+export function hasCachedDependentRun(client: QueryClient) {
+  for (const [, data] of client.getQueriesData({ queryKey: listKey(runsTopic) })) {
+    if (isRunPage(data) && data.items.some(isDependentRun)) {
+      return true
     }
-  })
+
+    if (isRunPages(data) && data.pages.some((page) => page.items.some(isDependentRun))) {
+      return true
+    }
+  }
+
+  for (const [, data] of client.getQueriesData({ queryKey: objectKey(runsTopic, '').slice(0, 2) })) {
+    if (isDependentRun(data)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /** The fields of a live change's projection that decide which reads the change makes stale. */

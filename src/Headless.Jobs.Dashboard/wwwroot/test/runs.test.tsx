@@ -427,6 +427,97 @@ describe('jobs runs list', () => {
     expect(await within(panel(quiet.id)).findByText('12')).toBeTruthy()
   })
 
+  it('refreshes the Arguments tab after editing the run and after another operator edits a waiting run', async () => {
+    const waiting = run('Idle', { function: 'a.waiting', version: '1' })
+    const actor = user()
+    let currentPayload = '{"amount":10}'
+    const view = list({
+      runs: [waiting],
+      extra: (request) => {
+        if (request.path === 'payload' && request.query?.id === waiting.id) {
+          return { content: currentPayload, contentType: 'application/json' }
+        }
+
+        if (request.method === 'POST' && request.path === 'jobs/commands/jobs.edit') {
+          currentPayload = '{"amount":25}'
+
+          return { rows: [{ id: waiting.id, outcome: 'done' }] }
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.waiting/ }))
+    await actor.click(await within(panel(waiting.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(waiting.id)).findByText('10')).toBeTruthy()
+
+    await actor.click(within(panel(waiting.id)).getByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'fix amount')
+    await actor.click(within(dialog).getByRole('button', { name: /^Edit/ }))
+
+    expect(await within(panel(waiting.id)).findByText('25')).toBeTruthy()
+
+    // Another operator's edit arrives as a change with a higher version while the run still waits.
+    currentPayload = '{"amount":99}'
+    act(() => view.stream.push('change', change({ ...waiting, version: '2' })))
+
+    expect(await within(panel(waiting.id)).findByText('99')).toBeTruthy()
+
+    // The next edit arrives together with the run's start, so no change ever shows it waiting with the new arguments.
+    currentPayload = '{"amount":120}'
+    act(() => view.stream.push('change', change({ ...waiting, status: 'InProgress', version: '4' })))
+
+    expect(await within(panel(waiting.id)).findByText('120')).toBeTruthy()
+  })
+
+  it('does not re-read arguments on progress changes of a running run, and re-reads on reopen while keeping old text', async () => {
+    const running = run('InProgress', { function: 'a.running', version: '1', progressPercent: 10 })
+    const other = run('Succeeded', { function: 'a.other' })
+    const actor = user()
+    let reads = 0
+    let releaseReopen: ((value: unknown) => void) | undefined
+    const view = list({
+      runs: [running, other],
+      extra: (request) => {
+        if (request.path === 'payload' && request.query?.id === running.id) {
+          reads += 1
+
+          if (reads === 2) {
+            return new Promise((resolve) => {
+              releaseReopen = resolve
+            })
+          }
+
+          return { content: '{"amount":10}', contentType: 'application/json' }
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.running/ }))
+    await actor.click(await within(panel(running.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(running.id)).findByText('10')).toBeTruthy()
+    expect(reads).toBe(1)
+
+    // Progress updates advance version while running, which cannot change arguments.
+    act(() => view.stream.push('change', change({ ...running, progressPercent: 50, version: '2' })))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(reads).toBe(1)
+
+    // Closing and reopening the panel reads again while keeping the previously shown text until the answer lands.
+    await actor.click(screen.getByRole('row', { name: /a\.other/ }))
+    await actor.click(screen.getByRole('row', { name: /a\.running/ }))
+    await actor.click(await within(panel(running.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(running.id)).getByText('10')).toBeTruthy()
+    await waitFor(() => expect(reads).toBe(2))
+
+    act(() => releaseReopen?.({ content: '{"amount":42}', contentType: 'application/json' }))
+    expect(await within(panel(running.id)).findByText('42')).toBeTruthy()
+  })
+
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
     const start = run('Succeeded', { function: 'a.start' })
     const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })
@@ -948,6 +1039,56 @@ describe('jobs runs list', () => {
     expect(filters.queryByRole('button', { name: /More filters/ })).toBeNull()
   })
 
+  it.each(['timejob', 'TIMEJOB'])('reads kind=%s in any case as TimeJob and ignores unknown kinds', async (value) => {
+    const time = run('Succeeded', { kind: 'TimeJob', function: 'a.time' })
+    const occ = run('Succeeded', {
+      kind: 'CronJobOccurrence',
+      cronJobId: 'c0ffee00-0000-0000-0000-000000000001',
+      function: 'a.cron',
+    })
+    const view = list({ runs: [time, occ] }, `?kind=${value}`)
+
+    expect(await screen.findByRole('row', { name: /a\.time/ })).toBeTruthy()
+    expect(screen.queryByRole('row', { name: /a\.cron/ })).toBeNull()
+    expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.kind).toBe('TimeJob')
+  })
+
+  it('ignores an unknown kind in the URL', async () => {
+    const time = run('Succeeded', { kind: 'TimeJob', function: 'a.time' })
+    const occ = run('Succeeded', {
+      kind: 'CronJobOccurrence',
+      cronJobId: 'c0ffee00-0000-0000-0000-000000000001',
+      function: 'a.cron',
+    })
+    const view = list({ runs: [time, occ] }, '?kind=Bogus')
+
+    expect(await screen.findByRole('row', { name: /a\.time/ })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /a\.cron/ })).toBeTruthy()
+    expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.kind).toBeUndefined()
+  })
+
+  it.each(['C0FFEE00-0000-0000-0000-000000000001', 'c0ffee00000000000000000000000001'])(
+    'matches a run change against a list filtered by cronJobId=%s',
+    async (rawCronJobId) => {
+      const canonical = 'c0ffee00-0000-0000-0000-000000000001'
+      const occ = run('InProgress', {
+        kind: 'CronJobOccurrence',
+        cronJobId: canonical,
+        function: 'a.cron',
+        version: '1',
+      })
+      const view = list({ runs: [occ] }, `?cronJobId=${rawCronJobId}`)
+
+      expect(await screen.findByRole('row', { name: /a\.cron/ })).toBeTruthy()
+      expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.cronJobId).toBe(canonical)
+
+      act(() => view.stream.push('change', change({ ...occ, status: 'Succeeded', version: '2' })))
+
+      await waitFor(() => expect(screen.getByRole('row', { name: /a\.cron/ }).textContent).toContain('Succeeded'))
+      expect(screen.queryByText('No longer matches the filter')).toBeNull()
+    },
+  )
+
   it('opens a run the loaded page does not hold, reading it once by its id', async () => {
     const elsewhere = run('Succeeded', { function: 'a.elsewhere' })
     const view = list(
@@ -1115,6 +1256,45 @@ describe('jobs failed list', () => {
     await waitFor(() => expect(new URLSearchParams(view.location().search).get('function')).toBe('billing.refund'))
     expect(new URLSearchParams(view.location().search).get('fingerprint')).toBe('v1:io')
   })
+
+  it('shows clearable cause and function chips on Failed when no listed attention group matches, and hides them when one does', async () => {
+    const actor = user()
+    const ioRun = run('Failed', { function: 'billing.charge', failureFingerprint: 'v1:io' })
+    const otherRun = run('Failed', { function: 'billing.refund', failureFingerprint: 'v1:other' })
+    const listedAttention = [attention('billing.charge', 'v1:io', 1)]
+
+    // Fingerprint without function matches no attention group: show clearable cause chip only;
+    // clearing it lists every failed run again.
+    const view = list({ runs: [ioRun, otherRun], attention: listedAttention }, '?status=Failed&fingerprint=v1%3Aio')
+    const chips = await screen.findByRole('group', { name: 'Filter by cause' })
+    expect(await within(chips).findByRole('button', { name: 'Clear cause filter' })).toBeTruthy()
+    expect(within(chips).queryByRole('button', { name: 'Clear function filter' })).toBeNull()
+    expect(await screen.findByRole('row', { name: /billing\.charge/ })).toBeTruthy()
+    expect(screen.queryByRole('row', { name: /billing\.refund/ })).toBeNull()
+
+    await actor.click(within(chips).getByRole('button', { name: 'Clear cause filter' }))
+    await waitFor(() => expect(new URLSearchParams(view.location().search).get('fingerprint')).toBeNull())
+    expect(await screen.findByRole('row', { name: /billing\.refund/ })).toBeTruthy()
+
+    // Fingerprint + function whose group is not listed: both cause and function clearable chips show.
+    await act(() => view.navigate('runs?status=Failed&function=billing.charge&fingerprint=v1%3Agone'))
+    const unlistedChips = await screen.findByRole('group', { name: 'Filter by cause' })
+    expect(await within(unlistedChips).findByRole('button', { name: 'Clear cause filter' })).toBeTruthy()
+    expect(within(unlistedChips).getByRole('button', { name: 'Clear function filter' })).toBeTruthy()
+
+    // Fingerprint + function matching a listed group: only the pressed cause chip shows, no fallback clearable chips.
+    await act(() => view.navigate('runs?status=Failed&function=billing.charge&fingerprint=v1%3Aio'))
+    const matchedChips = await screen.findByRole('group', { name: 'Filter by cause' })
+    await waitFor(() =>
+      expect(
+        within(matchedChips)
+          .getByRole('button', { name: /billing\.charge/ })
+          .getAttribute('aria-pressed'),
+      ).toBe('true'),
+    )
+    expect(within(matchedChips).queryByRole('button', { name: 'Clear cause filter' })).toBeNull()
+    expect(within(matchedChips).queryByRole('button', { name: 'Clear function filter' })).toBeNull()
+  })
 })
 
 describe('jobs run page', () => {
@@ -1169,6 +1349,49 @@ describe('jobs run page', () => {
 
     await user().click(within(page).getByRole('tab', { name: 'Overview' }))
     expect(await within(page).findByText('try 1 · node-b · Card declined', { exact: false })).toBeTruthy()
+  })
+
+  it('follows live stream changes on a run page opened with uppercase GUID and opens an undashed ?open= row without a second request', async () => {
+    const canonicalId = 'aabbccdd-1111-2222-3333-444455556666'
+    const upperId = canonicalId.toUpperCase()
+    const undashedId = canonicalId.replaceAll('-', '')
+    const running = run('InProgress', { id: canonicalId, function: 'billing.charge', version: '1' })
+    const runs = [running]
+
+    const view = open(
+      {
+        runs,
+        extra: (request) => {
+          if (
+            request.method === 'GET' &&
+            (request.path === `jobs/runs/${canonicalId}` || request.path === `jobs/runs/${upperId}`)
+          ) {
+            return { run: runs[0], children: [] }
+          }
+          return undefined
+        },
+      },
+      { path: `runs/${upperId}` },
+    )
+
+    const page = await screen.findByRole('region', { name: `Run ${canonicalId}` })
+    expect(within(page).getAllByText('In progress').length).toBeGreaterThan(0)
+
+    const finished = { ...running, status: 'Succeeded' as const, version: '2' }
+    runs[0] = finished
+    act(() => view.stream.push('change', change(finished)))
+    await waitFor(() => expect(within(page).getAllByText('Succeeded').length).toBeGreaterThan(0))
+
+    // Opening the runs list with an undashed ?open= opens the row already in the list with no single-run GET.
+    const singleRunGetsBefore = view.requests.filter(
+      (request) => request.method === 'GET' && /^jobs\/runs\/[^/]+$/.test(request.path),
+    ).length
+    await act(() => view.navigate(`runs?open=${undashedId}`))
+    await screen.findByRole('region', { name: `Run ${canonicalId}` })
+    const singleRunGetsAfter = view.requests.filter(
+      (request) => request.method === 'GET' && /^jobs\/runs\/[^/]+$/.test(request.path),
+    ).length
+    expect(singleRunGetsAfter).toBe(singleRunGetsBefore)
   })
 })
 

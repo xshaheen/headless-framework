@@ -456,7 +456,7 @@ public sealed class JobsSchedulerControlTests : TestBase
     }
 
     [Fact]
-    public async Task unreachable_peer_shows_unknown_with_reason_and_refuses_command()
+    public async Task unreachable_peer_shows_unknown_and_reports_failed_row_without_refusal()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
         var logA = new RecordingOperatorLog();
@@ -509,7 +509,190 @@ public sealed class JobsSchedulerControlTests : TestBase
             cookieA,
             AbortToken
         );
+        stopPeer.StatusCode.Should().Be(HttpStatusCode.OK);
+        var stopBody = await JobsDashboardHttpHost.ReadAsync(stopPeer, AbortToken);
+        var row = stopBody.GetProperty("rows").EnumerateArray().Single();
+        row.GetProperty("outcome").GetString().Should().Be("failed");
+        row.GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
+        logA.Entries.Should().ContainSingle(e => e.CommandId == "jobs.stop-scheduler");
+    }
+
+    [Fact]
+    public async Task peer_returning_html_keeps_nodes_available_and_reports_unknown_with_reason()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var logA = new RecordingOperatorLog();
+        var schedulerA = new FakeHostScheduler(isRunning: true);
+
+        var idA = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(1));
+        var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
+        var membershipA = _CreateMembership(idA, [idA, idB]);
+        var peerDiscovery = new StaticDiscoveryProvider([
+            new DashboardNode
+            {
+                Id = "node-b",
+                Name = "node-b",
+                Address = "https://node-b.local",
+                Port = 443,
+                Tags = string.Empty,
+            },
+        ]);
+
+        using var htmlHandler = new StaticResponseHttpMessageHandler(
+            HttpStatusCode.OK,
+            "<html><body>Proxy maintenance page</body></html>",
+            "text/html"
+        );
+        await using var appA = await _StartForwardingNodeAsync(
+            time,
+            logA,
+            schedulerA,
+            membershipA,
+            discovery: peerDiscovery,
+            peerHandler: htmlHandler,
+            AbortToken
+        );
+
+        using var clientA = JobsDashboardHttpHost.Client(appA);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
+
+        var nodes = await _GetNodesAsync(clientA, cookieA, AbortToken);
+        nodes.Should().HaveCount(2);
+
+        var localRow = nodes.Single(n => n.GetProperty("isLocal").GetBoolean());
+        localRow.GetProperty("schedulerState").GetString().Should().Be("Running");
+
+        var peerRow = nodes.Single(n =>
+            string.Equals(n.GetProperty("identity").GetString(), idB.ToString(), StringComparison.Ordinal)
+        );
+        peerRow.GetProperty("schedulerState").GetString().Should().Be("Unknown");
+        var reason = peerRow.GetProperty("schedulerStateReason").GetString();
+        reason.Should().Contain("node-b").And.Contain("cannot read").And.NotContain("not answering");
+
+        using var allowed = await JobsDashboardHttpHost.GetAsync(
+            clientA,
+            $"{JobsDashboardHttpHost.Commands}/allowed?kind=node&id={Uri.EscapeDataString(idB.ToString())}",
+            cookieA,
+            AbortToken
+        );
+        allowed.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Theory]
+    [InlineData("<html><body>Proxy page</body></html>", "text/html")]
+    [InlineData("{}", "application/json")]
+    [InlineData("{\"rows\":[]}", "application/json")]
+    [InlineData("{\"rows\":[null]}", "application/json")]
+    public async Task peer_returning_unreadable_or_empty_200_reports_failed_row_without_refusal(
+        string responseBody,
+        string mediaType
+    )
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var logA = new RecordingOperatorLog();
+        var schedulerA = new FakeHostScheduler(isRunning: true);
+
+        var idA = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(1));
+        var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
+        var membershipA = _CreateMembership(idA, [idA, idB]);
+        var peerDiscovery = new StaticDiscoveryProvider([
+            new DashboardNode
+            {
+                Id = "node-b",
+                Name = "node-b",
+                Address = "https://node-b.local",
+                Port = 443,
+                Tags = string.Empty,
+            },
+        ]);
+
+        using var handler = new StaticResponseHttpMessageHandler(HttpStatusCode.OK, responseBody, mediaType);
+        await using var appA = await _StartForwardingNodeAsync(
+            time,
+            logA,
+            schedulerA,
+            membershipA,
+            discovery: peerDiscovery,
+            peerHandler: handler,
+            AbortToken
+        );
+
+        using var clientA = JobsDashboardHttpHost.Client(appA);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
+
+        using var stopPeer = await JobsDashboardHttpHost.PostAsync(
+            clientA,
+            $"{JobsDashboardHttpHost.Commands}/jobs.stop-scheduler",
+            new
+            {
+                ids = new[] { idB.ToString() },
+                reason = "stop peer with unreadable reply",
+                confirmed = true,
+            },
+            cookieA,
+            AbortToken
+        );
+        stopPeer.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await JobsDashboardHttpHost.ReadAsync(stopPeer, AbortToken);
+        var row = body.GetProperty("rows").EnumerateArray().Single();
+        row.GetProperty("outcome").GetString().Should().Be("failed");
+        row.GetProperty("reason").GetString().Should().Contain("node-b").And.Contain("cannot be read");
+        logA.Entries.Should().ContainSingle(e => e.CommandId == "jobs.stop-scheduler");
+    }
+
+    [Fact]
+    public async Task peer_returning_conflict_remains_a_refusal_without_operator_log_entry()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var logA = new RecordingOperatorLog();
+        var schedulerA = new FakeHostScheduler(isRunning: true);
+
+        var idA = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(1));
+        var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
+        var membershipA = _CreateMembership(idA, [idA, idB]);
+        var peerDiscovery = new StaticDiscoveryProvider([
+            new DashboardNode
+            {
+                Id = "node-b",
+                Name = "node-b",
+                Address = "https://node-b.local",
+                Port = 443,
+                Tags = string.Empty,
+            },
+        ]);
+
+        using var conflictHandler = new StaticResponseHttpMessageHandler(
+            HttpStatusCode.Conflict,
+            "{\"detail\":\"Scheduler is already stopped.\"}",
+            "application/json"
+        );
+        await using var appA = await _StartForwardingNodeAsync(
+            time,
+            logA,
+            schedulerA,
+            membershipA,
+            discovery: peerDiscovery,
+            peerHandler: conflictHandler,
+            AbortToken
+        );
+
+        using var clientA = JobsDashboardHttpHost.Client(appA);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
+
+        using var stopPeer = await JobsDashboardHttpHost.PostAsync(
+            clientA,
+            $"{JobsDashboardHttpHost.Commands}/jobs.stop-scheduler",
+            new
+            {
+                ids = new[] { idB.ToString() },
+                reason = "duplicate stop on peer",
+                confirmed = true,
+            },
+            cookieA,
+            AbortToken
+        );
         stopPeer.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        logA.Entries.Should().BeEmpty();
     }
 
     private static async Task<IReadOnlyList<JsonElement>> _GetNodesAsync(
@@ -640,5 +823,20 @@ public sealed class JobsSchedulerControlTests : TestBase
             HttpRequestMessage request,
             CancellationToken cancellationToken
         ) => throw new HttpRequestException("Peer unreachable");
+    }
+
+    private sealed class StaticResponseHttpMessageHandler(HttpStatusCode statusCode, string body, string mediaType)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                new HttpResponseMessage(statusCode)
+                {
+                    Content = new StringContent(body, System.Text.Encoding.UTF8, mediaType),
+                }
+            );
     }
 }

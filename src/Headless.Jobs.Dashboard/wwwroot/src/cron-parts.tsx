@@ -21,15 +21,14 @@ import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link } from '@headless/dashboard-sdk/router'
 import { useStreamEvent } from '@headless/dashboard-sdk/stream'
 import { useEffect, useState } from 'react'
-import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, type CronJob } from './cron.ts'
+import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, usableTimeZone, type CronJob } from './cron.ts'
 import { useRunsPerDay } from './insight.tsx'
-import { firstLine, RunProgress, useSettledRefetch } from './parts.tsx'
+import { firstLine, RunProgress, useRefetchOnMount, useRunRemovals, useRunsReread } from './parts.tsx'
 import {
   fetchRuns,
   readRunProjection,
   runStatusMark,
   runsTopic,
-  useCronOccurrenceRemovals,
   statusLabel,
   useJobsCommands,
   viewOnlyReason,
@@ -52,15 +51,18 @@ export function useCronZone(cronJob: Pick<CronJob, 'expression' | 'timeZoneId'>)
 
 /**
  * One cron job with its next fires. The list row carries no fires, and a live change carries none either, so the
- * cron job is read again whenever its change arrives.
+ * cron job is read again on mount, when `id` changes, and whenever its change arrives.
  */
 export function useCronJob(id: string) {
   const { api } = useDashboard()
   const cronJob = useDashboardObject({ topic: cronJobsTopic, id, fetch: () => fetchCronJob(api, id) })
+  const { refetch } = cronJob
+
+  useRefetchOnMount(refetch, id)
 
   useStreamEvent('change', (change) => {
     if (change.topic === cronJobsTopic && change.id === id) {
-      void cronJob.refetch()
+      void refetch()
     }
   })
 
@@ -85,15 +87,18 @@ export function NextFires({
   fires,
   zone,
   paused,
+  failed,
 }: {
   fires: readonly string[] | undefined
   zone: string | undefined
   paused: boolean
+  failed?: boolean
 }) {
   const format = useFormat()
   const label = `Next fires, ${zone ?? 'scheduler zone'}`
+  const displayZone = usableTimeZone(zone)
 
-  if (!fires && !paused) {
+  if (!fires && !paused && !failed) {
     return <Skeleton label="Loading the next fires" rows={5} shape="lines" />
   }
 
@@ -102,16 +107,24 @@ export function NextFires({
       <Text as="h3" tone="label">
         {label}
       </Text>
-      {paused || !fires?.length ? (
+      {paused ? (
         <Text as="p" tone="hint" role="status">
-          {paused ? 'No fires scheduled. Resume the cron job to schedule its next fires.' : 'No fires scheduled.'}
+          No fires scheduled. Resume the cron job to schedule its next fires.
+        </Text>
+      ) : !fires ? (
+        <Text as="p" tone="hint">
+          The next fires could not be read.
+        </Text>
+      ) : !fires.length ? (
+        <Text as="p" tone="hint" role="status">
+          No fires scheduled.
         </Text>
       ) : (
         <ol aria-label={label}>
           {fires.map((fire) => (
             <li key={fire}>
               <time dateTime={fire}>
-                <Mono>{zone ? format.zonedTime(fire, zone) : format.exactTime(fire)}</Mono>
+                <Mono>{displayZone ? format.zonedTime(fire, displayZone) : format.exactTime(fire)}</Mono>
               </time>
             </li>
           ))}
@@ -133,13 +146,27 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
   const format = useFormat()
   const { editCron } = useJobsCommands()
   const zone = useCronZone(cronJob)
-  const [draft, setDraft] = useState<{ expression: string; timeZoneId: string } | null>(null)
-  const typed = useSettled(draft ? `${draft.expression}\n${draft.timeZoneId}` : '')
+  const [draft, setDraft] = useState<{ field: 'expression' | 'timeZoneId'; value: string } | null>(null)
+  const [seen, setSeen] = useState({
+    id: cronJob.id,
+    expression: cronJob.expression,
+    timeZoneId: cronJob.timeZoneId,
+  })
+
+  if (seen.id !== cronJob.id || seen.expression !== cronJob.expression || seen.timeZoneId !== cronJob.timeZoneId) {
+    setSeen({ id: cronJob.id, expression: cronJob.expression, timeZoneId: cronJob.timeZoneId })
+    setDraft(null)
+  }
+
+  const draftExpression = draft?.field === 'expression' ? draft.value : cronJob.expression
+  const draftZone = draft?.field === 'timeZoneId' ? draft.value : cronJob.timeZoneId
+  const typed = useSettled(draft ? `${draftExpression}\n${draftZone}` : '')
   const [typedExpression = '', typedZone = ''] = typed.split('\n')
   const preview = useQuery({
     queryKey: ['jobs', 'cron-preview', typedExpression, typedZone],
     queryFn: () => fetchPreview(api, typedExpression, typedZone),
     enabled: typedExpression.trim() !== '',
+    staleTime: 0,
   })
   const locked = cronJob.definedInCode
     ? 'Defined in code'
@@ -147,7 +174,12 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
       ? (editCron?.disabledReason ?? viewOnlyReason)
       : null
 
-  async function commit(expression: string, timeZoneId: string) {
+  async function commit(field: 'expression' | 'timeZoneId', value: string) {
+    // `jobs.edit-cron` sends both fields, and the rendered cron job can lag behind a prior edit or another operator's
+    // change; read the server's current schedule first so the untouched field keeps its latest value.
+    const latest = await fetchCronJob(api, cronJob.id)
+    const expression = field === 'expression' ? value : latest.expression
+    const timeZoneId = field === 'timeZoneId' ? value : latest.timeZoneId
     const checked = await fetchPreview(api, expression, timeZoneId)
 
     if (checked.validationMessage) {
@@ -167,8 +199,11 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
   }
 
   const shown = preview.data
+  const previewZone = usableTimeZone(shown?.timeZoneId)
   const draftPreview =
-    draft && shown ? (
+    draft && preview.isError ? (
+      <span>{preview.error.message}</span>
+    ) : draft && shown ? (
       shown.validationMessage ? (
         <span>{shown.validationMessage}</span>
       ) : (
@@ -177,7 +212,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
           <ol aria-label={`Next fires, ${shown.timeZoneId}`}>
             {shown.nextFires.map((fire) => (
               <li key={fire}>
-                <Mono>{format.zonedTime(fire, shown.timeZoneId)}</Mono>
+                <Mono>{previewZone ? format.zonedTime(fire, previewZone) : format.exactTime(fire)}</Mono>
               </li>
             ))}
           </ol>
@@ -223,10 +258,9 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
               label="Expression"
               edit={{
                 value: cronJob.expression,
-                onDraftChange: (expression) =>
-                  setDraft({ expression, timeZoneId: draft?.timeZoneId ?? cronJob.timeZoneId }),
+                onDraftChange: (expression) => setDraft({ field: 'expression', value: expression }),
                 preview: draftPreview,
-                onCommit: (expression) => commit(expression, draft?.timeZoneId ?? cronJob.timeZoneId),
+                onCommit: (expression) => commit('expression', expression),
               }}
             />
             <GridField
@@ -234,9 +268,8 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
               edit={{
                 // A cron job with no zone of its own fires in the scheduler's, so the field shows that one, not a blank.
                 value: cronJob.timeZoneId || zone || '',
-                onDraftChange: (timeZoneId) =>
-                  setDraft({ expression: draft?.expression ?? cronJob.expression, timeZoneId }),
-                onCommit: (timeZoneId) => commit(draft?.expression ?? cronJob.expression, timeZoneId),
+                onDraftChange: (timeZoneId) => setDraft({ field: 'timeZoneId', value: timeZoneId }),
+                onCommit: (timeZoneId) => commit('timeZoneId', timeZoneId),
               }}
             />
           </>
@@ -245,7 +278,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
           {cronJob.reading ?? cronJob.validationMessage ?? ''}
         </GridField>
         <GridField label="Next due" span={2}>
-          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueAt} zone={zone} scheduled />}
+          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueAt} zone={usableTimeZone(zone)} scheduled />}
         </GridField>
       </FieldGrid>
     </>
@@ -260,7 +293,6 @@ export function deletedText(outcome: string) {
 /** How many occurrences the store holds for a cron job, which a delete removes with it: one row read for its count. */
 function useStoredOccurrences(cronJobId: string, enabled: boolean) {
   const { api } = useDashboard()
-  const reread = useSettledRefetch(['jobs', 'stored-occurrences', cronJobId])
   const answer = useQuery({
     queryKey: ['jobs', 'stored-occurrences', cronJobId],
     queryFn: async () => {
@@ -273,16 +305,16 @@ function useStoredOccurrences(cronJobId: string, enabled: boolean) {
       return { value: page.count, capped: page.countCapped }
     },
     enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
 
   // A new occurrence of this cron job changes the count the delete confirmation states. A change with no projection
   // names no cron job, and may be a removed occurrence, so it is read again too, once per burst.
-  useStreamEvent('change', (change) => {
+  useRunsReread(['jobs', 'stored-occurrences', cronJobId], (change) => {
     const run = readRunProjection(change.projection)
 
-    if (change.topic === runsTopic && (!run || run.cronJobId === cronJobId)) {
-      reread()
-    }
+    return !run || run.cronJobId === cronJobId
   })
 
   return answer.data
@@ -399,7 +431,7 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
   const { api } = useDashboard()
   const [stableWindowStart] = useState(() => Date.now() - 24 * hour)
   const filter = { cronJobId: cronJob.id, from: new Date(stableWindowStart).toISOString() }
-  useCronOccurrenceRemovals()
+  useRunRemovals()
   const occurrences = useDashboardKeysetList<Run>({
     topic: runsTopic,
     params: filter,
@@ -454,19 +486,22 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
   )
 }
 
-/** `fires` is unset while they load. */
+/** `read` is the cron job's own read, the only one that carries its next fires. */
 export function CronPanel({
   cronJob,
-  fires,
+  read,
   page,
   onDeleted,
 }: {
   cronJob: CronJob
-  fires: readonly string[] | undefined
+  read: ReturnType<typeof useCronJob>
   page?: boolean
   onDeleted?: (outcome: string) => void
 }) {
   const zone = useCronZone(cronJob)
+  const fires = read.data?.nextFires
+  // A paused cron job is read without fires, so after it resumes, an empty list says nothing until a new read succeeds.
+  const known = fires?.length || (read.isSuccess && !read.isFetching) ? fires : undefined
 
   return (
     <DetailPanel
@@ -486,7 +521,12 @@ export function CronPanel({
                 <CronFields key={cronJob.id} cronJob={cronJob} />
               </div>
               <div>
-                <NextFires fires={fires} zone={zone} paused={cronJob.isPaused} />
+                <NextFires
+                  fires={known}
+                  zone={zone}
+                  paused={cronJob.isPaused}
+                  failed={read.isError && !read.isFetching}
+                />
               </div>
             </>
           ),

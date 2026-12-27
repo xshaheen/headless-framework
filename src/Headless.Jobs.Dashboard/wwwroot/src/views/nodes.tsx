@@ -27,7 +27,7 @@ import { useJobsCommands } from '../runs.ts'
 
 export default function NodesView() {
   const format = useFormat()
-  const nodes = useNodes()
+  const nodes = useNodes({ poll: true })
   const rows = (nodes.data ?? []).map((node) => ({ ...node, id: node.identity }))
   const frame = usePageFrame({ viewId: 'jobs.nodes', rows })
   const open = rows.find((row) => row.id === frame.openId)
