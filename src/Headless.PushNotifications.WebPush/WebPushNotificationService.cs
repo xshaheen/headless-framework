@@ -161,6 +161,15 @@ internal sealed class WebPushNotificationService(
         {
             throw;
         }
+        catch (WebPushEndpointBlockedException e)
+        {
+            if (logger.IsEnabled(LogLevel.Warning))
+            {
+                logger.LogEndpointBlocked();
+            }
+
+            response = PushNotificationResponse.Failed(clientIdentifier, e.Message, PushFailureKind.InvalidPayload);
+        }
         catch (Exception e)
         {
             // Never log the exception message or inner exception text directly: transport exceptions can carry

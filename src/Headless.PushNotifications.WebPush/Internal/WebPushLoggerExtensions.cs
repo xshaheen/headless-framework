@@ -31,4 +31,12 @@ internal static partial class WebPushLoggerExtensions
         Message = "WebPush: Failed to send notification ({ErrorKind})."
     )]
     internal static partial void LogSendFailed(this ILogger logger, string errorKind);
+
+    [LoggerMessage(
+        EventId = 4,
+        EventName = "WebPushEndpointBlocked",
+        Level = LogLevel.Warning,
+        Message = "WebPush: Refused to send notification to a non-public endpoint."
+    )]
+    internal static partial void LogEndpointBlocked(this ILogger logger);
 }

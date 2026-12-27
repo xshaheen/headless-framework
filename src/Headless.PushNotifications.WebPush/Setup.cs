@@ -363,6 +363,12 @@ public static class SetupWebPushNotifications
         {
             handler.Proxy = options.Proxy;
         }
+        else
+        {
+            // When connecting directly, validate DNS-resolved destination IPs against non-public ranges and dial the
+            // validated IP directly so browser-supplied subscriptions cannot target internal hosts via DNS rebinding.
+            handler.ConnectCallback = WebPushEndpointGuard.ConnectAsync;
+        }
 
         return handler;
     }
@@ -396,8 +402,20 @@ public static class SetupWebPushNotifications
             {
                 return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
+            catch (WebPushEndpointBlockedException)
+            {
+                // Non-retryable destination policy rejection; let it bypass Polly retries without wrapping.
+                throw;
+            }
             catch (HttpRequestException e)
             {
+                if (WebPushEndpointGuard.FindBlockedException(e) is { } blocked)
+                {
+                    // SocketsHttpHandler can wrap ConnectCallback exceptions in HttpRequestException; unwrap so
+                    // Polly does not retry a blocked destination and no endpoint hostname reaches retry logs.
+                    throw blocked;
+                }
+
                 // Strip the transport exception message and inner exception before Polly telemetry sees it, so a
                 // push endpoint capability URL cannot be written into resilience retry logs.
 #pragma warning disable MA0054 // Intentional: dropping the inner exception prevents capability URLs from leaking through Polly logs.

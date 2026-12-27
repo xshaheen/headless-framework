@@ -167,6 +167,7 @@ public sealed class WebPushTelemetryTests : TestBase
         handler.UseCookies.Should().BeFalse();
         handler.UseProxy.Should().BeFalse();
         handler.ActivityHeadersPropagator.Should().BeNull();
+        handler.ConnectCallback.Should().NotBeNull();
 
         // Intercept the socket dial so we exercise the real SocketsHttpHandler pipeline offline without any network call.
         handler.ConnectCallback = static (_, _) =>
@@ -211,6 +212,7 @@ public sealed class WebPushTelemetryTests : TestBase
         using var handler = SetupWebPushNotifications.CreatePrimaryHandler(provider, name: null);
         handler.UseProxy.Should().BeTrue();
         handler.Proxy.Should().BeSameAs(proxy);
+        handler.ConnectCallback.Should().BeNull();
     }
 
     [Fact]

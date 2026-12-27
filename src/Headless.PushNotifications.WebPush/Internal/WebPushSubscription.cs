@@ -97,6 +97,8 @@ internal sealed class WebPushSubscription
             );
         }
 
+        WebPushEndpointGuard.EnsureAllowedEndpoint(endpointUri, paramName);
+
         if (payload.Keys is null)
         {
             throw new ArgumentException("The Web Push subscription must include keys (p256dh and auth).", paramName);

@@ -505,6 +505,112 @@ public sealed class WebPushNotificationServiceTests : TestBase
     }
 
     [Theory]
+    [InlineData("https://localhost/sub")]
+    [InlineData("https://localhost./sub")]
+    [InlineData("https://LOCALHOST:8443/sub")]
+    [InlineData("https://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54/sub")]
+    [InlineData("https://LOCALHOST\u3002/sub")]
+    [InlineData("https://\uff11\uff12\uff17\uff0e\uff10\uff0e\uff10\uff0e\uff11/sub")]
+    [InlineData("https://api.localhost/sub")]
+    [InlineData("https://api.localhost./sub")]
+    [InlineData("https://127.0.0.1/sub")]
+    [InlineData("https://127.1/sub")]
+    [InlineData("https://2130706433/sub")]
+    [InlineData("https://0x7f000001/sub")]
+    [InlineData("https://0.0.0.0/sub")]
+    [InlineData("https://10.0.0.5/sub")]
+    [InlineData("https://100.64.0.1/sub")]
+    [InlineData("https://100.127.255.255/sub")]
+    [InlineData("https://169.254.169.254/latest/meta-data/")]
+    [InlineData("https://172.16.0.1/sub")]
+    [InlineData("https://172.31.255.255/sub")]
+    [InlineData("https://192.168.1.1/sub")]
+    [InlineData("https://192.0.2.1/sub")]
+    [InlineData("https://198.18.0.1/sub")]
+    [InlineData("https://198.19.255.255/sub")]
+    [InlineData("https://224.0.0.1/sub")]
+    [InlineData("https://240.0.0.1/sub")]
+    [InlineData("https://255.255.255.255/sub")]
+    [InlineData("https://[::]/sub")]
+    [InlineData("https://[::1]/sub")]
+    [InlineData("https://[fe80::1]/sub")]
+    [InlineData("https://[febf::1]/sub")]
+    [InlineData("https://[fc00::1]/sub")]
+    [InlineData("https://[fd12:3456:789a::1]/sub")]
+    [InlineData("https://[ff02::1]/sub")]
+    [InlineData("https://[2001::1]/sub")]
+    [InlineData("https://[2001:2::1]/sub")]
+    [InlineData("https://[2001:20::1]/sub")]
+    [InlineData("https://[2001:db8::1]/sub")]
+    [InlineData("https://[2002:a9fe:a9fe::1]/sub")]
+    [InlineData("https://[2002:7f00:1::1]/sub")]
+    [InlineData("https://[3fff::1]/sub")]
+    [InlineData("https://[5f00::1]/sub")]
+    [InlineData("https://[::ffff:127.0.0.1]/sub")]
+    [InlineData("https://[::ffff:169.254.169.254]/sub")]
+    [InlineData("https://[::ffff:10.0.0.1]/sub")]
+    [InlineData("https://[::127.0.0.1]/sub")]
+    [InlineData("https://[64:ff9b::169.254.169.254]/sub")]
+    public async Task should_refuse_localhost_and_non_public_ip_literal_endpoints_before_sending(string endpoint)
+    {
+        using var valid = WebPushTestRig.CreateSubscription();
+        var badJson = JsonSerializer.Serialize(
+            new { endpoint, keys = new { p256dh = valid.P256dh, auth = valid.Auth } }
+        );
+
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.Created));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+        var service = provider.GetRequiredService<IPushNotificationService>();
+
+        var act = async () =>
+            await service.SendToDeviceAsync(
+                badJson,
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+
+        var parsed = new Uri(endpoint);
+        var ex = await act.Should().ThrowAsync<ArgumentException>();
+        ex.Which.Message.Should().NotContain(endpoint).And.NotContain(parsed.Host).And.NotContain(parsed.IdnHost);
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("https://93.184.216.34/sub/1")]
+    [InlineData("https://100.63.255.255/sub/1")]
+    [InlineData("https://100.128.0.0/sub/1")]
+    [InlineData("https://169.253.255.255/sub/1")]
+    [InlineData("https://169.255.0.0/sub/1")]
+    [InlineData("https://172.15.255.255/sub/1")]
+    [InlineData("https://172.32.0.0/sub/1")]
+    [InlineData("https://192.167.255.255/sub/1")]
+    [InlineData("https://192.169.0.0/sub/1")]
+    [InlineData("https://198.17.255.255/sub/1")]
+    [InlineData("https://198.20.0.0/sub/1")]
+    [InlineData("https://[2606:4700::1]/sub/1")]
+    [InlineData("https://[fbff::1]/sub/1")]
+    [InlineData("https://[fe7f::1]/sub/1")]
+    [InlineData("https://[2002:5db8:d822::1]/sub/1")]
+    [InlineData("https://[::ffff:93.184.216.34]/sub/1")]
+    [InlineData("https://[64:ff9b::93.184.216.34]/sub/1")]
+    public async Task should_accept_public_ip_literal_endpoints(string endpoint)
+    {
+        using var subscription = WebPushTestRig.CreateSubscription(endpoint);
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.Created));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+        var service = provider.GetRequiredService<IPushNotificationService>();
+
+        var response = await service.SendToDeviceAsync(
+            subscription.Json,
+            new PushNotificationRequest { Title = "Hello", Body = "World" },
+            AbortToken
+        );
+
+        response.IsSucceeded().Should().BeTrue();
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Theory]
     [InlineData("not-json")]
     [InlineData("null")]
     [InlineData("{}")]
@@ -813,8 +919,8 @@ public sealed class WebPushNotificationServiceTests : TestBase
     [InlineData("https://push.example.test:443/sub/1", "https://push.example.test")]
     [InlineData("https://push.example.test:8443/sub/1", "https://push.example.test:8443")]
     [InlineData("https://xn--mnchen-3ya.example.test/sub/1", "https://münchen.example.test")]
-    [InlineData("https://[2001:db8::1]/sub/1", "https://[2001:db8::1]")]
-    [InlineData("https://[2001:db8::1]:8443/sub/1", "https://[2001:db8::1]:8443")]
+    [InlineData("https://[2606:4700::1]/sub/1", "https://[2606:4700::1]")]
+    [InlineData("https://[2606:4700::1]:8443/sub/1", "https://[2606:4700::1]:8443")]
     public async Task should_compute_rfc_8292_unicode_origin_audience(string endpoint, string expectedAudience)
     {
         var now = new DateTimeOffset(2026, 12, 17, 15, 0, 0, TimeSpan.Zero);
