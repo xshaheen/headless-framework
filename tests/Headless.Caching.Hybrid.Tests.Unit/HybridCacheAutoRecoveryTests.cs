@@ -529,6 +529,610 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
     }
 
     [Fact]
+    public async Task should_skip_l2_and_queue_recovery_when_remove_and_expire_run_while_circuit_is_open()
+    {
+        // given — breaker + auto-recovery enabled; two keys present in both tiers
+        var breakerDuration = TimeSpan.FromSeconds(30);
+        var (cache, l1, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions
+            {
+                EnableAutoRecovery = true,
+                DistributedCacheCircuitBreakerDuration = breakerDuration,
+            }
+        );
+        var removeKey = Faker.Random.AlphaNumeric(10);
+        var expireKey = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(removeKey, 1, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync(expireKey, 2, TimeSpan.FromMinutes(5), AbortToken);
+
+        // trip the circuit breaker on a failed write, then bring L2 back while circuit stays open
+        l2.FailWrites = true;
+        await cache.UpsertAsync(Faker.Random.AlphaNumeric(10), 3, TimeSpan.FromMinutes(5), AbortToken);
+        l2.FailWrites = false;
+
+        // when — remove and expire run while circuit is open
+        var removed = await cache.RemoveAsync(removeKey, AbortToken);
+        var expired = await cache.ExpireAsync(expireKey, AbortToken);
+
+        // then — neither called L2 while the circuit was open; both updated L1 and queued recovery
+        removed.Should().BeTrue();
+        expired.Should().BeTrue();
+        (await l2.GetAsync<int>(removeKey, AbortToken))
+            .HasValue.Should()
+            .BeTrue("open circuit must skip live L2 remove");
+        (await l2.GetAsync<int>(expireKey, AbortToken))
+            .HasValue.Should()
+            .BeTrue("open circuit must skip live L2 expire");
+        (await l1.GetAsync<int>(removeKey, AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<int>(expireKey, AbortToken)).HasValue.Should().BeFalse();
+        cache.RecoveryQueue!.GetKind(removeKey).Should().Be(HybridCacheRecoveryKind.Remove);
+        cache.RecoveryQueue.GetKind(expireKey).Should().Be(HybridCacheRecoveryKind.Expire);
+    }
+
+    [Fact]
+    public async Task should_queue_recovery_for_get_or_add_and_upsert_entry_while_circuit_is_open()
+    {
+        // given — breaker + auto-recovery enabled; circuit tripped by a failed write
+        var breakerDuration = TimeSpan.FromSeconds(30);
+        var (cache, _, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions
+            {
+                EnableAutoRecovery = true,
+                DistributedCacheCircuitBreakerDuration = breakerDuration,
+            }
+        );
+        l2.FailWrites = true;
+        await cache.UpsertAsync(Faker.Random.AlphaNumeric(10), 1, TimeSpan.FromMinutes(5), AbortToken);
+        l2.FailWrites = false;
+
+        var entryKey = Faker.Random.AlphaNumeric(10);
+        var factoryKey = Faker.Random.AlphaNumeric(10);
+
+        // when — framed writes run while circuit is open (SkipDistributedCacheWrite = false)
+        await cache.UpsertEntryAsync(
+            entryKey,
+            10,
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+        var result = await cache.GetOrAddAsync(
+            factoryKey,
+            _ => new ValueTask<int?>(20),
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+
+        // then — both queued recovery and replay to L2 after the circuit closes
+        result.Value.Should().Be(20);
+        cache.RecoveryQueue!.GetKind(entryKey).Should().Be(HybridCacheRecoveryKind.SetEntry);
+        cache.RecoveryQueue.GetKind(factoryKey).Should().Be(HybridCacheRecoveryKind.SetEntry);
+
+        FakeTime.Advance(breakerDuration + TimeSpan.FromSeconds(1));
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+        (await l2.GetAsync<int>(entryKey, AbortToken)).Value.Should().Be(10);
+        (await l2.GetAsync<int>(factoryKey, AbortToken)).Value.Should().Be(20);
+    }
+
+    [Fact]
+    public async Task should_queue_and_replay_scalar_upsert_when_l1_rejects_oversized_entry()
+    {
+        // given — L1 declines oversized entries (returning false instead of throwing); L2 fails during the outage
+        using var l1 = new InMemoryCache(
+            FakeTime,
+            new InMemoryCacheOptions
+            {
+                MaxEntrySize = 10,
+                ShouldThrowOnMaxEntrySizeExceeded = false,
+                SizeCalculator = static _ => 100,
+            }
+        );
+        using var l2Inner = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        using var l2 = new TogglableRemoteCache(l2Inner);
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { EnableAutoRecovery = true });
+
+        // when — L2 fails and L1 declines "k" because it exceeds MaxEntrySize
+        l2.FailWrites = true;
+        var result = await cache.UpsertAsync("k", 42, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then — UpsertAsync reported true, queued recovery, and replays to L2 once L2 recovers
+        result.Should().BeTrue();
+        cache.RecoveryQueue!.GetKind("k").Should().Be(HybridCacheRecoveryKind.SetEntry);
+
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2Inner.GetAsync<int>("k", AbortToken)).Value.Should().Be(42);
+    }
+
+    [Fact]
+    public async Task should_queue_and_replay_scalar_upsert_when_unrelated_bulk_op_bumps_global_generation()
+    {
+        // given — L1 hook runs an unrelated bulk UpsertAllAsync (bumping _l1GlobalGeneration) right inside UpsertAsync
+        using var innerL1 = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        var l1 = new UpsertHookInMemoryCache(innerL1);
+        using var l2Inner = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        using var l2 = new TogglableRemoteCache(l2Inner);
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { EnableAutoRecovery = true });
+
+        var triggered = false;
+        l1.AfterUpsert = async key =>
+        {
+            if (triggered || !string.Equals(key, "target", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            triggered = true;
+            await cache.HandleInvalidationAsync(
+                new CacheInvalidationMessage { InstanceId = "peer", Keys = ["unrelated"] },
+                AbortToken
+            );
+        };
+
+        // when — degraded scalar upsert runs while L2 is failing and unrelated bulk op bumps global generation
+        l2.FailWrites = true;
+        await cache.UpsertAsync("target", 7, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then — recovery queued and replays "target" = 7 to L2
+        cache.RecoveryQueue!.GetKind("target").Should().Be(HybridCacheRecoveryKind.SetEntry);
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2Inner.GetAsync<int>("target", AbortToken)).Value.Should().Be(7);
+    }
+
+    [Fact]
+    public async Task should_replay_skip_memory_cache_write_entry_when_l2_recovers()
+    {
+        // given — auto-recovery on; L2 failing
+        var (cache, l1, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        l2.FailWrites = true;
+        var key = Faker.Random.AlphaNumeric(10);
+
+        // when — UpsertEntryAsync writes L2-only (SkipMemoryCacheWrite = true) while L2 fails
+        await cache.UpsertEntryAsync(
+            key,
+            42,
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), SkipMemoryCacheWrite = true },
+            AbortToken
+        );
+        (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.SetEntry);
+
+        // and — L2 recovers and auto-recovery runs
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+
+        // then — replay landed in L2 instead of dropping as obsolete because L1 was skipped
+        (await l2.GetAsync<int>(key, AbortToken)).Value.Should().Be(42);
+        cache.RecoveryQueue.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_resurrect_tag_invalidated_or_cleared_upsert_entry_on_plain_remote_cache_replay()
+    {
+        // given — plain IRemoteCache L2 (no IFactoryCacheStore) + InMemoryCache L1 + auto-recovery
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        var failWrites = true;
+        l2.UpsertAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                failWrites
+                    ? ValueTask.FromException<bool>(new InvalidOperationException("l2 down"))
+                    : new ValueTask<bool>(true)
+            );
+        l2.RemoveByTagAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        l2.ClearAsync(Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { EnableAutoRecovery = true });
+
+        await cache.UpsertEntryAsync(
+            "tagged",
+            "v1",
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = ["t"] },
+            AbortToken
+        );
+        await cache.UpsertEntryAsync(
+            "cleared",
+            "v2",
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+
+        // when — tag invalidation and clear run during outage, then L2 recovers and replays
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.RemoveByTagAsync("t", AbortToken);
+        await cache.ClearAsync(AbortToken);
+
+        failWrites = false;
+        l2.ClearReceivedCalls();
+        await _AdvanceAndProcessAsync(cache);
+
+        // then — neither invalidated entry is replayed to the plain L2
+        await l2.DidNotReceive()
+            .UpsertAsync("tagged", Arg.Any<string?>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+        await l2.DidNotReceive()
+            .UpsertAsync("cleared", Arg.Any<string?>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_not_overflow_when_queueing_recovery_with_large_auto_recovery_delay_and_retries()
+    {
+        // given — valid timer delay (40 days <= 49.7d ceiling) and large retry count whose product overflows TimeSpan.MaxValue
+        var (cache, _, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions
+            {
+                EnableAutoRecovery = true,
+                AutoRecoveryDelay = TimeSpan.FromDays(40),
+                AutoRecoveryMaxRetries = int.MaxValue,
+            },
+            CreateFaultingBackplane()
+        );
+        l2.FailWrites = true;
+        l2.FailMarkerBumps = true;
+
+        // when / then — none of remove, expire, publish, or marker recovery overflows
+        await FluentActions.Awaiting(async () => await cache.RemoveAsync("k1", AbortToken)).Should().NotThrowAsync();
+        await FluentActions.Awaiting(async () => await cache.ExpireAsync("k2", AbortToken)).Should().NotThrowAsync();
+        await FluentActions
+            .Awaiting(async () => await cache.RemoveByTagAsync("tag1", AbortToken))
+            .Should()
+            .NotThrowAsync();
+
+        l2.FailWrites = false;
+        await FluentActions
+            .Awaiting(async () => await cache.UpsertAsync("k3", 1, TimeSpan.FromMinutes(5), AbortToken))
+            .Should()
+            .NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_preserve_queued_writes_and_replay_after_subscription_gap_l1_flush()
+    {
+        // given — L2 holds stale values; L1 holds an unrelated cached read plus two pending auto-recovery writes
+        var (cache, l1, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        await cache.UpsertAsync("other", "other-stale", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("scalar-key", "old", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertEntryAsync(
+            "entry-key",
+            "old-entry",
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        l2.FailWrites = true;
+        await cache.UpsertAsync("scalar-key", "new", TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertEntryAsync(
+            "entry-key",
+            "new-entry",
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+
+        // when — backplane reconnects and flushes L1 before the recovery timer fires
+        await cache.FlushLocalAfterSubscriptionGapAsync(generation: 2, AbortToken);
+
+        // then — unrelated L1 entry is flushed, while pending recovery writes remain in L1 and replay to L2
+        (await l1.GetAsync<string>("other", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<string>("scalar-key", AbortToken)).Value.Should().Be("new");
+        (await l1.GetAsync<string>("entry-key", AbortToken)).Value.Should().Be("new-entry");
+
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2.GetAsync<string>("scalar-key", AbortToken)).Value.Should().Be("new");
+        (await l2.GetAsync<string>("entry-key", AbortToken)).Value.Should().Be("new-entry");
+    }
+
+    [Fact]
+    public async Task should_preserve_newer_queued_write_when_older_peer_flush_all_arrives()
+    {
+        // given — two queued writes: "older" at T0, then T1 (peer FlushAll timestamp), then "newer" at T2
+        var (cache, l1, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        l2.FailWrites = true;
+        await cache.UpsertAsync("older", "v-old", TimeSpan.FromMinutes(5), AbortToken);
+
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        var flushTimestamp = FakeTime.GetUtcNow();
+
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        await cache.UpsertAsync("newer", "v-new", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when — delayed peer FlushAll stamped T1 arrives
+        await cache.HandleInvalidationAsync(
+            new CacheInvalidationMessage
+            {
+                InstanceId = "peer",
+                FlushAll = true,
+                Timestamp = flushTimestamp,
+            },
+            AbortToken
+        );
+
+        // then — older write was dropped and wiped, while newer write survived in L1 and replays to L2
+        (await l1.GetAsync<string>("older", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<string>("newer", AbortToken)).Value.Should().Be("v-new");
+
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2.GetAsync<string>("older", AbortToken)).HasValue.Should().BeFalse();
+        (await l2.GetAsync<string>("newer", AbortToken)).Value.Should().Be("v-new");
+    }
+
+    [Fact]
+    public async Task should_preserve_degraded_scalar_upsert_racing_with_subscription_gap_flush()
+    {
+        // given — subscription-gap flush arrives right after the degraded L1 write and before recovery is enqueued
+        using var innerL1 = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        var l1 = new UpsertHookInMemoryCache(innerL1);
+        using var l2Inner = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
+        using var l2 = new TogglableRemoteCache(l2Inner);
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { EnableAutoRecovery = true });
+
+        Task? racingFlush = null;
+        l1.AfterUpsert = key =>
+        {
+            if (racingFlush is null && string.Equals(key, "target", StringComparison.Ordinal))
+            {
+                racingFlush = cache.FlushLocalAfterSubscriptionGapAsync(generation: 2, AbortToken).AsTask();
+            }
+
+            return ValueTask.CompletedTask;
+        };
+
+        // when — degraded upsert runs and races the subscription-gap flush
+        l2.FailWrites = true;
+        var result = await cache.UpsertAsync("target", 7, TimeSpan.FromMinutes(5), AbortToken);
+        racingFlush.Should().NotBeNull();
+        await racingFlush!.Bounded();
+
+        // then — the write survived in L1 and recovery queue and replays to L2
+        result.Should().BeTrue();
+        (await innerL1.GetAsync<int>("target", AbortToken)).Value.Should().Be(7);
+        cache.RecoveryQueue!.GetKind("target").Should().Be(HybridCacheRecoveryKind.SetEntry);
+
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2Inner.GetAsync<int>("target", AbortToken)).Value.Should().Be(7);
+    }
+
+    private sealed class UpsertHookInMemoryCache(InMemoryCache inner) : IInMemoryCache, IFactoryCacheStore
+    {
+        public Func<string, ValueTask>? AfterUpsert { get; set; }
+
+        public CacheEntryOptions? DefaultEntryOptions => inner.DefaultEntryOptions;
+        public ICacheEvents Events => inner.Events;
+
+        public async ValueTask<bool> UpsertAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var result = await inner.UpsertAsync(key, value, expiration, cancellationToken).ConfigureAwait(false);
+            if (AfterUpsert is not null)
+            {
+                await AfterUpsert(key).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+
+        ValueTask<CacheStoreEntry<T>> IFactoryCacheStore.TryGetEntryAsync<T>(
+            string key,
+            FactoryCacheReadOptions readOptions,
+            CancellationToken cancellationToken
+        ) => ((IFactoryCacheStore)inner).TryGetEntryAsync<T>(key, readOptions, cancellationToken);
+
+        ValueTask<CacheStoreEntry<T>[]> IFactoryCacheStore.TryGetAllEntriesAsync<T>(
+            IReadOnlyList<string> keys,
+            FactoryCacheReadOptions readOptions,
+            CancellationToken cancellationToken
+        ) => ((IFactoryCacheStore)inner).TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
+
+        ValueTask<bool> IFactoryCacheStore.SetEntryAsync<T>(
+            string key,
+            in CacheStoreEntryWrite<T> entry,
+            CancellationToken cancellationToken
+        ) => ((IFactoryCacheStore)inner).SetEntryAsync(key, in entry, cancellationToken);
+
+        ValueTask IFactoryCacheStore.TryRearmSlidingAsync(
+            string key,
+            TimeSpan slidingExpiration,
+            DateTime physicalExpiresAt,
+            DateTime now,
+            CancellationToken cancellationToken
+        ) =>
+            ((IFactoryCacheStore)inner).TryRearmSlidingAsync(
+                key,
+                slidingExpiration,
+                physicalExpiresAt,
+                now,
+                cancellationToken
+            );
+
+        public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
+            string key,
+            Func<CancellationToken, ValueTask<T?>> factory,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.GetOrAddAsync(key, factory, options, cancellationToken);
+
+        public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
+            string key,
+            Func<CacheFactoryContext<T>, CancellationToken, ValueTask<CacheFactoryResult<T>>> factory,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.GetOrAddAsync(key, factory, options, cancellationToken);
+
+        public ValueTask<bool> UpsertEntryAsync<T>(
+            string key,
+            T? value,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.UpsertEntryAsync(key, value, options, cancellationToken);
+
+        public ValueTask<int> UpsertAllAsync<T>(
+            IDictionary<string, T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.UpsertAllAsync(value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryInsertAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryInsertAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<int> TryInsertAllAsync<T>(
+            IDictionary<string, T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryInsertAllAsync(value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryReplaceAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryReplaceAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryReplaceIfEqualAsync<T>(
+            string key,
+            T? expected,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryReplaceIfEqualAsync(key, expected, value, expiration, cancellationToken);
+
+        public ValueTask<double> IncrementAsync(
+            string key,
+            double amount,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.IncrementAsync(key, amount, expiration, cancellationToken);
+
+        public ValueTask<long> IncrementAsync(
+            string key,
+            long amount,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.IncrementAsync(key, amount, expiration, cancellationToken);
+
+        public ValueTask<double> SetIfHigherAsync(
+            string key,
+            double value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfHigherAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetIfHigherAsync(
+            string key,
+            long value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfHigherAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<double> SetIfLowerAsync(
+            string key,
+            double value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfLowerAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetIfLowerAsync(
+            string key,
+            long value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfLowerAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetAddAsync<T>(
+            string key,
+            IEnumerable<T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetAddAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
+            IEnumerable<string> cacheKeys,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllAsync<T>(cacheKeys, cancellationToken);
+
+        public ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
+            string prefix,
+            CancellationToken cancellationToken = default
+        ) => inner.GetByPrefixAsync<T>(prefix, cancellationToken);
+
+        public ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
+            string prefix,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllKeysByPrefixAsync(prefix, cancellationToken);
+
+        public ValueTask<CacheValue<T>> GetAsync<T>(string key, CancellationToken cancellationToken = default) =>
+            inner.GetAsync<T>(key, cancellationToken);
+
+        public ValueTask<long> GetCountAsync(string prefix = "", CancellationToken cancellationToken = default) =>
+            inner.GetCountAsync(prefix, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.ExistsAsync(key, cancellationToken);
+
+        public ValueTask<TimeSpan?> GetExpirationAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.GetExpirationAsync(key, cancellationToken);
+
+        public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
+            string key,
+            int pageIndex = 1,
+            int pageSize = 100,
+            CancellationToken cancellationToken = default
+        ) => inner.GetSetAsync<T>(key, pageIndex, pageSize, cancellationToken);
+
+        public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
+            string key,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllSetMembersAsync<T>(key, cancellationToken);
+
+        public ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.RefreshAsync(key, cancellationToken);
+
+        public ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.RemoveAsync(key, cancellationToken);
+
+        public ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.ExpireAsync(key, cancellationToken);
+
+        public ValueTask<bool> RemoveIfEqualAsync<T>(
+            string key,
+            T? expected,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveIfEqualAsync(key, expected, cancellationToken);
+
+        public ValueTask<int> RemoveAllAsync(
+            IEnumerable<string> cacheKeys,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveAllAsync(cacheKeys, cancellationToken);
+
+        public ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default) =>
+            inner.RemoveByPrefixAsync(prefix, cancellationToken);
+
+        public ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default) =>
+            inner.RemoveByTagAsync(tag, cancellationToken);
+
+        public ValueTask ClearAsync(CancellationToken cancellationToken = default) =>
+            inner.ClearAsync(cancellationToken);
+
+        public ValueTask<long> SetRemoveAsync<T>(
+            string key,
+            IEnumerable<T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetRemoveAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken = default) =>
+            inner.FlushAsync(cancellationToken);
+    }
+
+    [Fact]
     public async Task should_publish_invalidation_with_original_write_timestamp_after_successful_set_replay()
     {
         // given — L2 down, backplane healthy

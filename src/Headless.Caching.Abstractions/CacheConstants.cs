@@ -27,8 +27,8 @@ public static class CacheConstants
     /// </summary>
     /// <param name="name">The candidate cache instance name.</param>
     /// <returns><see langword="true"/> when the name is reserved.</returns>
-    public static bool IsReservedProviderKey(string name)
+    public static bool IsReservedProviderKey(string? name)
     {
-        return name.StartsWith("Headless.Caching:", StringComparison.Ordinal);
+        return name is not null && name.StartsWith("Headless.Caching:", StringComparison.Ordinal);
     }
 }

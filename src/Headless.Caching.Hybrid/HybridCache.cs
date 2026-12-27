@@ -88,6 +88,11 @@ public sealed partial class HybridCache(
     private long _invalidateCacheCalls;
     private int _isDisposed;
 
+    // Coordinates subscription-gap/peer-FlushAll L1 wipes with degraded L1-write + recovery admission so a flush
+    // cannot observe an empty queue and wipe a degraded L1 write before it is enqueued for replay. Only allocated
+    // when auto-recovery is enabled and never held across network I/O.
+    private readonly SemaphoreSlim? _recoveryFlushGate = cacheOptions.EnableAutoRecovery ? new(1, 1) : null;
+
     /// <inheritdoc />
     public CacheEntryOptions? DefaultEntryOptions { get; } = cacheOptions.DefaultEntryOptions;
 
@@ -125,7 +130,7 @@ public sealed partial class HybridCache(
     /// </summary>
     internal async ValueTask FlushLocalAfterSubscriptionGapAsync(long generation, CancellationToken ct)
     {
-        await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+        await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: true, ct).ConfigureAwait(false);
         _logger.LogFlushedLocalCacheAfterSubscriptionGap(generation);
     }
 
@@ -163,7 +168,8 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Flush, CacheInvalidationDirection.Receive);
-            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow()).ConfigureAwait(false);
+            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), preservePendingRecovery: true)
+                .ConfigureAwait(false);
 
             return;
         }
@@ -327,6 +333,8 @@ public sealed partial class HybridCache(
     /// </summary>
     private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt)
     {
+        _BumpClearOrFlushGeneration();
+
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
         {
             l2Markers.SeedClearMarker(invalidatedAt);
@@ -334,6 +342,9 @@ public sealed partial class HybridCache(
 
         if (LocalCache is ISeedableTagMarkerCache l1Markers)
         {
+            // Bump the global L1 fill-ordering generation so an in-flight read from a non-IFactoryCacheStore L2
+            // (which has no birth-time metadata) drops its pre-clear fill instead of re-seeding L1 post-clear.
+            _ = _L1ForAll();
             l1Markers.SeedClearMarker(invalidatedAt);
         }
         else
@@ -346,7 +357,7 @@ public sealed partial class HybridCache(
     /// Applies a flush to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. The order matters most
     /// here: the physical L1 wipe leaves no marker behind, so nothing would reject an old entry that a read puts back.
     /// </summary>
-    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt)
+    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt, bool preservePendingRecovery = false)
     {
         // Providers whose flush is physical implement SeedRemoveMarker as a no-op.
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
@@ -354,7 +365,48 @@ public sealed partial class HybridCache(
             l2Markers.SeedRemoveMarker(invalidatedAt);
         }
 
+        if (preservePendingRecovery)
+        {
+            await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: false, CancellationToken.None)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        _BumpClearOrFlushGeneration();
         await _L1ForAll().FlushAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async ValueTask _FlushLocalPreservingPendingRecoveryAsync(bool isSubscriptionGap, CancellationToken ct)
+    {
+        if (RecoveryQueue is null)
+        {
+            await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        await _recoveryFlushGate!.WaitAsync(ct).ConfigureAwait(false);
+
+        try
+        {
+            if (isSubscriptionGap)
+            {
+                _BumpSubscriptionGapFlushGeneration();
+            }
+
+            if (RecoveryQueue.IsEmpty)
+            {
+                await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            await RecoveryQueue
+                .FlushPreservingPendingAsync(token => _L1ForAll().FlushAsync(token), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _recoveryFlushGate.Release();
+        }
     }
 
     private async ValueTask _PublishInvalidationAsync(
@@ -514,6 +566,8 @@ public sealed partial class HybridCache(
             RecoveryQueue.Dispose();
             await RecoveryQueue.DrainAsync(CancellationToken.None).ConfigureAwait(false);
         }
+
+        _recoveryFlushGate?.Dispose();
     }
 
     #endregion

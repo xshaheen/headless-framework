@@ -148,6 +148,42 @@ public sealed class HybridCacheInvalidationRouterTests : TestBase
         (await l2.ExistsAsync("key", AbortToken)).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_flush_remaining_named_hybrids_when_an_earlier_cache_fails_during_subscription_establishment()
+    {
+        // given — default cache throws when resolved, first named cache throws on flush, second named cache is healthy
+        var failingL1 = Substitute.For<IInMemoryCache>();
+        failingL1
+            .FlushAsync(Arg.Any<CancellationToken>())
+            .Returns<ValueTask>(_ => ValueTask.FromException(new InvalidOperationException("l1 flush failed")));
+        using var healthyL1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        using var l2 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        await using var failingNamed = new HybridCache(
+            failingL1,
+            new InMemoryRemoteCacheAdapter(l2),
+            Substitute.For<IHybridCacheBackplane>(),
+            new HybridCacheOptions { InstanceId = "failing" },
+            timeProvider: _timeProvider
+        );
+        await using var healthyNamed = _CreateHybrid(healthyL1, l2);
+        await healthyL1.UpsertAsync("key", "value", TimeSpan.FromMinutes(5), AbortToken);
+
+        var provider = Substitute.For<ICacheProvider>();
+        provider
+            .GetCacheOrNull(CacheConstants.HybridCacheProvider)
+            .Returns(_ => throw new InvalidOperationException("default lookup failed"));
+        provider.RegisteredNames.Returns(new HashSet<string>(StringComparer.Ordinal) { "broken", "healthy" });
+        provider.GetCacheOrNull("broken").Returns(failingNamed);
+        provider.GetCacheOrNull("healthy").Returns(healthyNamed);
+
+        // when
+        var act = async () => await _CreateRouter(provider).OnSubscriptionEstablishedAsync(generation: 3, AbortToken);
+
+        // then — failures are isolated per cache and the healthy named cache is still flushed
+        await act.Should().NotThrowAsync();
+        (await healthyL1.ExistsAsync("key", AbortToken)).Should().BeFalse();
+    }
+
     private HybridCache _CreateHybrid(InMemoryCache l1, InMemoryCache l2) =>
         new(
             l1,

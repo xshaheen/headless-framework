@@ -87,7 +87,17 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
     /// <summary>
     /// Default retention window for items without a natural expiry (removes, publishes, sets without TTL).
     /// </summary>
-    internal TimeSpan DefaultRetention => _options.AutoRecoveryDelay * _options.AutoRecoveryMaxRetries;
+    internal TimeSpan DefaultRetention
+    {
+        get
+        {
+            var delayTicks = _options.AutoRecoveryDelay.Ticks;
+            var maxRetries = _options.AutoRecoveryMaxRetries;
+            return delayTicks > TimeSpan.MaxValue.Ticks / maxRetries
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromTicks(delayTicks * maxRetries);
+        }
+    }
 
     /// <summary>
     /// Queues a pending operation for the key with kind-aware coalescing: a value op (set/remove) replaces any
@@ -108,7 +118,9 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
         DateTimeOffset expiresAt,
         Func<CancellationToken, ValueTask<HybridCacheRecoveryReplayOutcome>> replay,
         DateTimeOffset? enqueuedAt = null,
-        long? scalarWriteGeneration = null
+        long? scalarWriteGeneration = null,
+        Func<CancellationToken, ValueTask<bool>>? isCurrent = null,
+        Func<CancellationToken, ValueTask>? restoreToL1 = null
     )
     {
         var now = _timeProvider.GetUtcNow();
@@ -118,7 +130,16 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
             return; // Nothing left to recover.
         }
 
-        var item = new RecoveryItem(key, kind, enqueuedAt ?? now, expiresAt, replay, scalarWriteGeneration);
+        var item = new RecoveryItem(
+            key,
+            kind,
+            enqueuedAt ?? now,
+            expiresAt,
+            replay,
+            scalarWriteGeneration,
+            isCurrent,
+            restoreToL1
+        );
 
         lock (_admissionLock)
         {
@@ -408,7 +429,7 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
                 // remaining items now is safe regardless of order.
                 Volatile.Write(
                     ref _barrierUntilTicks,
-                    (_timeProvider.GetUtcNow() + _options.AutoRecoveryDelay).UtcTicks
+                    _timeProvider.GetUtcNow().SafeAdd(_options.AutoRecoveryDelay).UtcTicks
                 );
 
                 continue;
@@ -562,13 +583,63 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="flushL1"/> while preserving L1 entries of pending value writes that were still current
+    /// before the flush (a backplane subscription-gap flush or an older peer <c>FlushAll</c>), dropping items that
+    /// were already obsolete and skipping any item superseded or removed concurrently during the flush.
+    /// </summary>
+    internal async ValueTask FlushPreservingPendingAsync(
+        Func<CancellationToken, ValueTask> flushL1,
+        CancellationToken cancellationToken
+    )
+    {
+        var survivors = new List<RecoveryItem>();
+
+        foreach (var pair in _items)
+        {
+            var item = pair.Value;
+
+            if (item.RestoreToL1 is null)
+            {
+                continue;
+            }
+
+            if (item.IsCurrent is not null && !await item.IsCurrent(cancellationToken).ConfigureAwait(false))
+            {
+                if (_items.TryRemove(pair))
+                {
+                    Volatile.Write(ref _minExpiryItem, value: null);
+                    _logger.LogAutoRecoveryItemObsolete(item.Key, item.Kind);
+                }
+
+                continue;
+            }
+
+            survivors.Add(item);
+        }
+
+        await flushL1(cancellationToken).ConfigureAwait(false);
+
+        foreach (var item in survivors)
+        {
+            if (!_items.TryGetValue(item.Key, out var current) || !ReferenceEquals(current, item))
+            {
+                continue;
+            }
+
+            await item.RestoreToL1!(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private sealed class RecoveryItem(
         string key,
         HybridCacheRecoveryKind kind,
         DateTimeOffset enqueuedAt,
         DateTimeOffset expiresAt,
         Func<CancellationToken, ValueTask<HybridCacheRecoveryReplayOutcome>> replay,
-        long? scalarWriteGeneration
+        long? scalarWriteGeneration,
+        Func<CancellationToken, ValueTask<bool>>? isCurrent,
+        Func<CancellationToken, ValueTask>? restoreToL1
     )
     {
         public string Key { get; } = key;
@@ -582,6 +653,10 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
         public long? ScalarWriteGeneration { get; } = scalarWriteGeneration;
 
         public Func<CancellationToken, ValueTask<HybridCacheRecoveryReplayOutcome>> Replay { get; } = replay;
+
+        public Func<CancellationToken, ValueTask<bool>>? IsCurrent { get; } = isCurrent;
+
+        public Func<CancellationToken, ValueTask>? RestoreToL1 { get; } = restoreToL1;
 
         public int RetryCount { get; set; }
     }

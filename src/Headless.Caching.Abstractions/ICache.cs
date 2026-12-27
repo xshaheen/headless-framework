@@ -128,9 +128,7 @@ public interface ICache
     /// Returns the number of keys successfully written.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="expiration"/> is negative (zero is allowed and means expire-immediately).
-    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<int> UpsertAllAsync<T>(
         IDictionary<string, T> value,
         TimeSpan? expiration,
@@ -169,7 +167,7 @@ public interface ICache
     /// <returns><see langword="true"/> when the key existed and was updated; <see langword="false"/> when the key was absent.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryReplaceAsync<T>(
         string key,
         T? value,
@@ -184,7 +182,7 @@ public interface ICache
     /// <returns><see langword="true"/> when the stored value matched <paramref name="expected"/> and was replaced; <see langword="false"/> otherwise.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is not positive.</exception>
     ValueTask<bool> TryReplaceIfEqualAsync<T>(
         string key,
         T? expected,

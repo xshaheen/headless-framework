@@ -35,6 +35,7 @@ internal sealed class HeadlessDistributedCacheAdapterOptionsValidator
     public HeadlessDistributedCacheAdapterOptionsValidator()
     {
         RuleFor(x => x.CacheName)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(static name => !CacheConstants.IsReservedProviderKey(name))
             .WithMessage("The BCL distributed-cache adapter cache name must not be a reserved cache provider key.");

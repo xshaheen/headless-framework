@@ -93,9 +93,19 @@ public sealed partial class HybridCache
 
             if (queueScalarRecovery)
             {
-                var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, CancellationToken.None)
-                    .ConfigureAwait(false);
-                await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery).ConfigureAwait(false);
+                await _recoveryFlushGate!.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                try
+                {
+                    var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery, holdsFlushGate: true)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    _recoveryFlushGate.Release();
+                }
             }
             else
             {
@@ -256,12 +266,6 @@ public sealed partial class HybridCache
             return 0;
         }
 
-        if (expiration is { Ticks: <= 0 })
-        {
-            await RemoveAllAsync(value.Keys, cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
-
         _logger.LogSettingKeys(value.Keys, expiration);
 
         // Background path: write L1 synchronously and detach the L2 bulk write + publish. The caller no longer
@@ -357,12 +361,6 @@ public sealed partial class HybridCache
         Argument.IsNotNullOrEmpty(key);
         Argument.IsPositive(expiration);
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (expiration is { Ticks: <= 0 })
-        {
-            await RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
 
         _logger.LogAddingKeyToLocalCache(key, expiration);
 
@@ -498,12 +496,6 @@ public sealed partial class HybridCache
         Argument.IsPositive(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (expiration is { Ticks: <= 0 })
-        {
-            await RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-
         if (!_IsDistributedCacheCircuitClosed())
         {
             await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
@@ -560,12 +552,6 @@ public sealed partial class HybridCache
         Argument.IsNotNullOrEmpty(key);
         Argument.IsPositive(expiration);
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (expiration is { Ticks: <= 0 })
-        {
-            await RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
 
         // CAS / non-replay-safe: never queue recovery — the compare-and-set outcome can't be safely replayed
         // later. Wipe L1 so this node stops serving a value whose L2 state is now unknown (the CAS may have
@@ -895,34 +881,44 @@ public sealed partial class HybridCache
 
         bool removed;
 
-        try
+        if (RecoveryQueue is not null && !_IsDistributedCacheCircuitClosed())
         {
-            removed = await l2Cache.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-            RecoveryQueue?.OnSuccessfulL2Operation(key);
-        }
-        catch (Exception exception)
-            when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
-                && (RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero)
-            )
-        {
-            // Trip the breaker on a configured-breaker or recovery-enabled L2 failure so concurrent callers stop
-            // hammering the down L2 — independent of auto-recovery, matching UpsertAllAsync. (No-op when the
-            // breaker duration is zero.)
-            _OpenDistributedCacheCircuit(exception, key);
-            _logger.LogFailedToWriteToL2Cache(exception, key);
-
-            if (RecoveryQueue is null)
-            {
-                // Wipe L1 before surfacing the L2 failure so this node never keeps serving the value the caller
-                // asked to remove (mirrors RemoveAllAsync/TryReplaceAsync, which clear L1 first then rethrow).
-                await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-
-            // Degraded mode: L1 is removed below, the L2 removal is queued for replay, and we conservatively
-            // report (and publish) the removal because the L2 state is unknown.
             _QueueRemoveRecovery(key);
             removed = true;
+        }
+        else
+        {
+            try
+            {
+                removed = await l2Cache.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+                RecoveryQueue?.OnSuccessfulL2Operation(key);
+            }
+            catch (Exception exception)
+                when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
+                    && (
+                        RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero
+                    )
+                )
+            {
+                // Trip the breaker on a configured-breaker or recovery-enabled L2 failure so concurrent callers stop
+                // hammering the down L2 — independent of auto-recovery, matching UpsertAllAsync. (No-op when the
+                // breaker duration is zero.)
+                _OpenDistributedCacheCircuit(exception, key);
+                _logger.LogFailedToWriteToL2Cache(exception, key);
+
+                if (RecoveryQueue is null)
+                {
+                    // Wipe L1 before surfacing the L2 failure so this node never keeps serving the value the caller
+                    // asked to remove (mirrors RemoveAllAsync/TryReplaceAsync, which clear L1 first then rethrow).
+                    await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+
+                // Degraded mode: L1 is removed below, the L2 removal is queued for replay, and we conservatively
+                // report (and publish) the removal because the L2 state is unknown.
+                _QueueRemoveRecovery(key);
+                removed = true;
+            }
         }
 
         await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
@@ -952,34 +948,44 @@ public sealed partial class HybridCache
 
         bool expired;
 
-        try
+        if (RecoveryQueue is not null && !_IsDistributedCacheCircuitClosed())
         {
-            expired = await l2Cache.ExpireAsync(key, cancellationToken).ConfigureAwait(false);
-            RecoveryQueue?.OnSuccessfulL2Operation(key);
-        }
-        catch (Exception exception)
-            when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
-                && (RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero)
-            )
-        {
-            // Trip the breaker on a configured-breaker or recovery-enabled L2 failure so concurrent callers stop
-            // hammering the down L2 — independent of auto-recovery, mirrors RemoveAsync. (No-op when the breaker
-            // duration is zero.)
-            _OpenDistributedCacheCircuit(exception, key);
-            _logger.LogFailedToWriteToL2Cache(exception, key);
-
-            if (RecoveryQueue is null)
-            {
-                // Logically expire L1 before surfacing the L2 failure so this node does not keep serving an entry
-                // the caller asked to expire (its fail-safe reserve is preserved, mirroring the success path).
-                await _L1For(key).ExpireAsync(key, CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-
-            // Degraded mode: L1 is expired below, the L2 expiration is queued for replay, and we conservatively
-            // report (and publish) the expiration because the L2 state is unknown — mirrors RemoveAsync.
             _QueueExpireRecovery(key);
             expired = true;
+        }
+        else
+        {
+            try
+            {
+                expired = await l2Cache.ExpireAsync(key, cancellationToken).ConfigureAwait(false);
+                RecoveryQueue?.OnSuccessfulL2Operation(key);
+            }
+            catch (Exception exception)
+                when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
+                    && (
+                        RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero
+                    )
+                )
+            {
+                // Trip the breaker on a configured-breaker or recovery-enabled L2 failure so concurrent callers stop
+                // hammering the down L2 — independent of auto-recovery, mirrors RemoveAsync. (No-op when the breaker
+                // duration is zero.)
+                _OpenDistributedCacheCircuit(exception, key);
+                _logger.LogFailedToWriteToL2Cache(exception, key);
+
+                if (RecoveryQueue is null)
+                {
+                    // Logically expire L1 before surfacing the L2 failure so this node does not keep serving an entry
+                    // the caller asked to expire (its fail-safe reserve is preserved, mirroring the success path).
+                    await _L1For(key).ExpireAsync(key, CancellationToken.None).ConfigureAwait(false);
+                    throw;
+                }
+
+                // Degraded mode: L1 is expired below, the L2 expiration is queued for replay, and we conservatively
+                // report (and publish) the expiration because the L2 state is unknown — mirrors RemoveAsync.
+                _QueueExpireRecovery(key);
+                expired = true;
+            }
         }
 
         // Logically expire the local copy too: a peer's reserve is preserved, and so is ours.
