@@ -108,27 +108,16 @@ public sealed class ProjectUseTests : TestBase
     [Theory]
     [InlineData("services.AddRequestHandler<Order, Generic<int>>();", "Order")]
     [InlineData("services.AddRequestHandler<Page<int>, int, Pages<int>>();", "Page<int>")]
-    [InlineData("services.AddTransient<IRequestHandler<Order>, Generic<int>>();", "Order")]
-    [InlineData("services.AddTransient<Headless.Mediator.IRequestHandler<Page<int>, int>, Pages<int>>();", "Page<int>")]
-    [InlineData("services.AddTransient(typeof(IRequestHandler<Order>), typeof(Generic<int>));", "Order")]
-    [InlineData(
-        "services.AddTransient(typeof(IRequestHandler<,>), typeof(Pages<>));",
-        "Headless.Mediator.IRequestHandler<,>"
-    )]
-    [InlineData("services.GetRequiredService<IRequestHandler<Order>>();", null)]
-    [InlineData("services.GetService(typeof(IRequestHandler<Order>));", null)]
-    [InlineData("Take<IRequestHandler<Order>[]>();", null)]
+    // A send looks for what AddRequestHandler registered, and never for a plain registration.
+    [InlineData("services.AddTransient<IRequestHandler<Order>, Generic<int>>();", null)]
+    [InlineData("services.AddTransient(typeof(IRequestHandler<Order>), typeof(Generic<int>));", null)]
+    [InlineData("services.AddTransient(typeof(IRequestHandler<,>), typeof(Pages<>));", null)]
     public void should_state_a_handler_that_the_project_registers_by_hand(string statement, string? request)
     {
         var source = $$"""
             public static class Setup
             {
-                static void Add(IServiceCollection services) { {{statement.Replace(
-                "services.Get",
-                "((IServiceProvider)null!).Get",
-                StringComparison.Ordinal
-            )}} }
-                static void Take<T>() { }
+                static void Add(IServiceCollection services) { {{statement}} }
             }
             public sealed class Generic<T> : IRequestHandler<Order>
             {
@@ -149,6 +138,40 @@ public sealed class ProjectUseTests : TestBase
                     [
                         $"[assembly: global::Headless.Hosting.ModuleFact(\"request-handled\", typeof(global::{request}))]",
                     ]
+            );
+    }
+
+    [Theory]
+    [InlineData("services.AddModules<Shop.Orders.AppModule, Shop.Billing.AppModule>();", "Shop.Billing", "Shop.Orders")]
+    [InlineData("AddModules<Shop.Orders.AppModule, int>(services);", "Shop.Orders")]
+    [InlineData("services?.AddModules<int, Shop.Orders.AppModule>();", "Shop.Orders")]
+    [InlineData("Run(services.AddFeature<Shop.Orders.AppModule>);", "Shop.Orders")]
+    [InlineData("Run(AddFeature<Shop.Orders.AppModule>);", "Shop.Orders")]
+    [InlineData("Run(() => { Cache<Shop.Orders.AppModule>.Clear(); });")]
+    [InlineData("Cache<Shop.Orders.AppModule>? cache = null; _ = cache;")]
+    [InlineData("_ = new Cache<Shop.Orders.AppModule>();")]
+    [InlineData("_ = typeof(Cache<Shop.Orders.AppModule>);")]
+    public void should_state_each_module_that_a_generic_call_names(string statement, params string[] projects)
+    {
+        var source = $$"""
+            public static class Setup
+            {
+                static void Add(IServiceCollection services) { {{statement}} }
+                static void AddModules<T1, T2>(this IServiceCollection services) { }
+                static void AddFeature<T>(this IServiceCollection services) { }
+                static void AddFeature<T>() { }
+                static void Run(Action action) { }
+            }
+            public sealed class Reports : Cache<Shop.Orders.AppModule>;
+            public class Cache<T> { public static void Clear() { } }
+            """;
+
+        _Facts(source, "module-added", _Module("Shop.Orders"), _Module("Shop.Billing"))
+            .Should()
+            .Equal(
+                projects.Select(project =>
+                    $"[assembly: global::Headless.Hosting.ModuleFact(\"module-added\", typeof(global::{project}.AppModule))]"
+                )
             );
     }
 
@@ -197,15 +220,16 @@ public sealed class ProjectUseTests : TestBase
             );
     }
 
-    private static IEnumerable<string> _Facts(string source, string kind)
+    private static MetadataReference _Module(string project) =>
+        HostTestProjects.Library(
+            project,
+            $"namespace {project}; public sealed record Place : IRequest;" + HostTestProjects.Handler("Place")
+        );
+
+    private static IEnumerable<string> _Facts(string source, string kind, params MetadataReference[] references)
     {
         var driver = HostTestProjects.Drive(
-            HostTestProjects.Compile(
-                "Shop.App",
-                _Requests + source,
-                references: null,
-                OutputKind.DynamicallyLinkedLibrary
-            ),
+            HostTestProjects.Compile("Shop.App", _Requests + source, references, OutputKind.DynamicallyLinkedLibrary),
             out var output
         );
         GeneratorTestHelper.Errors(output.GetDiagnostics()).Should().BeEmpty();

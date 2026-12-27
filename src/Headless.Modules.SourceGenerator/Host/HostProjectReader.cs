@@ -27,6 +27,19 @@ internal static class HostProjectReader
         CancellationToken cancellationToken
     )
     {
+        var types = new HostTypeNames(compilation);
+        var projects = _Read(compilation, types, kinds, cancellationToken);
+
+        return types.HasShared ? _Read(compilation, types, kinds, cancellationToken) : projects;
+    }
+
+    private static EquatableArray<HostProject> _Read(
+        Compilation compilation,
+        HostTypeNames types,
+        ImmutableHashSet<string> kinds,
+        CancellationToken cancellationToken
+    )
+    {
         var projects = new List<HostProject>();
         var names = new HashSet<string>(StringComparer.Ordinal);
 
@@ -35,11 +48,7 @@ internal static class HostProjectReader
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (
-                _CanStateFacts(assembly)
-                && _Read(assembly, compilation, kinds) is { } project
-                && names.Add(project.Name)
-            )
+            if (_CanStateFacts(assembly) && _Read(assembly, types, kinds) is { } project && names.Add(project.Name))
             {
                 projects.Add(project);
             }
@@ -56,7 +65,7 @@ internal static class HostProjectReader
             )
         );
 
-    private static HostProject? _Read(IAssemblySymbol assembly, Compilation compilation, ImmutableHashSet<string> kinds)
+    private static HostProject? _Read(IAssemblySymbol assembly, HostTypeNames types, ImmutableHashSet<string> kinds)
     {
         var attributes = assembly.GetAttributes();
 
@@ -74,13 +83,11 @@ internal static class HostProjectReader
 
         return new HostProject(
             assembly.Name,
-            ModuleFactReader.ValueOf<ITypeSymbol>(manifest, "Module") is { } module
-                ? HostType.Of(module, compilation)
-                : null,
+            ModuleFactReader.ValueOf<ITypeSymbol>(manifest, "Module") is { } module ? types.Of(module) : null,
             attributes
                 .Select(attribute =>
                     ModuleFactReader.FactOf(attribute) is var (kind, subject) && kinds.Contains(kind)
-                        ? _Reduce(kind, subject, attribute, compilation)
+                        ? _Reduce(kind, subject, attribute, types)
                         : null
                 )
                 .OfType<HostFact>()
@@ -88,17 +95,17 @@ internal static class HostProjectReader
         );
     }
 
-    private static HostFact _Reduce(string kind, ITypeSymbol subject, AttributeData fact, Compilation compilation)
+    private static HostFact _Reduce(string kind, ITypeSymbol subject, AttributeData fact, HostTypeNames types)
     {
         var related = ModuleFactReader.ValueOf<ITypeSymbol>(fact, "Related");
 
         return new HostFact(
             kind,
-            HostType.Of(subject, compilation),
+            types.Of(subject),
             ModuleFactReader.ValueOf<string>(fact, "Identity"),
-            related is null ? null : HostType.Of(related, compilation),
+            related is null ? null : types.Of(related),
             related is INamedTypeSymbol { IsUnboundGenericType: false, TypeArguments.Length: > 0 } closed
-                ? HostType.Of(closed.TypeArguments[0], compilation)
+                ? types.Of(closed.TypeArguments[0])
                 : null
         );
     }

@@ -38,10 +38,18 @@ internal static class HostTestProjects
         string name,
         string source,
         IEnumerable<MetadataReference>? references = null,
-        string property = "true"
+        string property = "true",
+        string? otherFile = null
     )
     {
         var compilation = Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary);
+
+        if (otherFile is not null)
+        {
+            var parsed = CSharpSyntaxTree.ParseText(otherFile, GeneratorCompilation.ParseOptions, name + ".Other.cs");
+            compilation = compilation.AddSyntaxTrees(parsed);
+        }
+
         GeneratorTestHelper.Run(compilation, out var output, property: property);
 
         using var stream = new MemoryStream();

@@ -21,6 +21,7 @@ public sealed class HostCheckTests : TestBase
         public sealed record Quote(int Id);
         public sealed record Total(int Id) : IRequest<int>, IRequest<string>;
         public sealed record Place(int Id) : IRequest;
+        public sealed record Box<T> : IRequest;
         public sealed class SharedAudit : IJobExecuteMiddleware
         {
             public Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
@@ -68,12 +69,30 @@ public sealed class HostCheckTests : TestBase
         }
         """;
 
+    // A public request that each of these projects compiles for itself, as with one linked source file.
+    private static MetadataReference _ProjectWithPing(string name, string source) =>
+        HostTestProjects.Library(
+            name,
+            $"namespace {name};\n{source}",
+            [_ContractsProject],
+            otherFile: "namespace Shop.Linked; public sealed record Ping : IRequest; public sealed record Page<T> : IRequest;"
+        );
+
     private static MetadataReference _Project(string name, string source, string property = "true") =>
         HostTestProjects.Library(
             name,
             $"using Shop.Contracts;\nnamespace {name};\n{source}",
             [_ContractsProject],
             property
+        );
+
+    private const string _SendPing =
+        "public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Shop.Linked.Ping()); }";
+
+    private static IReadOnlyList<string> _HostWithPing(string source, string one, string two) =>
+        HostTestProjects.Host(
+            source,
+            [_ContractsProject, _ProjectWithPing("Shop.One", one), _ProjectWithPing("Shop.Two", two)]
         );
 
     private static IReadOnlyList<string> _Host(string source, string one, string two) =>
@@ -292,11 +311,18 @@ public sealed class HostCheckTests : TestBase
     }
 
     [Theory]
-    [InlineData("services.AddRequestHandler<Shop.Contracts.Place, Shop.One.Left<int>>();")]
-    [InlineData("services.AddScoped<IRequestHandler<Shop.Contracts.Place>, Shop.One.Left<int>>();")]
-    [InlineData("services.AddScoped(typeof(IRequestHandler<Shop.Contracts.Place>), typeof(Shop.One.Left<int>));")]
-    [InlineData("services.AddScoped(typeof(IRequestHandler<>), typeof(Shop.One.Left<>));")]
-    public void should_accept_a_handler_that_the_module_left_out_and_the_application_registers(string registration)
+    [InlineData("services.AddRequestHandler<Shop.Contracts.Place, Shop.One.Left<int>>();", true)]
+    // The sender finds no route for these, so the send throws.
+    [InlineData("services.AddScoped<IRequestHandler<Shop.Contracts.Place>, Shop.One.Left<int>>();", false)]
+    [InlineData(
+        "services.AddScoped(typeof(IRequestHandler<Shop.Contracts.Place>), typeof(Shop.One.Left<int>));",
+        false
+    )]
+    [InlineData("services.AddScoped(typeof(IRequestHandler<>), typeof(Shop.One.Left<>));", false)]
+    public void should_accept_a_handler_that_the_module_left_out_only_when_the_application_adds_it_for_sends(
+        string registration,
+        bool isFound
+    )
     {
         // given a generic handler, which the module of its project cannot register
         const string left = """
@@ -313,7 +339,62 @@ public sealed class HostCheckTests : TestBase
 
         // then
         _Host(_AddBoth, one, two).Should().ContainSingle().Which.Should().StartWith(sent);
-        _Host(_AddBoth + registration, one, two).Should().BeEmpty();
+
+        var reported = _Host(_AddBoth + registration, one, two);
+
+        if (isFound)
+        {
+            reported.Should().BeEmpty();
+        }
+        else
+        {
+            reported.Should().ContainSingle().Which.Should().StartWith(sent);
+        }
+    }
+
+    [Theory]
+    [InlineData("Shop.Linked.Ping")]
+    [InlineData("Shop.Linked.Page<int>")]
+    [InlineData("Shop.Contracts.Box<Shop.Linked.Ping[]>")]
+    public void should_accept_two_projects_that_each_handle_their_own_request_of_one_name(string request)
+    {
+        _HostWithPing(_AddBoth, HostTestProjects.Handler(request), HostTestProjects.Handler(request))
+            .Should()
+            .BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_a_request_when_the_only_handler_is_for_another_type_of_its_name()
+    {
+        _HostWithPing(_AddBoth, _SendPing + _Job("A", "a.a"), HostTestProjects.Handler("Shop.Linked.Ping"))
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .StartWith("HA022: The request 'Shop.Linked.Ping' is sent by 'Shop.One'")
+            // The host cannot write typeof of a name that two of its references declare.
+            .And.Contain("HostCheckExemption(\"HA022\", \"Shop.Linked.Ping\",");
+    }
+
+    [Theory]
+    [InlineData("internal sealed record Ping : IRequest;", true)]
+    [InlineData("internal sealed record Ping<T> : IRequest;", false)]
+    public void should_not_take_the_handler_of_a_hidden_type_for_one_of_the_hosts_own_request(string own, bool isHidden)
+    {
+        // given a host that sends its own Ping, or the one of the project that handles it
+        var reported = HostTestProjects.Host(
+            $"new ServiceCollection().AddModule<Shop.One.AppModule>(); await ((ISender)null!).Send(new Shop.Linked.Ping()); namespace Shop.Linked {{ {own} }}",
+            [_ContractsProject, _ProjectWithPing("Shop.One", HostTestProjects.Handler("Shop.Linked.Ping"))]
+        );
+
+        reported.Should().HaveCount(isHidden ? 1 : 0);
+        reported
+            .Should()
+            .OnlyContain(message =>
+                message.StartsWith(
+                    "HA022: The request 'Shop.Linked.Ping' is sent by 'Shop.Host'",
+                    StringComparison.Ordinal
+                )
+            );
     }
 
     [Fact]

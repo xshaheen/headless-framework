@@ -21,6 +21,7 @@ internal static class ProjectUseScan
     public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
         node switch
         {
+            TypeSyntax type when _IsAddedModule(type) => true,
             GenericNameSyntax name => _KindOf(name) is not null,
             InvocationExpressionSyntax { ArgumentList.Arguments.Count: > 0 } call => _IsSend(call),
             _ => false,
@@ -35,36 +36,54 @@ internal static class ProjectUseScan
             return _ParseSend(model, call, cancellationToken);
         }
 
-        var name = (GenericNameSyntax)context.Node;
-        var arguments = name.TypeArgumentList.Arguments;
+        var name = (TypeSyntax)context.Node;
 
-        return _KindOf(name) switch
+        if (_IsAddedModule(name))
         {
-            HostFactKinds.ModuleAdded => _ParseModule(
-                model,
-                arguments.FirstOrDefault(argument => _IsModuleName(argument)) ?? arguments[0]
-            ),
-            HostFactKinds.RequestSent => _Sent(SyntaxNames.Bind(model, arguments[0]), model.Compilation),
-            _ => _ParseHandled(model, name, cancellationToken),
-        };
+            return _ParseModule(model, name);
+        }
+
+        var method = (GenericNameSyntax)name;
+        var request = SyntaxNames.Bind(model, method.TypeArgumentList.Arguments[0]);
+
+        return _KindOf(method) is HostFactKinds.RequestSent
+            ? _Sent(request, model.Compilation)
+            : _Use(HostFactKinds.RequestHandled, request, model.Compilation);
     }
 
-    private static string? _KindOf(GenericNameSyntax name)
-    {
-        var arguments = name.TypeArgumentList.Arguments;
-
-        return name.Identifier.ValueText switch
+    // A send finds only what AddRequestHandler registered. It never asks the container for an IRequestHandler<Order>, so
+    // AddScoped<IRequestHandler<Order>, Handler>() handles nothing.
+    private static string? _KindOf(GenericNameSyntax name) =>
+        name.Identifier.ValueText switch
         {
-            // It maps the endpoints of a module and does not add it.
-            "MapEndpoints" => null,
-            "AddModule" when arguments.Count == 1 => HostFactKinds.ModuleAdded,
-            // A wrapper of the application, such as AddFeature<Reports.AppModule>().
-            _ when arguments.Any(_IsModuleName) => HostFactKinds.ModuleAdded,
             "AddRequestHandler" => HostFactKinds.RequestHandled,
-            "IRequestHandler" when _IsRegistered(name) => HostFactKinds.RequestHandled,
             var method when _IsRequestMapping(method) => HostFactKinds.RequestSent,
             _ => null,
         };
+
+    // Each type argument is a use of its own, because one call may add several modules.
+    private static bool _IsAddedModule(TypeSyntax type) =>
+        type.Parent is TypeArgumentListSyntax { Parent: GenericNameSyntax method } arguments
+        && method.Identifier.ValueText switch
+        {
+            // It maps the endpoints of a module and does not add it.
+            "MapEndpoints" => false,
+            "AddModule" when arguments.Arguments.Count == 1 => true,
+            // A wrapper of the application, such as AddFeature<Reports.AppModule>().
+            _ => _IsModuleName(type) && _IsMethod(method),
+        };
+
+    // ILogger<Reports.AppModule> and Cache<Reports.AppModule>.Clear() name a type. A method is called or handed over.
+    private static bool _IsMethod(GenericNameSyntax name)
+    {
+        ExpressionSyntax expression = name.Parent switch
+        {
+            MemberAccessExpressionSyntax access when access.Name == name => access,
+            MemberBindingExpressionSyntax binding => binding,
+            _ => name,
+        };
+
+        return expression.Parent is InvocationExpressionSyntax or ArgumentSyntax;
     }
 
     private static bool _IsModuleName(TypeSyntax type) =>
@@ -78,41 +97,6 @@ internal static class ProjectUseScan
             method.EndsWith("Request", StringComparison.Ordinal)
             || method.EndsWith("RequestFromParameters", StringComparison.Ordinal)
         );
-
-    // AddScoped<IRequestHandler<Order>, Handler>() and typeof(IRequestHandler<Order>) register one. A base list, a
-    // parameter, GetRequiredService<IRequestHandler<Order>>(), and GetService(typeof(IRequestHandler<Order>)) do not.
-    private static bool _IsRegistered(GenericNameSyntax name)
-    {
-        SyntaxNode type = name;
-
-        while (type.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax)
-        {
-            type = type.Parent;
-        }
-
-        if (type.Parent is TypeOfExpressionSyntax)
-        {
-            return type.Parent.Parent
-                    is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax call } }
-                || SyntaxNames.MethodOf(call) is not { } called
-                || !_IsRead(called);
-        }
-
-        return type.Parent
-                is TypeArgumentListSyntax
-                {
-                    Parent: GenericNameSyntax
-                    {
-                        Parent: MemberAccessExpressionSyntax
-                            or MemberBindingExpressionSyntax
-                            or InvocationExpressionSyntax
-                    } method
-                }
-            && !_IsRead(method);
-    }
-
-    private static bool _IsRead(SimpleNameSyntax method) =>
-        method.Identifier.ValueText.StartsWith("Get", StringComparison.Ordinal);
 
     private static bool _IsSend(InvocationExpressionSyntax call) =>
         SyntaxNames.MethodOf(call)?.Identifier.ValueText switch
@@ -196,23 +180,6 @@ internal static class ProjectUseScan
 
     private static INamedTypeSymbol? _RequestContract(Compilation compilation) =>
         compilation.GetTypeByMetadataName(_Mediator + ".IBaseRequest");
-
-    private static ProjectUse? _ParseHandled(
-        SemanticModel model,
-        GenericNameSyntax name,
-        CancellationToken cancellationToken
-    )
-    {
-        var arguments = name.TypeArgumentList.Arguments;
-
-        // typeof(IRequestHandler<,>) registers handlers that only the running application knows. An open name has a meaning
-        // only inside typeof, so it binds there and not alone.
-        return arguments[0] is OmittedTypeArgumentSyntax
-            ? model.GetTypeInfo(name, cancellationToken).Type is INamedTypeSymbol { IsUnboundGenericType: true } open
-                ? new ProjectUse(HostFactKinds.RequestHandled, RoleTypeNames.Of(open))
-                : null
-            : _Use(HostFactKinds.RequestHandled, SyntaxNames.Bind(model, arguments[0]), model.Compilation);
-    }
 
     private static ProjectUse? _Use(string kind, ITypeSymbol? type, Compilation compilation) =>
         type is not null && _CanWrite(type, compilation) ? new ProjectUse(kind, RoleTypeNames.Of(type)) : null;

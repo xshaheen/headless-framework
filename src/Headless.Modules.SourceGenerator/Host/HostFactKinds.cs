@@ -11,9 +11,6 @@ internal static class HostFactKinds
     /// <summary>The project sends the request that is the subject.</summary>
     public const string RequestSent = "request-sent";
 
-    /// <summary>
-    /// The project handles the request that is the subject with a class its module does not register. The open
-    /// <c>IRequestHandler&lt;,&gt;</c> as the subject means that nobody can tell which requests it handles.
-    /// </summary>
+    /// <summary>The project handles the request that is the subject with a class its module does not register.</summary>
     public const string RequestHandled = "request-handled";
 }

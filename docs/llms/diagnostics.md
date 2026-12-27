@@ -801,9 +801,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddModule<Orders.Application.AppModule>();
 ```
 
-A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, in a registration of `IRequestHandler<CancelOrder>`, or in a project that sets `GenerateHeadlessAppModule` to `false`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
+A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, or in a project that sets `GenerateHeadlessAppModule` to `false`. A registration of the interface alone, such as `AddScoped<IRequestHandler<CancelOrder>, CancelOrderHandler>()`, does not count, because the send throws without `AddRequestHandler<CancelOrder, CancelOrderHandler>()`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
 
-The rule is silent about a request it cannot name, such as one that is sent as an `IRequest` parameter. It reads the request and not the response type, so a request with two response types counts as handled when one of them is. A `typeof(IRequestHandler<>)` or `typeof(IRequestHandler<,>)` anywhere in the solution turns the rule off for the whole host, because an open registration can handle any request.
+The rule is silent about a request it cannot name, such as one that is sent as an `IRequest` parameter. It reads the request and not the response type, so a request with two response types counts as handled when one of them is.
 
 The rule can be wrong where the host does not reference every project it runs, such as with `DisableTransitiveProjectReferences`: a handler in such a project is out of its sight. Reference that project in the host.
 

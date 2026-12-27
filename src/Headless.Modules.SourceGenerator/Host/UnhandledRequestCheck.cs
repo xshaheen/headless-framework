@@ -13,8 +13,6 @@ namespace Headless.Modules.SourceGenerator.Host;
 /// </remarks>
 internal sealed class UnhandledRequestCheck : HostCheck
 {
-    private const string _OpenHandler = "Headless.Mediator.IRequestHandler<";
-
     public override DiagnosticDescriptor Rule => HostDiagnosticDescriptors.UnhandledRequest;
 
     public override ImmutableArray<string> FactKinds =>
@@ -34,12 +32,6 @@ internal sealed class UnhandledRequestCheck : HostCheck
                 .Concat(host.FactsOf(HostFactKinds.RequestHandled).Select(stated => stated.Fact.Subject))
                 .OfType<HostType>()
         );
-
-        // Somebody registers the open interface, for requests that only the running application knows.
-        if (handled.Any(request => request.Name.StartsWith(_OpenHandler, StringComparison.Ordinal)))
-        {
-            return [];
-        }
 
         return host.FactsOf(HostFactKinds.RequestSent)
             .Where(stated => host.Calls(stated.Project) && !handled.Contains(stated.Fact.Subject))
