@@ -51,4 +51,39 @@ public sealed class NatsJSDeliveryTests : TestBase
         // then
         await msg.Received(1).AckProgressAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task should_clamp_progress_interval_to_one_millisecond_when_ack_wait_is_sub_millisecond()
+    {
+        // given - a one-tick AckWait halves to zero; clamping to 1 ms prevents a tight AckProgressAsync flood
+        var clock = new FakeTimeProvider();
+        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        await using var delivery = new NatsJSDelivery(msg, TimeSpan.FromTicks(1), clock, _ => { });
+
+        // then - nothing fires before 1 ms elapses
+        await msg.DidNotReceive().AckProgressAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
+
+        // when
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        // then
+        await msg.Received(1).AckProgressAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_clamp_progress_interval_to_max_delay_without_reporting_failure_when_ack_wait_exceeds_twice_max_delay()
+    {
+        // given - half of 200 days exceeds Task.Delay's uint.MaxValue - 1 ms ceiling
+        var clock = new FakeTimeProvider();
+        var msg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        var failures = new List<Exception>();
+        await using var delivery = new NatsJSDelivery(msg, TimeSpan.FromDays(200), clock, failures.Add);
+
+        // when
+        clock.Advance(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+
+        // then
+        failures.Should().BeEmpty();
+        await msg.Received(1).AckProgressAsync(Arg.Any<AckOpts?>(), Arg.Any<CancellationToken>());
+    }
 }

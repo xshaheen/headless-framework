@@ -288,7 +288,7 @@ internal static class NatsStreamReconciliation
     {
         if (field is nameof(StreamConfig.Sealed) or nameof(StreamConfig.DenyDelete) or nameof(StreamConfig.DenyPurge))
         {
-            return !(desiredValue is false && liveValue is true);
+            return !(desiredValue is true && liveValue is false);
         }
 
         return !_ReconcilableFields.Contains(field);
