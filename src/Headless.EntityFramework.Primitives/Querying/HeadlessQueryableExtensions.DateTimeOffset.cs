@@ -45,17 +45,21 @@ public static partial class HeadlessQueryableExtensions
         var parameter = propSelector.Parameters[0];
         var propertyAccessor = propSelector.Body;
 
+        // The bounds go out in UTC: they are the same instants, and the PostgreSQL driver writes no other offset to a
+        // timestamptz column.
+        var firstInstant = firstBucket.ToUniversalTime();
         Expression predicateBody;
 
         if (last is { Year: 9999, Month: 12 })
         {
-            var bounds = Expression.Constant(new DateLowerBound<DateTimeOffset>(firstBucket));
+            var bounds = Expression.Constant(new DateLowerBound<DateTimeOffset>(firstInstant));
             var startBound = Expression.Property(bounds, nameof(DateLowerBound<>.Start));
             predicateBody = Expression.GreaterThanOrEqual(left: propertyAccessor, right: startBound);
         }
         else
         {
-            var bounds = Expression.Constant(new DateBounds<DateTimeOffset>(firstBucket, last.AddMonths(1)));
+            var endInstant = last.AddMonths(1).ToUniversalTime();
+            var bounds = Expression.Constant(new DateBounds<DateTimeOffset>(firstInstant, endInstant));
             var startBound = Expression.Property(bounds, nameof(DateBounds<>.Start));
             var endBound = Expression.Property(bounds, nameof(DateBounds<>.End));
             predicateBody = Expression.AndAlso(
