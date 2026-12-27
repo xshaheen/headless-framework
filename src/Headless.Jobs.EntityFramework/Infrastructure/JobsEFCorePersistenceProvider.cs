@@ -828,7 +828,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // finished, or owned by other work; throwing rolls the whole edit back. The stamp is the store's statement clock:
     // UpdatedAt is the exact-match token a claim compares, and a transaction-start clock or the node's clock could
     // stamp a value older than one a claim already wrote.
-    private static async Task _ReleaseEditedTimeJobsAsync(
+    private async Task _ReleaseEditedTimeJobsAsync(
         TDbContext context,
         Guid[] editedIds,
         TTimeJob[] candidates,
@@ -836,7 +836,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var jobs = context.Set<TTimeJob>();
-        var storeNow = await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
+        var storeNow = await _GetStoreUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
 
         // Read before the release clears it: a pre-claimed root's loaded children carry this owner.
         var ownersBeforeEdit = await jobs.AsNoTracking()
