@@ -225,11 +225,13 @@ internal sealed class MessagingCommands(
         ),
         [DispatchNowId] = _Scheduled(
             static rules => rules.DispatchNow,
-            static (operations, write, token) => operations.DispatchNowAsync(write, token)
+            static (operations, write, token) => operations.DispatchNowAsync(write, token),
+            keepsRow: true
         ),
         [RevokeId] = _Scheduled(
             static rules => rules.Revoke,
-            static (operations, write, token) => operations.RevokeAsync(write, token)
+            static (operations, write, token) => operations.RevokeAsync(write, token),
+            keepsRow: false
         ),
         [ResetCircuitId] = _Circuit(
             static rules => rules.Reset,
@@ -337,8 +339,9 @@ internal sealed class MessagingCommands(
     /// and a mark holding the store's latest change marker, past which no row joins the scope.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// The command does not run over a filter, the filter is malformed or names an unknown store, or a received-row
-    /// command names an additional outbox, which holds no received rows.
+    /// The command does not run over a filter, the filter is malformed or names an unknown store, a received-row
+    /// command names an additional outbox (which holds no received rows), a published-row command names an additional
+    /// outbox without outbox write support, or the selected store does not support the required operations API.
     /// </exception>
     public async Task<DashboardOperationScope> PrepareAsync(
         DashboardOperationScopeRequest request,
@@ -348,6 +351,12 @@ internal sealed class MessagingCommands(
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
         _ThrowWhenSearchingContent(filter, request.CanReadPayload);
+
+        if (!_TryGetOperationsApi(store, type, out var inbox, out var published))
+        {
+            throw new ArgumentException(NotSupportedByStore, nameof(request));
+        }
+
         var highWater = await store.Storage.GetLatestMessageChangeMarkerAsync(cancellationToken).ConfigureAwait(false);
         var scope = _Scope(type, kind, filter, highWater ?? DateTimeOffset.MinValue);
 
@@ -357,8 +366,21 @@ internal sealed class MessagingCommands(
 
         try
         {
-            return await _PrepareAsync(request, store, type, scope, filter, deadline?.Token ?? cancellationToken)
+            return await _PrepareAsync(
+                    request,
+                    store,
+                    type,
+                    inbox,
+                    published,
+                    scope,
+                    filter,
+                    deadline?.Token ?? cancellationToken
+                )
                 .ConfigureAwait(false);
+        }
+        catch (NotSupportedException exception)
+        {
+            throw new ArgumentException(NotSupportedByStore, nameof(request), exception);
         }
         catch (Exception exception) when (_IsSearchTimeout(exception, deadline, cancellationToken))
         {
@@ -370,6 +392,8 @@ internal sealed class MessagingCommands(
         DashboardOperationScopeRequest request,
         MessagingStore store,
         MessageType type,
+        IInboxOperationsApi? inbox,
+        IPublishedOperationsApi? published,
         MessageOperationScope scope,
         MessagingListScope filter,
         CancellationToken cancellationToken
@@ -377,16 +401,15 @@ internal sealed class MessagingCommands(
     {
         var count =
             type == MessageType.Subscribe
-                ? await store
-                    .Storage.GetInboxOperationsApi()
+                ? await inbox!
                     .CountOperationScopeAsync(scope, request.CountLimit, cancellationToken)
                     .ConfigureAwait(false)
-                : await store
-                    .Storage.GetPublishedOperationsApi()
+                : await published!
                     .CountOperationScopeAsync(scope, request.CountLimit, cancellationToken)
                     .ConfigureAwait(false);
         var first = await _ReadScopeAsync(
-                store,
+                inbox,
+                published,
                 type,
                 scope,
                 after: null,
@@ -429,6 +452,12 @@ internal sealed class MessagingCommands(
         var (type, kind) = _OperationKind(request.CommandId);
         var (store, filter) = _ParseFilter(type, request.Filter);
         _ThrowWhenSearchingContent(filter, request.CanReadPayload);
+
+        if (!_TryGetOperationsApi(store, type, out var inbox, out var published))
+        {
+            throw new ArgumentException(NotSupportedByStore, nameof(request));
+        }
+
         var scope = _Scope(type, kind, filter, _ParseMark(request.HighWaterMark));
         Guid? after = null;
 
@@ -448,7 +477,8 @@ internal sealed class MessagingCommands(
             try
             {
                 chunk = await _ReadScopeAsync(
-                        store,
+                        inbox,
+                        published,
                         type,
                         scope,
                         after,
@@ -456,6 +486,10 @@ internal sealed class MessagingCommands(
                         deadline?.Token ?? cancellationToken
                     )
                     .ConfigureAwait(false);
+            }
+            catch (NotSupportedException exception)
+            {
+                throw new ArgumentException(NotSupportedByStore, nameof(request), exception);
             }
             catch (Exception exception) when (_IsSearchTimeout(exception, deadline, cancellationToken))
             {
@@ -816,6 +850,7 @@ internal sealed class MessagingCommands(
             CancellationToken,
             ValueTask<ScheduledDeliveryOperationResult>
         > writeAsync,
+        bool keepsRow,
         CancellationToken cancellationToken
     )
     {
@@ -844,7 +879,14 @@ internal sealed class MessagingCommands(
             return (_Skipped(id, _OutcomeReason(result.Outcome)), true);
         }
 
-        _Publish(MessageType.Publish, scheduled.StorageId, scheduled.MessageId, store);
+        if (keepsRow)
+        {
+            _Publish(MessageType.Publish, scheduled.StorageId, scheduled.MessageId, store);
+        }
+        else
+        {
+            _PublishRemoved(MessageType.Publish, scheduled.StorageId, store);
+        }
 
         return (_Done(id), false);
     }
@@ -1192,10 +1234,11 @@ internal sealed class MessagingCommands(
             ScheduledDeliveryOperationRequest,
             CancellationToken,
             ValueTask<ScheduledDeliveryOperationResult>
-        > writeAsync
+        > writeAsync,
+        bool keepsRow
     ) =>
         new(NeedsOperator: true, (self, request, authorization, id, token) =>
-            self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, token)
+            self._ApplyToScheduledAsync(request, authorization!, id, rule, writeAsync, keepsRow, token)
         );
 
     private static CommandHandler _Circuit(
@@ -1321,8 +1364,9 @@ internal sealed class MessagingCommands(
             ?? throw new ArgumentException($"The filter names an unknown store '{scope.Store}'.", nameof(filter));
 
         // Received rows live in the main store only, so a received-row Operation over an additional outbox has nothing
-        // to change. A published-row Operation runs over the outbox and records its receipts in the main store.
-        if (type == MessageType.Subscribe && !store.HoldsReceived)
+        // to change. A published-row Operation runs over the outbox and records its receipts in the main store, so both
+        // stores must support the outbox write seam.
+        if (!store.HoldsReceived && (type == MessageType.Subscribe || !_CanWriteOutbox(store)))
         {
             throw new ArgumentException(
                 $"Store '{store.Name}' is an additional outbox; {NotSupportedForOutboxes.ToLowerInvariant()}.",
@@ -1331,6 +1375,36 @@ internal sealed class MessagingCommands(
         }
 
         return (store, scope);
+    }
+
+    // A store without the API is the caller's choice of store, not a failure, so the callers answer it as a refusal.
+    private static bool _TryGetOperationsApi(
+        MessagingStore store,
+        MessageType type,
+        out IInboxOperationsApi? inbox,
+        out IPublishedOperationsApi? published
+    )
+    {
+        inbox = null;
+        published = null;
+
+        try
+        {
+            if (type == MessageType.Subscribe)
+            {
+                inbox = store.Storage.GetInboxOperationsApi();
+            }
+            else
+            {
+                published = store.Storage.GetPublishedOperationsApi();
+            }
+
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The search's time limit over the caller's token; <see langword="null"/> when the filter searches nothing.</summary>
@@ -1401,7 +1475,8 @@ internal sealed class MessagingCommands(
     }
 
     private static ValueTask<MessageOperationChunk> _ReadScopeAsync(
-        MessagingStore store,
+        IInboxOperationsApi? inbox,
+        IPublishedOperationsApi? published,
         MessageType type,
         MessageOperationScope scope,
         Guid? after,
@@ -1409,8 +1484,8 @@ internal sealed class MessagingCommands(
         CancellationToken cancellationToken
     ) =>
         type == MessageType.Subscribe
-            ? store.Storage.GetInboxOperationsApi().ReadOperationScopeAsync(scope, after, size, cancellationToken)
-            : store.Storage.GetPublishedOperationsApi().ReadOperationScopeAsync(scope, after, size, cancellationToken);
+            ? inbox!.ReadOperationScopeAsync(scope, after, size, cancellationToken)
+            : published!.ReadOperationScopeAsync(scope, after, size, cancellationToken);
 
     private static DateTimeOffset _ParseMark(string mark)
     {

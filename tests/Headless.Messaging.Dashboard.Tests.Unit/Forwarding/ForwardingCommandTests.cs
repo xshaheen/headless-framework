@@ -131,6 +131,44 @@ public sealed class ForwardingCommandTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_the_row_as_gone_on_both_nodes_when_node_a_forwards_a_revoke()
+    {
+        // given
+        var publishedA = new RecordingEventPublisher();
+        var publishedB = new RecordingEventPublisher();
+        await using var nodeB = await _StartBAsync(_Operate, services =>
+            services.AddSingleton<IDashboardEventPublisher>(publishedB)
+        );
+        await using var nodeA = await _StartAAsync(configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(publishedA)
+        );
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var scheduled = await storageB.StoreScheduledMessageAsync(
+            MessagingRows.Name,
+            MessagingRows.Medium("invoice-fwd-revoke"),
+            _time.GetUtcNow().AddHours(1),
+            cancellationToken: AbortToken
+        );
+        var id = $"node-b~primary~{scheduled.StorageId:D}";
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.RevokeId}",
+            new { ids = new[] { id }, confirmed = true },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _Gone(publishedA).Should().Equal((MessagingViews.PublishedKind, id, "node-b"));
+        _Gone(publishedB).Should().Equal((MessagingViews.PublishedKind, id, null));
+    }
+
+    [Fact]
     public async Task should_publish_nothing_as_gone_when_node_b_refuses_the_forwarded_purge()
     {
         // given: node B caps forwarded calls at view
@@ -316,6 +354,157 @@ public sealed class ForwardingCommandTests : TestBase
         (await _DetailAsync(run)).Should().Be("Node node-b accepts view-only forwarded calls");
         _logB.Entries.Should().BeEmpty();
         (await _ReceivedCountAsync(storageB)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_show_peer_status_or_detail_when_peer_allowed_answers_500_or_400()
+    {
+        // given: node B answers 500 with no detail, then 400 with a problem detail, to /peer/allowed
+        var status = HttpStatusCode.InternalServerError;
+        var body = string.Empty;
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/allowed", StringComparison.Ordinal)
+                ? new HttpResponseMessage(status)
+                {
+                    Content = new StringContent(body, System.Text.Encoding.UTF8, "application/problem+json"),
+                }
+                : null
+        );
+        await using var nodeA = await _StartAAsync();
+        var id = $"node-b~primary~{Guid.NewGuid():D}";
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var on500 = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Commands}/allowed?kind=received&id={Uri.EscapeDataString(id)}",
+            cookie,
+            AbortToken
+        );
+        status = HttpStatusCode.BadRequest;
+        body = """{"detail":"Bad request from peer"}""";
+        using var on400 = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Commands}/allowed?kind=received&id={Uri.EscapeDataString(id)}",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        on500.StatusCode.Should().Be(HttpStatusCode.OK);
+        var cmd500 = (await MessagingCommandHost.ReadAsync(on500, AbortToken))
+            .GetProperty("objects")[0]
+            .GetProperty("commands")
+            .EnumerateArray()
+            .First();
+        cmd500.GetProperty("allowed").GetBoolean().Should().BeFalse();
+        cmd500.GetProperty("disabledReason").GetString().Should().Be("Node node-b answered 500");
+
+        on400.StatusCode.Should().Be(HttpStatusCode.OK);
+        var cmd400 = (await MessagingCommandHost.ReadAsync(on400, AbortToken))
+            .GetProperty("objects")[0]
+            .GetProperty("commands")
+            .EnumerateArray()
+            .First();
+        cmd400.GetProperty("allowed").GetBoolean().Should().BeFalse();
+        cmd400.GetProperty("disabledReason").GetString().Should().Be("Bad request from peer");
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, """{"detail":"Database failed after write."}""")]
+    [InlineData(true, "")]
+    public async Task should_report_failed_row_and_log_operator_entry_when_peer_command_reply_is_lost_or_500(
+        bool answer500,
+        string? body
+    )
+    {
+        // given: node B either does not answer at all (lost reply) or answers 500 (with or without a detail)
+        if (answer500)
+        {
+            _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                Content = new StringContent(
+                    body ?? string.Empty,
+                    System.Text.Encoding.UTF8,
+                    "application/problem+json"
+                ),
+            });
+        }
+
+        await using var nodeA = await _StartAAsync();
+        var id = $"node-b~primary~{Guid.NewGuid():D}";
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await _ReExecuteAsync(client, cookie, id);
+
+        // then: 200 with a failed row and an operator log entry, because the peer may have applied the change
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var row = (await MessagingCommandHost.ReadAsync(response, AbortToken))
+            .GetProperty("rows")
+            .EnumerateArray()
+            .Should()
+            .ContainSingle()
+            .Subject;
+        row.GetProperty("id").GetString().Should().Be(id);
+        row.GetProperty("outcome").GetString().Should().Be("failed");
+
+        if (answer500 && string.IsNullOrEmpty(body))
+        {
+            row.GetProperty("reason").GetString().Should().Be("Node node-b failed to run the command (500).");
+        }
+        else
+        {
+            row.GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
+        }
+
+        _logA.Entries.Should().ContainSingle(entry => entry.CommandId == MessagingCommands.ReExecuteId);
+    }
+
+    [Theory]
+    [InlineData("<html><body>Proxy page</body></html>", "text/html")]
+    [InlineData("{}", "application/json")]
+    [InlineData("{\"rows\":null}", "application/json")]
+    [InlineData("{\"rows\":[]}", "application/json")]
+    [InlineData("{\"rows\":[null]}", "application/json")]
+    [InlineData("{\"rows\":[{\"id\":null,\"outcome\":\"done\"}]}", "application/json")]
+    [InlineData("{\"rows\":[{\"id\":\"\",\"outcome\":\"done\"}]}", "application/json")]
+    public async Task should_report_failed_row_and_log_operator_entry_when_peer_answers_200_with_unreadable_body(
+        string responseBody,
+        string mediaType
+    )
+    {
+        // given: node B answers 200 OK with a body that cannot be parsed as command rows
+        _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(responseBody, System.Text.Encoding.UTF8, mediaType),
+        });
+        await using var nodeA = await _StartAAsync();
+        var id = $"node-b~primary~{Guid.NewGuid():D}";
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await _ReExecuteAsync(client, cookie, id);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var row = (await MessagingCommandHost.ReadAsync(response, AbortToken))
+            .GetProperty("rows")
+            .EnumerateArray()
+            .Should()
+            .ContainSingle()
+            .Subject;
+        row.GetProperty("outcome").GetString().Should().Be("failed");
+        row.GetProperty("reason")
+            .GetString()
+            .Should()
+            .Contain("node-b")
+            .And.Contain("took the command, but its answer cannot be read");
+        _logA.Entries.Should().ContainSingle(entry => entry.CommandId == MessagingCommands.ReExecuteId);
     }
 
     [Fact]

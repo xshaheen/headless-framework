@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
-using System.Text.Json;
 using Headless.Dashboard;
 using Microsoft.Extensions.Logging;
 
@@ -191,18 +190,19 @@ internal sealed class PeerChangeReader(
                 {
                     read = await _ReadOnceAsync(node, cursor, cancellationToken).ConfigureAwait(false);
                 }
-                catch (JsonException)
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // A body this node cannot read counts as a failed read; the node is shown stale, not dropped.
+                    // Any unexpected failure counts as a failed read; the node is shown stale and back-off applies.
+                    logger.PeerChangesFailed(exception, node);
                     read = (cursor, false, false);
                 }
 
                 var (next, ok, reset) = read;
 
-                // A node gone from discovery loses its cursor: the feed it names may not come back as it was. The
-                // feed it starts on its return begins at its latest change, so the views reset then, or they would
-                // keep rows that changed while it was gone.
-                if (cursor is not null && next is null && !reset)
+                // A node that fails before a cursor is established, or loses its cursor while away from discovery,
+                // starts at its latest change when it recovers; views reset then so they do not keep stale or failed
+                // loads from while it was gone.
+                if (next is null && (!ok || (cursor is not null && !reset)))
                 {
                     lostFeed = true;
                 }
@@ -274,9 +274,9 @@ internal sealed class PeerChangeReader(
                 return (null, false, false);
             }
 
-            var started = JsonSerializer.Deserialize<PeerCursor>(start.Body, MessagingForwarding.JsonOptions);
+            var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
 
-            return (started?.Cursor, started is not null, false);
+            return !string.IsNullOrEmpty(started?.Cursor) ? (started.Cursor, true, false) : (null, false, false);
         }
 
         // One page per interval falls further behind on every interval once the node's writes outpace a page, so a
@@ -311,22 +311,21 @@ internal sealed class PeerChangeReader(
                 return (cursor, false, false);
             }
 
-            DashboardChangeBatch? batch;
+            var batch = PeerResponseReader.ReadJson<DashboardChangeBatch>(response.Body);
 
-            try
-            {
-                batch = JsonSerializer.Deserialize<DashboardChangeBatch>(
-                    response.Body,
-                    MessagingForwarding.JsonOptions
-                );
-            }
-            catch (JsonException)
-            {
-                // A body this node cannot read counts as a failed read; the node is shown stale, not dropped.
-                batch = null;
-            }
-
-            if (batch is null)
+            if (
+                batch is null
+                || string.IsNullOrEmpty(batch.Cursor)
+                || batch.UnavailableSources.Any(static source => source is null)
+                || batch.Changes.Any(static change =>
+                    change is null
+                    || change.Target is null
+                    || string.IsNullOrEmpty(change.Target.Module)
+                    || string.IsNullOrEmpty(change.Target.Kind)
+                    || string.IsNullOrEmpty(change.Target.Id)
+                    || string.IsNullOrEmpty(change.Version)
+                )
+            )
             {
                 return (cursor, false, false);
             }
@@ -373,4 +372,12 @@ internal static partial class PeerChangeReaderLog
         Message = "Messaging node {Node} no longer knows the change cursor; its views are told to refetch"
     )]
     public static partial void PeerCursorUnknown(this ILogger logger, string node);
+
+    [LoggerMessage(
+        EventId = 2154,
+        EventName = "MessagingDashboardPeerChangesFailed",
+        Level = LogLevel.Warning,
+        Message = "The Messaging dashboard could not read changes from node {Node}; its views are shown as stale"
+    )]
+    public static partial void PeerChangesFailed(this ILogger logger, Exception exception, string node);
 }

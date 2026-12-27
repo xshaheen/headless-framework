@@ -10,7 +10,7 @@ import {
 import type { ListPageRequest, ListRange } from '@headless/dashboard-sdk/table'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { useNavigate } from '@headless/dashboard-sdk/router'
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 export type MessageKind = 'published' | 'received'
 
@@ -587,46 +587,113 @@ export const pendingLabels: Readonly<Partial<Record<MessageCommandName, string>>
   revoke: 'Revoking…',
 }
 
+interface PendingEntry {
+  version: string
+  label: string
+  /** Monotonic sequence when the command finished, so an earlier in-flight list read cannot settle this entry. */
+  markedAt: number
+}
+
+function dropPending(
+  current: ReadonlyMap<string, PendingEntry>,
+  rows: readonly Pick<MessageRow, 'id' | 'version'>[],
+  shouldDrop: (row: Pick<MessageRow, 'id' | 'version'>, entry: PendingEntry) => boolean,
+) {
+  if (current.size === 0) {
+    return current
+  }
+
+  let next: Map<string, PendingEntry> | undefined
+
+  for (const row of rows) {
+    const entry = current.get(row.id)
+
+    if (entry && shouldDrop(row, entry)) {
+      next ??= new Map(current)
+      next.delete(row.id)
+    }
+  }
+
+  return next ?? current
+}
+
 /**
  * The rows a command finished on whose change has not arrived: each reads the command's pending label until its
- * version moves past the one it had when the operator ran it. A list row has no version, so the first change moves it.
+ * version moves past the one it had when the operator ran it, or a read started after the command returns it.
  */
 export function usePending() {
-  const [pending, setPending] = useState<ReadonlyMap<string, { version: string; label: string }>>(new Map())
+  const [pending, setPending] = useState<ReadonlyMap<string, PendingEntry>>(new Map())
+  const sequence = useRef(0)
 
-  return {
-    labelOf: (row: Pick<MessageRow, 'id' | 'version'>) => {
+  const beginFetch = useCallback(() => {
+    sequence.current += 1
+
+    return sequence.current
+  }, [])
+
+  const mark = useCallback((ids: readonly string[], versions: ReadonlyMap<string, string>, label: string) => {
+    sequence.current += 1
+    const markedAt = sequence.current
+
+    setPending((current) => {
+      const next = new Map(current)
+
+      for (const id of ids) {
+        const version = versions.get(id)
+
+        if (version !== undefined) {
+          next.set(id, { version, label, markedAt })
+        }
+      }
+
+      return next
+    })
+  }, [])
+
+  const settle = useCallback((rows: readonly Pick<MessageRow, 'id' | 'version'>[]) => {
+    setPending((current) => dropPending(current, rows, (row, entry) => isNewerVersion(row.version, entry.version)))
+  }, [])
+
+  const finishFetch = useCallback((started: number, rows: readonly Pick<MessageRow, 'id' | 'version'>[]) => {
+    setPending((current) =>
+      dropPending(
+        current,
+        rows,
+        (row, entry) => isNewerVersion(row.version, entry.version) || started > entry.markedAt,
+      ),
+    )
+  }, [])
+
+  const labelOf = useCallback(
+    (row: Pick<MessageRow, 'id' | 'version'>) => {
       const entry = pending.get(row.id)
 
-      // An entry marked on a row with no version holds `''`, which every version is newer than. A row read back from
-      // the list carries no version again, so it matches only such an entry: a row whose change already arrived must
-      // not read pending once a refetch drops its version.
-      const isWaiting =
-        row.version === undefined ? entry?.version === '' : !isNewerVersion(row.version, entry?.version ?? '')
+      if (!entry) {
+        return undefined
+      }
 
-      return entry && isWaiting ? entry.label : undefined
+      const isWaiting = row.version === undefined ? entry.version === '' : !isNewerVersion(row.version, entry.version)
+
+      return isWaiting ? entry.label : undefined
     },
-    mark: (ids: readonly string[], versions: ReadonlyMap<string, string>, label: string) =>
-      setPending((current) => {
-        const next = new Map(current)
+    [pending],
+  )
 
-        for (const id of ids) {
-          const version = versions.get(id)
-
-          if (version !== undefined) {
-            next.set(id, { version, label })
-          }
-        }
-
-        return next
-      }),
-  }
+  return { labelOf, mark, settle, beginFetch, finishFetch }
 }
 
 export type Pending = ReturnType<typeof usePending>
 
 export function versionsOf(rows: readonly Pick<MessageRow, 'id' | 'version'>[]) {
   return new Map(rows.map((row) => [row.id, row.version ?? '']))
+}
+
+/**
+ * What moves with every change of a stored row, so an answer kept under it is asked for again once the row changed. A
+ * live change names its version; a list row carries none and says when it last changed instead.
+ */
+export function revisionOf(row: Pick<MessageRow, 'version' | 'changedAt'>) {
+  return row.version ?? row.changedAt
 }
 
 /** A row action's `onDone`: the rows it finished on read its pending label until their change arrives. */
@@ -663,29 +730,37 @@ export interface FailureGroup {
 
 export function parseFailureGroup(id: string): FailureGroup | undefined {
   const parts = id.split(':')
-  const at = parts.indexOf('failed')
 
-  // A node name holds no colon, so the node is the one part before `failed`, when there is one.
-  if (at < 0 || at > 1 || parts.length < at + 6) {
-    return undefined
+  // A node name may hold colons or even be named `failed`, so locate `failed` followed by a valid kind and `v{n}`.
+  for (let at = 0; at + 5 < parts.length; at++) {
+    if (parts[at] !== 'failed') {
+      continue
+    }
+
+    const kind = parts[at + 1]
+    const version = parts[at + 2]!
+
+    if ((kind !== 'published' && kind !== 'received') || !/^v\d+$/.test(version)) {
+      continue
+    }
+
+    const node = at > 0 ? parts.slice(0, at).join(':') : ''
+
+    if (at > 0 && !node) {
+      return undefined
+    }
+
+    return {
+      node,
+      kind,
+      fingerprint: `${version}:${parts[at + 3]!}`,
+      // A consumer identity may hold a colon; the store, last, is a slug that holds none.
+      consumer: parts.slice(at + 4, -1).join(':'),
+      store: parts.at(-1)!,
+    }
   }
 
-  const kind = parts[at + 1]
-  const version = parts[at + 2]!
-
-  // A fingerprint is always `v{n}:{token}` with no colon in the token, so it spans exactly two parts.
-  if ((kind !== 'published' && kind !== 'received') || !/^v\d+$/.test(version)) {
-    return undefined
-  }
-
-  return {
-    node: at === 1 ? parts[0]! : '',
-    kind,
-    fingerprint: `${version}:${parts[at + 3]!}`,
-    // A consumer identity may hold a colon; the store, last, is a slug that holds none.
-    consumer: parts.slice(at + 4, -1).join(':'),
-    store: parts.at(-1)!,
-  }
+  return undefined
 }
 
 /** The list a failure group opens: the failed rows of its store, consumer, and fingerprint, on its node. */

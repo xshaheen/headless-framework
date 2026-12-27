@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { useAllowedActions } from '../../src/commands/allowed.ts'
 import type { CommandDefinition } from '../../src/commands/api.ts'
@@ -131,6 +131,65 @@ describe('useAllowedActions', () => {
     expect(await screen.findByText('r2: Running, r3: Held | Running')).toBeTruthy()
     expect(screen.getAllByText('r2: Running, r3: Held | Running')).toHaveLength(2)
     expect(screen.getByText('r2: Running | Running')).toBeTruthy()
+  })
+
+  /** Shows the refusal of one node in a panel a button closes and opens, and answers with the reason that holds then. */
+  function openPanel(node: { id: string; version?: string }) {
+    let reason: string | undefined = 'Not backed off'
+
+    function Panel() {
+      const [isOpen, setIsOpen] = useState(true)
+
+      return (
+        <>
+          <button type="button" onClick={() => setIsOpen((current) => !current)}>
+            Toggle
+          </button>
+          {isOpen ? <NodeRefusal /> : null}
+        </>
+      )
+    }
+
+    function NodeRefusal() {
+      const refusal = useAllowedActions('node', [node])
+
+      return <p>{refusal(requeue.id) ?? 'Allowed'}</p>
+    }
+
+    const requests = renderInModule(<Panel />, () => ({
+      objects: [{ kind: 'node', id: node.id, commands: [{ id: requeue.id, allowed: !reason, disabledReason: reason }] }],
+    }))
+
+    return {
+      requests,
+      allow: () => {
+        reason = undefined
+      },
+    }
+  }
+
+  it('asks again each time an object without a version shows, since no change to it asks', async () => {
+    const user = userEvent.setup()
+    const server = openPanel({ id: 'node-a' })
+    expect(await screen.findByText('Not backed off')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+    server.allow()
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+
+    expect(await screen.findByText('Allowed')).toBeTruthy()
+  })
+
+  it('asks once for a version, however often its object shows', async () => {
+    const user = userEvent.setup()
+    const server = openPanel({ id: 'node-a', version: 'running' })
+    expect(await screen.findByText('Not backed off')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+    await user.click(screen.getByRole('button', { name: 'Toggle' }))
+
+    expect(screen.getByText('Not backed off')).toBeTruthy()
+    expect(server.requests).toHaveLength(1)
   })
 })
 

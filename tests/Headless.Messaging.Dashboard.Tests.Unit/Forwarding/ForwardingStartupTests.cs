@@ -231,6 +231,37 @@ public sealed class ForwardingStartupTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_no_node_reachable_in_standalone_needs_you_when_discovery_lists_no_node()
+    {
+        // given: a standalone dashboard whose discovery lists no peers
+        await using var dashboard = await _StartStandaloneAsync();
+        using var client = MessagingCommandHost.Client(dashboard);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(client, "/headless/api/needs-you", cookie, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var messaging = (await MessagingCommandHost.ReadAsync(response, AbortToken))
+            .GetProperty("modules")
+            .EnumerateArray()
+            .Single(module =>
+                string.Equals(
+                    module.GetProperty("id").GetString(),
+                    MessagingDashboardOptions.ModuleId,
+                    StringComparison.Ordinal
+                )
+            );
+        messaging
+            .GetProperty("unavailable")
+            .EnumerateArray()
+            .Select(static source => source.GetString())
+            .Should()
+            .ContainSingle(source => source!.StartsWith("No Messaging node reachable.", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task should_say_no_node_is_reachable_with_the_discovery_state_when_discovery_lists_no_node()
     {
         // given

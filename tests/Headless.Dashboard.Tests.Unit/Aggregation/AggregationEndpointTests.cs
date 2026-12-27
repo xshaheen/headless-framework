@@ -623,6 +623,20 @@ public sealed class AggregationEndpointTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.GatewayTimeout);
     }
 
+    [Fact]
+    public async Task should_not_map_argument_exception_with_another_param_name_to_400_on_payload()
+    {
+#pragma warning disable MA0015 // False positive: simulates a provider throwing for its own internal parameter name.
+        _diagA.Payload = (_, _) => throw new ArgumentException("Internal store key mismatch.", "storeKey");
+#pragma warning restore MA0015
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        var act = () => client.GetAsync("/dash/api/payload?module=diag-a&kind=run&id=run-42", AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("Internal store key mismatch.*");
+    }
+
     [Theory]
     [InlineData("GET", "/dash/api/needs-you")]
     [InlineData("GET", "/dash/api/overview")]

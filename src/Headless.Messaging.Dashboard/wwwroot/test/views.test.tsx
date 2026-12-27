@@ -430,6 +430,176 @@ describe('messaging consumers', () => {
 
     await waitFor(() => expect(circuitReads(view)).toBe(before + 1))
   })
+
+  it('opens a peer consumer on its own node from a scoped Needs You consumer link', async () => {
+    const peerConsumer = {
+      ...consumer,
+      identity: 'Orders.PeerConsumer',
+      lane: 'Bus',
+    }
+    const route = messaging.objectKinds!.consumer!.route('node-b~Orders.PeerConsumer')
+    const view = open(
+      {
+        nodes: twoNodes,
+        extra: (request) => {
+          if (request.path === 'messaging/consumers') {
+            const node = (request.query as Record<string, string> | undefined)?.node
+
+            return { items: node === 'node-b' ? [peerConsumer] : [consumer] }
+          }
+
+          return undefined
+        },
+      },
+      { path: route },
+    )
+
+    expect(await screen.findByRole('region', { name: 'Consumer Orders.PeerConsumer' })).toBeTruthy()
+    expect(
+      view.requests.some(
+        (request) =>
+          request.path === 'messaging/consumers' && (request.query as Record<string, string>).node === 'node-b',
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps Bus and Queue consumers with the same identity apart and wires each lane to its own circuit', async () => {
+    const actor = user()
+    const busConsumer = { ...consumer, identity: 'Orders.DualConsumer', lane: 'bus' }
+    const queueConsumer = { ...consumer, identity: 'Orders.DualConsumer', lane: 'queue' }
+    const busCircuit = circuit({
+      id: 'node-a~0:Orders.DualConsumer',
+      consumer: 'Orders.DualConsumer',
+      lane: 'Bus',
+    })
+    const queueCircuit = circuit({
+      id: 'node-a~1:Orders.DualConsumer',
+      consumer: 'Orders.DualConsumer',
+      lane: 'Queue',
+    })
+    const view = open(
+      { consumers: [busConsumer, queueConsumer], circuits: [busCircuit, queueCircuit] },
+      { path: 'consumers' },
+    )
+
+    const table = await screen.findByRole('grid', { name: 'Consumers' })
+    const dualRows = await within(table).findAllByRole('row', { name: 'Orders.DualConsumer' })
+    expect(dualRows).toHaveLength(2)
+    const busRow = dualRows.find((row) => within(row).queryByText('bus'))!
+    const queueRow = dualRows.find((row) => within(row).queryByText('queue'))!
+
+    await actor.click(busRow)
+    const busPanel = await screen.findByRole('region', { name: 'Consumer Orders.DualConsumer' })
+    expect(within(busPanel).getByText('bus')).toBeTruthy()
+    expect(within(busPanel).queryByText('queue')).toBeNull()
+
+    await actor.click(queueRow)
+    const panel = await screen.findByRole('region', { name: 'Consumer Orders.DualConsumer' })
+    await waitFor(() => expect(within(panel).getByText('queue')).toBeTruthy())
+    expect(within(panel).queryByText('bus')).toBeNull()
+
+    await actor.click(within(panel).getByRole('button', { name: 'Reset circuit' }))
+    expect(await screen.findByText('Reset circuit: 1 done')).toBeTruthy()
+    expect(
+      view.requests.find((request) => request.path === 'messaging/commands/messaging.reset-circuit')?.body,
+    ).toMatchObject({ ids: ['node-a~1:Orders.DualConsumer'] })
+
+    await actor.click(within(panel).getByRole('button', { name: 'Force open' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Force open' })
+    await actor.type(within(dialog).getByLabelText(/Reason/), 'testing queue circuit')
+    await actor.click(within(dialog).getByRole('button', { name: 'Force open' }))
+    await waitFor(() =>
+      expect(
+        view.requests.find((request) => request.path === 'messaging/commands/messaging.force-open')?.body,
+      ).toMatchObject({ ids: ['node-a~1:Orders.DualConsumer'] }),
+    )
+
+    const circuitsTable = screen.getByRole('grid', { name: 'Circuit breakers' })
+    const links = within(circuitsTable).getAllByRole('link', { name: 'Orders.DualConsumer' })
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/messaging/consumers?open=node-a~0%3AOrders.DualConsumer',
+      '/messaging/consumers?open=node-a~1%3AOrders.DualConsumer',
+    ])
+  })
+
+  it('opens a consumer from row id, circuit id, scoped Needs You id, and bare identity links', async () => {
+    const busConsumer = { ...consumer, identity: 'Orders.DualConsumer', lane: 'bus' }
+    const queueConsumer = { ...consumer, identity: 'Orders.DualConsumer', lane: 'queue' }
+    const busCircuit = circuit({
+      id: 'node-a~0:Orders.DualConsumer',
+      consumer: 'Orders.DualConsumer',
+      lane: 'Bus',
+    })
+    const queueCircuit = circuit({
+      id: 'node-a~1:Orders.DualConsumer',
+      consumer: 'Orders.DualConsumer',
+      lane: 'Queue',
+    })
+    const view = open(
+      { consumers: [busConsumer, queueConsumer], circuits: [busCircuit, queueCircuit] },
+      { path: 'consumers?open=queue%3AOrders.DualConsumer' },
+    )
+
+    const assertOpenLane = async (lane: 'bus' | 'queue') => {
+      const panel = await screen.findByRole('region', { name: 'Consumer Orders.DualConsumer' })
+      await waitFor(() => expect(within(panel).getByText(lane)).toBeTruthy())
+    }
+
+    await assertOpenLane('queue')
+
+    await act(() => view.navigate('consumers?open=node-a~1%3AOrders.DualConsumer'))
+    await assertOpenLane('queue')
+
+    await act(() => view.navigate('consumers?open=node-a~Orders.DualConsumer'))
+    await assertOpenLane('bus')
+
+    await act(() => view.navigate('consumers?open=Orders.DualConsumer'))
+    await assertOpenLane('bus')
+  })
+
+  it('refetches circuits on node.reset, reloads both consumers and circuits on Refresh, and marks circuits failure in the notice', async () => {
+    const actor = user()
+    const view = open({ nodes: twoNodes, circuits: [closed] }, { path: 'consumers?node=node-b' })
+    await screen.findByRole('grid', { name: 'Circuit breakers' })
+
+    const beforeReset = circuitReads(view)
+    act(() => view.stream.push('node.reset', { module: 'messaging', node: 'node-b' }))
+    await waitFor(() => expect(circuitReads(view)).toBe(beforeReset + 1))
+
+    act(() => view.stream.push('node.stale', { module: 'messaging', node: 'node-b', stale: true }))
+    const refresh = await screen.findByRole('button', { name: 'Refresh' })
+    const consumersBefore = view.requests.filter((request) => request.path === 'messaging/consumers').length
+    const circuitsBefore = circuitReads(view)
+
+    await actor.click(refresh)
+    await waitFor(() =>
+      expect(view.requests.filter((request) => request.path === 'messaging/consumers').length).toBeGreaterThan(
+        consumersBefore,
+      ),
+    )
+    await waitFor(() => expect(circuitReads(view)).toBeGreaterThan(circuitsBefore))
+  })
+
+  it('treats a failed circuits read as a failure in StaleNotice so the stale banner does not duplicate the error', async () => {
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.path === 'messaging/circuits') {
+            throw new DashboardApiError(500, 'Circuits unavailable')
+          }
+
+          return undefined
+        },
+      },
+      { path: 'consumers' },
+    )
+
+    expect(await screen.findByText(/Circuits unavailable/)).toBeTruthy()
+    act(() => view.stream.push('module.stale', { module: 'messaging', stale: true }))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+
+    expect(screen.queryByText('Stale. Live updates stopped, so these consumers may be out of date.')).toBeNull()
+  })
 })
 
 describe('messaging stale views', () => {
@@ -529,8 +699,8 @@ describe('messaging node subscriptions', () => {
       name: 'Every-instance subscriptions',
     })
 
-    expect(within(section).getByRole('link', { name: 'Cache.InvalidatedConsumer' }).getAttribute('href')).toContain(
-      'node=node-b',
+    expect(within(section).getByRole('link', { name: 'Cache.InvalidatedConsumer' }).getAttribute('href')).toBe(
+      '/messaging/consumers?open=default%3ACache.InvalidatedConsumer&node=node-b',
     )
     expect(within(section).getByText(/CacheInvalidated/)).toBeTruthy()
     expect(within(section).queryByText('Billing.OrderPlacedConsumer')).toBeNull()
@@ -655,5 +825,295 @@ describe('messaging operator log', () => {
 
     expect(await screen.findByText('Re-execute · Received')).toBeTruthy()
     expect(screen.getByText('order-8452')).toBeTruthy()
+  })
+})
+
+describe('messaging peer store filter', () => {
+  const peerNodesEmptyStores = {
+    items: [
+      { name: 'node-a', isLocal: true, stores: ['primary'] },
+      // Real servers leave peer stores empty in GET /nodes; each peer names its outboxes in GET /providers?node=...
+      { name: 'node-b', isLocal: false, stores: [], state: 'answering' },
+    ],
+    discovery: '2 nodes',
+  }
+
+  it('populates published Store options from providers on a peer node and enables Select all matching once chosen', async () => {
+    const actor = user()
+    const peerRow = message('published', 'Failed', {
+      id: 'node-b~orders~10',
+      store: 'orders',
+      name: 'OrderPlaced',
+    })
+    const view = open(
+      {
+        nodes: peerNodesEmptyStores,
+        published: [peerRow],
+        providers: {
+          transports: {},
+          outboxes: [
+            { name: 'primary', storage: 'PostgreSql' },
+            { name: 'orders', storage: 'PostgreSql' },
+          ],
+        },
+        extra: (request) => {
+          if (request.path === 'messaging/published' && request.query?.store === 'orders') {
+            return { items: [peerRow], count: 240, countCapped: false }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'published?node=node-b' },
+    )
+
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    await actor.click(screen.getByRole('button', { name: /Store/ }))
+    await actor.click(await screen.findByRole('option', { name: 'orders' }))
+
+    await waitFor(() => expect(new URLSearchParams(view.location().search).get('store')).toBe('orders'))
+    await actor.click(await screen.findByRole('checkbox', { name: 'Select all loaded' }))
+    expect(await screen.findByRole('button', { name: /^Select all 240/ })).toBeTruthy()
+  })
+
+  it('populates scheduled Store options from providers on a peer node while keeping a store named in the URL', async () => {
+    const actor = user()
+    open(
+      {
+        nodes: peerNodesEmptyStores,
+        providers: {
+          transports: {},
+          outboxes: [
+            { name: 'primary', storage: 'PostgreSql' },
+            { name: 'orders', storage: 'PostgreSql' },
+          ],
+        },
+      },
+      { path: 'scheduled?node=node-b&store=legacy' },
+    )
+
+    await screen.findByRole('heading', { name: 'Scheduled deliveries' })
+    await actor.click(screen.getByRole('button', { name: /Store/ }))
+    expect(await screen.findByRole('option', { name: 'orders' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'primary' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'legacy' })).toBeTruthy()
+  })
+
+  it('does not request providers on the received messages list', async () => {
+    const view = open(
+      {
+        nodes: peerNodesEmptyStores,
+        received: [message('received', 'Failed', { id: 'node-b~primary~11', name: 'OrderPlaced' })],
+      },
+      { path: 'received?node=node-b' },
+    )
+
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    expect(view.requests.some((request) => request.path === 'messaging/providers')).toBe(false)
+  })
+})
+
+describe('messaging fresh views on revisit', () => {
+  it('refetches operator log on revisit and sends one request on the first visit', async () => {
+    let items = [
+      {
+        operationId: 'op-1',
+        targetKind: 'Inbox',
+        operationType: 'Hold',
+        outcome: 'Applied',
+        actor: 'ops',
+        createdAt: '2026-11-08T05:00:00Z',
+        messageId: 'order-1',
+      },
+    ]
+    const view = open(
+      {
+        extra: (request) => (request.path === 'messaging/receipts' ? { items } : undefined),
+      },
+      { path: 'operator-log' },
+    )
+
+    expect(await screen.findByText('order-1')).toBeTruthy()
+    expect(view.requests.filter((request) => request.path === 'messaging/receipts')).toHaveLength(1)
+
+    await act(() => view.navigate('contracts'))
+    await screen.findByRole('heading', { name: 'Contracts' })
+
+    items = [
+      {
+        operationId: 'op-2',
+        targetKind: 'Inbox',
+        operationType: 'Purge',
+        outcome: 'Applied',
+        actor: 'ops',
+        createdAt: '2026-11-08T05:05:00Z',
+        messageId: 'order-2',
+      },
+      ...items,
+    ]
+    await act(() => view.navigate('operator-log'))
+    expect(await screen.findByText('order-2')).toBeTruthy()
+  })
+
+  it('refetches scheduled deliveries on revisit and on node.reset, sending one request on the first visit', async () => {
+    let items = [
+      {
+        storageId: 's-1',
+        messageId: 'm-1',
+        messageName: 'FirstScheduled',
+        lane: 'Bus',
+        expectedDueAt: '2026-11-08T06:00:00Z',
+        status: 'Delayed',
+        isLeased: false,
+        inlineAttempts: 0,
+      },
+    ]
+    const view = open(
+      {
+        nodes: twoNodes,
+        extra: (request) =>
+          request.path === 'messaging/scheduled'
+            ? { store: 'primary', supported: true, items, totalCount: items.length }
+            : undefined,
+      },
+      { path: 'scheduled?node=node-b' },
+    )
+
+    expect(await screen.findByText('FirstScheduled')).toBeTruthy()
+    expect(view.requests.filter((request) => request.path === 'messaging/scheduled')).toHaveLength(1)
+
+    await act(() => view.navigate('contracts?node=node-b'))
+    await screen.findByRole('heading', { name: 'Contracts' })
+
+    items = [
+      ...items,
+      {
+        storageId: 's-2',
+        messageId: 'm-2',
+        messageName: 'SecondScheduled',
+        lane: 'Bus',
+        expectedDueAt: '2026-11-08T06:10:00Z',
+        status: 'Delayed',
+        isLeased: false,
+        inlineAttempts: 0,
+      },
+    ]
+    await act(() => view.navigate('scheduled?node=node-b'))
+    expect(await screen.findByText('SecondScheduled')).toBeTruthy()
+
+    const beforeReset = view.requests.filter((request) => request.path === 'messaging/scheduled').length
+    act(() => view.stream.push('node.reset', { module: 'messaging', node: 'node-b' }))
+    await waitFor(() =>
+      expect(view.requests.filter((request) => request.path === 'messaging/scheduled').length).toBe(beforeReset + 1),
+    )
+  })
+
+  it('refetches peer status counts on revisit and on node.reset, sending one request per key on the first visit', async () => {
+    let succeededCount = 2
+    let failedCount = 2
+    const statusReads = (view: ReturnType<typeof open>) =>
+      view.requests.filter(
+        (request) =>
+          request.path === 'messaging/received' &&
+          request.query?.node === 'node-b' &&
+          request.query?.status === 'Succeeded' &&
+          request.query?.limit === '1',
+      ).length
+    const view = open(
+      {
+        nodes: twoNodes,
+        extra: (request) => {
+          if (
+            (request.path === 'messaging/received' || request.path === 'messaging/published') &&
+            request.query?.limit === '1'
+          ) {
+            const count =
+              request.path === 'messaging/received' && request.query?.status === 'Succeeded'
+                ? succeededCount
+                : request.path === 'messaging/received' && request.query?.status === 'Failed'
+                  ? failedCount
+                  : request.path === 'messaging/received' && !request.query?.status && !request.query?.retrying
+                    ? succeededCount + failedCount
+                    : 0
+
+            return { items: [], count, countCapped: false }
+          }
+
+          return undefined
+        },
+      },
+      { path: '?node=node-b' },
+    )
+
+    const card = await screen.findByRole('region', { name: 'Messages by status' })
+    await waitFor(() => expect(within(card).getByText('Succeeded 50%')).toBeTruthy())
+    expect(statusReads(view)).toBe(1)
+
+    await act(() => view.navigate('contracts?node=node-b'))
+    await screen.findByRole('heading', { name: 'Contracts' })
+
+    succeededCount = 3
+    failedCount = 1
+    await act(() => view.navigate('?node=node-b'))
+    const revisited = await screen.findByRole('region', { name: 'Messages by status' })
+    await waitFor(() => expect(within(revisited).getByText('Succeeded 75%')).toBeTruthy())
+
+    const beforeReset = statusReads(view)
+    act(() => view.stream.push('node.reset', { module: 'messaging', node: 'node-b' }))
+    await waitFor(() => expect(statusReads(view)).toBeGreaterThan(beforeReset))
+  })
+
+  it('refetches nodes on revisit to NodesView while sending one nodes request on first visit', async () => {
+    let peerState = 'answering'
+    const view = open(
+      {
+        extra: (request) =>
+          request.path === 'messaging/nodes'
+            ? {
+                items: [
+                  { name: 'node-a', isLocal: true, stores: ['primary'] },
+                  { name: 'node-b', isLocal: false, stores: [], state: peerState },
+                ],
+                discovery: '2 nodes',
+              }
+            : undefined,
+      },
+      { path: 'nodes' },
+    )
+
+    const row = await screen.findByRole('row', { name: /node-b/ })
+    expect(within(row).getByText('Answering')).toBeTruthy()
+    expect(view.requests.filter((request) => request.path === 'messaging/nodes')).toHaveLength(1)
+
+    await act(() => view.navigate('contracts'))
+    await screen.findByRole('heading', { name: 'Contracts' })
+
+    peerState = 'not-answering'
+    await act(() => view.navigate('nodes'))
+    const updatedRow = await screen.findByRole('row', { name: /node-b/ })
+    await waitFor(() => expect(within(updatedRow).getByText('Not answering')).toBeTruthy())
+  })
+
+  it('clears the remembered peer when pressing Read this node on the local node', async () => {
+    const actor = user()
+    const view = open({ nodes: twoNodes }, { path: 'received?node=node-b' })
+    await screen.findByRole('button', { name: /Node/ })
+
+    await act(() => view.navigate('nodes?node=node-b'))
+    await actor.click(await screen.findByRole('row', { name: /node-a/ }))
+    const panel = await screen.findByRole('region', { name: 'Node node-a' })
+    await actor.click(within(panel).getByRole('button', { name: 'Read this node' }))
+
+    await waitFor(() => expect(new URLSearchParams(view.location().search).get('node')).toBeNull())
+
+    const before = view.requests.length
+    await act(() => view.navigate('received'))
+    await waitFor(() =>
+      expect(view.requests.slice(before).some((request) => request.path === 'messaging/received')).toBe(true),
+    )
+    expect(new URLSearchParams(view.location().search).get('node')).toBeNull()
+    expect(
+      view.requests.slice(before).some((request) => request.path === 'messaging/received' && request.query?.node),
+    ).toBe(false)
   })
 })

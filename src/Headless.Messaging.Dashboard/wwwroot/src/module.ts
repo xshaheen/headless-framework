@@ -139,7 +139,7 @@ export default defineModule({
     published: { route: (id: string) => `published?open=${encodeURIComponent(id)}${nodeParam(id)}` },
     received: { route: (id: string) => `received?open=${encodeURIComponent(id)}${nodeParam(id)}` },
     circuit: { route: (id: string) => `consumers?open=${encodeURIComponent(id)}${nodeParam(id)}` },
-    consumer: { route: (id: string) => `consumers?open=${encodeURIComponent(id)}` },
+    consumer: { route: (id: string) => `consumers?open=${encodeURIComponent(id)}${nodeParam(id)}` },
     node: { route: (id: string) => `nodes?open=${encodeURIComponent(id)}` },
   },
   commands: [

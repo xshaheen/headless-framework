@@ -534,6 +534,22 @@ describe('virtualized keyset table', () => {
     expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
   })
 
+  it('shows a row that arrives above a list too short to scroll, and counts none as new', () => {
+    // A browser keeps the offset of such a list at zero, whatever the table sets.
+    const offset = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set').mockImplementation(() => undefined)
+
+    try {
+      const view = render(withDashboard(<SelectableRuns rows={runs(3, 2)} />))
+
+      view.rerender(withDashboard(<SelectableRuns rows={runs(4)} />))
+
+      expect(row(/^r1\b/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /new$/ })).toBeNull()
+    } finally {
+      offset.mockRestore()
+    }
+  })
+
   it('keeps a selected failed run that a live change marks succeeded selected, read as no longer matching', async () => {
     const user = userEvent.setup()
     const stream = createFakeStream()

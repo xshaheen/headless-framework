@@ -85,6 +85,19 @@ internal static class PayloadEndpoints
 
             return Results.StatusCode(StatusCodes.Status504GatewayTimeout);
         }
+        catch (PeerUnavailableException exception)
+        {
+            return PeerUnavailableResults.ToProblem(exception, context);
+        }
+        catch (ArgumentException exception)
+            when (string.Equals(exception.ParamName, "request", StringComparison.Ordinal))
+        {
+            return DashboardValidation.Problem(
+                "request",
+                DashboardValidation.InvalidRule,
+                PeerUnavailableResults.StripParameterSuffix(exception)
+            );
+        }
 
         if (raw is null)
         {

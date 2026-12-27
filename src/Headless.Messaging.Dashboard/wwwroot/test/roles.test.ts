@@ -12,7 +12,7 @@ import {
   usePending,
 } from '../src/messages.ts'
 import messaging from '../src/module.ts'
-import { lastMinuteRate } from '../src/parts.tsx'
+import { consumerRowId, findOpenConsumer, lastMinuteRate } from '../src/parts.tsx'
 import { spanSeconds } from '../src/messages.ts'
 import { parseUnknownLane } from '../src/views/unknown-lanes.tsx'
 
@@ -37,6 +37,56 @@ describe('messaging pending labels', () => {
     expect(result.current.labelOf({ id: 'patched' })).toBeUndefined()
     expect(result.current.labelOf({ id: 'listed' })).toBe('Re-executing…')
     expect(result.current.labelOf({ id: 'listed', version: '1' })).toBeUndefined()
+  })
+
+  it('keeps a row settled for good after a newer version arrives, even when a later refetch drops its version', () => {
+    const { result } = renderHook(() => usePending())
+
+    act(() => result.current.mark(['listed'], new Map([['listed', '']]), 'Holding…'))
+    expect(result.current.labelOf({ id: 'listed' })).toBe('Holding…')
+
+    act(() => result.current.settle([{ id: 'listed', version: '1' }]))
+    expect(result.current.labelOf({ id: 'listed', version: '1' })).toBeUndefined()
+    expect(result.current.labelOf({ id: 'listed' })).toBeUndefined()
+  })
+
+  it('settles a version-less mark only on a list fetch started after the mark, never on an older answer', () => {
+    const { result } = renderHook(() => usePending())
+
+    const olderFetch = result.current.beginFetch()
+    act(() =>
+      result.current.mark(
+        ['listed', 'patched'],
+        new Map([
+          ['listed', ''],
+          ['patched', '7'],
+        ]),
+        'Holding…',
+      ),
+    )
+
+    // An older list fetch and an older stream version must both leave the pending label intact.
+    act(() => result.current.finishFetch(olderFetch, [{ id: 'listed' }]))
+    act(() => result.current.settle([{ id: 'patched', version: '6' }]))
+    expect(result.current.labelOf({ id: 'listed' })).toBe('Holding…')
+    expect(result.current.labelOf({ id: 'patched', version: '7' })).toBe('Holding…')
+
+    // A list fetch started after the command finished settles the version-less row without a stream.
+    const newerFetch = result.current.beginFetch()
+    act(() => result.current.finishFetch(newerFetch, [{ id: 'listed' }]))
+    expect(result.current.labelOf({ id: 'listed' })).toBeUndefined()
+  })
+
+  it('settles an entry marked with a version when a later fetch returns the row without a version', () => {
+    const { result } = renderHook(() => usePending())
+
+    act(() => result.current.mark(['patched'], new Map([['patched', '7']]), 'Holding…'))
+    expect(result.current.labelOf({ id: 'patched', version: '7' })).toBe('Holding…')
+
+    const laterFetch = result.current.beginFetch()
+    act(() => result.current.finishFetch(laterFetch, [{ id: 'patched' }]))
+
+    expect(result.current.labelOf({ id: 'patched', version: '7' })).toBeUndefined()
   })
 })
 
@@ -110,6 +160,30 @@ describe('messaging roles', () => {
     expect(parseFailureGroup('failed:received:9f2c41:Billing:primary')).toBeUndefined()
   })
 
+  it('reads failure groups whose node name holds a colon or is named failed', () => {
+    expect(parseFailureGroup('host:8080:failed:received:v1:9f2c41:orders:primary')).toEqual({
+      node: 'host:8080',
+      kind: 'received',
+      fingerprint: 'v1:9f2c41',
+      consumer: 'orders',
+      store: 'primary',
+    })
+    expect(parseFailureGroup('failed:8080:failed:received:v1:9f2c41:orders:primary')).toEqual({
+      node: 'failed:8080',
+      kind: 'received',
+      fingerprint: 'v1:9f2c41',
+      consumer: 'orders',
+      store: 'primary',
+    })
+    expect(parseFailureGroup('failed:failed:published:v1:expired::orders')).toEqual({
+      node: 'failed',
+      kind: 'published',
+      fingerprint: 'v1:expired',
+      consumer: '',
+      store: 'orders',
+    })
+  })
+
   it('reads only measured seconds of the last minute as a rate, and none as no rate', () => {
     expect(lastMinuteRate([])).toBeUndefined()
     expect(lastMinuteRate([null, null])).toBeUndefined()
@@ -169,5 +243,48 @@ describe('messaging roles', () => {
       route: 'received?status=Failed&terminal=true',
       countKey: 'received.failed',
     })
+  })
+
+  it('includes the node query parameter on consumer object links', () => {
+    expect(messaging.objectKinds!.consumer!.route('node-b~Billing.PeerConsumer')).toBe(
+      'consumers?open=node-b~Billing.PeerConsumer&node=node-b',
+    )
+  })
+
+  it('resolves open consumers by row id, circuit id and lane, node-scoped id, and bare identity', () => {
+    const bus = {
+      id: consumerRowId({ lane: 'bus', identity: 'billing~charge' }),
+      lane: 'bus',
+      identity: 'billing~charge',
+    }
+    const queue = {
+      id: consumerRowId({ lane: 'queue', identity: 'billing~charge' }),
+      lane: 'queue',
+      identity: 'billing~charge',
+    }
+    const circuits = [
+      {
+        id: 'node-a~0:billing~charge',
+        consumer: 'billing~charge',
+        lane: 'Bus' as const,
+        state: 'Open' as const,
+        consecutiveFailures: 3,
+        failureThreshold: 3,
+      },
+      {
+        id: 'node-a~1:billing~charge',
+        consumer: 'billing~charge',
+        lane: 'Queue' as const,
+        state: 'Open' as const,
+        consecutiveFailures: 3,
+        failureThreshold: 3,
+      },
+    ]
+
+    expect(findOpenConsumer([bus, queue], circuits, 'queue:billing~charge')).toBe(queue)
+    expect(findOpenConsumer([bus, queue], circuits, 'node-a~1:billing~charge')).toBe(queue)
+    expect(findOpenConsumer([bus, queue], circuits, 'node-b~billing~charge')).toBe(bus)
+    expect(findOpenConsumer([bus, queue], circuits, 'billing~charge')).toBe(bus)
+    expect(findOpenConsumer([bus, queue], circuits, undefined)).toBeUndefined()
   })
 })

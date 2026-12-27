@@ -8,6 +8,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 
 namespace Tests.Dashboard;
 
@@ -157,6 +158,78 @@ public sealed class JobsModuleHostTests : TestBase
             .Should()
             .Be("The filter does not take these fields: 'function', 'status'.");
         _log.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        """{"filter":{"status":"Failed","status":"Cancelled"},"reason":"provider is back"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData(
+        """{"filter":{"statuses":["Failed"],"statuses":["Cancelled"]},"reason":"provider is back"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData(
+        """{"filter":{"statuses":["Failed"]},"filter":{"statuses":["Cancelled"]},"reason":"provider is back"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData("""{"filter":null,"reason":"provider is back"}""", "filter", "required", null)]
+    [InlineData("""{"filter":"Failed","reason":"provider is back"}""", "filter", "invalid", null)]
+    public async Task should_refuse_an_operation_confirm_with_repeated_null_or_non_object_filter_before_counting(
+        string json,
+        string field,
+        string rule,
+        string? expectedMessage
+    )
+    {
+        // given: a reader spy so a refused filter never asks the runner for a scope
+        var reader = Substitute.For<IJobsDashboardReader>();
+        reader
+            .CountOperationScopeAsync(Arg.Any<JobOperationScope>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new JobRunCount(0, Capped: false));
+        reader
+            .ReadOperationScopeAsync(
+                Arg.Any<JobOperationScope>(),
+                Arg.Any<JobOperationCursor?>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new JobOperationChunk { Targets = [] });
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.Replace(ServiceDescriptor.Singleton(reader))
+        );
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var refused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.delete/confirm",
+            content,
+            cookie,
+            AbortToken
+        );
+
+        // then
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await JobsDashboardHttpHost.ReadAsync(refused, AbortToken);
+        problem.GetProperty("rules").GetProperty(field).GetString().Should().Be(rule);
+
+        if (expectedMessage is not null)
+        {
+            problem.GetProperty("errors").GetProperty(field)[0].GetString().Should().Be(expectedMessage);
+        }
+
+        _log.Entries.Should().BeEmpty();
+        await reader.DidNotReceiveWithAnyArgs().GetLatestChangeMarkerAsync(CancellationToken.None);
+        await reader.DidNotReceiveWithAnyArgs().CountOperationScopeAsync(default!, default, CancellationToken.None);
     }
 
     [Fact]
