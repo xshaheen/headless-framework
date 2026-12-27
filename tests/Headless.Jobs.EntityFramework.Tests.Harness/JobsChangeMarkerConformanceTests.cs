@@ -36,7 +36,9 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             var after = await fixture.ReadStoreUtcNowAsync(ct);
             var stamped = await _TimeJobMarkerAsync(id, ct);
             stamped.Should().BeAfter(seeded);
-            stamped.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
+            stamped.Should().BeOnOrAfter(before);
+            // A write in the clock tick of the write before it goes one step past that write, and so past the clock.
+            stamped.Should().BeOnOrBefore(after > seeded ? after : seeded.AddMicroseconds(1));
         });
 
     [Fact]

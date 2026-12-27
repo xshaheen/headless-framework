@@ -618,11 +618,13 @@ public sealed class RetryBehaviorTests : TestBase
         var exceptionHandler = Substitute.For<Headless.Jobs.IJobExceptionHandler>();
         exceptionHandler
             .HandleExceptionAsync(default!, default, default, AbortToken)
-            .ReturnsForAnyArgs(async call =>
+            .ReturnsForAnyArgs(call =>
             {
                 var token = call.Arg<CancellationToken>();
-                await using var registration = token.Register(() => observerTokenCancelled.TrySetResult());
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                // Never disposed: the delay ends first, and disposing then could remove the callback before it runs.
+                token.Register(() => observerTokenCancelled.TrySetResult());
+
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
             });
 
         var sut = _CreateFixture(
