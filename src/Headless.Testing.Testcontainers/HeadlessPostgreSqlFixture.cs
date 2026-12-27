@@ -222,20 +222,31 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("postgresql", image, _MaxConnections) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                async (container, ct) =>
+                {
+                    _container = container;
+
+                    try
+                    {
+                        await PortCheck.VerifyAsync(container, allowRestart: !_shared, ct).ConfigureAwait(false);
+                        _ownership = templateKey is null
+                            ? await PostgreSqlDatabaseOwnership
+                                .CreateAsync(() => AdminConnectionString, ct)
+                                .ConfigureAwait(false)
+                            : await _CreateFromTemplateAsync(templateKey, ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _container = null;
+                        throw;
+                    }
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
-
-        if (templateKey is null)
-        {
-            _ownership = await PostgreSqlDatabaseOwnership
-                .CreateAsync(() => AdminConnectionString, cancellationToken)
-                .ConfigureAwait(false);
-
-            return;
-        }
-
-        _ownership = await _CreateFromTemplateAsync(templateKey, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

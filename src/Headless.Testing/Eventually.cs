@@ -31,6 +31,10 @@ public static class Eventually
     /// <remarks>Short enough that a test pays little after the state changes, long enough not to spin a core.</remarks>
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromMilliseconds(10);
 
+    // Ceiling for the one final probe that runs at the deadline so a healthy async probe receives a live token while a
+    // hung final probe still times out promptly.
+    private static readonly TimeSpan _MaxFinalProbeGrace = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Probes <paramref name="condition"/> until it returns <see langword="true"/>, for at most
     /// <paramref name="timeout"/>, or until the running test or <paramref name="cancellationToken"/> is cancelled.
@@ -197,16 +201,22 @@ public static class Eventually
             TestContext.Current.CancellationToken,
             cancellationToken
         );
-        using var deadline = new CancellationTokenSource(limit, clock);
-        using var probeAbort = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, deadline.Token);
 
         var start = clock.GetTimestamp();
         var probes = 0;
         var observed = false;
         T last = default!;
+        var finalProbe = false;
+        var probeGrace = limit < _MaxFinalProbeGrace ? limit : _MaxFinalProbeGrace;
 
         while (true)
         {
+            var probeRemaining = limit - clock.GetElapsedTime(start);
+            var probeBudget = probeRemaining > probeGrace ? probeRemaining : probeGrace;
+
+            using var probeDeadline = new CancellationTokenSource(probeBudget, clock);
+            using var probeAbort = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, probeDeadline.Token);
+
             T value;
 
             try
@@ -215,7 +225,7 @@ public static class Eventually
             }
             // A probe cancelled by the limit, not by the test, is a stuck wait: report it as one.
             catch (OperationCanceledException e)
-                when (deadline.IsCancellationRequested && !abort.IsCancellationRequested)
+                when (probeDeadline.IsCancellationRequested && !abort.IsCancellationRequested)
             {
                 throw _Timeout(probeExpression, conditionExpression, limit, probes, observed, last, hung: true, e);
             }
@@ -232,7 +242,7 @@ public static class Eventually
 
             var remaining = limit - clock.GetElapsedTime(start);
 
-            if (remaining <= TimeSpan.Zero)
+            if (finalProbe || remaining <= TimeSpan.Zero)
             {
                 throw _Timeout(
                     probeExpression,
@@ -247,7 +257,15 @@ public static class Eventually
             }
 
             // Clamped to what is left, so the last probe runs at the limit rather than up to one interval past it.
-            await Task.Delay(pause < remaining ? pause : remaining, clock, abort.Token).ConfigureAwait(false);
+            if (pause >= remaining)
+            {
+                finalProbe = true;
+                await Task.Delay(remaining, clock, abort.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Delay(pause, clock, abort.Token).ConfigureAwait(false);
+            }
         }
     }
 

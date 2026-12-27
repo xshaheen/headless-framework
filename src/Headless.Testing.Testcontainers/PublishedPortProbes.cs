@@ -61,10 +61,25 @@ public static partial class PublishedPortProbes
         return (_, _, stream, cancellationToken) => _NatsServerNameAsync(stream, serverName, cancellationToken);
     }
 
-    /// <summary>Returns a fresh KRaft cluster id: 16 random bytes in unpadded URL-safe base64.</summary>
+    /// <summary>
+    /// Returns a fresh KRaft cluster id: 16 random bytes in unpadded URL-safe base64 that never starts with <c>-</c>,
+    /// because <c>kafka-storage</c> parses a leading hyphen as a CLI option.
+    /// </summary>
     public static string NewKafkaClusterId()
     {
-        return Convert.ToBase64String(Guid.NewGuid().ToByteArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        while (true)
+        {
+            var id = Convert
+                .ToBase64String(Guid.NewGuid().ToByteArray())
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+
+            if (!id.StartsWith('-', StringComparison.Ordinal))
+            {
+                return id;
+            }
+        }
     }
 
     /// <summary>
@@ -123,7 +138,8 @@ public static partial class PublishedPortProbes
     }
 
     /// <summary>
-    /// Sends <paramref name="request"/> and reads the HTTP response until the server closes the connection.
+    /// Sends <paramref name="request"/> and reads the HTTP response until its framed body arrives, the reply is clearly
+    /// not HTTP, or the server closes the connection.
     /// </summary>
     /// <returns>The status code and the whole response text, or <see langword="null"/> when nothing arrived.</returns>
     internal static async Task<(int Status, string Text)?> ReadHttpAsync(
@@ -134,7 +150,7 @@ public static partial class PublishedPortProbes
     {
         await stream.WriteAsync(Encoding.ASCII.GetBytes(request), cancellationToken).ConfigureAwait(false);
         var text = await PublishedPortCheck
-            .ReadReplyAsync(stream, static _ => false, _MaxHttpReply, cancellationToken)
+            .ReadReplyAsync(stream, _IsCompleteHttpReply, _MaxHttpReply, cancellationToken)
             .ConfigureAwait(false);
 
         if (text is null)
@@ -144,6 +160,117 @@ public static partial class PublishedPortProbes
 
         var match = _HttpStatus.Match(text);
         return (match.Success ? int.Parse(match.Groups["value"].ValueSpan, CultureInfo.InvariantCulture) : 0, text);
+    }
+
+    // Stops reading as soon as a non-HTTP listener answers or a framed HTTP/1.x response (status without body,
+    // Content-Length, or chunked) is complete, so a peer that ignores Connection: close does not stall the probe.
+    private static bool _IsCompleteHttpReply(string text)
+    {
+        if (text.Length < 5)
+        {
+            return !"HTTP/".AsSpan(0, text.Length).SequenceEqual(text.AsSpan());
+        }
+
+        if (!text.StartsWith("HTTP/", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var firstLineEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
+
+        if (firstLineEnd >= 0 && !_HttpStatus.IsMatch(text.AsSpan(0, firstLineEnd)))
+        {
+            return true;
+        }
+
+        var headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+
+        if (headerEnd < 0)
+        {
+            return false;
+        }
+
+        var headers = text[..headerEnd];
+        var statusMatch = _HttpStatus.Match(headers);
+
+        if (
+            statusMatch.Success
+            && int.TryParse(statusMatch.Groups["value"].ValueSpan, CultureInfo.InvariantCulture, out var status)
+            && (status is (>= 100 and < 200) or 204 or 304)
+        )
+        {
+            return true;
+        }
+
+        var body = text.AsSpan(headerEnd + 4);
+        var lengthMatch = _HttpContentLength.Match(headers);
+
+        if (
+            lengthMatch.Success
+            && int.TryParse(lengthMatch.Groups["value"].ValueSpan, CultureInfo.InvariantCulture, out var contentLength)
+        )
+        {
+            return body.Length >= contentLength;
+        }
+
+        if (_HttpChunked.IsMatch(headers))
+        {
+            return _IsCompleteChunkedBody(body);
+        }
+
+        return false;
+    }
+
+    private static bool _IsCompleteChunkedBody(ReadOnlySpan<char> body)
+    {
+        var offset = 0;
+
+        while (true)
+        {
+            var lineEnd = body[offset..].IndexOf("\r\n", StringComparison.Ordinal);
+
+            if (lineEnd < 0)
+            {
+                return false;
+            }
+
+            var sizeSlice = body.Slice(offset, lineEnd);
+            var ext = sizeSlice.IndexOf(';');
+
+            if (ext >= 0)
+            {
+                sizeSlice = sizeSlice[..ext];
+            }
+
+            if (
+                !int.TryParse(
+                    sizeSlice.Trim(),
+                    NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture,
+                    out var size
+                )
+                || size < 0
+            )
+            {
+                return true;
+            }
+
+            offset += lineEnd + 2;
+
+            if (size == 0)
+            {
+                var remaining = body[offset..];
+                return remaining.StartsWith("\r\n", StringComparison.Ordinal)
+                    || remaining.Contains("\r\n\r\n", StringComparison.Ordinal);
+            }
+
+            if ((long)offset + size + 2 > body.Length)
+            {
+                return false;
+            }
+
+            offset += size + 2;
+        }
     }
 
     private static async Task<PublishedPortReply> _RedisRunIdAsync(
@@ -746,6 +873,20 @@ public static partial class PublishedPortProbes
 
     [GeneratedRegex(@"^HTTP/\d(\.\d)? (?<value>\d{3})", RegexOptions.ExplicitCapture, 1000)]
     private static partial Regex _HttpStatus { get; }
+
+    [GeneratedRegex(
+        @"^Content-Length:[ \t]*(?<value>\d+)[ \t]*\r?$",
+        RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase | RegexOptions.Multiline,
+        1000
+    )]
+    private static partial Regex _HttpContentLength { get; }
+
+    [GeneratedRegex(
+        @"^Transfer-Encoding:[ \t]*.*\bchunked\b",
+        RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase | RegexOptions.Multiline,
+        1000
+    )]
+    private static partial Regex _HttpChunked { get; }
 
     [GeneratedRegex(@"run_id:(?<value>[0-9a-f]+)", RegexOptions.ExplicitCapture, 1000)]
     private static partial Regex _RedisRunIdLine { get; }

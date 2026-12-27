@@ -34,6 +34,7 @@ public static class HeadlessTestTaskExtensions
     /// <param name="timeout">The limit; <see cref="DefaultTimeout"/> when <see langword="null"/>.</param>
     /// <param name="expression">Filled in by the compiler with the awaited expression, for the failure message.</param>
     /// <returns>A task that completes as <paramref name="task"/> does.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is zero or negative.</exception>
     /// <exception cref="TimeoutException">The task did not complete within the limit.</exception>
     /// <exception cref="OperationCanceledException">The running test was cancelled first.</exception>
     public static async Task Bounded(
@@ -42,17 +43,18 @@ public static class HeadlessTestTaskExtensions
         [CallerArgumentExpression(nameof(task))] string? expression = null
     )
     {
+        var checkedTask = Argument.IsNotNull(task);
         var limit = timeout ?? DefaultTimeout;
+        Argument.IsPositive(limit);
 
         try
         {
-            await Argument
-                .IsNotNull(task)
-                .WaitAsync(limit, TestContext.Current.CancellationToken)
-                .ConfigureAwait(false);
+            await checkedTask.WaitAsync(limit, TestContext.Current.CancellationToken).ConfigureAwait(false);
         }
-        // The guard keeps a TimeoutException the awaited task itself threw as that task's own outcome.
-        catch (TimeoutException e) when (!task.IsCompleted)
+        // Check exception identity rather than !task.IsCompleted so a task completing right after WaitAsync timed out
+        // still gets the contextualized timeout message, while a TimeoutException thrown by task itself passes through.
+        catch (TimeoutException e)
+            when (!(checkedTask.IsFaulted && ReferenceEquals(checkedTask.Exception?.InnerException, e)))
         {
             throw _Timeout(expression, limit, e);
         }
@@ -66,17 +68,18 @@ public static class HeadlessTestTaskExtensions
         [CallerArgumentExpression(nameof(task))] string? expression = null
     )
     {
+        var checkedTask = Argument.IsNotNull(task);
         var limit = timeout ?? DefaultTimeout;
+        Argument.IsPositive(limit);
 
         try
         {
-            return await Argument
-                .IsNotNull(task)
-                .WaitAsync(limit, TestContext.Current.CancellationToken)
-                .ConfigureAwait(false);
+            return await checkedTask.WaitAsync(limit, TestContext.Current.CancellationToken).ConfigureAwait(false);
         }
-        // The guard keeps a TimeoutException the awaited task itself threw as that task's own outcome.
-        catch (TimeoutException e) when (!task.IsCompleted)
+        // Check exception identity rather than !task.IsCompleted so a task completing right after WaitAsync timed out
+        // still gets the contextualized timeout message, while a TimeoutException thrown by task itself passes through.
+        catch (TimeoutException e)
+            when (!(checkedTask.IsFaulted && ReferenceEquals(checkedTask.Exception?.InnerException, e)))
         {
             throw _Timeout(expression, limit, e);
         }
@@ -89,7 +92,10 @@ public static class HeadlessTestTaskExtensions
         [CallerArgumentExpression(nameof(task))] string? expression = null
     )
     {
-        return task.AsTask().Bounded(timeout, expression);
+        var limit = timeout ?? DefaultTimeout;
+        Argument.IsPositive(limit);
+
+        return task.AsTask().Bounded(limit, expression);
     }
 
     /// <inheritdoc cref="Bounded{T}(Task{T}, TimeSpan?, string?)"/>
@@ -99,7 +105,10 @@ public static class HeadlessTestTaskExtensions
         [CallerArgumentExpression(nameof(task))] string? expression = null
     )
     {
-        return task.AsTask().Bounded(timeout, expression);
+        var limit = timeout ?? DefaultTimeout;
+        Argument.IsPositive(limit);
+
+        return task.AsTask().Bounded(limit, expression);
     }
 
     private static TimeoutException _Timeout(string? expression, TimeSpan limit, TimeoutException inner)

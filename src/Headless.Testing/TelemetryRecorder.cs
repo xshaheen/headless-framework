@@ -46,6 +46,7 @@ public sealed class TelemetryRecorder : IDisposable
             {
                 ShouldListenTo = source => string.Equals(source.Name, _sourceName, StringComparison.Ordinal),
                 Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
+                SampleUsingParentId = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
                 ActivityStopped = _activities.Enqueue,
             };
             ActivitySource.AddActivityListener(_activityListener);
@@ -145,14 +146,18 @@ public sealed class TelemetryRecorder : IDisposable
 
     private void _Record(Instrument instrument, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
     {
+        KeyValuePair<string, object?>[] rawTags = [.. tags];
         var copy = new Dictionary<string, object?>(StringComparer.Ordinal);
 
-        foreach (var tag in tags)
+        foreach (var tag in rawTags)
         {
-            copy[tag.Key] = tag.Value;
+            if (tag.Key is not null)
+            {
+                copy[tag.Key] = tag.Value;
+            }
         }
 
-        _measurements.Enqueue(new Measurement(instrument.Name, instrument.Unit, value, copy));
+        _measurements.Enqueue(new Measurement(instrument.Name, instrument.Unit, value, copy) { RawTags = rawTags });
     }
 
     /// <summary>One captured measurement: the instrument that recorded it and the value with its tags.</summary>
@@ -164,11 +169,15 @@ public sealed class TelemetryRecorder : IDisposable
     /// <see cref="long" /> beyond 2^53 and a <see cref="decimal" /> with more than about 15 significant digits are
     /// rounded to the nearest <see cref="double" />.
     /// </param>
-    /// <param name="Tags">The measurement's tags, keyed by tag name.</param>
+    /// <param name="Tags">The measurement's non-null-keyed tags, keyed by tag name (last value wins on duplicate keys).</param>
     public sealed record Measurement(
         string Instrument,
         string? Unit,
         double Value,
         IReadOnlyDictionary<string, object?> Tags
-    );
+    )
+    {
+        /// <summary>All tag key-value pairs emitted with the measurement in emission order, including duplicate or null keys.</summary>
+        public IReadOnlyList<KeyValuePair<string, object?>> RawTags { get; init; } = [];
+    }
 }

@@ -42,7 +42,8 @@ public static class TenantIsolationHttpAssertions
 
     /// <summary>
     /// Sends a GET for <paramref name="crossTenantUri"/> and one for <paramref name="missingUri"/>, and asserts both
-    /// answer 404 with the same content type and the same body once per-request members are removed.
+    /// answer 404 with the same content type, entity-metadata headers (<c>ETag</c>, <c>Last-Modified</c>,
+    /// <c>Location</c>), and body once per-request members are removed.
     /// </summary>
     /// <param name="client">A client authenticated as the probing tenant.</param>
     /// <param name="crossTenantUri">A URI naming a resource another tenant owns.</param>
@@ -53,6 +54,9 @@ public static class TenantIsolationHttpAssertions
     /// </param>
     /// <param name="cancellationToken">Cancels the requests.</param>
     /// <returns>A task that faults with an assertion failure when the convention does not hold.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="crossTenantUri"/> and <paramref name="missingUri"/> are equal.
+    /// </exception>
     public static Task ShouldAnswerNotFoundAcrossTenantsAsync(
         HttpClient client,
         string crossTenantUri,
@@ -63,6 +67,14 @@ public static class TenantIsolationHttpAssertions
     {
         Argument.IsNotNullOrWhiteSpace(crossTenantUri);
         Argument.IsNotNullOrWhiteSpace(missingUri);
+
+        if (string.Equals(crossTenantUri, missingUri, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"crossTenantUri and missingUri must refer to different resources (both were \"{crossTenantUri}\").",
+                nameof(missingUri)
+            );
+        }
 
         return ShouldAnswerNotFoundAcrossTenantsAsync(
             client,
@@ -75,8 +87,9 @@ public static class TenantIsolationHttpAssertions
 
     /// <summary>
     /// Sends the request <paramref name="crossTenantRequest"/> builds and the one <paramref name="missingRequest"/>
-    /// builds, and asserts both answer 404 with the same content type and the same body once per-request members
-    /// are removed. Use this overload for verbs other than GET or requests with a body.
+    /// builds, and asserts both answer 404 with the same content type, entity-metadata headers (<c>ETag</c>,
+    /// <c>Last-Modified</c>, <c>Location</c>), and body once per-request members are removed. Use this overload for
+    /// verbs other than GET or requests with a body.
     /// </summary>
     /// <param name="client">A client authenticated as the probing tenant.</param>
     /// <param name="crossTenantRequest">Builds a request for a resource another tenant owns.</param>
@@ -86,6 +99,9 @@ public static class TenantIsolationHttpAssertions
     /// </param>
     /// <param name="cancellationToken">Cancels the requests.</param>
     /// <returns>A task that faults with an assertion failure when the convention does not hold.</returns>
+    /// <exception cref="ArgumentException">
+    /// Both factories build identical contentless requests with the same method, URI, and headers.
+    /// </exception>
     public static async Task ShouldAnswerNotFoundAcrossTenantsAsync(
         HttpClient client,
         Func<HttpRequestMessage> crossTenantRequest,
@@ -101,7 +117,14 @@ public static class TenantIsolationHttpAssertions
         string[] ignored = [.. _DefaultIgnoredMembers, .. ignoredMembers ?? []];
 
         // The control runs first: when a missing id is not a 404, an equal cross-tenant answer proves nothing.
-        var missing = await _SendAsync(client, missingRequest, cancellationToken).ConfigureAwait(false);
+        var missing = await _SendAsync(
+                client,
+                missingRequest,
+                previous: null,
+                previousParamName: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (_DescribeTenantContext(missing) is { } missingContext)
         {
@@ -117,7 +140,14 @@ public static class TenantIsolationHttpAssertions
             );
         }
 
-        var cross = await _SendAsync(client, crossTenantRequest, cancellationToken).ConfigureAwait(false);
+        var cross = await _SendAsync(
+                client,
+                crossTenantRequest,
+                missing.Shape,
+                nameof(missingRequest),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (_DescribeTenantContext(cross) is { } crossContext)
         {
@@ -137,6 +167,8 @@ public static class TenantIsolationHttpAssertions
                     + "another tenant's id from a missing one."
             );
         }
+
+        _AssertEntityMetadataHeadersEqual(cross, missing);
 
         var crossBody = _Normalize(cross, ignored);
         var missingBody = _Normalize(missing, ignored);
@@ -205,14 +237,74 @@ public static class TenantIsolationHttpAssertions
         return null;
     }
 
+    private static void _AssertEntityMetadataHeadersEqual(Answer cross, Answer missing)
+    {
+        _AssertHeaderEqual("ETag", cross.ETag, missing.ETag, cross.Target, missing.Target);
+        _AssertHeaderEqual("Last-Modified", cross.LastModified, missing.LastModified, cross.Target, missing.Target);
+        _AssertHeaderEqual(
+            "Location",
+            _NormalizePath(cross.Location, cross.Path),
+            _NormalizePath(missing.Location, missing.Path),
+            cross.Target,
+            missing.Target
+        );
+    }
+
+    private static void _AssertHeaderEqual(
+        string headerName,
+        string? crossValue,
+        string? missingValue,
+        string crossTarget,
+        string missingTarget
+    )
+    {
+        if (string.Equals(crossValue, missingValue, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        HttpAssertionSupport.Fail(
+            $"Expected {crossTarget} to answer like the missing id {missingTarget}, but the {headerName} headers "
+                + $"differ: {_FormatHeader(crossValue)} versus {_FormatHeader(missingValue)}. A difference in entity "
+                + "metadata lets a caller tell another tenant's id from a missing one."
+        );
+    }
+
+    private static string _FormatHeader(string? value) => value is null ? "<none>" : $"\"{value}\"";
+
+    private static string? _NormalizePath(string? value, string path)
+    {
+        if (value is null || path.Length <= 1)
+        {
+            return value;
+        }
+
+        var unescaped = Uri.UnescapeDataString(path);
+        return value
+            .Replace(path, _PathPlaceholder, StringComparison.Ordinal)
+            .Replace(unescaped, _PathPlaceholder, StringComparison.Ordinal);
+    }
+
     private static async Task<Answer> _SendAsync(
         HttpClient client,
         Func<HttpRequestMessage> createRequest,
+        RequestShape? previous,
+        string? previousParamName,
         CancellationToken cancellationToken
     )
     {
         using var request = createRequest();
         var target = $"{request.Method} {request.RequestUri}";
+        var shape = RequestShape.From(request, client.BaseAddress);
+
+        if (previous is not null && shape.IsIdenticalContentlessRequest(previous))
+        {
+            throw new ArgumentException(
+                $"crossTenantRequest and missingRequest must target different resources (both built identical contentless request \"{target}\").",
+                previousParamName
+            );
+        }
+
         using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
@@ -223,7 +315,25 @@ public static class TenantIsolationHttpAssertions
             : uri.IsAbsoluteUri ? uri.AbsolutePath
             : uri.OriginalString.Split('?')[0];
 
-        return new Answer(target, path, response.StatusCode, response.Content.Headers.ContentType?.MediaType, body);
+        var etag = response.Headers.TryGetValues("ETag", out var etagValues) ? string.Join(", ", etagValues) : null;
+        var lastModified = response.Content.Headers.TryGetValues("Last-Modified", out var lastModifiedValues)
+            ? string.Join(", ", lastModifiedValues)
+            : null;
+        var location = response.Headers.TryGetValues("Location", out var locationValues)
+            ? string.Join(", ", locationValues)
+            : null;
+
+        return new Answer(
+            target,
+            path,
+            response.StatusCode,
+            response.Content.Headers.ContentType?.MediaType,
+            body,
+            etag,
+            lastModified,
+            location,
+            shape
+        );
     }
 
     private static object _Normalize(Answer answer, string[] ignored)
@@ -314,5 +424,48 @@ public static class TenantIsolationHttpAssertions
 
     private static string _Display(object body) => body is JsonNode node ? node.ToJsonString() : $"\"{body}\"";
 
-    private sealed record Answer(string Target, string Path, HttpStatusCode Status, string? MediaType, string Body);
+    private sealed record Answer(
+        string Target,
+        string Path,
+        HttpStatusCode Status,
+        string? MediaType,
+        string Body,
+        string? ETag,
+        string? LastModified,
+        string? Location,
+        RequestShape Shape
+    );
+
+    private sealed record RequestShape(
+        HttpMethod Method,
+        string Uri,
+        bool HasContent,
+        (string Name, string Value)[] Headers
+    )
+    {
+        public static RequestShape From(HttpRequestMessage request, Uri? baseAddress)
+        {
+            var resolved =
+                request.RequestUri is null ? string.Empty
+                : request.RequestUri.IsAbsoluteUri ? request.RequestUri.OriginalString
+                : baseAddress is not null ? new Uri(baseAddress, request.RequestUri).OriginalString
+                : request.RequestUri.OriginalString;
+
+            var headers = request
+                .Headers.OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(h => (h.Key.ToLowerInvariant(), string.Join(',', h.Value)))
+                .ToArray();
+
+            return new RequestShape(request.Method, resolved, request.Content is not null, headers);
+        }
+
+        public bool IsIdenticalContentlessRequest(RequestShape other)
+        {
+            return !HasContent
+                && !other.HasContent
+                && Method == other.Method
+                && string.Equals(Uri, other.Uri, StringComparison.Ordinal)
+                && Headers.AsSpan().SequenceEqual(other.Headers);
+        }
+    }
 }

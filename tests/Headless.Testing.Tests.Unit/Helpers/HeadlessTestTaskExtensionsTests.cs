@@ -105,4 +105,25 @@ public sealed class HeadlessTestTaskExtensionsTests : TestBase
     {
         HeadlessTestTaskExtensions.DefaultTimeout.Should().Be(TimeSpan.FromSeconds(30));
     }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(-100)]
+    public async Task should_reject_non_positive_or_infinite_timeout(int milliseconds)
+    {
+        var timeout = TimeSpan.FromMilliseconds(milliseconds);
+        var task = Task.CompletedTask;
+        var typedTask = Task.FromResult(1);
+
+        var actTask = () => task.Bounded(timeout);
+        var actTyped = () => typedTask.Bounded(timeout);
+        var actValue = () => ValueTask.CompletedTask.Bounded(timeout);
+        var actTypedValue = () => ValueTask.FromResult(1).Bounded(timeout);
+
+        await actTask.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await actTyped.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await actValue.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await actTypedValue.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
 }

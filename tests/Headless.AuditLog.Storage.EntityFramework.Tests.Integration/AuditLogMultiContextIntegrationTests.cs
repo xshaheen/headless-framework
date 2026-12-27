@@ -171,7 +171,11 @@ public sealed class AuditLogMultiContextIntegrationTests : TestBase
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(AuditIntegrationFixture.Now));
         services.AddSingleton<ICurrentTenant>(new TestCurrentTenant { Id = AuditIntegrationFixture.TenantId });
         services.AddSingleton<ICurrentUser>(
-            new TestCurrentUser { UserId = new Headless.Primitives.UserId(AuditIntegrationFixture.UserId) }
+            new TestCurrentUser
+            {
+                IsAuthenticated = true,
+                UserId = new Headless.Primitives.UserId(AuditIntegrationFixture.UserId),
+            }
         );
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddHeadlessDbContextServices();

@@ -235,6 +235,46 @@ public sealed class TelemetryRecorderTests : TestBase
         recorder.Of("test.amount").Should().ContainSingle().Which.Value.Should().Be(2.5);
     }
 
+    [Fact]
+    public void should_record_activities_started_with_a_string_parent_id()
+    {
+        const string name = "Headless.Testing.ParentIdTests";
+        using var recorder = new TelemetryRecorder(name);
+        using var source = new ActivitySource(name);
+
+        using (var activity = source.StartActivity("with-parent-id", ActivityKind.Server, "|legacy-parent.1."))
+        {
+            activity.Should().NotBeNull();
+        }
+
+        recorder.Activities.Should().ContainSingle().Which.OperationName.Should().Be("with-parent-id");
+    }
+
+    [Fact]
+    public void should_preserve_duplicate_tags_and_not_throw_on_null_tag_key()
+    {
+        const string name = "Headless.Testing.DuplicateNullTagTests";
+        using var recorder = new TelemetryRecorder(name);
+        using var meter = new Meter(name);
+        var counter = meter.CreateCounter<long>("test.tags");
+
+        var act = () =>
+            counter.Add(
+                1,
+                new KeyValuePair<string, object?>("dup", "a"),
+                new KeyValuePair<string, object?>("dup", "b"),
+                new KeyValuePair<string, object?>(null!, "ignored-in-dict")
+            );
+
+        act.Should().NotThrow();
+        var measurement = recorder.Of("test.tags").Should().ContainSingle().Which;
+        measurement.RawTags.Should().HaveCount(3);
+        measurement.RawTags.Should().HaveElementAt(0, new KeyValuePair<string, object?>("dup", "a"));
+        measurement.RawTags.Should().HaveElementAt(1, new KeyValuePair<string, object?>("dup", "b"));
+        measurement.RawTags.Should().HaveElementAt(2, new KeyValuePair<string, object?>(null!, "ignored-in-dict"));
+        measurement.Tags["dup"].Should().Be("b");
+    }
+
     private static ServiceProvider _CreateMetricsServices()
     {
         var services = new ServiceCollection();

@@ -94,68 +94,76 @@ public class HeadlessRedisClusterFixture()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
 
-        // Not the base start: it keeps a failure and throws it on every later use of the container, so a second start
-        // could never succeed.
-        await ImagePullRetry
-            .StartAsync(Container.StartAsync, ImagePullRetry.DefaultDelay, cancellationToken)
-            .ConfigureAwait(false);
-        await _EnsureLocalDockerHostAsync().ConfigureAwait(false);
-
-        // Before the nodes announce their ports: a restart onto other host ports loses nothing yet, because the
-        // announced addresses, slots, and MEETs below all read the ports this check settles on.
-        await PortCheck.VerifyAsync(Container, cancellationToken: cancellationToken).ConfigureAwait(false);
-        var mappedPorts = new int[PrimaryCount];
-
-        for (var i = 0; i < PrimaryCount; i++)
+        try
         {
-            mappedPorts[i] = Container.GetMappedPublicPort(_NodePort(i));
-            var busPort = _NodePort(i) + _BusPortOffset;
-
-            await _NodeCommandAsync(
-                    i,
-                    [
-                        "CONFIG",
-                        "SET",
-                        "cluster-announce-ip",
-                        _AnnouncedHost,
-                        "cluster-announce-port",
-                        _Invariant(mappedPorts[i]),
-                        "cluster-announce-bus-port",
-                        _Invariant(busPort),
-                    ],
-                    cancellationToken
-                )
+            // Not the base start: it keeps a failure and throws it on every later use of the container, so a second start
+            // could never succeed.
+            await ImagePullRetry
+                .StartAsync(Container.StartAsync, ImagePullRetry.DefaultDelay, cancellationToken)
                 .ConfigureAwait(false);
+            await _EnsureLocalDockerHostAsync().ConfigureAwait(false);
 
-            var (first, last) = _SlotRange(i);
-            await _NodeCommandAsync(
-                    i,
-                    ["CLUSTER", "ADDSLOTSRANGE", _Invariant(first), _Invariant(last)],
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // Before the nodes announce their ports: a restart onto other host ports loses nothing yet, because the
+            // announced addresses, slots, and MEETs below all read the ports this check settles on.
+            await PortCheck.VerifyAsync(Container, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var mappedPorts = new int[PrimaryCount];
+
+            for (var i = 0; i < PrimaryCount; i++)
+            {
+                mappedPorts[i] = Container.GetMappedPublicPort(_NodePort(i));
+                var busPort = _NodePort(i) + _BusPortOffset;
+
+                await _NodeCommandAsync(
+                        i,
+                        [
+                            "CONFIG",
+                            "SET",
+                            "cluster-announce-ip",
+                            _AnnouncedHost,
+                            "cluster-announce-port",
+                            _Invariant(mappedPorts[i]),
+                            "cluster-announce-bus-port",
+                            _Invariant(busPort),
+                        ],
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                var (first, last) = _SlotRange(i);
+                await _NodeCommandAsync(
+                        i,
+                        ["CLUSTER", "ADDSLOTSRANGE", _Invariant(first), _Invariant(last)],
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            // MEET dials the bus inside the container, where every node listens on the shared loopback.
+            for (var i = 1; i < PrimaryCount; i++)
+            {
+                await _NodeCommandAsync(
+                        0,
+                        [
+                            "CLUSTER",
+                            "MEET",
+                            _AnnouncedHost,
+                            _Invariant(_NodePort(i)),
+                            _Invariant(_NodePort(i) + _BusPortOffset),
+                        ],
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            _endpoints = [.. mappedPorts.Select(port => _AnnouncedHost + ":" + _Invariant(port))];
+
+            await _WaitUntilFormedAsync(mappedPorts, cancellationToken).ConfigureAwait(false);
         }
-
-        // MEET dials the bus inside the container, where every node listens on the shared loopback.
-        for (var i = 1; i < PrimaryCount; i++)
+        catch
         {
-            await _NodeCommandAsync(
-                    0,
-                    [
-                        "CLUSTER",
-                        "MEET",
-                        _AnnouncedHost,
-                        _Invariant(_NodePort(i)),
-                        _Invariant(_NodePort(i) + _BusPortOffset),
-                    ],
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            await SharedTestContainers.TryDisposeAsync(Container).ConfigureAwait(false);
+            throw;
         }
-
-        _endpoints = [.. mappedPorts.Select(port => _AnnouncedHost + ":" + _Invariant(port))];
-
-        await _WaitUntilFormedAsync(mappedPorts, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Deletes every key on every primary.</summary>

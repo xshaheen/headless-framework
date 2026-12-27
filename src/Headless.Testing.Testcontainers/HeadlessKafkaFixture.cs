@@ -87,10 +87,17 @@ public class HeadlessKafkaFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("kafka", image, string.Empty) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
-            .ConfigureAwait(false);
-        await new PublishedPortCheck(KafkaBuilder.KafkaPort, PublishedPortProbes.KafkaClusterId)
-            .VerifyAsync(_container, allowRestart: false, cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) =>
+                    new PublishedPortCheck(KafkaBuilder.KafkaPort, PublishedPortProbes.KafkaClusterId).VerifyAsync(
+                        container,
+                        allowRestart: false,
+                        ct
+                    ),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
