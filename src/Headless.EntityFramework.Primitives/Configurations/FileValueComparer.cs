@@ -163,7 +163,9 @@ internal static class HeadlessMediaComparison
             return null;
         }
 
-        var copy = new Dictionary<string, object?>(metadata.Count, metadata.Comparer);
+        // Snapshot with ordinal key comparison so change detection matches stored JSON keys even when the live
+        // dictionary uses a case-insensitive comparer.
+        var copy = new Dictionary<string, object?>(metadata.Count, StringComparer.Ordinal);
 
         foreach (var (key, value) in metadata)
         {

@@ -44,7 +44,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - A partitioned table has no default partition. Call `IAuditLogPartitions<TContext>.EnsureAsync` from a job at least monthly, or audited writes fail once the last partition's month ends. See [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
 - On SQLite, replace the default composite key `(CreatedAt, Id)` with a key on `Id`, because SQLite cannot generate values for a composite key.
 - Read `OldValues` and `NewValues` values as `JsonElement` after a round trip (`GetDecimal()`, `GetBoolean()`). Keys keep the captured property names, so `NewValues[ChangedFields[0]]` works. Enums are stored by camelCase name (`"active"`). The stored format ignores the host's JSON options. To reproduce the stored text, for example for an integrity hash, serialize with `AuditLogJson.SerializerOptions` (`Headless.AuditLog`).
-- `CaptureErrorStrategy` defaults to `Continue`: a capture failure logs an error and the save proceeds. A failure for one entity skips that entity's row. A failure of the whole capture skips the batch. Set `Throw` to abort the save instead.
+- `CaptureErrorStrategy` defaults to `Continue`: a capture failure logs an error and the save proceeds. A failure for one entity skips that entity's row. A failure of the whole capture skips the batch. Configuration errors (`OptionsValidationException`, such as a property marked `Transform` without `SensitiveValueTransformer`) always abort the save regardless of strategy. Set `Throw` to abort the save on any capture failure.
 - `MissingTransactionStrategy` defaults to `Continue`: when raw storage cannot join the caller's transaction, it writes on its own connection and logs a warning. Set `Throw` when rows for rolled-back work are unacceptable. EF storage ignores the setting. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage).
 - Count committed audit rows with the `headless.audit_log.rows.written` counter. Begin transactions through `IUnitOfWorkFactory`, not `db.Database.BeginTransactionAsync()`, or their rows are not counted. See [Metrics](#metrics).
 
@@ -52,7 +52,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 
 ### Two flavors of audit entry
 
-1. **Automatic property-level entries.** A `SaveChanges` on an audited entity writes one row per changed entity with `OldValues`, `NewValues`, `ChangedFields`, and a `ChangeType` of `Created`, `Updated`, or `Deleted`. The action is `entity.created`, `entity.updated`, `entity.deleted`, `entity.soft_deleted`, or `entity.restored`. For `Updated`, capture compares each modified property's original and current values through its EF `ValueComparer` and omits properties whose value did not move, so full-entity updates (`DbContext.Update`, ASP.NET Core Identity's `UserManager.UpdateAsync`) record only changed columns and write no row when nothing changed.
+1. **Automatic property-level entries.** A `SaveChanges` on an audited entity writes one row per changed entity with `OldValues`, `NewValues`, `ChangedFields`, and a `ChangeType` of `Created`, `Updated`, or `Deleted`. The action is `entity.created`, `entity.updated`, `entity.deleted`, `entity.soft_deleted`, or `entity.restored`. For `Updated`, capture compares each modified property's original and current values through its EF `ValueComparer` and omits properties whose value did not move, so full-entity updates (`DbContext.Update`, ASP.NET Core Identity's `UserManager.UpdateAsync`) on queried or previously saved entities record only changed columns and write no row when nothing changed. For a detached entity attached without a prior query or save on the current context (for example `DbContext.Update(detached)` or `Attach` plus `IsModified = true`), EF Core has no earlier values from the database, so capture records every modified non-excluded property in `ChangedFields` and `NewValues` (applying the same sensitive-data strategy to `NewValues`) and leaves `OldValues` `null` until that entity has been saved once on the context. Original values that the application sets on such an entity do not count as earlier values either.
 2. **Explicit business events.** `IAuditLog<TContext>.LogAsync(request)` records an event with no entity change: a read, a PII reveal, cross-tenant access, a failure. You set every field through `AuditLogWriteRequest`, including `Action` (such as `"pii.revealed"` or `"report.downloaded"`) and an optional `Data` payload. The row has no `OldValues` and no `ChangeType`. `IAuditLogWriter<TContext>.WriteAsync(request)` records the same kind of row but commits it at once. See [Standalone writes](#standalone-writes).
 
 ### What gets captured
@@ -101,6 +101,8 @@ db.Model.GetAuditPolicies(options)
 ### Scope and unit-of-work
 
 With EF storage, audit rows join the same `DbContext` and commit in the same transaction as the entity changes. A rollback removes both. When every row's entity id is known at capture (client-assigned keys, updates, deletes), the rows save in the same `SaveChanges` call. Rows for store-generated keys save in a second call after the key exists. The `SaveChanges` return value never counts audit rows.
+
+A save with `acceptAllChangesOnSuccess: false` records the generated key too. As in plain EF Core, the entity itself keeps its default key until you accept the changes, so read the key from its entry: `db.Entry(order).Property(x => x.Id).CurrentValue`. When you roll back and repeat such a save, its audit rows record the keys of the repeated save.
 
 With raw storage, atomicity depends on joining the caller's transaction. See the next section.
 
@@ -470,7 +472,7 @@ var page = await readAuditLog.QueryAsync(
 | `EntityFilter` | `null` | Returns `true` to exclude a type. Cached per type. |
 | `PropertyFilter` | `null` | Returns `true` to exclude a property. Receives the dotted path for a complex type's property. Cached per `(Type, propertyName)`. |
 | `DefaultExcludedProperties` | `ConcurrencyStamp`, `CreatedAt`, `UpdatedAt`, `DeletedAt`, `RestoredAt`, `CreatedById`, `UpdatedById`, `DeletedById`, `RestoredById` | Property names capture skips. Add or remove entries. |
-| `CaptureErrorStrategy` | `Continue` | `Continue` logs an error and saves. `Throw` aborts the save. |
+| `CaptureErrorStrategy` | `Continue` | `Continue` logs an error and saves. `Throw` aborts the save. Configuration errors (`OptionsValidationException`) always abort the save. |
 | `MissingTransactionStrategy` | `Continue` | Raw storage only. See [Transaction enrollment on raw storage](#transaction-enrollment-on-raw-storage). |
 
 ---

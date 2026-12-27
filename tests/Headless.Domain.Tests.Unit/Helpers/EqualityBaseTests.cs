@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Headless.Domain;
 
 namespace Tests.Helpers;
@@ -174,5 +175,47 @@ public sealed class EqualityBaseTests
         object item2 = "not an IdEqualityItem";
 
         item1.Equals(item2).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_handle_null_reference_type_id_when_comparing_entities_and_aggregate_roots()
+    {
+        var leftEntity = new StringIdEntity { Id = null! };
+        var rightEntity = new StringIdEntity { Id = null! };
+        var populatedEntity = new StringIdEntity("entity-1");
+
+        leftEntity.Equals(rightEntity).Should().BeTrue();
+        (leftEntity == rightEntity).Should().BeTrue();
+        leftEntity.GetHashCode().Should().Be(rightEntity.GetHashCode());
+        leftEntity.Equals(populatedEntity).Should().BeFalse();
+        populatedEntity.Equals(leftEntity).Should().BeFalse();
+
+        var leftRoot = new StringIdAggregateRoot { Id = null! };
+        var rightRoot = new StringIdAggregateRoot { Id = null! };
+        var populatedRoot = new StringIdAggregateRoot("root-1");
+
+        leftRoot.Equals(rightRoot).Should().BeTrue();
+        (leftRoot == rightRoot).Should().BeTrue();
+        leftRoot.GetHashCode().Should().Be(rightRoot.GetHashCode());
+        leftRoot.Equals(populatedRoot).Should().BeFalse();
+        populatedRoot.Equals(leftRoot).Should().BeFalse();
+    }
+
+    private sealed class StringIdEntity : Entity<string>
+    {
+        public StringIdEntity() { }
+
+        [SetsRequiredMembers]
+        public StringIdEntity(string id)
+            : base(id) { }
+    }
+
+    private sealed class StringIdAggregateRoot : AggregateRoot<string>
+    {
+        public StringIdAggregateRoot() { }
+
+        [SetsRequiredMembers]
+        public StringIdAggregateRoot(string id)
+            : base(id) { }
     }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Linq.Expressions;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Testing;
 using Headless.Testing.Tests;
@@ -96,6 +97,342 @@ public sealed class CountPerMonthExtensionsTests : TestBase
 
         // then
         distinctDates.Should().Be(sameDates);
+    }
+
+    [Fact]
+    public async Task should_count_per_month_when_selecting_nested_properties()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+
+        var dateOnlyBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.Period.StartDate,
+                new DateOnly(2026, 1, 15),
+                new DateOnly(2026, 4, 20),
+                AbortToken
+            )
+        ).ToArray();
+
+        dateOnlyBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateOnly(new DateOnly(2026, 2, 1), 2),
+                new EntityPerDateOnly(new DateOnly(2026, 3, 1), 1),
+                new EntityPerDateOnly(new DateOnly(2026, 4, 1), 0)
+            );
+
+        var offset = TimeSpan.FromHours(2);
+        var offsetBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.Period.CreatedAt,
+                new DateTimeOffset(2026, 1, 15, 0, 0, 0, offset),
+                new DateTimeOffset(2026, 4, 20, 0, 0, 0, offset),
+                AbortToken
+            )
+        ).ToArray();
+
+        offsetBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 2, 1, 0, 0, 0, offset), 2),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 3, 1, 0, 0, 0, offset), 1),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 4, 1, 0, 0, 0, offset), 0)
+            );
+    }
+
+    [Fact]
+    public async Task should_reject_null_property_selector_when_counting_per_month()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+
+        Func<Task> dateOnlyAction = async () =>
+            await fixture.Context.Rows.CountPerMonthAsync(
+                (Expression<Func<MonthCountRow, DateOnly>>)null!,
+                new DateOnly(2026, 1, 1),
+                new DateOnly(2026, 2, 1),
+                AbortToken
+            );
+
+        Func<Task> offsetAction = async () =>
+            await fixture.Context.Rows.CountPerMonthAsync(
+                (Expression<Func<MonthCountRow, DateTimeOffset>>)null!,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero),
+                AbortToken
+            );
+
+        await dateOnlyAction.Should().ThrowAsync<ArgumentNullException>().WithParameterName("propSelector");
+        await offsetAction.Should().ThrowAsync<ArgumentNullException>().WithParameterName("propSelector");
+    }
+
+    [Fact]
+    public async Task should_count_per_month_at_min_and_max_date_only_boundaries()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+        await fixture.Context.Rows.AddRangeAsync(
+            [
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(0001, 2, 10),
+                    DateTimeOffsetValue = new DateTimeOffset(0001, 2, 10, 0, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(0001, 2, 10),
+                        CreatedAt = new DateTimeOffset(0001, 2, 10, 0, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(9999, 12, 15),
+                    DateTimeOffsetValue = new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(9999, 12, 15),
+                        CreatedAt = new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero),
+                    },
+                },
+            ],
+            AbortToken
+        );
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        var minBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateOnlyValue,
+                DateOnly.MinValue,
+                new DateOnly(0001, 3, 15),
+                AbortToken
+            )
+        ).ToArray();
+
+        minBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateOnly(new DateOnly(0001, 2, 1), 1),
+                new EntityPerDateOnly(new DateOnly(0001, 3, 1), 0)
+            );
+
+        var maxBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateOnlyValue,
+                new DateOnly(9999, 10, 15),
+                DateOnly.MaxValue,
+                AbortToken
+            )
+        ).ToArray();
+
+        maxBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateOnly(new DateOnly(9999, 11, 1), 0),
+                new EntityPerDateOnly(new DateOnly(9999, 12, 1), 1)
+            );
+
+        var emptyMin = await fixture.Context.Rows.CountPerMonthAsync(
+            static row => row.DateOnlyValue,
+            DateOnly.MinValue,
+            DateOnly.MinValue,
+            AbortToken
+        );
+        var emptyMax = await fixture.Context.Rows.CountPerMonthAsync(
+            static row => row.DateOnlyValue,
+            DateOnly.MaxValue,
+            DateOnly.MaxValue,
+            AbortToken
+        );
+
+        emptyMin.Should().BeEmpty();
+        emptyMax.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_count_per_month_at_min_and_max_date_time_offset_boundaries()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+        await fixture.Context.Rows.AddRangeAsync(
+            [
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(0001, 2, 10),
+                    DateTimeOffsetValue = new DateTimeOffset(0001, 2, 10, 0, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(0001, 2, 10),
+                        CreatedAt = new DateTimeOffset(0001, 2, 10, 0, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(9999, 12, 15),
+                    DateTimeOffsetValue = new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(9999, 12, 15),
+                        CreatedAt = new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero),
+                    },
+                },
+            ],
+            AbortToken
+        );
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        var minBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                DateTimeOffset.MinValue,
+                new DateTimeOffset(0001, 3, 15, 0, 0, 0, TimeSpan.Zero),
+                AbortToken
+            )
+        ).ToArray();
+
+        minBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(0001, 2, 1, 0, 0, 0, TimeSpan.Zero), 1),
+                new EntityPerDateTimeOffset(new DateTimeOffset(0001, 3, 1, 0, 0, 0, TimeSpan.Zero), 0)
+            );
+
+        var offset = TimeSpan.FromHours(2);
+        var minPositiveOffsetBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(0001, 1, 1, 5, 0, 0, offset),
+                new DateTimeOffset(0001, 3, 15, 0, 0, 0, offset),
+                AbortToken
+            )
+        ).ToArray();
+
+        minPositiveOffsetBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(0001, 2, 1, 0, 0, 0, offset), 1),
+                new EntityPerDateTimeOffset(new DateTimeOffset(0001, 3, 1, 0, 0, 0, offset), 0)
+            );
+
+        var maxBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(9999, 10, 15, 0, 0, 0, TimeSpan.Zero),
+                DateTimeOffset.MaxValue,
+                AbortToken
+            )
+        ).ToArray();
+
+        maxBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 11, 1, 0, 0, 0, TimeSpan.Zero), 0),
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 12, 1, 0, 0, 0, TimeSpan.Zero), 1)
+            );
+
+        var maxPositiveOffsetBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(9999, 10, 15, 0, 0, 0, offset),
+                DateTimeOffset.MaxValue,
+                AbortToken
+            )
+        ).ToArray();
+
+        maxPositiveOffsetBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 11, 1, 0, 0, 0, offset), 0),
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 12, 1, 0, 0, 0, offset), 1)
+            );
+    }
+
+    [Fact]
+    public async Task should_bucket_date_time_offset_rows_in_start_offset_across_month_boundaries()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+        fixture.Context.Rows.RemoveRange(fixture.Context.Rows);
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        await fixture.Context.Rows.AddRangeAsync(
+            [
+                // 2026-02-01T01:00:00+02:00 (Feb in +02:00, Jan in UTC and -05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 2, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 1, 31, 23, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 2, 1),
+                        CreatedAt = new DateTimeOffset(2026, 1, 31, 23, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                // 2026-02-28T23:00:00+02:00 (Feb in +02:00, Mar in stored +05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 2, 28),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 3, 1, 2, 0, 0, TimeSpan.FromHours(5)),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 2, 28),
+                        CreatedAt = new DateTimeOffset(2026, 3, 1, 2, 0, 0, TimeSpan.FromHours(5)),
+                    },
+                },
+                // 2026-03-01T01:00:00+02:00 (Mar in +02:00, Feb in UTC and -05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 3, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 2, 28, 23, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 3, 1),
+                        CreatedAt = new DateTimeOffset(2026, 2, 28, 23, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                // 2026-03-31T21:00:00-05:00 (Mar in -05:00, Apr in UTC and +02:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 4, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 4, 1, 2, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 4, 1),
+                        CreatedAt = new DateTimeOffset(2026, 4, 1, 2, 0, 0, TimeSpan.Zero),
+                    },
+                },
+            ],
+            AbortToken
+        );
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        var plusTwo = TimeSpan.FromHours(2);
+        var plusTwoBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(2026, 1, 15, 0, 0, 0, plusTwo),
+                new DateTimeOffset(2026, 3, 15, 0, 0, 0, plusTwo),
+                AbortToken
+            )
+        ).ToArray();
+
+        plusTwoBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 2, 1, 0, 0, 0, plusTwo), 2),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 3, 1, 0, 0, 0, plusTwo), 1)
+            );
+
+        var minusFive = TimeSpan.FromHours(-5);
+        var minusFiveBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(2026, 1, 15, 0, 0, 0, minusFive),
+                new DateTimeOffset(2026, 3, 15, 0, 0, 0, minusFive),
+                AbortToken
+            )
+        ).ToArray();
+
+        minusFiveBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 2, 1, 0, 0, 0, minusFive), 2),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 3, 1, 0, 0, 0, minusFive), 1)
+            );
     }
 
     private static async Task<int> _CompilationsAsync(MonthCountFixture fixture, Func<int, DateOnly> start)
@@ -196,21 +533,41 @@ public sealed class CountPerMonthExtensionsTests : TestBase
                         {
                             DateOnlyValue = new DateOnly(2026, 2, 2),
                             DateTimeOffsetValue = new DateTimeOffset(2026, 2, 2, 0, 0, 0, TimeSpan.FromHours(2)),
+                            Period = new DatePeriod
+                            {
+                                StartDate = new DateOnly(2026, 2, 2),
+                                CreatedAt = new DateTimeOffset(2026, 2, 2, 0, 0, 0, TimeSpan.FromHours(2)),
+                            },
                         },
                         new MonthCountRow
                         {
                             DateOnlyValue = new DateOnly(2026, 2, 20),
                             DateTimeOffsetValue = new DateTimeOffset(2026, 2, 20, 0, 0, 0, TimeSpan.FromHours(2)),
+                            Period = new DatePeriod
+                            {
+                                StartDate = new DateOnly(2026, 2, 20),
+                                CreatedAt = new DateTimeOffset(2026, 2, 20, 0, 0, 0, TimeSpan.FromHours(2)),
+                            },
                         },
                         new MonthCountRow
                         {
                             DateOnlyValue = new DateOnly(2026, 3, 5),
                             DateTimeOffsetValue = new DateTimeOffset(2026, 3, 5, 0, 0, 0, TimeSpan.FromHours(2)),
+                            Period = new DatePeriod
+                            {
+                                StartDate = new DateOnly(2026, 3, 5),
+                                CreatedAt = new DateTimeOffset(2026, 3, 5, 0, 0, 0, TimeSpan.FromHours(2)),
+                            },
                         },
                         new MonthCountRow
                         {
                             DateOnlyValue = new DateOnly(2026, 5, 1),
                             DateTimeOffsetValue = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.FromHours(2)),
+                            Period = new DatePeriod
+                            {
+                                StartDate = new DateOnly(2026, 5, 1),
+                                CreatedAt = new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.FromHours(2)),
+                            },
                         },
                     ],
                     cancellationToken
@@ -239,15 +596,30 @@ public sealed class CountPerMonthExtensionsTests : TestBase
     {
         public DbSet<MonthCountRow> Rows => Set<MonthCountRow>();
 
-        // SQLite cannot compare DateTimeOffset columns; a binary column keeps the date-range predicate translatable.
+        // SQLite cannot compare DateTimeOffset columns; storing UTC ticks in the high bits keeps range predicates
+        // comparing instants (matching PostgreSQL/SQL Server) while preserving each row's stored offset.
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder
-                .Entity<MonthCountRow>()
-                .Property(x => x.DateTimeOffsetValue)
-                .HasConversion(new DateTimeOffsetToBinaryConverter());
+            var entity = modelBuilder.Entity<MonthCountRow>();
+            entity.Property(x => x.DateTimeOffsetValue).HasConversion(new UtcOrderedDateTimeOffsetConverter());
+            entity.ComplexProperty(
+                x => x.Period,
+                period =>
+                {
+                    period.Property(x => x.CreatedAt).HasConversion(new UtcOrderedDateTimeOffsetConverter());
+                }
+            );
         }
     }
+
+    private sealed class UtcOrderedDateTimeOffsetConverter()
+        : ValueConverter<DateTimeOffset, long>(
+            v => ((v.UtcTicks / 1000) << 11) | ((long)v.Offset.TotalMinutes & 0x7FF),
+            v =>
+                new DateTimeOffset(new DateTime((v >> 11) * 1000, DateTimeKind.Utc)).ToOffset(
+                    TimeSpan.FromMinutes((int)(v << 53 >> 53))
+                )
+        );
 
     private sealed class MonthCountRow
     {
@@ -256,6 +628,15 @@ public sealed class CountPerMonthExtensionsTests : TestBase
         public DateOnly DateOnlyValue { get; init; }
 
         public DateTimeOffset DateTimeOffsetValue { get; init; }
+
+        public required DatePeriod Period { get; init; }
+    }
+
+    private sealed class DatePeriod
+    {
+        public DateOnly StartDate { get; init; }
+
+        public DateTimeOffset CreatedAt { get; init; }
     }
 
     private sealed class CompilationCounter

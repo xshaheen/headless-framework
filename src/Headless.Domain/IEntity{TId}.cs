@@ -40,7 +40,7 @@ public abstract class Entity<TId> : Entity, IEntity<TId>
     /// <inheritdoc/>
     protected override bool EqualityComponentsEqual(Entity other)
     {
-        return Id.Equals(((Entity<TId>)other).Id);
+        return EqualityComparer<TId>.Default.Equals(Id, ((Entity<TId>)other).Id);
     }
 
     /// <inheritdoc/>
