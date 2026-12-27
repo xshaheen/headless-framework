@@ -210,6 +210,7 @@ public sealed class AmazonSqsQueueTransportTests : TestBase
         var result = await transport.SendAsync(new TransportMessage(headers, "payload"u8.ToArray()), AbortToken);
 
         result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
         client.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -238,7 +239,97 @@ public sealed class AmazonSqsQueueTransportTests : TestBase
         var result = await transport.SendAsync(new TransportMessage(headers, "payload"u8.ToArray()), AbortToken);
 
         result.Succeeded.Should().BeFalse();
+        result.IsPermanent.Should().BeTrue();
         client.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        "a-very-long-message-id-"
+            + "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    )]
+    [InlineData("message id with spaces")]
+    [InlineData("message-id-unicode-é")]
+    public async Task should_hash_fifo_deduplication_id_when_message_id_exceeds_aws_limits(string messageId)
+    {
+        await using var transport = new AmazonSqsQueueTransport(
+            Substitute.For<ILogger<AmazonSqsQueueTransport>>(),
+            _CreateOptions()
+        );
+        var client = Substitute.For<IAmazonSQS>();
+        _SetSqsClient(transport, client);
+        _SetQueueUrl(transport, "queue-orders.fifo", "https://sqs.local/orders.fifo");
+        var sent = new List<SendMessageRequest>();
+        client
+            .SendMessageAsync(Arg.Any<SendMessageRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                sent.Add(call.Arg<SendMessageRequest>());
+                return new SendMessageResponse { MessageId = "msg-123" };
+            });
+
+        var message = new TransportMessage(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = messageId,
+                [Headers.MessageName] = "orders.fifo",
+            },
+            "payload"u8.ToArray()
+        );
+
+        var first = await transport.SendAsync(message, AbortToken);
+        var second = await transport.SendAsync(message, AbortToken);
+
+        first.Succeeded.Should().BeTrue();
+        second.Succeeded.Should().BeTrue();
+        sent.Should().HaveCount(2);
+        var dedupId = sent[0].MessageDeduplicationId;
+        dedupId.Should().StartWith("sha256:");
+        dedupId.Length.Should().BeLessThanOrEqualTo(128);
+        dedupId.Should().MatchRegex(@"^[\x21-\x7E]+$");
+        sent[1].MessageDeduplicationId.Should().Be(dedupId);
+
+        var restored = SqsHeaderCodec.Decode(sent[0].MessageAttributes);
+        restored[Headers.MessageId].Should().Be(messageId);
+    }
+
+    [Fact]
+    public async Task should_preserve_cancellation_when_disposed_during_queue_lookup()
+    {
+        var transport = new AmazonSqsQueueTransport(
+            Substitute.For<ILogger<AmazonSqsQueueTransport>>(),
+            _CreateOptions()
+        );
+        var client = Substitute.For<IAmazonSQS>();
+        _SetSqsClient(transport, client);
+
+        var lookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lookupBlock = new TaskCompletionSource<GetQueueUrlResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        client
+            .GetQueueUrlAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var token = call.Arg<CancellationToken>();
+                lookupStarted.TrySetResult();
+                return lookupBlock.Task.WaitAsync(token);
+            });
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var sendTask = transport.SendAsync(
+            new TransportMessage(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [Headers.MessageName] = "orders" },
+                "payload"u8.ToArray()
+            ),
+            cts.Token
+        );
+        await lookupStarted.Task.WaitAsync(AbortToken);
+
+        await transport.DisposeAsync();
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => sendTask).Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]

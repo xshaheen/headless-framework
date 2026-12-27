@@ -58,11 +58,12 @@ internal static class AzureServiceBusTopology
         AzureServiceBusMessagingOptions options,
         string topicPath,
         string subscriptionName,
-        TimeSpan autoDeleteOnIdle
+        TimeSpan autoDeleteOnIdle,
+        bool? requiresSession = null
     ) =>
         new(topicPath, subscriptionName)
         {
-            RequiresSession = options.EnableSessions,
+            RequiresSession = requiresSession ?? options.EnableSessions,
             AutoDeleteOnIdle = autoDeleteOnIdle,
             LockDuration = options.SubscriptionMessageLockDuration,
             DefaultMessageTimeToLive = options.SubscriptionDefaultMessageTimeToLive,
@@ -186,11 +187,18 @@ internal static class AzureServiceBusTopology
         {
             if (!ruleNames.Contains(rule.Name, StringComparer.Ordinal))
             {
-                await administration
-                    .DeleteRuleAsync(topicPath, subscriptionName, rule.Name, cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await administration
+                        .DeleteRuleAsync(topicPath, subscriptionName, rule.Name, cancellationToken)
+                        .ConfigureAwait(false);
 
-                logger?.RuleRemoved(rule.Name);
+                    logger?.RuleRemoved(rule.Name);
+                }
+                catch (ServiceBusException e) when (IsNotFound(e))
+                {
+                    // Another deploy step or runtime subscription already removed this rule.
+                }
 
                 continue;
             }

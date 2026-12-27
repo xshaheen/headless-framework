@@ -14,9 +14,8 @@ namespace Headless.Messaging.Kafka;
 /// registered Queue-lane message, created with <see cref="KafkaMessagingOptions.TopicOptions"/>.
 /// </summary>
 /// <remarks>
-/// Consumer groups are not provisioned: Kafka creates a group when its first member joins. A wildcard subscription
-/// matches topics its publishers' deployments create, so it adds none, and a subscription an <c>IRuntimeSubscriber</c>
-/// adds is not in the topology at all.
+/// Consumer groups are not provisioned: Kafka creates a group when its first member joins. A subscription an
+/// <c>IRuntimeSubscriber</c> adds is not in the topology at all.
 /// </remarks>
 internal sealed class KafkaTopologyProvisioner(
     IOptions<KafkaMessagingOptions> options,
@@ -168,7 +167,7 @@ internal sealed class KafkaTopologyProvisioner(
                 continue;
             }
 
-            foreach (var messageName in subscription.MessageNames.Where(static name => !KafkaTopics.IsWildcard(name)))
+            foreach (var messageName in subscription.MessageNames)
             {
                 _Add(topics, KafkaPhysicalAddress.Topic(hostPrefix, messageName), owned: true);
             }
@@ -176,7 +175,7 @@ internal sealed class KafkaTopologyProvisioner(
 
         foreach (var message in topology.Messages)
         {
-            if (message.Lane is MessageLane.Queue && !KafkaTopics.IsWildcard(message.MessageName))
+            if (message.Lane is MessageLane.Queue)
             {
                 _Add(topics, KafkaPhysicalAddress.Topic(hostPrefix, message.MessageName), owned: false);
             }
@@ -203,8 +202,7 @@ internal sealed class KafkaTopologyProvisioner(
                 .Select(static topic => topic.Name),
         ];
 
-    private IAdminClient _CreateAdminClient() =>
-        _adminClientFactory(new AdminClientConfig(_options.MainConfig) { BootstrapServers = _options.Servers });
+    private IAdminClient _CreateAdminClient() => _adminClientFactory(KafkaTopics.BuildAdminConfig(_options));
 }
 
 /// <summary>One shared topic the topology needs.</summary>
@@ -220,9 +218,55 @@ internal sealed record KafkaTopologyTopic(string Name)
 /// <summary>The topic operations <c>resources provision</c> and a runtime subscription share.</summary>
 internal static class KafkaTopics
 {
-    /// <summary>Returns whether a message name is a wildcard, which subscribes by pattern instead of naming a topic.</summary>
-    public static bool IsWildcard(string messageName) =>
-        messageName.Contains('*', StringComparison.Ordinal) || messageName.Contains('#', StringComparison.Ordinal);
+    private const string _DotNetProducerPrefix = "dotnet.producer.";
+    private const string _DotNetConsumerPrefix = "dotnet.consumer.";
+
+    /// <summary>
+    /// Copies <see cref="KafkaMessagingOptions.MainConfig"/> into a fresh dictionary, stripping client-specific
+    /// <c>dotnet.producer.*</c> or <c>dotnet.consumer.*</c> entries that other Confluent.Kafka client constructors reject.
+    /// </summary>
+    public static Dictionary<string, string> CopyMainConfig(
+        KafkaMessagingOptions options,
+        bool includeProducerDotNet,
+        bool includeConsumerDotNet
+    )
+    {
+        var copy = new Dictionary<string, string>(options.MainConfig.Count, StringComparer.Ordinal);
+
+        foreach (var (key, value) in options.MainConfig)
+        {
+            if (!includeProducerDotNet && key.StartsWith(_DotNetProducerPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!includeConsumerDotNet && key.StartsWith(_DotNetConsumerPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            copy[key] = value;
+        }
+
+        return copy;
+    }
+
+    /// <summary>Returns the effective Kafka bootstrap servers string, honoring <c>MainConfig["bootstrap.servers"]</c>.</summary>
+    public static string ResolveBootstrapServers(KafkaMessagingOptions options) =>
+        options.MainConfig.TryGetValue("bootstrap.servers", out var bootstrapServers)
+        && !string.IsNullOrWhiteSpace(bootstrapServers)
+            ? bootstrapServers
+            : options.Servers;
+
+    /// <summary>Builds a defensive <see cref="AdminClientConfig"/> that never mutates <see cref="KafkaMessagingOptions.MainConfig"/>.</summary>
+    public static AdminClientConfig BuildAdminConfig(KafkaMessagingOptions options)
+    {
+        var config = new AdminClientConfig(
+            CopyMainConfig(options, includeProducerDotNet: false, includeConsumerDotNet: false)
+        );
+        config.BootstrapServers ??= options.Servers;
+        return config;
+    }
 
     public static IAdminClient BuildAdminClient(AdminClientConfig config) => new AdminClientBuilder(config).Build();
 

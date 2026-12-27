@@ -43,15 +43,25 @@ internal sealed class AzureServiceBusQueueTransport(
             return OperateResult.Failed(new ObjectDisposedException(nameof(AzureServiceBusQueueTransport)));
         }
 
+        string queueName;
+        Azure.Messaging.ServiceBus.ServiceBusMessage message;
         try
         {
-            var queueName = AzureServiceBusPhysicalAddress.Queue(busOptions.Value.HostPrefix, transportMessage.Name);
-            var message = AzureServiceBusMessageBuilder.Build(
+            queueName = AzureServiceBusPhysicalAddress.Queue(busOptions.Value.HostPrefix, transportMessage.Name);
+            message = AzureServiceBusMessageBuilder.Build(
                 transportMessage,
                 MessageLane.Queue,
                 busOptions.Value.EnableSessions,
                 _timeProvider.GetUtcNow()
             );
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            return OperateResult.Permanent(new MessageSendFailedException(ex.Message, ex));
+        }
+
+        try
+        {
             var sender = clientPool.GetSender(queueName);
 
             await sender.SendMessageAsync(message, cancellationToken).ConfigureAwait(false);

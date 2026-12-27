@@ -121,7 +121,7 @@ internal sealed class NatsEveryInstanceListener
             }
 
             var loops = subscriptions.ConvertAll(subscription =>
-                _ConsumeCoreSubscriptionAsync(subscription, listeningCts.Token)
+                ConsumeCoreSubscriptionAsync(subscription, listeningCts.Token)
             );
 
             // One subject loop ending means its subscription is gone; stop the siblings so a failure surfaces and
@@ -141,27 +141,32 @@ internal sealed class NatsEveryInstanceListener
         }
     }
 
-    private async Task _ConsumeCoreSubscriptionAsync(
+    internal async Task ConsumeCoreSubscriptionAsync(
         INatsSub<ReadOnlyMemory<byte>> subscription,
         CancellationToken cancellationToken
     )
     {
-        while (!cancellationToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested && !_owner.IsDisposed)
         {
             await _owner.PauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+            if (_owner.IsDisposed || cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
 
             NatsMsg<ReadOnlyMemory<byte>> msg;
-            using (var receiveLease = _owner.AcquireReceiveLease(cancellationToken))
+            try
             {
+                using var receiveLease = _owner.AcquireReceiveLease(cancellationToken);
                 try
                 {
                     msg = await subscription.Msgs.ReadAsync(receiveLease.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (_owner.IsDisposed || cancellationToken.IsCancellationRequested)
                 {
                     return;
                 }
-                catch (OperationCanceledException) when (_owner.PauseGate.IsPaused)
+                catch (OperationCanceledException) when (receiveLease.Token.IsCancellationRequested)
                 {
                     continue;
                 }
@@ -183,6 +188,10 @@ internal sealed class NatsEveryInstanceListener
                         )
                     );
                 }
+            }
+            catch (ObjectDisposedException) when (_owner.IsDisposed)
+            {
+                return;
             }
 
             await _owner

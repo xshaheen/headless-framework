@@ -1498,6 +1498,243 @@ public sealed class NatsConsumerClientTests : TestBase
             .Where(ex => !ex.Message.Contains("may configure acknowledgement,", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("custom-durable")]
+    public async Task should_reject_consumer_options_durable_name_override(string? durableName)
+    {
+        var options = _Options(o => o.ConsumerOptions = config => config.DurableName = durableName);
+        using var cts = new CancellationTokenSource();
+        await using var client = _CreateClient(options: options, consumerFactory: (_, _, _) =>
+        {
+            cts.Cancel();
+            return Task.FromResult(_Consumer());
+        });
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+
+        var act = async () => await client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*provider-owned*");
+    }
+
+    [Fact]
+    public async Task should_format_broker_address_from_configure_connection_url_override()
+    {
+        var options = _Options(o =>
+        {
+            o.Servers = "nats://127.0.0.1:4222";
+            o.ConfigureConnection = opts => opts with { Url = "nats://prod-broker:4222" };
+        });
+        await using var client = _CreateClient(options: options);
+
+        client.BrokerAddress.Name.Should().Be("nats");
+        client.BrokerAddress.Endpoint.Should().Be("nats://prod-broker:4222");
+    }
+
+    [Fact]
+    public async Task should_exit_listening_async_promptly_when_cancelled_during_initial_bind_backoff()
+    {
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var client = _CreateClient(
+            consumerFactory: (_, _, _) =>
+                Task.FromException<INatsJSConsumer>(
+                    new NatsJSProtocolException(408, NatsHeaders.Messages.RequestTimeout, "Request Timeout")
+                ),
+            timeProvider: timeProvider
+        );
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+
+        var listenTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+        await timeProvider.WaitForTimerAsync(AbortToken).Bounded(TimeSpan.FromSeconds(5));
+
+        await cts.CancelAsync();
+
+        await FluentActions
+            .Awaiting(() => listenTask.Bounded(TimeSpan.FromSeconds(5)))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_exit_listening_async_promptly_when_client_is_already_disposed()
+    {
+        var client = _CreateClient(consumer: _Consumer());
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+        await client.DisposeAsync();
+
+        var act = () =>
+            client.ListeningAsync(TimeSpan.FromMilliseconds(50), AbortToken).AsTask().Bounded(TimeSpan.FromSeconds(5));
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_not_count_pause_cancellation_as_consume_failure_when_resume_runs_before_unwind()
+    {
+        var firstConsumeEntered = _Tcs();
+        var releaseFirstUnwind = _Tcs();
+        var secondConsumeEntered = _Tcs();
+        var exceptionLogs = new ConcurrentQueue<LogMessageEventArgs>();
+
+        var consumer = _Consumer(
+            (callIndex, token) =>
+            {
+                if (callIndex == 0)
+                {
+                    return _SlowUnwindOnCancel(token, firstConsumeEntered, releaseFirstUnwind.Task);
+                }
+
+                secondConsumeEntered.TrySetResult();
+                return _Deliver(token);
+            }
+        );
+
+        await using var client = _CreateClient(consumer: consumer, onLog: args =>
+        {
+            if (args.LogType == MqLogType.ExceptionReceived)
+            {
+                exceptionLogs.Enqueue(args);
+            }
+        });
+
+        await using var listening = await _StartListeningAsync(client, ["orders.created"]);
+        await firstConsumeEntered.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        await client.PauseAsync(AbortToken);
+        // Resume flips PauseGate.IsPaused to false before the cancelled ConsumeAsync finishes unwinding.
+        await client.ResumeAsync(AbortToken);
+        releaseFirstUnwind.TrySetResult();
+
+        await secondConsumeEntered.Task.Bounded(TimeSpan.FromSeconds(5));
+        exceptionLogs.Should().BeEmpty();
+
+        static async IAsyncEnumerable<INatsJSMsg<ReadOnlyMemory<byte>>> _SlowUnwindOnCancel(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token,
+            TaskCompletionSource entered,
+            Task release
+        )
+        {
+            entered.TrySetResult();
+            await release.ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            yield break;
+        }
+    }
+
+    [Fact]
+    public async Task should_not_throw_object_disposed_when_shutdown_disposes_stopping_cts_during_concurrent_consume()
+    {
+        var msg1 = _Message(
+            new NatsHeaders { [Headers.MessageId] = "msg-1", [Headers.MessageName] = "orders.created" }
+        );
+        var msg2 = _Message(
+            new NatsHeaders { [Headers.MessageId] = "msg-2", [Headers.MessageName] = "orders.created" }
+        );
+        var msg3 = _Message(
+            new NatsHeaders { [Headers.MessageId] = "msg-3", [Headers.MessageName] = "orders.created" }
+        );
+        var handler1Started = _Tcs();
+        var handler2Started = _Tcs();
+        var releaseHandlers = _Tcs();
+        var allowConsumeExit = _Tcs();
+        var pullCancelled = _Tcs();
+        var exceptionLogs = new ConcurrentQueue<LogMessageEventArgs>();
+
+        var consumer = _Consumer(
+            (callIndex, token) =>
+            {
+                if (callIndex == 0)
+                {
+                    _ = token.Register(() => pullCancelled.TrySetResult());
+                    return _BackpressureThenWaitForShutdown([msg1, msg2, msg3], allowConsumeExit.Task);
+                }
+
+                return _Deliver(token);
+            }
+        );
+
+        var client = _CreateClient(groupConcurrent: 2, consumer: consumer, onLog: args =>
+        {
+            if (args.LogType == MqLogType.ExceptionReceived)
+            {
+                exceptionLogs.Enqueue(args);
+            }
+        });
+        client.OnMessageCallback = async (message, _) =>
+        {
+            if (string.Equals(message.Id, "msg-1", StringComparison.Ordinal))
+            {
+                handler1Started.TrySetResult();
+            }
+            else if (string.Equals(message.Id, "msg-2", StringComparison.Ordinal))
+            {
+                handler2Started.TrySetResult();
+            }
+
+            await releaseHandlers.Task.ConfigureAwait(false);
+        };
+
+        await client.SubscribeAsync(["orders.created"], AbortToken);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listenTask = client.ListeningAsync(TimeSpan.FromMilliseconds(50), cts.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken).AsTask().Bounded(TimeSpan.FromSeconds(5));
+
+        await handler1Started.Task.Bounded(TimeSpan.FromSeconds(5));
+        await handler2Started.Task.Bounded(TimeSpan.FromSeconds(5));
+        await pullCancelled.Task.Bounded(TimeSpan.FromSeconds(5));
+
+        // Release handlers and complete ShutdownAsync (which disposes _stopping) before ConsumeAsync returns to
+        // _ConsumeWithBackpressureAsync, so the post-backpressure exit observes disposed state cleanly.
+        var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        releaseHandlers.TrySetResult();
+        await shutdownTask.Bounded(TimeSpan.FromSeconds(5));
+        allowConsumeExit.TrySetResult();
+
+        await cts.CancelAsync();
+        await listenTask.Bounded(TimeSpan.FromSeconds(5));
+
+        exceptionLogs
+            .Should()
+            .NotContain(l =>
+                l.Reason != null && l.Reason.Contains(nameof(ObjectDisposedException), StringComparison.Ordinal)
+            );
+
+        static async IAsyncEnumerable<INatsJSMsg<ReadOnlyMemory<byte>>> _BackpressureThenWaitForShutdown(
+            INatsJSMsg<ReadOnlyMemory<byte>>[] messages,
+            Task allowExit
+        )
+        {
+            foreach (var msg in messages)
+            {
+                yield return msg;
+            }
+
+            await allowExit.ConfigureAwait(false);
+        }
+    }
+
+    [Fact]
+    public async Task should_exit_every_instance_core_subscription_loop_cleanly_on_shutdown()
+    {
+        await using var client = _CreateClient();
+        await using var connection = new NatsConnection(NatsOpts.Default);
+        var listener = new NatsEveryInstanceListener(client, "test-group", TimeProvider.System, connection);
+
+        var channel = System.Threading.Channels.Channel.CreateUnbounded<NatsMsg<ReadOnlyMemory<byte>>>();
+        var subscription = Substitute.For<INatsSub<ReadOnlyMemory<byte>>>();
+        subscription.Subject.Returns("orders.created");
+        subscription.Msgs.Returns(channel.Reader);
+
+        using var listenCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var consumeTask = listener.ConsumeCoreSubscriptionAsync(subscription, listenCts.Token);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // Must exit promptly on shutdown without waiting for listenCts or throwing ObjectDisposedException.
+        await consumeTask.Bounded(TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task should_heartbeat_from_the_live_durables_ack_wait_instead_of_the_local_default()
     {
