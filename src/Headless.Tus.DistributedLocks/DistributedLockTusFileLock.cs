@@ -21,23 +21,27 @@ namespace Headless.Tus;
 /// frees the file if the holder crashes.
 /// </para>
 /// <para>
-/// The lease provides best-effort cross-node mutual exclusion, not fenced correctness: tusdotnet's
-/// <c>ITusFileLock</c> contract has no hook to observe a lease lost mid-request, so a holder that
-/// loses its lease (for example, during a backend partition) keeps writing until the request ends.
-/// Auto-extension shrinks that window; it cannot eliminate it.
+/// The lock implements <see cref="ITusLeasedFileLock"/> and exposes the underlying lease's
+/// <see cref="IDistributedLease.LostToken"/> as <see cref="LockLostToken"/>, so tusdotnet aborts an
+/// in-flight write with <c>409 Conflict</c> once lease loss is observed. Auto-extension shrinks the
+/// loss window; conditional storage writes remain the fencing guard for writes that landed before
+/// loss was observed.
 /// </para>
 /// </remarks>
 public sealed class DistributedLockTusFileLock(
     string fileId,
     IDistributedLock distributedLockProvider,
     string resourcePrefix = DistributedLockTusFileLock.DefaultResourcePrefix
-) : ITusFileLock, IAsyncDisposable
+) : ITusLeasedFileLock, IAsyncDisposable
 {
     /// <summary>The default distributed-lock resource-key prefix.</summary>
     public const string DefaultResourcePrefix = "tus-file-lock";
 
     private readonly string _resource = $"{resourcePrefix}-{fileId}";
     private IDistributedLease? _distributedLock;
+
+    /// <inheritdoc />
+    public CancellationToken LockLostToken => _distributedLock?.LostToken ?? CancellationToken.None;
 
     /// <summary>
     /// Attempts to acquire the distributed lock for this TUS file without waiting.

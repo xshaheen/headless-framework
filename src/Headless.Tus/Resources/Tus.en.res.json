@@ -5,6 +5,7 @@
   "text": {
     "refusal": {
       "metadata_key_invalid": "An Upload-Metadata key cannot contain white space or a control character.",
+      "metadata_key_reserved": "Upload-Metadata key \"{key}\" is not allowed: keys that start with \"{prefix}\" are reserved for the server.",
       "metadata_required": "The upload must carry a value in the metadata field \"{field}\".",
       "content_type_missing": "The upload must declare its content type in the metadata field \"filetype\".",
       "content_type_not_allowed": "The content type \"{contentType}\" is not allowed.",

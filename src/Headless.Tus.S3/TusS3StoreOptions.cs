@@ -38,6 +38,12 @@ public sealed class TusS3StoreOptions
     /// <summary>The abort window Cloudflare R2 applies to incomplete multipart uploads by default.</summary>
     internal static readonly TimeSpan R2MultipartUploadLifetime = TimeSpan.FromDays(7);
 
+    /// <summary>The largest delay <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> accepts (~49.7 days).</summary>
+    internal static readonly TimeSpan MaxPersistTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    /// <summary>Upper bound on <see cref="MultipartUploadLifetime"/> so deadline math never overflows.</summary>
+    internal static readonly TimeSpan MaxMultipartUploadLifetime = TimeSpan.FromDays(3650);
+
     /// <summary>The bucket that holds the uploads. Required.</summary>
     public string Bucket { get; set; } = "";
 
@@ -102,7 +108,7 @@ public sealed class TusS3StoreOptions
 
     /// <summary>
     /// How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults
-    /// to 30 seconds; must be positive.
+    /// to 30 seconds; must be positive and at most about 49.7 days (<c>4,294,967,294</c> ms).
     /// </summary>
     public TimeSpan PersistTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -160,10 +166,14 @@ internal sealed class TusS3StoreOptionsValidator : AbstractValidator<TusS3StoreO
                 "PartClaimWindow must be between 1 and 250, because four windows are reserved from 10,000 parts"
             );
         RuleFor(x => x.MaxTailSegments).GreaterThanOrEqualTo(1);
-        RuleFor(x => x.PersistTimeout).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.PersistTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TusS3StoreOptions.MaxPersistTimeout)
+            .WithMessage("PersistTimeout must be between 1 tick and 4294967294 ms (~49.7 days).");
 
         RuleFor(x => x.MultipartUploadLifetime)
             .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TusS3StoreOptions.MaxMultipartUploadLifetime)
             .When(x => x.MultipartUploadLifetime.HasValue);
     }
 }

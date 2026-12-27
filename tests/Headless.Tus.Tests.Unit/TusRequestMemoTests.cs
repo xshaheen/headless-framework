@@ -86,4 +86,46 @@ public sealed class TusRequestMemoTests : TestBase
         // then
         second.TryGet("file-1", out _).Should().BeFalse();
     }
+
+    [Fact]
+    public async Task should_be_thread_safe_for_concurrent_set_try_get_and_remove_within_one_request()
+    {
+        // given - one shared HTTP request accessed concurrently by parallel tasks (e.g. Task.WhenAll on ITusUploads)
+        var httpContext = new DefaultHttpContext();
+        var accessor = Substitute.For<IHttpContextAccessor>();
+        accessor.HttpContext.Returns(httpContext);
+        var memo = new TusRequestMemo<object>(accessor);
+        const int workers = 8;
+        using var start = new Barrier(workers);
+
+        // when - concurrent Set/TryGet/Remove with distinct growing keys forces concurrent resizes on a plain Dictionary
+        var tasks = Enumerable
+            .Range(0, workers)
+            .Select(worker =>
+                Task.Run(
+                    () =>
+                    {
+                        start.SignalAndWait(AbortToken);
+
+                        for (var i = 0; i < 2_000; i++)
+                        {
+                            var key = $"worker-{worker}-file-{i}";
+                            var value = new object();
+                            memo.Set(key, value);
+                            memo.TryGet(key, out var found).Should().BeTrue();
+                            found.Should().BeSameAs(value);
+                        }
+
+                        for (var i = 0; i < 2_000; i++)
+                        {
+                            memo.Remove($"worker-{worker}-file-{i}");
+                        }
+                    },
+                    AbortToken
+                )
+            );
+
+        // then - never throws InvalidOperationException or loses entries
+        await Task.WhenAll(tasks);
+    }
 }

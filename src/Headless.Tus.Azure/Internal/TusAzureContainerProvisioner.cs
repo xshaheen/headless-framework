@@ -19,7 +19,7 @@ internal sealed class TusAzureContainerProvisioner(BlobServiceClient blobService
 
     // The store treats "uploads" and "uploads/" as the same prefix, so listing by the raw value would also match
     // sibling folders such as "uploads-archive/" that are not tus uploads.
-    private readonly string _blobPrefix = options.BlobPrefix.EnsureEndsWith('/');
+    private readonly string _blobPrefix = TusBlobName.NormalizePrefix(options.BlobPrefix);
 
     public string Kind => SetupTusAzure.ContainerResourceKind;
 
@@ -91,7 +91,7 @@ internal sealed class TusAzureContainerProvisioner(BlobServiceClient blobService
             var blob in _containerClient.GetBlobsAsync(
                 traits: BlobTraits.None,
                 states: BlobStates.None,
-                prefix: _blobPrefix,
+                prefix: _blobPrefix.Length == 0 ? null : _blobPrefix,
                 cancellationToken: cancellationToken
             )
         )

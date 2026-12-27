@@ -54,6 +54,7 @@ internal sealed class TusFileSystemStoreOptionsValidator : AbstractValidator<Tus
     public TusFileSystemStoreOptionsValidator()
     {
         RuleFor(x => x.BaseDirectoryPath)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(Path.IsPathFullyQualified)
             .WithMessage("BaseDirectoryPath must be an absolute, fully-qualified path.");

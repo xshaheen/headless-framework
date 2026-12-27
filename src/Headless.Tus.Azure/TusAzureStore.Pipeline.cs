@@ -53,53 +53,56 @@ public sealed partial class TusAzureStore : ITusPipelineStore
         var blobClient = _GetBlobClient(fileId);
         var blockBlobClient = _GetBlockBlobClient(fileId);
 
-        var azureFile = await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
-            ?? throw new TusStoreException($"File {fileId} does not exist");
-
-        await _DiscardUnverifiedChunkAsync(blockBlobClient, azureFile).ConfigureAwait(false);
-
-        var committedBlocks = await _LoadCommittedBlocksAsync(blockBlobClient, azureFile, cancellationToken)
-            .ConfigureAwait(false);
-        var currentOffset = committedBlocks.Sum(b => b.SizeLong);
-        // currentOffset advances per staged chunk below; keep the pre-append offset as the
-        // rollback point recorded with the commit (see the Stream overload for the rationale).
-        var appendStartOffset = currentOffset;
-
-        // Get checksum info if provided (from request headers via tusdotnet extension method)
-        var checksumInfo = pipeReader.GetUploadChecksumInfo();
-        using var hasher = checksumInfo is not null ? _CreateHasher(checksumInfo.Algorithm) : null;
-
-        if (checksumInfo is not null && hasher is null)
-        {
-            var supportedAlgorithms = await GetSupportedAlgorithmsAsync(cancellationToken).ConfigureAwait(false);
-
-            throw new NotSupportedException(
-                $"Checksum algorithm '{checksumInfo.Algorithm}' is not supported. Supported algorithms: {string.Join(", ", supportedAlgorithms)}"
-            );
-        }
-
-        // When EnableChunkSplitting is false the whole PATCH body is staged as ONE Azure block
-        // (mirroring the Stream overload); otherwise the body is split into optimalChunkSize blocks.
-        var enableSplitting = _options.EnableChunkSplitting;
-        var maxNoSplitBuffer = _options.MaxNoSplitBufferSize;
-        var optimalChunkSize = _CalculateOptimalChunkSize(azureFile.Metadata.UploadLength);
-        var nextBlockNumber = committedBlocks.Count;
-        var blockToken = _NewBlockToken();
-        var bytesWrittenThisRequest = 0L;
-        var chunkBlockIds = new List<string>();
-
         ReadResult result = default;
-
-        // Accumulate read bytes into a buffer WE own (TusDiskStore's read/write-buffer design): each
-        // read is consumed in full below, so once the client disconnects the guarded reader can only
-        // replay bytes we left unconsumed — none — and data we have read must be in our hands to
-        // satisfy "store as much of the received data as possible". With splitting disabled the
-        // buffer grows to hold the entire PATCH body.
-        var accumulationBuffer = _chunkPool.Rent(optimalChunkSize);
-        var accumulatedCount = 0;
+        var hasActiveRead = false;
+        byte[]? accumulationBuffer = null;
 
         try
         {
+            var azureFile = await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
+                ?? throw new TusStoreException($"File {fileId} does not exist");
+
+            await _DiscardUnverifiedChunkAsync(blockBlobClient, azureFile).ConfigureAwait(false);
+
+            var committedBlocks = await _LoadCommittedBlocksAsync(blockBlobClient, azureFile, cancellationToken)
+                .ConfigureAwait(false);
+            var currentOffset = committedBlocks.Sum(b => b.SizeLong);
+            // currentOffset advances per staged chunk below; keep the pre-append offset as the
+            // rollback point recorded with the commit (see the Stream overload for the rationale).
+            var appendStartOffset = currentOffset;
+
+            // Get checksum info if provided (from request headers via tusdotnet extension method)
+            var checksumInfo = pipeReader.GetUploadChecksumInfo();
+            using var hasher = checksumInfo is not null ? _CreateHasher(checksumInfo.Algorithm) : null;
+
+            if (checksumInfo is not null && hasher is null)
+            {
+                var supportedAlgorithms = await GetSupportedAlgorithmsAsync(cancellationToken).ConfigureAwait(false);
+
+                throw new NotSupportedException(
+                    $"Checksum algorithm '{checksumInfo.Algorithm}' is not supported. Supported algorithms: {string.Join(", ", supportedAlgorithms)}"
+                );
+            }
+
+            // When EnableChunkSplitting is false the whole PATCH body is staged as ONE Azure block
+            // (mirroring the Stream overload); otherwise the body is split into optimalChunkSize blocks.
+            var enableSplitting = _options.EnableChunkSplitting;
+            var maxNoSplitBuffer = _options.MaxNoSplitBufferSize;
+            var optimalChunkSize = _CalculateOptimalChunkSize(azureFile.Metadata.UploadLength);
+            var nextBlockNumber = committedBlocks.Count;
+            var blockToken = _NewBlockToken();
+            var bytesWrittenThisRequest = 0L;
+            var chunkBlockIds = new List<string>();
+
+            // Accumulate read bytes into a buffer WE own (TusDiskStore's read/write-buffer design): each
+            // read is consumed in full below, so once the client disconnects the guarded reader can only
+            // replay bytes we left unconsumed — none — and data we have read must be in our hands to
+            // satisfy "store as much of the received data as possible". With splitting disabled the
+            // buffer starts clamped to MaxNoSplitBufferSize and grows up to it.
+            var initialBufferSize = enableSplitting ? optimalChunkSize : Math.Min(optimalChunkSize, maxNoSplitBuffer);
+            accumulationBuffer = _chunkPool.Rent(initialBufferSize);
+            var accumulatedCount = 0;
+
             var done = false;
 
             while (!done)
@@ -111,6 +114,7 @@ public sealed partial class TusAzureStore : ITusPipelineStore
                 try
                 {
                     result = await pipeReader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    hasActiveRead = true;
                 }
                 catch (OperationCanceledException)
                 {
@@ -167,6 +171,7 @@ public sealed partial class TusAzureStore : ITusPipelineStore
                 }
 
                 // Everything was copied into the accumulation buffer; consume it all.
+                hasActiveRead = false;
                 pipeReader.AdvanceTo(result.Buffer.End);
 
                 _logger.BlocksStaged(bytesWrittenThisRequest, fileId, chunkBlockIds.Count);
@@ -213,20 +218,55 @@ public sealed partial class TusAzureStore : ITusPipelineStore
             {
                 _logger.StoredPipelineChunkMetadata(fileId, chunkBlockIds.Count);
             }
+
+            return bytesWrittenThisRequest;
+
+            // Stages the accumulated bytes as one block (must-complete: already received).
+            async Task stageAccumulatedAsync(byte[] buffer, int count)
+            {
+                _AssertNotToMuchData(currentOffset, count, azureFile.Metadata.UploadLength);
+
+                // ReSharper disable once AccessToDisposedClosure
+                hasher?.AppendData(buffer, 0, count);
+
+                var blockId = _GenerateBlockId(blockToken, nextBlockNumber++);
+                await using var chunkStream = new MemoryStream(buffer, 0, count, writable: false);
+                await blockBlobClient
+                    .StageBlockAsync(blockId, chunkStream, cancellationToken: CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                chunkBlockIds.Add(blockId);
+                bytesWrittenThisRequest += count;
+                currentOffset += count;
+            }
         }
         catch
         {
             // Clear memory and complete the reader to prevent
-            // Microsoft.AspNetCore.Connections.ConnectionAbortedException inside Kestrel
+            // Microsoft.AspNetCore.Connections.ConnectionAbortedException inside Kestrel.
+            // AdvanceTo and CompleteAsync run in separate guards so an AdvanceTo failure never skips CompleteAsync.
+            if (hasActiveRead)
+            {
+                try
+                {
+                    pipeReader.AdvanceTo(result.Buffer.End);
+                }
+#pragma warning disable ERP022 // A cleanup fault must not replace the exception that is already propagating.
+                catch
+                {
+                    // Ignore cleanup errors so CompleteAsync still runs and the real exception propagates.
+                }
+#pragma warning restore ERP022
+            }
+
             try
             {
-                pipeReader.AdvanceTo(result.Buffer.End);
                 await pipeReader.CompleteAsync().ConfigureAwait(false);
             }
 #pragma warning disable ERP022 // A cleanup fault must not replace the exception that is already propagating.
             catch
             {
-                // Ignore cleanup errors so the real exception propagates
+                // Ignore cleanup errors so the real exception propagates.
             }
 #pragma warning restore ERP022
 
@@ -234,29 +274,11 @@ public sealed partial class TusAzureStore : ITusPipelineStore
         }
         finally
         {
-            // clearArray: sensitive upload data must not leak to other pool users
-            _chunkPool.Return(accumulationBuffer, clearArray: true);
-        }
-
-        return bytesWrittenThisRequest;
-
-        // Stages the accumulated bytes as one block (must-complete: already received).
-        async Task stageAccumulatedAsync(byte[] buffer, int count)
-        {
-            _AssertNotToMuchData(currentOffset, count, azureFile.Metadata.UploadLength);
-
-            // ReSharper disable once AccessToDisposedClosure
-            hasher?.AppendData(buffer, 0, count);
-
-            var blockId = _GenerateBlockId(blockToken, nextBlockNumber++);
-            await using var chunkStream = new MemoryStream(buffer, 0, count, writable: false);
-            await blockBlobClient
-                .StageBlockAsync(blockId, chunkStream, cancellationToken: CancellationToken.None)
-                .ConfigureAwait(false);
-
-            chunkBlockIds.Add(blockId);
-            bytesWrittenThisRequest += count;
-            currentOffset += count;
+            if (accumulationBuffer is not null)
+            {
+                // clearArray: sensitive upload data must not leak to other pool users
+                _chunkPool.Return(accumulationBuffer, clearArray: true);
+            }
         }
 
         // Doubles the owned buffer (no-split mode only), clamped to MaxNoSplitBufferSize so a single

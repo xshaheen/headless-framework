@@ -40,7 +40,7 @@ public sealed partial class TusS3Store
         {
             var upload = await _stateStore.LoadAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
 
-            if (upload is null || upload.State is { Status: TusS3UploadStatus.Gone })
+            if (upload is null || (upload.State is { } existing && _IsGone(existing)))
             {
                 throw new TusStoreException($"File {fileId} does not exist");
             }

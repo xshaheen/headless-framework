@@ -667,7 +667,12 @@ internal sealed class TusS3PartWriter : IAsyncDisposable
                     Quiet = true,
                 };
 
-                await services.S3.DeleteObjectsAsync(request, cancellationToken).ConfigureAwait(false);
+                var response = await services.S3.DeleteObjectsAsync(request, cancellationToken).ConfigureAwait(false);
+
+                if (response.DeleteErrors is { Count: > 0 })
+                {
+                    throw new DeleteObjectsException(response);
+                }
             }
 #pragma warning disable CA1031 // Runs after the commit that dropped the segments; a leftover segment only costs storage until the upload is removed.
             catch (Exception e)

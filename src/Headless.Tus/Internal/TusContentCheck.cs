@@ -99,13 +99,17 @@ internal sealed class TusContentCheck(
             }
         }
 
-        // A write with no bytes leaves the offset at zero, so the next write is still the first one.
-        if (head.Length == 0)
+        var isWholeUpload =
+            head.Length < _HeadLength && await _IsWholeUploadAsync(context, head.Length).ConfigureAwait(false);
+
+        // A write with no bytes leaves the offset at zero, so the next write is still the first one — unless this
+        // write also declares a final length of zero, which finishes the upload with no bytes at all.
+        if (head.Length == 0 && !isWholeUpload)
         {
             return;
         }
 
-        if (head.Length < _HeadLength && !await _IsWholeUploadAsync(context, head.Length).ConfigureAwait(false))
+        if (head.Length < _HeadLength && !isWholeUpload)
         {
             await _RefuseAsync(
                     context,

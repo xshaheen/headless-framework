@@ -80,7 +80,7 @@ public sealed class TusCloudflareR2StoreOptions
 
     /// <summary>
     /// How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults
-    /// to 30 seconds; must be positive.
+    /// to 30 seconds; must be positive and at most about 49.7 days (<c>4,294,967,294</c> ms).
     /// </summary>
     public TimeSpan PersistTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -187,10 +187,14 @@ internal sealed class TusCloudflareR2StoreOptionsValidator : AbstractValidator<T
                 "PartClaimWindow must be between 1 and 250, because four windows are reserved from 10,000 parts"
             );
         RuleFor(x => x.MaxTailSegments).GreaterThanOrEqualTo(1);
-        RuleFor(x => x.PersistTimeout).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.PersistTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TusS3StoreOptions.MaxPersistTimeout)
+            .WithMessage("PersistTimeout must be between 1 tick and 4294967294 ms (~49.7 days).");
 
         RuleFor(x => x.MultipartUploadLifetime)
             .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TusS3StoreOptions.MaxMultipartUploadLifetime)
             .When(x => x.MultipartUploadLifetime.HasValue);
     }
 
