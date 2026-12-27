@@ -175,6 +175,216 @@ public sealed class JobsSchedulerRestartTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_keep_parked_long_running_admission_alive_across_scheduler_restart()
+    {
+        // given: one long-running slot already occupied when the scheduler claims a LongRunning job
+        await using var pool = new JobsTaskScheduler(
+            maxConcurrency: 1,
+            TimeProvider.System,
+            maxLongRunningConcurrency: 1
+        );
+        var blockerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlocker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await pool.QueueAsync(
+            async _ =>
+            {
+                blockerStarted.TrySetResult();
+                await releaseBlocker.Task.ConfigureAwait(false);
+            },
+            JobPriority.LongRunning,
+            AbortToken
+        );
+        await blockerStarted.Task.Bounded();
+
+        var longRunningJob = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "jobs.long-running",
+            Type = JobType.TimeJob,
+            CachedPriority = JobPriority.LongRunning,
+        };
+        var registry = JobFunctionRegistryBuilder.Build(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                [longRunningJob.FunctionName] = new()
+                {
+                    CronExpression = string.Empty,
+                    Priority = JobPriority.LongRunning,
+                    Delegate = (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                },
+            },
+            [],
+            []
+        );
+
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var dueNow = new JobsWakeSchedule(now, now);
+        var pollCount = 0;
+        var secondPollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdPollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var longRunningAdmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = TestSchedulerService.IdleManager();
+        manager
+            .GetNextJobs(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                var call = Interlocked.Increment(ref pollCount);
+                if (call == 1)
+                {
+                    return Task.FromResult((dueNow, new[] { longRunningJob }));
+                }
+
+                if (call == 2)
+                {
+                    secondPollStarted.TrySetResult();
+                }
+                else if (call >= 3)
+                {
+                    thirdPollStarted.TrySetResult();
+                }
+
+                return Task.FromResult((JobsWakeSchedule.Idle, Array.Empty<JobExecutionState>()));
+            });
+        manager
+            .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var items = call.Arg<JobExecutionState[]>();
+                if (items.Any(x => x.JobId == longRunningJob.JobId))
+                {
+                    longRunningAdmitted.TrySetResult();
+                }
+
+                return Task.FromResult(items);
+            });
+
+        using var scheduler = TestSchedulerService.Create(pool, manager, functionRegistry: registry);
+        await scheduler.StartAsync(AbortToken);
+
+        try
+        {
+            // Wait until the first poll returned the LongRunning job, queued its detached admission, and polled again.
+            await secondPollStarted.Task.Bounded();
+
+            // when: an unrelated restart cancels and disposes the previous iterationSource.Token
+            scheduler.Restart();
+            await thirdPollStarted.Task.Bounded();
+
+            // Free the occupied long-running slot; the parked admission must still run.
+            releaseBlocker.TrySetResult();
+
+            // then
+            await longRunningAdmitted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+        finally
+        {
+            releaseBlocker.TrySetResult();
+            await scheduler.StopAsync(CancellationToken.None).Bounded();
+        }
+    }
+
+    [Fact]
+    public async Task should_release_only_unqueued_tail_when_freeze_interrupts_mid_dispatch()
+    {
+        // given: a batch of two jobs where Freeze() races after jobA is queued and before jobB is queued
+        await using var pool = new JobsTaskScheduler(maxConcurrency: 2, TimeProvider.System);
+        var jobA = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "jobs.first",
+            Type = JobType.TimeJob,
+        };
+        var jobB = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "jobs.second",
+            Type = JobType.TimeJob,
+        };
+        var registry = JobFunctionRegistryBuilder.Build(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                [jobA.FunctionName] = new()
+                {
+                    CronExpression = string.Empty,
+                    Priority = JobPriority.High,
+                    Delegate = (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                },
+                [jobB.FunctionName] = new()
+                {
+                    CronExpression = string.Empty,
+                    Priority = JobPriority.Low,
+                    Delegate = (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                },
+            },
+            [],
+            []
+        );
+
+        var gate = Substitute.For<IJobFunctionConcurrencyGate>();
+        gate.GetSemaphoreOrNull(Arg.Any<string>(), Arg.Any<int>())
+            .Returns(call =>
+            {
+                if (string.Equals(call.Arg<string>(), jobB.FunctionName, StringComparison.Ordinal))
+                {
+                    pool.Freeze();
+                }
+
+                return (SemaphoreSlim?)null;
+            });
+
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var dueNow = new JobsWakeSchedule(now, now);
+        var releasedBatches = new System.Collections.Concurrent.ConcurrentQueue<JobExecutionState[]>();
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollCount = 0;
+        var manager = TestSchedulerService.IdleManager();
+        manager
+            .GetNextJobs(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref pollCount) == 1)
+                {
+                    return Task.FromResult((dueNow, new[] { jobA, jobB }));
+                }
+
+                return Task.FromResult((JobsWakeSchedule.Idle, Array.Empty<JobExecutionState>()));
+            });
+        manager
+            .ReleaseAcquiredResources(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                releasedBatches.Enqueue(call.Arg<JobExecutionState[]>());
+                released.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+        using var scheduler = TestSchedulerService.Create(
+            pool,
+            manager,
+            concurrencyGate: gate,
+            functionRegistry: registry
+        );
+        await scheduler.StartAsync(AbortToken);
+
+        try
+        {
+            // when
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+            // then: jobA was already queued before Freeze(), so only jobB may be released
+            var releasedIds = releasedBatches.SelectMany(batch => batch).Select(x => x.JobId).ToArray();
+            releasedIds.Should().Equal(jobB.JobId);
+        }
+        finally
+        {
+            await scheduler.StopAsync(CancellationToken.None).Bounded();
+        }
+    }
+
     private static async Task<TaskCompletionSource> _RunBlockingWorkAsync(JobsTaskScheduler pool)
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -2022,11 +2022,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var timeJobs = await GetTimeJobsAsync(
                 x =>
                     (x.ScheduledAt != null)
-                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDate
-                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDate,
+                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDay
+                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2482,8 +2484,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.ScheduledAt.UtcDateTime.Date >= startDate && x.ScheduledAt.UtcDateTime.Date <= endDate,
+                x => x.ScheduledAt.UtcDateTime.Date >= startDay && x.ScheduledAt.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2518,11 +2522,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken = default
     )
     {
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var occurrences = await GetAllCronJobOccurrencesAsync(
                 x =>
                     x.CronJobId == cronJobId
-                    && x.ScheduledAt.UtcDateTime.Date >= startDate
-                    && x.ScheduledAt.UtcDateTime.Date <= endDate,
+                    && x.ScheduledAt.UtcDateTime.Date >= startDay
+                    && x.ScheduledAt.UtcDateTime.Date <= endDay,
                 cancellationToken
             )
             .ConfigureAwait(false);

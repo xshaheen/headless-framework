@@ -267,6 +267,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 - `SetExceptionHandler<THandler>()` registers the handler as a singleton.
 - `HandleExceptionAsync` runs after each attempt's retry state is persisted, and once more at final failure.
+- `HandleCanceledExceptionAsync` runs after a running attempt's `Cancelled` status is persisted: when the handler exits with `OperationCanceledException` on durable cancellation or an in-attempt workflow deadline, or when a fatal failure, timeout, or deferred retry write settles as `Cancelled` because cancellation was already requested. It runs after lease renewal stops and the execution registration is removed, and does not run for lease loss, a workflow deadline settled before the step starts, or an attempt that finishes or fails without throwing `OperationCanceledException` after a workflow deadline already settled it.
 - Each call is bounded by `OnExhaustedTimeout` on the system clock. A hanging handler is logged and abandoned, so it cannot stall retries.
 - An exception the handler throws is caught and logged. It cannot replace the job's failure or change its stored status.
 - Handlers run only after the attempt's write applied. A run whose terminal write lost to a reclaim calls none.

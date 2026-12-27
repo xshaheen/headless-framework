@@ -13,13 +13,19 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 {
     private readonly Lock _gate = new();
     private readonly HashSet<Guid> _pendingRootStarts = [];
+    private readonly HashSet<Guid> _seenStartedJobIds = [];
     private readonly Dictionary<Guid, int> _executingJobIds = [];
     private readonly Dictionary<Guid, TimeSpan> _pendingRetryDelays = [];
     private readonly Dictionary<Guid, DateTimeOffset> _parkedRetryWakeAt = [];
     private readonly Dictionary<Guid, TimeSpan> _pendingRenewalDelays = [];
     private readonly Dictionary<Guid, DateTimeOffset> _armedRenewalWakeAt = [];
+    private readonly Dictionary<Guid, DateTimeOffset> _armedAttemptTimeoutWakeAt = [];
+    private readonly Dictionary<Guid, Dictionary<long, DateTimeOffset>> _parkedHandlerTimers = [];
+    private readonly AsyncLocal<ExecutionTimerContext?> _executionTimerContext = new();
+    private readonly AsyncLocal<(Guid JobId, JobsLifecycleTimerKind Kind)?> _explicitTimerScope = new();
     private readonly List<Task> _activeTasks = [];
     private readonly List<CrashScript> _crashScripts = [];
+    private long _nextHandlerTimerId;
     private Action<JobContext>? _crashCallback;
     private HarnessStubRegistry? _stubRegistry;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -135,12 +141,39 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         int OnAttempt
     );
 
+    public void BeginTrackExecution(Guid rootJobId)
+    {
+        _Mutate(() => _pendingRootStarts.Add(rootJobId));
+    }
+
+    public void CancelPendingExecution(Guid rootJobId)
+    {
+        _Mutate(() => _pendingRootStarts.Remove(rootJobId));
+    }
+
+    public void AttachExecutionTask(Guid rootJobId, Task executionTask)
+    {
+        _Mutate(() => _activeTasks.Add(executionTask));
+
+        _ = executionTask.ContinueWith(
+            static (completed, state) =>
+            {
+                var (hook, jobId) = ((HarnessLifecycleHook, Guid))state!;
+                hook._OnTaskCompleted(completed, jobId);
+            },
+            (this, rootJobId),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
     public void TrackExecution(Guid rootJobId, Task executionTask)
     {
         _Mutate(() =>
         {
             _activeTasks.Add(executionTask);
-            if (!_executingJobIds.ContainsKey(rootJobId))
+            if (!_executingJobIds.ContainsKey(rootJobId) && !_seenStartedJobIds.Contains(rootJobId))
             {
                 _pendingRootStarts.Add(rootJobId);
             }
@@ -164,6 +197,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         _Mutate(() =>
         {
             _pendingRootStarts.Remove(jobId);
+            _seenStartedJobIds.Add(jobId);
             _executingJobIds[jobId] = _executingJobIds.GetValueOrDefault(jobId) + 1;
         });
     }
@@ -181,6 +215,8 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
                     _executingJobIds.Remove(jobId);
                     _pendingRetryDelays.Remove(jobId);
                     _parkedRetryWakeAt.Remove(jobId);
+                    _armedAttemptTimeoutWakeAt.Remove(jobId);
+                    _parkedHandlerTimers.Remove(jobId);
                 }
                 else
                 {
@@ -193,12 +229,22 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     public void OnRetryDelayStarted(Guid jobId, TimeSpan delay)
     {
         // Do not mark the job as parked yet: Polly invokes OnRetry before calling TimeProvider.CreateTimer.
-        // OnTimerCreated promotes this entry once FakeTimeProvider has armed the timer.
+        // OnTimerCreated promotes this entry once FakeTimeProvider has armed the timer in this job's execution context.
+        if (_executionTimerContext.Value is { } context && context.JobId == jobId)
+        {
+            context.SetPendingRetryDelay(delay);
+        }
+
         _Mutate(() => _pendingRetryDelays[jobId] = delay);
     }
 
     public void OnRetryDelayCompleted(Guid jobId)
     {
+        if (_executionTimerContext.Value is { } context && context.JobId == jobId)
+        {
+            context.ClearPendingRetryDelay();
+        }
+
         _Mutate(() =>
         {
             _pendingRetryDelays.Remove(jobId);
@@ -224,30 +270,96 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         });
     }
 
-    public void OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
+    public void OnAttemptTimeoutCleared(Guid jobId)
     {
         _Mutate(() =>
         {
-            foreach (var (jobId, expectedDelay) in _pendingRetryDelays)
+            _armedAttemptTimeoutWakeAt.Remove(jobId);
+            _parkedHandlerTimers.Remove(jobId);
+        });
+    }
+
+    public IDisposable BeginExecutionTimerScope(Guid jobId)
+    {
+        var previous = _executionTimerContext.Value;
+        _executionTimerContext.Value = new ExecutionTimerContext(jobId);
+        return new ScopeRestore<ExecutionTimerContext?>(_executionTimerContext, previous);
+    }
+
+    public IDisposable EnterTimerScope(Guid jobId, JobsLifecycleTimerKind kind)
+    {
+        var previous = _explicitTimerScope.Value;
+        _explicitTimerScope.Value = (jobId, kind);
+        return new ScopeRestore<(Guid JobId, JobsLifecycleTimerKind Kind)?>(_explicitTimerScope, previous);
+    }
+
+    public Action? OnTimerCreated(TimeSpan dueTime, DateTimeOffset wakeAt)
+    {
+        if (_explicitTimerScope.Value is { } explicitScope)
+        {
+            if (explicitScope.Kind is JobsLifecycleTimerKind.LeaseRenewal or JobsLifecycleTimerKind.AttemptTimeout)
             {
-                if (expectedDelay == dueTime)
+                _Mutate(() =>
                 {
-                    _pendingRetryDelays.Remove(jobId);
-                    _parkedRetryWakeAt[jobId] = wakeAt;
-                    return;
-                }
+                    switch (explicitScope.Kind)
+                    {
+                        case JobsLifecycleTimerKind.LeaseRenewal:
+                            if (
+                                _pendingRenewalDelays.TryGetValue(explicitScope.JobId, out var expectedRenewal)
+                                && expectedRenewal == dueTime
+                            )
+                            {
+                                _pendingRenewalDelays.Remove(explicitScope.JobId);
+                                _armedRenewalWakeAt[explicitScope.JobId] = wakeAt;
+                            }
+
+                            break;
+                        case JobsLifecycleTimerKind.AttemptTimeout:
+                            _armedAttemptTimeoutWakeAt[explicitScope.JobId] = wakeAt;
+                            break;
+                    }
+                });
             }
 
-            foreach (var (jobId, expectedDelay) in _pendingRenewalDelays)
+            return null;
+        }
+
+        if (_executionTimerContext.Value is { } execContext)
+        {
+            if (execContext.TryConsumePendingRetryDelay(dueTime))
             {
-                if (expectedDelay == dueTime)
+                _Mutate(() =>
                 {
-                    _pendingRenewalDelays.Remove(jobId);
-                    _armedRenewalWakeAt[jobId] = wakeAt;
-                    return;
-                }
+                    if (
+                        _pendingRetryDelays.TryGetValue(execContext.JobId, out var expectedRetry)
+                        && expectedRetry == dueTime
+                    )
+                    {
+                        _pendingRetryDelays.Remove(execContext.JobId);
+                        _parkedRetryWakeAt[execContext.JobId] = wakeAt;
+                    }
+                });
+
+                return null;
             }
-        });
+
+            var jobId = execContext.JobId;
+            var timerId = Interlocked.Increment(ref _nextHandlerTimerId);
+            _Mutate(() =>
+            {
+                if (!_parkedHandlerTimers.TryGetValue(jobId, out var timers))
+                {
+                    timers = [];
+                    _parkedHandlerTimers[jobId] = timers;
+                }
+
+                timers[timerId] = wakeAt;
+            });
+
+            return () => _RemoveHandlerTimer(jobId, timerId);
+        }
+
+        return null;
     }
 
     public DateTimeOffset? GetNextTimerWakeAt(DateTimeOffset now)
@@ -257,20 +369,13 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
             _PruneCompletedLocked();
             DateTimeOffset? earliest = null;
 
-            foreach (var wakeAt in _parkedRetryWakeAt.Values)
-            {
-                if (wakeAt > now && (earliest is null || wakeAt < earliest.Value))
-                {
-                    earliest = wakeAt;
-                }
-            }
+            _ConsiderEarliest(_parkedRetryWakeAt.Values, now, ref earliest);
+            _ConsiderEarliest(_armedRenewalWakeAt.Values, now, ref earliest);
+            _ConsiderEarliest(_armedAttemptTimeoutWakeAt.Values, now, ref earliest);
 
-            foreach (var wakeAt in _armedRenewalWakeAt.Values)
+            foreach (var timers in _parkedHandlerTimers.Values)
             {
-                if (wakeAt > now && (earliest is null || wakeAt < earliest.Value))
-                {
-                    earliest = wakeAt;
-                }
+                _ConsiderEarliest(timers.Values, now, ref earliest);
             }
 
             return earliest;
@@ -279,8 +384,8 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
     /// <summary>
     /// Waits until every active job execution (roots and children alike) has either finished or is parked on an armed
-    /// retry timer strictly in the future of <paramref name="getNow"/>, and every active lease-renewal loop has armed
-    /// its next renewal timer strictly in the future of <paramref name="getNow"/>.
+    /// retry or handler timer strictly in the future of <paramref name="getNow"/>, and every active lease-renewal loop
+    /// has armed its next renewal timer strictly in the future of <paramref name="getNow"/>.
     /// </summary>
     public async Task WaitForActiveProgressToSettleAsync(
         Func<DateTimeOffset> getNow,
@@ -327,13 +432,70 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     {
         foreach (var jobId in _executingJobIds.Keys)
         {
-            if (!_parkedRetryWakeAt.TryGetValue(jobId, out var wakeAt) || wakeAt <= now)
+            // An attempt timeout that is due or past due has fired; wait for the attempt to settle.
+            if (_armedAttemptTimeoutWakeAt.TryGetValue(jobId, out var timeoutWakeAt) && timeoutWakeAt <= now)
+            {
+                return false;
+            }
+
+            var parkedOnRetry = _parkedRetryWakeAt.TryGetValue(jobId, out var wakeAt) && wakeAt > now;
+            var parkedOnHandlerTimer = _HasFutureHandlerTimerLocked(jobId, now);
+
+            if (!parkedOnRetry && !parkedOnHandlerTimer)
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private bool _HasFutureHandlerTimerLocked(Guid jobId, DateTimeOffset now)
+    {
+        if (!_parkedHandlerTimers.TryGetValue(jobId, out var timers))
+        {
+            return false;
+        }
+
+        foreach (var wakeAt in timers.Values)
+        {
+            if (wakeAt > now)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void _RemoveHandlerTimer(Guid jobId, long timerId)
+    {
+        _Mutate(() =>
+        {
+            if (_parkedHandlerTimers.TryGetValue(jobId, out var timers))
+            {
+                timers.Remove(timerId);
+                if (timers.Count == 0)
+                {
+                    _parkedHandlerTimers.Remove(jobId);
+                }
+            }
+        });
+    }
+
+    private static void _ConsiderEarliest(
+        IEnumerable<DateTimeOffset> instants,
+        DateTimeOffset now,
+        ref DateTimeOffset? earliest
+    )
+    {
+        foreach (var wakeAt in instants)
+        {
+            if (wakeAt > now && (earliest is null || wakeAt < earliest.Value))
+            {
+                earliest = wakeAt;
+            }
+        }
     }
 
     private bool _AllRenewalsFutureLocked(DateTimeOffset now)
@@ -355,15 +517,19 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         {
             _activeTasks.Remove(completed);
             _pendingRootStarts.Remove(rootJobId);
+            _seenStartedJobIds.Remove(rootJobId);
             _PruneCompletedLocked();
             if (_activeTasks.Count == 0)
             {
                 _pendingRootStarts.Clear();
+                _seenStartedJobIds.Clear();
                 _executingJobIds.Clear();
                 _pendingRetryDelays.Clear();
                 _parkedRetryWakeAt.Clear();
                 _pendingRenewalDelays.Clear();
                 _armedRenewalWakeAt.Clear();
+                _armedAttemptTimeoutWakeAt.Clear();
+                _parkedHandlerTimers.Clear();
             }
         });
     }
@@ -390,5 +556,48 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         }
 
         toComplete.TrySetResult();
+    }
+
+    private sealed class ExecutionTimerContext(Guid jobId)
+    {
+        private readonly Lock _lock = new();
+        private TimeSpan? _pendingRetryDelay;
+
+        public Guid JobId { get; } = jobId;
+
+        public void SetPendingRetryDelay(TimeSpan delay)
+        {
+            lock (_lock)
+            {
+                _pendingRetryDelay = delay;
+            }
+        }
+
+        public void ClearPendingRetryDelay()
+        {
+            lock (_lock)
+            {
+                _pendingRetryDelay = null;
+            }
+        }
+
+        public bool TryConsumePendingRetryDelay(TimeSpan dueTime)
+        {
+            lock (_lock)
+            {
+                if (_pendingRetryDelay != dueTime)
+                {
+                    return false;
+                }
+
+                _pendingRetryDelay = null;
+                return true;
+            }
+        }
+    }
+
+    private sealed class ScopeRestore<T>(AsyncLocal<T> slot, T previous) : IDisposable
+    {
+        public void Dispose() => slot.Value = previous;
     }
 }

@@ -102,6 +102,12 @@
   <data name="InvalidExecutionTimeoutMessage" xml:space="preserve">
     <value>The execution timeout value '{0}' must be 0 (no timeout) or between 1 and {1} seconds (30 days)</value>
   </data>
+  <data name="InvalidContractVersionTitle" xml:space="preserve">
+    <value>Invalid job contract version</value>
+  </data>
+  <data name="InvalidContractVersionMessage" xml:space="preserve">
+    <value>The contract version '{0}' on job class '{1}' must contain 1 to {2} characters without surrounding whitespace, control characters, or invalid Unicode</value>
+  </data>
   <data name="UnknownMiddlewareTargetTitle" xml:space="preserve">
     <value>Unknown Jobs middleware target</value>
   </data>

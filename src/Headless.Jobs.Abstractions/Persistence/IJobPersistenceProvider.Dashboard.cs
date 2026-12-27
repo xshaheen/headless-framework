@@ -754,9 +754,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     {
         Argument.IsPositiveOrZero(lateAfter);
 
-        var start = now - JobOverviewFigures.Window;
-        var current = await _CountWindowAsync(start, now, lateAfter, cancellationToken).ConfigureAwait(false);
-        var previous = await _CountWindowAsync(start - JobOverviewFigures.Window, start, lateAfter, cancellationToken)
+        var end = now.ToUniversalTime();
+        var windowTicks = JobOverviewFigures.Window.Ticks;
+        var start = end.UtcTicks < windowTicks ? DateTimeOffset.MinValue : end - JobOverviewFigures.Window;
+        var previousStart = start.UtcTicks < windowTicks ? DateTimeOffset.MinValue : start - JobOverviewFigures.Window;
+        var current = await _CountWindowAsync(start, end, lateAfter, cancellationToken).ConfigureAwait(false);
+        var previous = await _CountWindowAsync(previousStart, start, lateAfter, cancellationToken)
             .ConfigureAwait(false);
 
         return new JobOverviewFigures(current, previous);

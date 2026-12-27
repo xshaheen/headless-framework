@@ -118,7 +118,7 @@ public sealed class JobCaller(IJobScheduler scheduler)
 ```
 
 - Each callback runs once, synchronously, on a fresh builder, before the call submits. Async callbacks are unsupported. A throwing callback submits nothing. `configure: null!` throws before submission.
-- `WithRetries(0)` disables retries. `WithRetryDelays()` replaces inherited delays with an empty array, and `WithRetryDelays(null)` inherits them. Other nullable setters accept `null` to restore inheritance.
+- `WithRetries(0)` disables retries. `WithRetryDelays()` stores an empty array so retries defer to the job's failure policy delays at execution time (pass `TimeSpan.Zero` for immediate retries), and `WithRetryDelays(null)` inherits the flattened delays at schedule time. Other nullable setters accept `null` to restore inheritance.
 - `AsSystemJob()` stays set when you reuse a builder. Use a fresh builder to reset it.
 - `Build()` returns a plain `JobOptions` without validation or resolved defaults. Builders copy retry arrays, so mutating an input array or a reused builder never changes an earlier snapshot. Concurrent mutation of one builder is unsupported.
 - `WithIdempotencyKey` and `WithIdempotencyTtl` set the enqueue idempotency window for one call.

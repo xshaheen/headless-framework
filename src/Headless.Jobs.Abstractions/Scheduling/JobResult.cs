@@ -34,18 +34,20 @@ public sealed class JobResult<TEntity>
     }
 
     /// <summary>
-    /// <see langword="true"/> when the operation succeeded. When <see langword="true"/>,
-    /// <see cref="Result"/> is non-null; when <see langword="false"/>, <see cref="Exception"/>
-    /// is non-null.
+    /// <see langword="true"/> when the operation succeeded. When <see langword="true"/>, entity-returning operations
+    /// populate <see cref="Result"/> while delete operations leave <see cref="Result"/> <see langword="null"/> and
+    /// report <see cref="AffectedRows"/>; when <see langword="false"/>, <see cref="Exception"/> is non-null.
     /// </summary>
-    [MemberNotNullWhen(true, nameof(Result))]
     [MemberNotNullWhen(false, nameof(Exception))]
     public bool IsSucceeded { get; }
 
     /// <summary>Number of database rows affected by the operation, when applicable.</summary>
     public int AffectedRows { get; }
 
-    /// <summary>The persisted or returned entity on success; <see langword="null"/> on failure.</summary>
+    /// <summary>
+    /// The persisted or returned entity on success for entity-returning operations; <see langword="null"/> on failure
+    /// or delete operations.
+    /// </summary>
     public TEntity? Result { get; }
 
     /// <summary>The exception that caused the operation to fail; <see langword="null"/> on success.</summary>

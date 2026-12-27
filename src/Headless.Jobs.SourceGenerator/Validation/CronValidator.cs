@@ -84,13 +84,18 @@ internal static class CronValidator
         var partIndex = 0;
         var start = 0;
 
-        for (var i = 0; i < input.Length && partIndex < output.Length; i++)
+        for (var i = 0; i < input.Length; i++)
         {
             if (input[i] == ' ')
             {
                 if (i > start) // Avoid empty parts
                 {
-                    output[partIndex++] = input.Slice(start, i - start).ToString();
+                    if (partIndex < output.Length)
+                    {
+                        output[partIndex] = input.Slice(start, i - start).ToString();
+                    }
+
+                    partIndex++;
                 }
 
                 start = i + 1;
@@ -98,9 +103,14 @@ internal static class CronValidator
         }
 
         // Add the last part if there's remaining content
-        if (start < input.Length && partIndex < output.Length)
+        if (start < input.Length)
         {
-            output[partIndex++] = input.Slice(start).ToString();
+            if (partIndex < output.Length)
+            {
+                output[partIndex] = input.Slice(start).ToString();
+            }
+
+            partIndex++;
         }
 
         return partIndex;
@@ -124,9 +134,12 @@ internal static class CronValidator
             var num2 = -1;
             var step = 1;
 
+            var isWildcard = false;
+
             // first value or '*'
             if (span[i] == '*')
             {
+                isWildcard = true;
                 num1 = min;
                 num2 = max;
                 i++;
@@ -140,8 +153,8 @@ internal static class CronValidator
                 }
             }
 
-            // optional range "‑"
-            if (i < span.Length && span[i] == '-')
+            // optional range "-" (not valid after '*')
+            if (!isWildcard && i < span.Length && span[i] == '-')
             {
                 i++;
                 num2 = _ReadValue(span, ref i, min, names);

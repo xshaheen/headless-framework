@@ -530,8 +530,17 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
             foreach (var job in started)
             {
                 JobsExecutionContext.CacheFunctionReferences(job, _functionRegistry);
-                var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
-                _lifecycleHook.TrackExecution(job.JobId, executionTask);
+                _lifecycleHook.BeginTrackExecution(job.JobId);
+                try
+                {
+                    var executionTask = _taskHandler.ExecuteTaskAsync(job, isDue, _disposeCts.Token);
+                    _lifecycleHook.AttachExecutionTask(job.JobId, executionTask);
+                }
+                catch
+                {
+                    _lifecycleHook.CancelPendingExecution(job.JobId);
+                    throw;
+                }
             }
         }
     }

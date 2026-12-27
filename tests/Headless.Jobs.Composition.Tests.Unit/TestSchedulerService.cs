@@ -19,14 +19,16 @@ internal static class TestSchedulerService
     public static JobsSchedulerBackgroundService Create(
         JobsTaskScheduler taskScheduler,
         IInternalJobManager? manager = null,
-        IHostApplicationLifetime? hostLifetime = null
+        IHostApplicationLifetime? hostLifetime = null,
+        IJobFunctionConcurrencyGate? concurrencyGate = null,
+        JobFunctionRegistry? functionRegistry = null
     )
     {
         manager ??= IdleManager();
         var services = new ServiceCollection();
         services.AddSingleton(manager);
         var serviceProvider = services.BuildServiceProvider();
-        var registry = JobFunctionRegistryBuilder.Build([], [], []);
+        var registry = functionRegistry ?? JobFunctionRegistryBuilder.Build([], [], []);
 
         var handler = new JobsExecutionTaskHandler(
             serviceProvider,
@@ -49,7 +51,7 @@ internal static class TestSchedulerService
             handler,
             taskScheduler,
             manager,
-            new JobFunctionConcurrencyGate(),
+            concurrencyGate ?? new JobFunctionConcurrencyGate(),
             TimeProvider.System,
             ownerIdentity,
             new SchedulerOptionsBuilder(),

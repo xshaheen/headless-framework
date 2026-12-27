@@ -92,8 +92,22 @@ public sealed class JobsSeedIdTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("billing:eu")]
+    [InlineData(" billing")]
+    [InlineData("billing ")]
+    [InlineData("billing\0eu")]
+    [InlineData("billing\neu")]
     public void validate_owner_rejects_a_blank_owner_or_one_containing_a_colon(string owner)
     {
+        var act = () => JobsSeedId.ValidateOwner(owner);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void validate_owner_rejects_an_unpaired_surrogate()
+    {
+        // Built at runtime so metadata UTF-8 encoding does not replace the lone surrogate with U+FFFD.
+        var owner = new string(['b', 'i', 'l', '\uD800', 'e', 'u']);
         var act = () => JobsSeedId.ValidateOwner(owner);
 
         act.Should().Throw<ArgumentException>();

@@ -37,15 +37,46 @@ public sealed class JobsSchedulerIntervalValidationTests : TestBase
     [Fact]
     public void should_accept_positive_intervals_and_an_unset_reconcile_interval()
     {
+        var maxTimer = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
         var unset = _Add(scheduler => scheduler.DeadNodeReconcileInterval = null);
         var positive = _Add(scheduler =>
         {
             scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(1);
             scheduler.DeadNodeReconcileInterval = TimeSpan.FromMilliseconds(1);
+            scheduler.ProgressReportInterval = TimeSpan.FromMilliseconds(1);
+        });
+        var upperBound = _Add(scheduler =>
+        {
+            scheduler.FallbackIntervalChecker = maxTimer;
+            scheduler.ProgressReportInterval = maxTimer;
         });
 
         unset.Should().NotThrow();
         positive.Should().NotThrow();
+        upperBound.Should().NotThrow();
+    }
+
+    [Fact]
+    public void should_reject_fallback_and_progress_intervals_exceeding_timer_limit()
+    {
+        var tooLarge = TimeSpan.FromMilliseconds(uint.MaxValue);
+
+        _Add(scheduler => scheduler.FallbackIntervalChecker = tooLarge)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*FallbackIntervalChecker*");
+        _Add(scheduler => scheduler.FallbackIntervalChecker = TimeSpan.MaxValue)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*FallbackIntervalChecker*");
+        _Add(scheduler => scheduler.ProgressReportInterval = tooLarge)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*ProgressReportInterval*");
+        _Add(scheduler => scheduler.ProgressReportInterval = TimeSpan.MaxValue)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*ProgressReportInterval*");
     }
 
     private static Action _Add(Action<SchedulerOptionsBuilder> configure)

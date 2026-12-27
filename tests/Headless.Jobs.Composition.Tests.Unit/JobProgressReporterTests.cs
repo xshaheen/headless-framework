@@ -192,6 +192,41 @@ public sealed class JobProgressReporterTests : TestBase
         sink.Received(1).Report(new JobProgress(42, "typed"));
     }
 
+    [Fact]
+    public async Task should_not_fault_stop_when_interval_exceeds_timer_maximum()
+    {
+        var writes = Channel.CreateUnbounded<JobProgress>();
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .UpdateProgressAsync(Arg.Any<JobExecutionState>(), Arg.Any<JobProgress>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                writes.Writer.TryWrite(call.Arg<JobProgress>());
+                return Task.FromResult(true);
+            });
+        var context = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "fn",
+            Type = JobType.TimeJob,
+        };
+        await using var reporter = new JobProgressReporter(
+            context,
+            manager,
+            new TimerSignalingFakeTimeProvider(),
+            TimeSpan.MaxValue,
+            () => true,
+            NullLogger.Instance
+        );
+
+        reporter.Report(new JobProgress(50));
+        await _NextWriteAsync(writes);
+
+        var act = async () => await reporter.StopAsync();
+
+        await act.Should().NotThrowAsync();
+    }
+
     private static (
         JobProgressReporter Reporter,
         TimerSignalingFakeTimeProvider Time,

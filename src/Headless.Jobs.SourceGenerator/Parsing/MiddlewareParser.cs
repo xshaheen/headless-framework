@@ -159,7 +159,7 @@ internal static class MiddlewareParser
             middlewareType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             middlewareType.ToDisplayString(),
             _GetMetadataName(middlewareType),
-            _IsAccessibleFromGeneratedCode(middlewareType),
+            GeneratedCodeAccessibility.IsAccessible(compilation, middlewareType),
             _ImplementsMiddlewareInterface(compilation, middlewareType, isSchedule),
             LocationInfo.From(_GetAttributeLocation(attribute))
         );
@@ -209,29 +209,6 @@ internal static class MiddlewareParser
             SourceGeneratorConstants.JobAttributeMetadataName,
             StringComparison.Ordinal
         );
-
-    private static bool _IsAccessibleFromGeneratedCode(INamedTypeSymbol middlewareType)
-    {
-        for (var current = middlewareType; current is not null; current = current.ContainingType)
-        {
-            if (current.IsFileLocal)
-            {
-                return false;
-            }
-
-            if (
-                current.DeclaredAccessibility
-                is not Accessibility.Public
-                    and not Accessibility.Internal
-                    and not Accessibility.ProtectedOrInternal
-            )
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 
     private static bool _ImplementsMiddlewareInterface(
         Compilation compilation,

@@ -98,7 +98,7 @@ The reconcile runs on every seed, even when the app declares nothing, so removin
 
 ### Seed owner
 
-`options.SeedOwner(owner)` names the owner every seeded row records. The default is `"default"`. The owner must not be blank or contain `:`.
+`options.SeedOwner(owner)` names the owner every seeded row records. The default is `"default"`. The owner must not be blank, have surrounding whitespace, or contain `:`, control characters, or invalid Unicode.
 
 - Apps that share one Jobs store must set distinct owners. Two apps under one owner treat each other's seeded rows as their own and remove or retire them.
 - Every host of one app must set the same owner, including an app split across executables with `RunOnly`. Hosts with different owners each create their own copy of every definition, and each copy fires.

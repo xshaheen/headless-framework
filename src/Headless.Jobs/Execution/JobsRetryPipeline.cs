@@ -32,12 +32,19 @@ internal sealed class JobsRetryPipeline
 
     private readonly JobFunctionRegistry _registry;
     private readonly ILogger _logger;
+    private readonly IJobsExecutionLifecycleHook? _lifecycleHook;
     private readonly ResiliencePipeline _pipeline;
 
-    public JobsRetryPipeline(JobFunctionRegistry registry, TimeProvider timeProvider, ILogger logger)
+    public JobsRetryPipeline(
+        JobFunctionRegistry registry,
+        TimeProvider timeProvider,
+        ILogger logger,
+        IJobsExecutionLifecycleHook? lifecycleHook = null
+    )
     {
         _registry = registry;
         _logger = logger;
+        _lifecycleHook = lifecycleHook;
 
         // Polly only sequences the attempts: the retry count is bounded by the row budget in ShouldHandle and every
         // delay comes from DelayGenerator, so the attempt cap and base delay here are deliberately inert.
@@ -91,6 +98,7 @@ internal sealed class JobsRetryPipeline
             forceDefer
         );
         resilienceContext.Properties.Set(_ExecutionKey, execution);
+        using var executionTimerScope = _lifecycleHook?.BeginExecutionTimerScope(job.JobId);
         try
         {
             await _pipeline

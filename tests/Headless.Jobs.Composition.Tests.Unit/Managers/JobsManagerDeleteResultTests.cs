@@ -53,7 +53,21 @@ public sealed class JobsManagerDeleteResultTests : TestBase
 
         result.IsSucceeded.Should().BeTrue();
         result.AffectedRows.Should().Be(3);
+        result.Result.Should().BeNull();
         scheduler.Received(1).Restart();
+    }
+
+    [Fact]
+    public void should_not_promise_non_null_result_when_job_result_succeeds()
+    {
+        var property = typeof(JobResult<TimeJobEntity>).GetProperty(nameof(JobResult<TimeJobEntity>.IsSucceeded))!;
+        var attributes = property
+            .GetCustomAttributes(typeof(MemberNotNullWhenAttribute), inherit: false)
+            .Cast<MemberNotNullWhenAttribute>()
+            .ToArray();
+
+        attributes.Should().NotContain(attr => attr.ReturnValue && attr.Members.Contains("Result"));
+        attributes.Should().Contain(attr => !attr.ReturnValue && attr.Members.Contains("Exception"));
     }
 
     [Fact]

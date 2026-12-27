@@ -277,6 +277,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor InvalidContractVersion = new(
+        "HF025",
+        _Resource("InvalidContractVersionTitle"),
+        _Resource("InvalidContractVersionMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InvalidContractVersionMessage"),
+        helpLinkUri: _HelpLinkBase + "hf025",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }
