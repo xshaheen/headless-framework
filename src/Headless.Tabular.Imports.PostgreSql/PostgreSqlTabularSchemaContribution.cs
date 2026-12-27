@@ -16,6 +16,7 @@ internal static class PostgreSqlTabularSchemaContribution
     public const string StepVersion = "1";
     public const string RowResultsStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
+    public const string SweepRetryAndOwnerCollationStepVersion = "4";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
     {
@@ -124,6 +125,29 @@ internal static class PostgreSqlTabularSchemaContribution
                 WHERE {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) AND {t.LeaseState} <> {active};
             """;
 
+        var blobDeleteAttemptsCheck = dialect.Name("CK_TabularImportRuns_BlobDeleteAttempts");
+        var sweepRetryAndOwnerCollationSql = $"""
+            ALTER TABLE {t.Table}
+                ALTER COLUMN {t.OwnerId} TYPE varchar({TabularImportFieldLimits.OwnerIdMaxLength}) COLLATE "C";
+
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.BlobDeleteAttempts} integer NOT NULL DEFAULT 0;
+
+            DO $headless$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conname = '{blobDeleteAttemptsCheck}'
+                      AND conrelid = '{t.Table}'::regclass
+                ) THEN
+                    ALTER TABLE {t.Table}
+                        ADD CONSTRAINT {dialect.Quote(blobDeleteAttemptsCheck)} CHECK ({t.BlobDeleteAttempts} >= 0);
+                END IF;
+            END
+            $headless$;
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -145,6 +169,11 @@ internal static class PostgreSqlTabularSchemaContribution
                     RetentionIndexStepVersion,
                     "Create the filtered retention index on terminal tabular import runs.",
                     retentionIndexSql
+                ),
+                new SchemaStep(
+                    SweepRetryAndOwnerCollationStepVersion,
+                    "Apply binary C collation to owner_id and add blob_delete_attempts for non-starving sweep retries.",
+                    sweepRetryAndOwnerCollationSql
                 ),
             ],
             objects:

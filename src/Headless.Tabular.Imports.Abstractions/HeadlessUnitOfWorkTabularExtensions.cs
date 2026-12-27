@@ -15,7 +15,7 @@ public static class HeadlessUnitOfWorkTabularExtensions
         /// this receiver enlists in the unit's transaction.
         /// </summary>
         /// <exception cref="InvalidOperationException">
-        /// <c>AddHeadlessTabular</c> with a storage provider was not called during startup, or the unit is no longer
+        /// <c>AddHeadlessTabularImports</c> with a storage provider was not called during startup, or the unit is no longer
         /// active.
         /// </exception>
         public UnitOfWorkTabular Tabular
@@ -33,7 +33,7 @@ public static class HeadlessUnitOfWorkTabularExtensions
 
                 var feature = unitOfWork.GetFeature<IUnitOfWorkTabular>()
                     ?? throw new InvalidOperationException(
-                        "No tabular import storage is registered for this unit of work. Call AddHeadlessTabular during startup with UseInMemory, UsePostgreSql, or UseSqlServer."
+                        "No tabular import storage is registered for this unit of work. Call AddHeadlessTabularImports during startup with UseInMemory, UsePostgreSql, or UseSqlServer."
                     );
 
                 return new UnitOfWorkTabular(unitOfWork, feature);

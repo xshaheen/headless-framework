@@ -45,6 +45,17 @@ internal sealed class TabularImportPipeline(
         Argument.IsNotNull(request);
         TabularRequestResolver.ValidateImportType(request.ImportType);
         Argument.IsNotNullOrWhiteSpace(request.FileName);
+        TabularRequestResolver.ValidatePortableText(
+            request.FileName,
+            TabularImportFieldLimits.FileNameMaxLength,
+            nameof(request.FileName)
+        );
+        Argument.IsNotNull(request.Culture);
+        TabularRequestResolver.ValidatePortableText(
+            request.Culture.Name,
+            TabularImportFieldLimits.CultureNameMaxLength,
+            nameof(request.Culture)
+        );
         Argument.IsNotNull(request.Content);
         Argument.CanRead(request.Content);
 
@@ -516,7 +527,14 @@ internal sealed class TabularImportPipeline(
                     culture,
                     options.ChunkSize,
                     (uow, checkpoint, ct) =>
-                        store.RecordChunkCheckpointAsync(uow, checkpoint, options.ConfirmLeaseDuration, ct),
+                        uow is not null
+                            ? uow.Tabular.RecordChunkCheckpointAsync(checkpoint, ct)
+                            : store.RecordChunkCheckpointAsync(
+                                unitOfWork: null,
+                                checkpoint,
+                                options.ConfirmLeaseDuration,
+                                ct
+                            ),
                     scope.ServiceProvider,
                     cancellationToken
                 )
@@ -784,4 +802,16 @@ internal static partial class TabularLog
         Message = "Failed to record staged blob deletion for completed tabular import '{ImportId}'; sweep will retry."
     )]
     public static partial void FailedToMarkBlobDeleted(ILogger logger, string importId, Exception exception);
+
+    [LoggerMessage(
+        EventId = 8108,
+        Level = LogLevel.Warning,
+        Message = "Failed to delete orphaned tabular export blob '{Container}/{Path}' after export failure."
+    )]
+    public static partial void FailedToDeleteOrphanedExportBlob(
+        ILogger logger,
+        string container,
+        string path,
+        Exception exception
+    );
 }

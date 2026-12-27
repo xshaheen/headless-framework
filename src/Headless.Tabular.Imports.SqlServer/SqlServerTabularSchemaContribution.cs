@@ -16,6 +16,7 @@ internal static class SqlServerTabularSchemaContribution
     public const string StepVersion = "1";
     public const string RowResultsStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
+    public const string SweepRetryAndOwnerCollationStepVersion = "4";
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
@@ -147,6 +148,22 @@ internal static class SqlServerTabularSchemaContribution
                 WHERE {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) AND {t.LeaseState} <> {active};
             """;
 
+        var sweepRetryAndOwnerCollationSql = $"""
+            IF EXISTS (
+                SELECT 1
+                FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{tableName}')
+                  AND name = N'{dialect.Name("OwnerId")}'
+                  AND ISNULL(collation_name, N'') <> N'{collation}'
+            )
+                ALTER TABLE {t.Table} ALTER COLUMN {t.OwnerId} nvarchar({TabularImportFieldLimits.OwnerIdMaxLength}) COLLATE {collation} NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("BlobDeleteAttempts")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.BlobDeleteAttempts} int NOT NULL
+                    CONSTRAINT {name("DF_TabularImportRuns_BlobDeleteAttempts")} DEFAULT 0
+                    CONSTRAINT {name("CK_TabularImportRuns_BlobDeleteAttempts")} CHECK ({t.BlobDeleteAttempts} >= 0);
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: SqlServerSchemaDialect.Instance,
@@ -168,6 +185,11 @@ internal static class SqlServerTabularSchemaContribution
                     RetentionIndexStepVersion,
                     "Create the filtered retention index on terminal tabular import runs.",
                     retentionIndexSql
+                ),
+                new SchemaStep(
+                    SweepRetryAndOwnerCollationStepVersion,
+                    "Apply binary collation to OwnerId and add BlobDeleteAttempts for non-starving sweep retries.",
+                    sweepRetryAndOwnerCollationSql
                 ),
             ],
             objects:

@@ -154,6 +154,147 @@ public sealed class TabularImportChunkTests : TestBase
         run.Progress.LastCommittedRow.Should().Be(6);
     }
 
+    [Fact]
+    public async Task should_name_add_headless_tabular_imports_when_unit_tabular_is_accessed_without_registration()
+    {
+        var services = new ServiceCollection();
+        services.AddUnitOfWork();
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var unit = await factory.BeginAsync(AbortToken);
+
+        var act = () => _ = unit.Tabular;
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessTabularImports*");
+    }
+
+    [Fact]
+    public async Task should_exclude_rows_classified_as_invalid_from_chunk_rows_while_counting_them()
+    {
+        var seenRows = new List<TabularImportRowMatch<string>>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(new InMemoryTestBlobStorage());
+        services.AddSingleton<CommitChunk>(
+            (chunk, _, _) =>
+            {
+                seenRows.AddRange(chunk.Rows);
+                return ValueTask.CompletedTask;
+            }
+        );
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<ClassifyingInvalidHandler, string>("scripted");
+        });
+        await using var provider = services.BuildServiceProvider();
+        var pipeline = provider.GetRequiredService<ITabularImportPipeline>();
+        var inspector = provider.GetRequiredService<ITabularImportInspector>();
+
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("name\nOK\nBAD\nSKIP\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "scripted",
+                Format = TabularFormat.Csv,
+                FileName = "classified-invalid.csv",
+                Content = content,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        var confirmed = await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest { ExpectedContentSha256 = staged.ContentSha256, AllowInvalidRows = true },
+            AbortToken
+        );
+
+        seenRows
+            .Select(static r => (r.MatchKey, r.Outcome))
+            .Should()
+            .Equal(("OK", TabularRowOutcome.New), ("SKIP", TabularRowOutcome.Skip));
+        confirmed.Run.Progress.CommittedNewCount.Should().Be(1);
+        confirmed.Run.Progress.CommittedSkipCount.Should().Be(1);
+        confirmed.Run.Progress.CommittedInvalidCount.Should().Be(1);
+
+        var rowResults = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        rowResults
+            .Items.Should()
+            .Equal(
+                new TabularImportRowResult { RowNumber = 2, Outcome = TabularRowOutcome.Invalid },
+                new TabularImportRowResult { RowNumber = 3, Outcome = TabularRowOutcome.Skip }
+            );
+    }
+
+    [Fact]
+    public async Task should_prevent_retry_when_commit_checkpoint_runs_on_a_non_owned_unit_of_work()
+    {
+        bool? retryPrevented = null;
+        string? preventedReason = null;
+
+        await _ImportAsync("A\n", async (chunk, factory, cancellationToken) =>
+        {
+            await using var unit = await factory.BeginAsync(
+                static _ => ValueTask.FromResult<IUnitOfWorkResource>(new NonOwnedResource()),
+                cancellationToken
+            );
+            await chunk.CommitCheckpointAsync(unit, cancellationToken);
+            retryPrevented = unit.IsRetryPrevented;
+            preventedReason = unit.RetryPreventedReason;
+            await unit.CompleteAsync(cancellationToken);
+        });
+
+        retryPrevented.Should().BeTrue();
+        preventedReason.Should().NotBeNullOrWhiteSpace();
+    }
+
+    private sealed class NonOwnedResource : IUnitOfWorkResource
+    {
+        public bool IsOwned => false;
+        public bool IsTransactionCompleted => false;
+
+        public ValueTask CommitAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class ClassifyingInvalidHandler(CommitChunk commit, IUnitOfWorkFactory unitOfWorkFactory)
+        : ITabularImportHandler<string>
+    {
+        public string ImportType => "scripted";
+
+        public ValueTask<TabularImportValidationResult<string>> ParseAndValidateAsync(
+            TabularRow row,
+            CultureInfo culture,
+            CancellationToken cancellationToken
+        )
+        {
+            var name = row.GetString("name")!;
+            return ValueTask.FromResult(TabularImportValidationResult<string>.Valid(name, name));
+        }
+
+        public ValueTask<IReadOnlyDictionary<string, TabularRowOutcome>> ClassifyBatchAsync(
+            IReadOnlyList<TabularImportRowMatch<string>> rows,
+            CancellationToken cancellationToken
+        ) =>
+            ValueTask.FromResult<IReadOnlyDictionary<string, TabularRowOutcome>>(
+                rows.ToDictionary(
+                    static r => r.MatchKey,
+                    static r =>
+                        string.Equals(r.MatchKey, "BAD", StringComparison.Ordinal) ? TabularRowOutcome.Invalid
+                        : string.Equals(r.MatchKey, "SKIP", StringComparison.Ordinal) ? TabularRowOutcome.Skip
+                        : TabularRowOutcome.New,
+                    StringComparer.Ordinal
+                )
+            );
+
+        public ValueTask CommitChunkAsync(TabularImportChunk<string> chunk, CancellationToken cancellationToken) =>
+            commit(chunk, unitOfWorkFactory, cancellationToken);
+    }
+
     private async Task<TabularImportRun> _ImportAsync(string rows, CommitChunk commit, int chunkSize = 500)
     {
         var services = new ServiceCollection();

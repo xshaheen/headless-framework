@@ -13,6 +13,10 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
 
     public bool FailDeletes { get; set; }
 
+    public Func<BlobLocation, bool>? ShouldFailDelete { get; set; }
+
+    public bool FailPresign { get; set; }
+
     public bool RequiresContainerProvisioning => false;
 
     public PresignedUploadConstraintKinds SupportedUploadConstraints =>
@@ -46,7 +50,7 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
 
     public ValueTask<bool> DeleteAsync(BlobLocation location, CancellationToken cancellationToken = default)
     {
-        if (FailDeletes)
+        if (FailDeletes || ShouldFailDelete?.Invoke(location) == true)
         {
             throw new IOException("Simulated transient blob delete failure.");
         }
@@ -65,7 +69,7 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
         foreach (var path in paths)
         {
             var location = new BlobLocation(container, path);
-            if (FailDeletes)
+            if (FailDeletes || ShouldFailDelete?.Invoke(location) == true)
             {
                 results.Add(
                     BlobBulkResult.Failed(location, new IOException("Simulated transient blob delete failure."))
@@ -141,10 +145,17 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
         TimeSpan expiry,
         PresignedDownloadOptions? options = null,
         CancellationToken cancellationToken = default
-    ) =>
-        ValueTask.FromResult(
+    )
+    {
+        if (FailPresign)
+        {
+            throw new InvalidOperationException("Presign failed.");
+        }
+
+        return ValueTask.FromResult(
             new Uri($"https://blobs.test/{location.Container}/{location.Path}?expires={(int)expiry.TotalSeconds}")
         );
+    }
 
     public async ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
         BlobLocation location,

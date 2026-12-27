@@ -38,7 +38,6 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     private readonly ISqlDialect _dialect;
     private readonly TabularImportRunTable _t;
     private readonly FencedRowTable<TabularImportRunKey> _leases;
-    private readonly TimeProvider _timeProvider;
     private readonly string _selectColumns;
     private readonly string _insertSql;
     private readonly string _lockSql;
@@ -48,6 +47,8 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     private readonly string _cancelSql;
     private readonly string _markBlobDeletedSql;
     private readonly string _markBlobsDeletedSql;
+    private readonly string _recordBlobDeleteFailureSql;
+    private readonly string _recordBlobDeleteFailuresSql;
     private readonly string _expireDueSql;
     private readonly string _selectUnclaimedBlobsSql;
     private readonly string _selectUnclaimedBlobsWithCompletedSql;
@@ -62,13 +63,12 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
 
     internal string DeleteLockedRunsSql { get; }
 
-    public RelationalTabularImportStore(RelationalTabularStorage storage, TimeProvider timeProvider)
+    public RelationalTabularImportStore(RelationalTabularStorage storage)
     {
         _storage = storage;
         _dialect = storage.Dialect;
         _t = storage.Table;
         _leases = storage.Table.CreateLeaseTable(storage.Dialect, storage.CommandTimeoutSeconds);
-        _timeProvider = timeProvider;
 
         var t = _t;
         const string now = SqlDialectTokens.Now;
@@ -173,7 +173,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
 
         _getSql =
-            $"SELECT {_selectColumns} FROM {_dialect.ReadWithoutWaiting(t.Table)} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;";
+            $"SELECT {_selectColumns} FROM {t.Table} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId;";
 
         _recordPreviewSql = _dialect.Render(
             new SqlClockedStatement(
@@ -261,7 +261,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 FROM {t.Table}
                 WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
                    OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})
-                ORDER BY {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
                 {_dialect.Limit("BatchSize")};
                 """
             )
@@ -274,7 +274,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 FROM {t.Table}
                 WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
                    OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})
-                ORDER BY {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                ORDER BY {t.BlobDeleteAttempts} ASC, {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
                 {_dialect.Limit("BatchSize")};
                 """
             )
@@ -331,6 +331,16 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     : $"UPDATE {t.Table} SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END WHERE {keysInTuples};"
             )
         );
+
+        var nextDeleteAttempts =
+            $"CASE WHEN {t.BlobDeleteAttempts} < 2147483647 THEN {t.BlobDeleteAttempts} + 1 ELSE {t.BlobDeleteAttempts} END";
+
+        _recordBlobDeleteFailureSql =
+            $"UPDATE {t.Table} SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId AND {t.BlobDeleted} = {boolFalse};";
+
+        _recordBlobDeleteFailuresSql = isSqlServer
+            ? $"UPDATE run SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples} AND {t.BlobDeleted} = {boolFalse};"
+            : $"UPDATE {t.Table} SET {t.BlobDeleteAttempts} = {nextDeleteAttempts} WHERE {keysInTuples} AND {t.BlobDeleted} = {boolFalse};";
 
         LockPurgeableRunsSql = _dialect.Render(
             new SqlLockBatch(
@@ -424,7 +434,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 _dialect.AddParameter(
                     command,
                     "OwnerId",
-                    SqlColumnType.Text(TabularImportFieldLimits.OwnerIdMaxLength),
+                    SqlColumnType.KeyText(TabularImportFieldLimits.OwnerIdMaxLength),
                     insert.OwnerId
                 );
                 _dialect.AddParameter(
@@ -553,7 +563,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     _dialect.AddParameter(
                         command,
                         "OwnerId",
-                        SqlColumnType.Text(TabularImportFieldLimits.OwnerIdMaxLength),
+                        SqlColumnType.KeyText(TabularImportFieldLimits.OwnerIdMaxLength),
                         query.OwnerId
                     );
                 }
@@ -795,13 +805,16 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             ValidateEnlistment(unitOfWork);
             var (connection, transaction) = _RequireLive(unitOfWork);
             return new ValueTask<TabularConfirmTransitionResult>(
-                _TryBeginConfirmCoreAsync(
-                    connection,
-                    transaction,
-                    key,
-                    expectedContentSha256,
-                    mode,
-                    allowInvalidRows,
+                SqlCancellation.ObserveAsync(
+                    _TryBeginConfirmCoreAsync(
+                        connection,
+                        transaction,
+                        key,
+                        expectedContentSha256,
+                        mode,
+                        allowInvalidRows,
+                        cancellationToken
+                    ),
                     cancellationToken
                 )
             );
@@ -990,7 +1003,17 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         {
             ValidateEnlistment(unitOfWork);
             var (connection, transaction) = _RequireLive(unitOfWork);
-            await _RecordChunkCheckpointCoreAsync(connection, transaction, checkpoint, leaseDuration, cancellationToken)
+            await SqlCancellation
+                .ObserveAsync(
+                    _RecordChunkCheckpointCoreAsync(
+                        connection,
+                        transaction,
+                        checkpoint,
+                        leaseDuration,
+                        cancellationToken
+                    ),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -1147,14 +1170,14 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         CancellationToken cancellationToken = default
     )
     {
-        var truncatedCode =
-            failureCode.Length <= TabularImportFieldLimits.FailureCodeMaxLength
-                ? failureCode
-                : failureCode[..TabularImportFieldLimits.FailureCodeMaxLength];
-        var truncatedMessage =
-            failureMessage.Length <= TabularImportFieldLimits.FailureMessageMaxLength
-                ? failureMessage
-                : failureMessage[..TabularImportFieldLimits.FailureMessageMaxLength];
+        var truncatedCode = TabularRequestResolver.SanitizeAndTruncateText(
+            failureCode,
+            TabularImportFieldLimits.FailureCodeMaxLength
+        );
+        var truncatedMessage = TabularRequestResolver.SanitizeAndTruncateText(
+            failureMessage,
+            TabularImportFieldLimits.FailureMessageMaxLength
+        );
 
         return _RunAutonomousAsync(
             "tabular.fail",
@@ -1300,6 +1323,49 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 async (connection, transaction, ct) =>
                 {
                     await using var cmd = _Command(_markBlobsDeletedSql, connection, transaction);
+                    _AddTupleParameters(cmd, "Keys", rows);
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask RecordBlobDeleteFailuresAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        if (keys.Count == 1)
+        {
+            var key = keys.First();
+            await _RunAutonomousAsync(
+                    "tabular.record-blob-delete-failure",
+                    async (connection, transaction, ct) =>
+                    {
+                        await using var cmd = _Command(_recordBlobDeleteFailureSql, connection, transaction, key);
+                        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                        return true;
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+
+        var rows = _ToTupleRows(keys);
+
+        await _RunAutonomousAsync(
+                "tabular.record-blob-delete-failures",
+                async (connection, transaction, ct) =>
+                {
+                    await using var cmd = _Command(_recordBlobDeleteFailuresSql, connection, transaction);
                     _AddTupleParameters(cmd, "Keys", rows);
                     await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                     return true;
@@ -1646,13 +1712,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         Func<DbConnection, DbTransaction, CancellationToken, Task<T>> body,
         CancellationToken cancellationToken
     ) =>
-        SqlAutonomousTransaction.RunAsync(operation, _storage.CreateConnection, body, _timeProvider, cancellationToken);
+        SqlAutonomousTransaction.RunAsync(
+            operation,
+            _storage.CreateConnection,
+            body,
+            TimeProvider.System,
+            cancellationToken
+        );
 
     private ValueTask<T> _RunReadOnlyAsync<T>(
         string operation,
         Func<DbConnection, CancellationToken, Task<T>> body,
         CancellationToken cancellationToken
-    ) => SqlAutonomousRead.RunAsync(operation, _storage.CreateConnection, body, _timeProvider, cancellationToken);
+    ) => SqlAutonomousRead.RunAsync(operation, _storage.CreateConnection, body, TimeProvider.System, cancellationToken);
 
     private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
     {

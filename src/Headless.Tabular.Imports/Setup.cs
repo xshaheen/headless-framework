@@ -21,7 +21,7 @@ public static class SetupHeadlessTabularImports
         /// <summary>
         /// Registers the underlying tabular format layer (<c>AddHeadlessTabular</c>), the preview-then-confirm import
         /// pipeline (<see cref="ITabularImportPipeline" />), multi-part blob export (<see cref="ITabularBlobExportService" />),
-        /// the lock-free inspector (<see cref="ITabularImportInspector" />), the expiry sweeper
+        /// the read-only inspector (<see cref="ITabularImportInspector" />), the expiry sweeper
         /// (<see cref="ITabularImportSweeper" />), the enlisted <c>unit.Tabular</c> checkpointing feature, and the
         /// chosen ledger provider (<c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>).
         /// </summary>
