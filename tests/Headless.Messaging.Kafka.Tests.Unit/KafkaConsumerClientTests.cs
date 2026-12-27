@@ -1025,6 +1025,32 @@ public sealed class KafkaConsumerClientTests : TestBase
         client.BrokerAddress.Endpoint.Should().Be("override-broker:9092");
     }
 
+    [Theory]
+    [InlineData(ErrorCode.Local_Transport, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.Local_AllBrokersDown, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.Local_Resolve, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.NetworkException, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.RequestTimedOut, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.BrokerNotAvailable, MqLogType.ServerConnError)]
+    [InlineData(ErrorCode.UnknownTopicOrPart, MqLogType.ConsumeError)]
+    [InlineData(ErrorCode.TopicAuthorizationFailed, MqLogType.ConsumeError)]
+    [InlineData(ErrorCode.GroupAuthorizationFailed, MqLogType.ConsumeError)]
+    [InlineData(ErrorCode.ClusterAuthorizationFailed, MqLogType.ConsumeError)]
+    [InlineData(ErrorCode.SaslAuthenticationFailed, MqLogType.ConsumeError)]
+    public async Task should_report_server_conn_error_only_for_connectivity_broker_errors(
+        ErrorCode errorCode,
+        MqLogType expectedLogType
+    )
+    {
+        await using var client = _CreateClient();
+        var reports = new List<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Add(log.LogType));
+
+        client.ConsumerError(new Error(errorCode, $"Simulated error {errorCode}"));
+
+        reports.Should().Equal(expectedLogType);
+    }
+
     private static ConsumeResult<string, byte[]> _CreateConsumeResult(
         long offset,
         int partition = 0,

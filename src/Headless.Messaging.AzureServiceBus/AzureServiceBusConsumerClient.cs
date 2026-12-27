@@ -623,6 +623,20 @@ internal sealed class AzureServiceBusConsumerClient(
 
                     return;
                 }
+                catch (Exception ex)
+                    when (!cancellationToken.IsCancellationRequested
+                        && (
+                            (ex is ServiceBusException && !AzureServiceBusFailures.IsUnreachable(ex))
+                            || ex is UnauthorizedAccessException
+                        )
+                    )
+                {
+                    // Service Bus answered the peek with a refusal (for example MessagingEntityNotFound or
+                    // UnauthorizedAccessException), proving the namespace is reachable again.
+                    _reachability.ReportSuccess(OnLogCallback);
+
+                    return;
+                }
 #pragma warning disable CA1031 // False positive: a failed peek is the outage the loop waits out; it tries again after the back-off.
                 catch (Exception) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
@@ -690,9 +704,13 @@ internal sealed class AzureServiceBusConsumerClient(
             logger.ProcessorErrorWithoutCallback(args.Exception, args.ErrorSource, args.EntityPath);
         }
 
-        // The processor retries a lost receive on its own. A failed receive or session accept is the broker; a failed
-        // settlement or handler callback is about one message and says nothing about reaching Service Bus.
-        if (args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession)
+        // The processor retries a lost receive on its own. Only a failed receive or session accept that could not reach
+        // Service Bus indicates a broker outage; a refusal the service answered (such as a missing entity, authorization
+        // denial, or quota/throttling) or a settlement/handler callback says nothing about reaching the namespace.
+        if (
+            args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession
+            && AzureServiceBusFailures.IsUnreachable(args.Exception)
+        )
         {
             _reachability.ReportFailure(OnLogCallback, args.Exception);
             _StartRecoveryProbe();

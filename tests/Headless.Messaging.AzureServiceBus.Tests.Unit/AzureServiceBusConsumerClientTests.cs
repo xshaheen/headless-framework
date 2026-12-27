@@ -546,6 +546,88 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         reports.Contains(MqLogType.BrokerUnreachable).Should().Be(reported);
     }
 
+    [Theory]
+    [InlineData(ServiceBusFailureReason.MessagingEntityNotFound)]
+    [InlineData(ServiceBusFailureReason.MessagingEntityDisabled)]
+    [InlineData(ServiceBusFailureReason.QuotaExceeded)]
+    [InlineData(ServiceBusFailureReason.ServiceBusy)]
+    public async Task should_not_report_broker_unreachable_when_receive_fails_with_service_refusal(
+        ServiceBusFailureReason reason
+    )
+    {
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var reports = new List<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Add(log.LogType));
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("Entity refused", reason),
+            ServiceBusErrorSource.Receive
+        );
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("Session refused", reason),
+            ServiceBusErrorSource.AcceptSession
+        );
+
+        reports.Should().OnlyContain(static type => type == MqLogType.ExceptionReceived);
+        client.IsProbing.Should().BeFalse();
+        _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Fact]
+    public async Task should_not_report_broker_unreachable_when_receive_fails_with_unauthorized_access()
+    {
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var reports = new List<MqLogType>();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, log => reports.Add(log.LogType));
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new UnauthorizedAccessException("Manage/Listen claim missing"),
+            ServiceBusErrorSource.Receive
+        );
+
+        reports.Should().OnlyContain(static type => type == MqLogType.ExceptionReceived);
+        client.IsProbing.Should().BeFalse();
+        _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Fact]
+    public async Task should_report_reachable_when_recovery_probe_receives_service_refusal()
+    {
+        var (client, receiver) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        receiver
+            .PeekMessageAsync(default, AbortToken)
+            .ReturnsForAnyArgs<Task<ServiceBusReceivedMessage?>>(_ =>
+                Task.FromException<ServiceBusReceivedMessage?>(
+                    new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound)
+                )
+            );
+        var recovered = _Tcs();
+        client.AttachCallbacks(
+            (_, _) => Task.CompletedTask,
+            log =>
+            {
+                if (log.LogType == MqLogType.BrokerReachable)
+                {
+                    recovered.TrySetResult();
+                }
+            }
+        );
+
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("The service is unreachable", ServiceBusFailureReason.ServiceCommunicationProblem),
+            ServiceBusErrorSource.Receive
+        );
+
+        await recovered.Task.Bounded(TimeSpan.FromSeconds(10));
+    }
+
     [Fact]
     public async Task should_log_processor_error_through_logger_when_no_log_callback_is_attached()
     {

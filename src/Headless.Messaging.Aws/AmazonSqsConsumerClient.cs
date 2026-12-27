@@ -442,9 +442,14 @@ internal sealed class AmazonSqsConsumerClient(
                 }
                 catch (Exception ex)
                 {
-                    // The loop retries on its own, so the host hears of the outage only through this report.
+                    // The loop retries on its own, so the host hears of a broker outage only through this report.
+                    // A refusal SQS answered (4xx such as AccessDenied) says nothing about reaching AWS.
                     _logger.SqsReceiveFailed(ex, subscriptionName);
-                    _reachability.ReportFailure(OnLogCallback, ex);
+                    if (AwsBrokerFailures.IsUnreachable(ex))
+                    {
+                        _reachability.ReportFailure(OnLogCallback, ex);
+                    }
+
                     retryDelay = _NextBackoff(retryDelay);
                     await _timeProvider.Delay(retryDelay, receiveToken).ConfigureAwait(false);
                     continue;
