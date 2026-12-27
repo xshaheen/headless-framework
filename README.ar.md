@@ -327,7 +327,7 @@ Building blocks مشتركة عبر الـ framework: domain primitives، وbase
 | [Headless.Hashing.Abstractions](src/Headless.Hashing.Abstractions/README.md) | الـ contracts والـ options بتاعة الـ secret hashing |
 | [Headless.Hashing](src/Headless.Hashing/README.md) | الـ secret hashing (PBKDF2) |
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Secret hashing بـ Argon2id، وهو الـ algorithm الافتراضي لـ `ISecretHasher` |
-| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses وvalidation للـ arguments |
+| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses وvalidation للـ arguments، والـ build rules اللي بتوصل لكل project بيستخدم Headless |
 | [Headless.Domain](src/Headless.Domain/README.md) | Entities وevents بتاعة الـ domain، و`IDomainEventDispatcher` بيشغّل الـ handlers بتاعتها جوه نفس الـ process |
 | [Headless.Mediator](src/Headless.Mediator/README.md) | Pipeline behaviors للـ mediator (FluentValidation، وlogging للـ request والـ response) |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | الـ contracts بتاعة الـ tenant context، ومعاها الـ store SPI والـ models بتاعة الـ tenant catalog الاختياري |

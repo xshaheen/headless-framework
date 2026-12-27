@@ -68,7 +68,7 @@ public sealed class DevEmailSenderCaptureTests : TestBase
         };
 
         // when
-        await sender.SendAsync(request, AbortToken);
+        _ = await sender.SendAsync(request, AbortToken);
         to.Add(new EmailRequestAddress("late@example.com"));
         bytes[0] = (byte)'z';
 
@@ -103,7 +103,7 @@ public sealed class DevEmailSenderCaptureTests : TestBase
         };
 
         // when
-        await sender.SendAsync(request, AbortToken);
+        _ = await sender.SendAsync(request, AbortToken);
 
         // then
         var attachments = _store.Query(new()).Single().Attachments;
@@ -140,7 +140,7 @@ public sealed class DevEmailSenderCaptureTests : TestBase
             Attachments = [new EmailRequestAttachment { Name = "a.bin", File = "x"u8.ToArray() }],
         };
 
-        await sender.SendAsync(request, AbortToken);
+        _ = await sender.SendAsync(request, AbortToken);
 
         _store.Query(new()).Single().Attachments.Single().Content.HasValue.Should().BeFalse();
     }
@@ -230,7 +230,7 @@ public sealed class DevEmailSenderCaptureTests : TestBase
         activity.SetIdFormat(ActivityIdFormat.W3C).Start();
 
         // when
-        await sender.SendAsync(_Request(), AbortToken);
+        _ = await sender.SendAsync(_Request(), AbortToken);
 
         // then
         var captured = _store.Query(new()).Single();
@@ -247,7 +247,7 @@ public sealed class DevEmailSenderCaptureTests : TestBase
 
         try
         {
-            await sender.SendAsync(_Request(), AbortToken);
+            _ = await sender.SendAsync(_Request(), AbortToken);
         }
         finally
         {

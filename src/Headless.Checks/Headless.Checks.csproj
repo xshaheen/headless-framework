@@ -1,6 +1,24 @@
 ﻿<Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Argument and state validation helpers for Headless Framework packages and consumers.</Description>
+    <Description>Argument and state validation helpers, and the build rules every Headless Framework consumer gets.</Description>
     <PackageTags>headless;checks;dotnet</PackageTags>
   </PropertyGroup>
+  <!--
+    This package carries every framework analyzer, because it is the one package that every package with a rule to
+    enforce already reaches. To ship another analyzer or generator assembly, add its project here with the same
+    metadata; nothing else changes. Its name ends in .Analyzers, .CodeFixes, or .SourceGenerator and it is not packable.
+  -->
+  <ItemGroup Label="Analyzers handed to every project that reaches this package">
+    <ProjectReference
+      Include="..\Headless.Analyzers\Headless.Analyzers.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+  <Import Project="PackAnalyzers.targets" />
 </Project>

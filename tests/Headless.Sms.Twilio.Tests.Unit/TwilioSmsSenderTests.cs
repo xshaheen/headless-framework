@@ -44,7 +44,7 @@ public sealed class TwilioSmsSenderTests : TestBase
     {
         var client = new ScriptedTwilioClient(_Accepted());
 
-        await _CreateSender(client, _Options(from: "MyApp", messagingServiceSid: _MessagingServiceSid))
+        _ = await _CreateSender(client, _Options(from: "MyApp", messagingServiceSid: _MessagingServiceSid))
             .SendAsync(_Request("msg-42"), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
@@ -61,7 +61,7 @@ public sealed class TwilioSmsSenderTests : TestBase
     {
         var client = new ScriptedTwilioClient(_Accepted());
 
-        await _CreateSender(client, _Options(from: from)).SendAsync(_Request(), AbortToken);
+        _ = await _CreateSender(client, _Options(from: from)).SendAsync(_Request(), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
         parameters.Should().Contain(new KeyValuePair<string, string>("From", from));
@@ -77,7 +77,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         options.SmartEncoded = true;
         options.ShortenUrls = true;
 
-        await _CreateSender(client, options).SendAsync(_Request(), AbortToken);
+        _ = await _CreateSender(client, options).SendAsync(_Request(), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
         parameters.Should().Contain(new KeyValuePair<string, string>("ValidityPeriod", "300"));
@@ -141,7 +141,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         options.StatusCallbackUrl = callbackUrl;
         options.StatusCallbackMessageIdQueryParameter = queryParameter;
 
-        await _CreateSender(client, options).SendAsync(_Request(messageId), AbortToken);
+        _ = await _CreateSender(client, options).SendAsync(_Request(messageId), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
         parameters.Should().Contain(new KeyValuePair<string, string>("StatusCallback", expectedUrl));
@@ -152,7 +152,7 @@ public sealed class TwilioSmsSenderTests : TestBase
     {
         var client = new ScriptedTwilioClient(_Accepted());
 
-        await _CreateSender(client, _Options()).SendAsync(_Request(), AbortToken);
+        _ = await _CreateSender(client, _Options()).SendAsync(_Request(), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
         parameters.Should().NotContain(x => string.Equals(x.Key, "StatusCallback", StringComparison.Ordinal));
@@ -178,7 +178,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         options.ContentRetention = contentRetention;
         options.AddressRetention = addressRetention;
 
-        await _CreateSender(client, options).SendAsync(_Request(), AbortToken);
+        _ = await _CreateSender(client, options).SendAsync(_Request(), AbortToken);
 
         var parameters = client.Requests.Should().ContainSingle().Subject.PostParams;
         parameters.Should().Contain(new KeyValuePair<string, string>("ContentRetention", expectedContent));

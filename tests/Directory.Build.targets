@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="../Directory.Build.targets" />
   <!--
     Start Testcontainers' resource reaper (Ryuk) once per integration test process, with one retry, before any fixture
     starts a container. Ryuk otherwise starts with whichever container comes first, and a handshake that misses its
