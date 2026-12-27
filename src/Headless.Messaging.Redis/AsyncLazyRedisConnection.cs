@@ -15,10 +15,21 @@ internal sealed class AsyncLazyRedisConnection(
     RedisMessagingOptions redisOptions,
     ILogger<AsyncLazyRedisConnection> logger,
     TimeProvider? timeProvider = null,
+    Func<ConfigurationOptions, TextWriter, Task<IConnectionMultiplexer>>? connectAsync = null,
     CancellationToken cancellationToken = default
 )
     : Lazy<Task<RedisConnection>>(() =>
-        _ConnectAsync(redisOptions, logger, timeProvider ?? TimeProvider.System, cancellationToken)
+        _ConnectAsync(
+            redisOptions,
+            logger,
+            timeProvider ?? TimeProvider.System,
+            connectAsync
+                ?? (
+                    static async (config, log) =>
+                        await ConnectionMultiplexer.ConnectAsync(config, log).ConfigureAwait(false)
+                ),
+            cancellationToken
+        )
     )
 {
     /// <summary>
@@ -43,56 +54,91 @@ internal sealed class AsyncLazyRedisConnection(
         RedisMessagingOptions redisOptions,
         ILogger<AsyncLazyRedisConnection> logger,
         TimeProvider timeProvider,
+        Func<ConfigurationOptions, TextWriter, Task<IConnectionMultiplexer>> connectAsync,
         CancellationToken cancellationToken
     )
     {
-        var attempt = 1;
+        const int maxAttempts = 5;
 
         await using var redisLogger = new RedisLogger(logger);
 
-        ConnectionMultiplexer? connection = null;
-
-        while (attempt <= 5)
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            connection = await ConnectionMultiplexer
-                .ConnectAsync(redisOptions.Configuration!, redisLogger)
-                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var connectTask = connectAsync(redisOptions.Configuration!, redisLogger);
+            IConnectionMultiplexer connection;
+            try
+            {
+                connection = await connectTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _DisposeLateConnection(connectTask);
+                throw;
+            }
 
             connection.LogEvents(logger);
 
-            if (!connection.IsConnected)
+            if (connection.IsConnected)
             {
-                logger.LogRedisConnectionAttemptFailed(attempt);
-
-                ++attempt;
-
-                if (attempt <= 5)
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    // The next attempt builds its own multiplexer, so this one has to go: it owns
-                    // sockets and background timers that would otherwise live until the process exits.
                     await connection.DisposeAsync().ConfigureAwait(false);
-                    connection = null;
-
-                    await timeProvider.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
+
+                return new RedisConnection(connection);
             }
-            else
+
+            logger.LogRedisConnectionAttemptFailed(attempt);
+
+            // Every failed attempt builds its own multiplexer, including the final attempt, so it must be
+            // disposed instead of leaking sockets and background timers until process exit.
+            await connection.DisposeAsync().ConfigureAwait(false);
+
+            if (attempt < maxAttempts)
             {
-                attempt = 6;
+                await timeProvider.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
             }
         }
 
-        if (connection == null)
-        {
-            throw new InvalidOperationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Can't establish redis connection,after [{attempt}] attempts."
-                )
-            );
-        }
+        throw new InvalidOperationException(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Can't establish redis connection,after [{maxAttempts}] attempts."
+            )
+        );
+    }
 
-        return new RedisConnection(connection);
+    private static void _DisposeLateConnection(Task<IConnectionMultiplexer> connectTask)
+    {
+        _ = connectTask.ContinueWith(
+            static completed =>
+            {
+                if (completed.IsCompletedSuccessfully)
+                {
+                    try
+                    {
+                        completed.Result.Dispose();
+                    }
+#pragma warning disable ERP022 // Best-effort cleanup of a late connection after cancellation/disposal.
+                    catch
+                    {
+                        // ignored
+                    }
+#pragma warning restore ERP022
+                }
+                else
+                {
+                    // Observe late connect faults so cancellation never leaks an UnobservedTaskException.
+                    _ = completed.Exception;
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 }
 
@@ -101,7 +147,7 @@ internal sealed class AsyncLazyRedisConnection(
 /// </summary>
 internal sealed class RedisConnection(IConnectionMultiplexer connection) : IDisposable
 {
-    private bool _isDisposed;
+    private int _isDisposed;
 
     /// <summary>The underlying StackExchange.Redis connection multiplexer.</summary>
     public IConnectionMultiplexer Connection { get; } = Argument.IsNotNull(connection);
@@ -109,29 +155,19 @@ internal sealed class RedisConnection(IConnectionMultiplexer connection) : IDisp
     /// <inheritdoc/>
     public void Dispose()
     {
-        _Dispose(disposing: true);
-    }
-
-    private void _Dispose(bool disposing)
-    {
-        if (_isDisposed)
+        if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
         {
             return;
         }
 
-        if (disposing)
-        {
-            Connection.Dispose();
-        }
-
-        _isDisposed = true;
+        Connection.Dispose();
     }
 }
 
 internal static partial class AsyncLazyRedisConnectionLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 3030,
         EventName = "RedisConnectionAttemptFailed",
         Level = LogLevel.Warning,
         Message = "Can't establish redis connection,trying to establish connection [attempt {Attempt}]."

@@ -75,7 +75,12 @@ internal sealed class RedisStreamWake : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Shutdown: the loop's next wait observes the token and ends.
+            // Clean up any partial channel subscriptions registered before cancellation so the shared multiplexer does
+            // not retain leaked handlers.
+            if (subscriber is not null)
+            {
+                await _UnsubscribeAsync(subscriber).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -149,14 +154,24 @@ internal sealed class RedisStreamWake : IAsyncDisposable
     {
         foreach (var channel in _channels)
         {
+            Task? unsubscribeTask = null;
             try
             {
-                await subscriber.UnsubscribeAsync(channel, _onWake).ConfigureAwait(false);
+                unsubscribeTask = subscriber.UnsubscribeAsync(channel, _onWake);
+                await unsubscribeTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             }
 #pragma warning disable ERP022 // Best-effort cleanup: the pool may already be disposed at shutdown, and a handler left on a dropped connection is gone with it.
             catch
             {
-                // ignored
+                if (unsubscribeTask is not null && !unsubscribeTask.IsCompleted)
+                {
+                    _ = unsubscribeTask.ContinueWith(
+                        static completed => _ = completed.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                }
             }
 #pragma warning restore ERP022
         }

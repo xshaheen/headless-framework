@@ -170,6 +170,28 @@ public sealed class RedisConsumerNamesTests : TestBase
         next.Name.Should().Be("orders:host-a:1");
     }
 
+    [Fact]
+    public async Task should_report_the_name_lost_once_lease_time_elapses_across_failed_renewals()
+    {
+        // given - every renewal fails during an outage
+        var lease = await _Names("host-a").AcquireAsync(MessageLane.Queue, "orders", AbortToken);
+        _leases.RenewFault = static () => new InvalidOperationException("Redis is unreachable.");
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using (lease.Lost.Register(() => lost.TrySetResult()))
+        {
+            // 10s and 20s failed renewals still stay within the 30s lease
+            await _RenewAsync(times: 2);
+            lease.Lost.IsCancellationRequested.Should().BeFalse();
+
+            // At 30s (LeaseTime), the key has expired on Redis so the lease must be declared lost immediately
+            await _RenewAsync(times: 1);
+            await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+
+        await lease.DisposeAsync();
+    }
+
     private RedisConsumerNames _Names(string hostName) => new(hostName, "", _leases.Streams(), Logger, _time);
 
     // Each tick starts one renewal; waiting for it keeps the count exact.
