@@ -51,6 +51,7 @@ internal sealed class ConsumerKeySequencers
     private int _running;
     private TaskCompletionSource? _idle;
     private volatile bool _stopped;
+    private bool _stopCompleted;
 
     /// <summary>Creates the sequencers of one dispatcher start.</summary>
     /// <param name="run">Runs one message to the end of its dispatch, immediate retries included; it never throws.</param>
@@ -156,44 +157,73 @@ internal sealed class ConsumerKeySequencers
 
         await sequencer.Room.WaitAsync(cancellationToken).ConfigureAwait(false);
 
+        KeyQueue? started = null;
+        var refused = false;
         lock (sequencer.Sync)
         {
-            if (_stopped)
-            {
-                sequencer.Room.Release();
-                return false;
-            }
-
             var key = work.Message.RoutingAffinityKey;
-            if (key is not null && sequencer.Keys.TryGetValue(key, out var active))
+            KeyQueue? active = null;
+            var canStart =
+                (key is null || !sequencer.Keys.TryGetValue(key, out active))
+                && sequencer.Running < sequencer.Concurrency;
+
+            // Check _stopped and count the runner under _sync while still holding sequencer.Sync so a concurrent
+            // StopAsync cannot flip _stopped between the check and the count or miss a newly added sequencer.
+            // Lock order is always sequencer.Sync then _sync; neither StopAsync nor _RunAsync ever takes
+            // sequencer.Sync while holding _sync.
+            lock (_sync)
             {
-                active.Pending.Enqueue(work);
-                sequencer.AddWaiting();
-                _waiting.Add(work.Waiting);
-                return true;
+                if (_stopped)
+                {
+                    refused = true;
+                }
+                else if (canStart)
+                {
+                    _running++;
+                }
             }
 
-            var queue = new KeyQueue(key);
-            queue.Pending.Enqueue(work);
-            sequencer.AddWaiting();
-            if (key is not null)
+            if (!refused)
             {
-                sequencer.Keys.Add(key, queue);
-            }
+                if (active is not null)
+                {
+                    active.Pending.Enqueue(work);
+                    sequencer.AddWaiting();
+                    _waiting.Add(work.Waiting);
+                }
+                else
+                {
+                    var queue = new KeyQueue(key);
+                    queue.Pending.Enqueue(work);
+                    sequencer.AddWaiting();
+                    if (key is not null)
+                    {
+                        sequencer.Keys.Add(key, queue);
+                    }
 
-            if (sequencer.Running < sequencer.Concurrency)
-            {
-                sequencer.Running++;
-                // Count the runner before releasing sequencer.Sync so a concurrent StopAsync cannot see _running == 0
-                // and complete Completion while this runner has not yet started. Lock order is always sequencer.Sync
-                // then _sync; neither StopAsync nor _RunAsync ever takes sequencer.Sync while holding _sync.
-                _StartRunner(sequencer, queue);
+                    if (canStart)
+                    {
+                        sequencer.Running++;
+                        started = queue;
+                    }
+                    else
+                    {
+                        sequencer.Ready.Enqueue(queue);
+                        _waiting.Add(work.Waiting);
+                    }
+                }
             }
-            else
-            {
-                sequencer.Ready.Enqueue(queue);
-                _waiting.Add(work.Waiting);
-            }
+        }
+
+        if (refused)
+        {
+            sequencer.Room.Release();
+            return false;
+        }
+
+        if (started is not null)
+        {
+            _ = Task.Run(() => _RunAsync(sequencer, started), CancellationToken.None);
         }
 
         return true;
@@ -205,7 +235,18 @@ internal sealed class ConsumerKeySequencers
     /// </summary>
     public async Task<IReadOnlyList<SequencedWork>> StopAsync()
     {
-        _stopped = true;
+        bool firstStop;
+        lock (_sync)
+        {
+            firstStop = !_stopped;
+            _stopped = true;
+        }
+
+        if (!firstStop)
+        {
+            return [];
+        }
+
         _metrics.UnregisterSequencers(this);
 
         var unstarted = new List<SequencedWork>();
@@ -233,6 +274,7 @@ internal sealed class ConsumerKeySequencers
 
         lock (_sync)
         {
+            _stopCompleted = true;
             if (_running == 0)
             {
                 _drained.TrySetResult();
@@ -250,16 +292,6 @@ internal sealed class ConsumerKeySequencers
             unstarted.Add(work);
             sequencer.Room.Release();
         }
-    }
-
-    private void _StartRunner(Sequencer sequencer, KeyQueue queue)
-    {
-        lock (_sync)
-        {
-            _running++;
-        }
-
-        _ = Task.Run(() => _RunAsync(sequencer, queue));
     }
 
     /// <summary>
@@ -336,11 +368,11 @@ internal sealed class ConsumerKeySequencers
                 {
                     _idle?.TrySetResult();
                     _idle = null;
-                }
 
-                if (_stopped && _running == 0)
-                {
-                    _drained.TrySetResult();
+                    if (_stopCompleted)
+                    {
+                        _drained.TrySetResult();
+                    }
                 }
             }
         }

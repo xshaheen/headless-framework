@@ -597,6 +597,165 @@ public sealed class ConsumerKeySequencersTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_not_complete_while_an_in_flight_enqueue_races_with_stop_and_an_exiting_runner()
+    {
+        // given: one consumer has a running message while a second consumer's unkeyed enqueue pauses inside
+        // sequencer.Sync; StopAsync flips _stopped while the first runner finishes
+        var enteredHeaderRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseHeaderRead = new ManualResetEventSlim(initialState: false);
+        var observedCompletedDuringRun = 0;
+        ConsumerKeySequencers? sut = null;
+        sut = _CreateSut(async work =>
+        {
+            if (sut!.Completion.IsCompleted)
+            {
+                Volatile.Write(ref observedCompletedDuringRun, 1);
+            }
+
+            await _RunAsync(work);
+        });
+
+        var running = _Work("orders-1", key: null, concurrency: 1, identity: _Identity);
+        (await sut.EnqueueAsync(running, AbortToken)).Should().BeTrue();
+        await _Gate(running).Started.Task.Bounded();
+
+        var interceptingHeaders = new BlockingHeaders(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [MessagingHeaders.MessageId] = "billing-1" },
+            MessagingHeaders.RoutingAffinityKey,
+            () =>
+            {
+                enteredHeaderRead.TrySetResult();
+                releaseHeaderRead.Wait(AbortToken);
+            }
+        );
+        var racing = new SequencedWork(
+            new MediumMessage
+            {
+                StorageId = Guid.NewGuid(),
+                Origin = new Message(interceptingHeaders, null),
+                Content = "{}",
+                Lane = MessageLane.Bus,
+            },
+            new ConsumerExecutorDescriptor
+            {
+                ConsumerType = typeof(ConsumerKeySequencersTests),
+                MessageName = "orders.placed",
+                SubscriptionName = "billing.projection",
+                ConsumerIdentity = "billing.projection",
+                Lane = MessageLane.Bus,
+                Concurrency = 1,
+                Sequential = true,
+            },
+            RetryAttempt: null
+        );
+        var probe = _Work("probe", key: null, concurrency: 1, identity: _Identity);
+
+        var enqueueTask = Task.Run(() => sut.EnqueueAsync(racing, AbortToken).AsTask());
+        Task<IReadOnlyList<SequencedWork>>? stopTask = null;
+        try
+        {
+            await enteredHeaderRead.Task.Bounded();
+
+            // when: StopAsync marks the sequencers stopped and waits on billing's sequencer lock, then orders finishes
+            stopTask = Task.Run(() => sut.StopAsync());
+            using var canceled = new CancellationTokenSource();
+            await canceled.CancelAsync();
+            while (true)
+            {
+                AbortToken.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!await sut.EnqueueAsync(probe, canceled.Token))
+                    {
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (canceled.IsCancellationRequested)
+                {
+                    await Task.Yield();
+                }
+            }
+
+            _Gate(running).Release.TrySetResult();
+            await sut.WhenIdleAsync().Bounded();
+
+            // then: Completion must stay pending until StopAsync finishes draining every sequencer
+            var completedBeforeStopFinished = sut.Completion.IsCompleted;
+            _Gate(racing).Release.TrySetResult();
+            releaseHeaderRead.Set();
+
+            var enqueued = await enqueueTask.Bounded();
+            var unstarted = await stopTask.Bounded();
+            await sut.Completion.Bounded();
+
+            Volatile
+                .Read(ref observedCompletedDuringRun)
+                .Should()
+                .Be(0, "Completion must not resolve while an accepted runner is still executing");
+            completedBeforeStopFinished.Should().BeFalse("StopAsync has not finished draining every sequencer");
+
+            if (enqueued && !unstarted.Contains(racing))
+            {
+                _Gate(racing).Finished.Task.IsCompleted.Should().BeTrue();
+            }
+        }
+        finally
+        {
+            _Gate(running).Release.TrySetResult();
+            _Gate(racing).Release.TrySetResult();
+            releaseHeaderRead.Set();
+            await enqueueTask.Bounded();
+            if (stopTask is not null)
+            {
+                await stopTask.Bounded();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_not_complete_before_stop_finishes_settling_waiting_rows()
+    {
+        // given: a waiting row whose deferral is in flight when StopAsync begins
+        var deferStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deferRelease = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _defer = _ =>
+        {
+            deferStarted.TrySetResult();
+            return new ValueTask<bool>(deferRelease.Task);
+        };
+
+        var sut = _CreateSut();
+        var running = _Work("a-1", key: "a", concurrency: 1);
+        var waiting = _Work("a-2", key: "a", concurrency: 1);
+        await sut.EnqueueAsync(running, AbortToken);
+        await sut.EnqueueAsync(waiting, AbortToken);
+        await _Gate(running).Started.Task.Bounded();
+        await _PassAsync(expectedCalls: 0);
+        await _clock.AdvanceOnTimerAsync(_Tick, AbortToken);
+        await deferStarted.Task.Bounded();
+
+        // when: StopAsync drains the waiting row and awaits the in-flight deferral, then the running message finishes
+        var stopTask = sut.StopAsync();
+        try
+        {
+            _Gate(running).Release.TrySetResult();
+            await sut.WhenIdleAsync().Bounded();
+
+            // then: Completion stays pending until StopAsync settles the waiting-row pass
+            sut.Completion.IsCompleted.Should().BeFalse("StopAsync is still settling in-flight waiting-row holds");
+            stopTask.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            deferRelease.TrySetResult(true);
+        }
+
+        var unstarted = await stopTask.Bounded();
+        unstarted.Should().ContainSingle().Which.Should().BeSameAs(waiting);
+        await sut.Completion.Bounded();
+    }
+
     private ConsumerKeySequencers _CreateSut(Func<SequencedWork, Task>? run = null)
     {
         return new ConsumerKeySequencers(
@@ -736,5 +895,58 @@ public sealed class ConsumerKeySequencersTests : TestBase
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class BlockingHeaders(IDictionary<string, string?> inner, string interceptedKey, Action onIntercept)
+        : IDictionary<string, string?>
+    {
+        private int _intercepted;
+
+        public string? this[string key]
+        {
+            get => inner[key];
+            set => inner[key] = value;
+        }
+
+        public ICollection<string> Keys => inner.Keys;
+
+        public ICollection<string?> Values => inner.Values;
+
+        public int Count => inner.Count;
+
+        public bool IsReadOnly => inner.IsReadOnly;
+
+        public void Add(string key, string? value) => inner.Add(key, value);
+
+        public void Add(KeyValuePair<string, string?> item) => inner.Add(item);
+
+        public void Clear() => inner.Clear();
+
+        public bool Contains(KeyValuePair<string, string?> item) => inner.Contains(item);
+
+        public bool ContainsKey(string key) => inner.ContainsKey(key);
+
+        public void CopyTo(KeyValuePair<string, string?>[] array, int arrayIndex) => inner.CopyTo(array, arrayIndex);
+
+        public IEnumerator<KeyValuePair<string, string?>> GetEnumerator() => inner.GetEnumerator();
+
+        public bool Remove(string key) => inner.Remove(key);
+
+        public bool Remove(KeyValuePair<string, string?> item) => inner.Remove(item);
+
+        public bool TryGetValue(string key, out string? value)
+        {
+            if (
+                string.Equals(key, interceptedKey, StringComparison.Ordinal)
+                && Interlocked.Exchange(ref _intercepted, 1) == 0
+            )
+            {
+                onIntercept();
+            }
+
+            return inner.TryGetValue(key, out value);
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => inner.GetEnumerator();
     }
 }

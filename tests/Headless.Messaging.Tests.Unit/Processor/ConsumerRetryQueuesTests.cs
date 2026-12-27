@@ -248,6 +248,132 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         await _FinishAsync(sut, running, queued);
     }
 
+    [Fact]
+    public async Task should_not_complete_before_stop_finishes_settling_waiting_rows()
+    {
+        // given: a queued retry whose renewal is in flight when StopAsync begins
+        var renewStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renewRelease = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sut = new ConsumerRetryQueues(
+            _RunAsync,
+            static (_, _, _) => ValueTask.FromResult(true),
+            (_, _, _) =>
+            {
+                renewStarted.TrySetResult();
+                return new ValueTask<bool>(renewRelease.Task);
+            },
+            new RetryPolicyOptions
+            {
+                InitialDispatchGrace = TimeSpan.FromSeconds(40),
+                DispatchTimeout = TimeSpan.FromSeconds(90),
+                LeaseRenewalInterval = TimeSpan.FromSeconds(30),
+                ConsumeRetryConcurrency = 1,
+            },
+            _clock,
+            TimeProvider.System,
+            NullLogger.Instance
+        );
+
+        var running = _Work("o-1", _Orders);
+        var queued = _Work("o-2", _Orders);
+        sut.Enqueue(running).Should().BeTrue();
+        await _Gate(running).Started.Task.Bounded();
+        sut.Enqueue(queued).Should().BeTrue();
+        await _clock.AdvanceOnTimerAsync(_Tick, AbortToken);
+        await renewStarted.Task.Bounded();
+
+        // when: StopAsync awaits the in-flight renewal, then the running retry finishes
+        var stopTask = sut.StopAsync();
+        try
+        {
+            _Gate(running).Release.TrySetResult();
+            await sut.WhenIdleAsync().Bounded();
+
+            // then: Completion stays pending until StopAsync settles the in-flight renewal
+            sut.Completion.IsCompleted.Should().BeFalse("StopAsync is still settling in-flight claim renewals");
+            stopTask.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            renewRelease.TrySetResult(true);
+        }
+
+        var unstarted = await stopTask.Bounded();
+        unstarted.Should().ContainSingle().Which.Should().BeSameAs(queued);
+        await sut.Completion.Bounded();
+    }
+
+    [Fact]
+    public async Task should_not_complete_before_a_concurrently_enqueued_retry_finishes()
+    {
+        // given: concurrent races between enqueueing retries across consumers and StopAsync
+        const int rounds = 500;
+        const int concurrency = 4;
+        for (var round = 0; round < rounds; round++)
+        {
+            var finished = new ConcurrentDictionary<RetryQueueWork, bool>(ReferenceEqualityComparer.Instance);
+            var observedCompletedDuringRun = 0;
+            ConsumerRetryQueues? sut = null;
+            sut = _CreateSut(concurrency, async work =>
+            {
+                await Task.Yield();
+                if (sut!.Completion.IsCompleted)
+                {
+                    Volatile.Write(ref observedCompletedDuringRun, 1);
+                }
+
+                finished[work] = true;
+            });
+
+            var works = Enumerable
+                .Range(0, concurrency)
+                .Select(i => _Work($"r-{round}-{i}", $"consumer-{i}"))
+                .ToArray();
+            using var gate = new ManualResetEventSlim(initialState: false);
+
+            var enqueueTasks = works
+                .Select(work =>
+                    Task.Run(() =>
+                    {
+                        gate.Wait(AbortToken);
+                        return sut.Enqueue(work);
+                    })
+                )
+                .ToArray();
+            var stopTask = Task.Run(async () =>
+            {
+                gate.Wait(AbortToken);
+                return await sut.StopAsync();
+            });
+
+            gate.Set();
+
+            var enqueued = await Task.WhenAll(enqueueTasks).Bounded();
+            var unstarted = await stopTask.Bounded();
+            await sut.Completion.Bounded();
+
+            // then: every retry either finished before Completion, was returned unstarted, or was refused
+            Volatile
+                .Read(ref observedCompletedDuringRun)
+                .Should()
+                .Be(0, $"round {round}: Completion resolved while a retry worker was still executing");
+
+            for (var i = 0; i < works.Length; i++)
+            {
+                var handedBack = unstarted.Contains(works[i]);
+                var ran = finished.ContainsKey(works[i]);
+                if (!enqueued[i] || handedBack)
+                {
+                    ran.Should().BeFalse($"round {round}: a refused or returned retry must not run");
+                }
+                else
+                {
+                    ran.Should().BeTrue($"round {round}: an accepted retry must finish before Completion resolves");
+                }
+            }
+        }
+    }
+
     private ConsumerRetryQueues _CreateSut(int concurrency, Func<RetryQueueWork, Task>? run = null)
     {
         return new ConsumerRetryQueues(

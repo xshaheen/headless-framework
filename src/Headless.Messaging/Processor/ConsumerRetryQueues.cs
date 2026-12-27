@@ -39,6 +39,7 @@ internal sealed class ConsumerRetryQueues
     private int _running;
     private TaskCompletionSource? _idle;
     private volatile bool _stopped;
+    private bool _stopCompleted;
 
     /// <summary>Creates the retry queues of one dispatcher start.</summary>
     /// <param name="run">Runs one retry to the end of its dispatch; it never throws.</param>
@@ -126,20 +127,32 @@ internal sealed class ConsumerRetryQueues
         bool start;
         lock (queue.Sync)
         {
-            if (_stopped)
+            start = !queue.HasWorker;
+
+            // Check _stopped and count the worker under _sync while still holding queue.Sync so a concurrent StopAsync
+            // cannot resolve Completion before the worker is counted or miss a newly added queue. Lock order is always
+            // queue.Sync then _sync; neither StopAsync nor _RunAsync ever takes queue.Sync while holding _sync.
+            lock (_sync)
             {
-                return false;
+                if (_stopped)
+                {
+                    return false;
+                }
+
+                if (start)
+                {
+                    _running++;
+                }
             }
 
             queue.Pending.Enqueue(work);
             _waiting.Add(work.Waiting);
-            start = !queue.HasWorker;
             queue.HasWorker = true;
         }
 
         if (start)
         {
-            _StartWorker(queue);
+            _ = Task.Run(() => _RunAsync(queue));
         }
 
         return true;
@@ -151,7 +164,18 @@ internal sealed class ConsumerRetryQueues
     /// </summary>
     public async Task<IReadOnlyList<RetryQueueWork>> StopAsync()
     {
-        _stopped = true;
+        bool firstStop;
+        lock (_sync)
+        {
+            firstStop = !_stopped;
+            _stopped = true;
+        }
+
+        if (!firstStop)
+        {
+            return [];
+        }
+
         await _stopping.CancelAsync().ConfigureAwait(false);
 
         var unstarted = new List<RetryQueueWork>();
@@ -171,6 +195,7 @@ internal sealed class ConsumerRetryQueues
 
         lock (_sync)
         {
+            _stopCompleted = true;
             if (_running == 0)
             {
                 _drained.TrySetResult();
@@ -182,16 +207,6 @@ internal sealed class ConsumerRetryQueues
 
     private static (MessageLane, string) _Key(MessageLane lane, string? consumerIdentity) =>
         (lane, consumerIdentity ?? string.Empty);
-
-    private void _StartWorker(ConsumerQueue queue)
-    {
-        lock (_sync)
-        {
-            _running++;
-        }
-
-        _ = Task.Run(() => _RunAsync(queue));
-    }
 
     /// <summary>Runs <paramref name="queue"/>'s retries one at a time, each in a slot, until the queue is empty.</summary>
     private async Task _RunAsync(ConsumerQueue queue)
@@ -263,7 +278,7 @@ internal sealed class ConsumerRetryQueues
                     _idle?.TrySetResult();
                     _idle = null;
 
-                    if (_stopped)
+                    if (_stopCompleted)
                     {
                         _drained.TrySetResult();
                     }
