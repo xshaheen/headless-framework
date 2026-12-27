@@ -38,27 +38,18 @@ internal sealed class RetentionRunner(
         var runStarted = _timeProvider.GetTimestamp();
         var outcomes = new List<RetentionTargetOutcome>();
 
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var targets = scope.ServiceProvider.GetServices<IRetentionTarget>();
+        int targetCount;
+        await using (var discoveryScope = scopeFactory.CreateAsyncScope())
+        {
+            targetCount = discoveryScope.ServiceProvider.GetServices<IRetentionTarget>().Count();
+        }
 
-        foreach (var target in targets)
+        for (var i = 0; i < targetCount; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!target.IsEnabled)
-            {
-                outcomes.Add(
-                    new RetentionTargetOutcome
-                    {
-                        Name = target.Name,
-                        Status = RetentionTargetStatus.Skipped,
-                        Duration = TimeSpan.Zero,
-                    }
-                );
-                continue;
-            }
-
-            var outcome = await _ExecuteTargetAsync(target, cancellationToken).ConfigureAwait(false);
+            var outcome = await _ExecuteTargetAtIndexAsync(i, respectEnabled: true, cancellationToken)
+                .ConfigureAwait(false);
             outcomes.Add(outcome);
         }
 
@@ -83,11 +74,51 @@ internal sealed class RetentionRunner(
             .FirstOrDefault(t => string.Equals(t.Name, targetName, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException($"No retention target is named '{targetName}'.", nameof(targetName));
 
-        return await _ExecuteTargetAsync(target, cancellationToken).ConfigureAwait(false);
+        return await _ExecuteTargetAsync(target, respectEnabled: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<RetentionTargetOutcome> _ExecuteTargetAtIndexAsync(
+        int index,
+        bool respectEnabled,
+        CancellationToken cancellationToken
+    )
+    {
+        var started = _timeProvider.GetTimestamp();
+        var targetName = string.Create(CultureInfo.InvariantCulture, $"target[{index}]");
+
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var target = scope.ServiceProvider.GetServices<IRetentionTarget>().ElementAt(index);
+            targetName = target.Name;
+
+            return await _ExecuteTargetAsync(target, respectEnabled, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+#pragma warning disable CA1031 // Per-target isolation boundary: one misconfigured or failing target must not block remaining targets.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            var duration = _timeProvider.GetElapsedTime(started);
+            metrics.RecordFailed(targetName, duration);
+            _logger.LogRetentionFailed(targetName, ex);
+
+            return new RetentionTargetOutcome
+            {
+                Name = targetName,
+                Status = RetentionTargetStatus.Failed,
+                Duration = duration,
+                Error = ex,
+            };
+        }
     }
 
     private async ValueTask<RetentionTargetOutcome> _ExecuteTargetAsync(
         IRetentionTarget target,
+        bool respectEnabled,
         CancellationToken cancellationToken
     )
     {
@@ -95,12 +126,22 @@ internal sealed class RetentionRunner(
 
         try
         {
+            if (respectEnabled && !target.IsEnabled)
+            {
+                return new RetentionTargetOutcome
+                {
+                    Name = target.Name,
+                    Status = RetentionTargetStatus.Skipped,
+                    Duration = TimeSpan.Zero,
+                };
+            }
+
             var result = await target.RunAsync(cancellationToken).ConfigureAwait(false);
             var duration = _timeProvider.GetElapsedTime(started);
 
             metrics.RecordCompleted(target.Name, result.DeletedCount, duration);
 
-            if (result.DeletedCount > 0)
+            if (result.DeletedCount > 0 || result.FailedSideEffects > 0)
             {
                 _logger.LogRetentionDeleted(target.Name, result.DeletedCount, result.BatchesExecuted, result.HasMore);
             }

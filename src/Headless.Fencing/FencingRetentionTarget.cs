@@ -31,46 +31,53 @@ internal sealed class FencingRetentionTarget(
         }
 
         var batchOptions = retention.ToBatchOptions();
+        var activeKinds = retention
+            .KindWindows.OrderBy(static kvp => kvp.Key, StringComparer.Ordinal)
+            .Select(static kvp => (StoredKind: LeaseRequestResolver.ResolveKind(kvp.Key), Window: kvp.Value))
+            .ToList();
+
         var totalDeleted = 0;
         var totalBatches = 0;
         var hasMore = false;
         var startedAt = timeProvider.GetTimestamp();
 
-        foreach (var (kind, window) in retention.KindWindows.OrderBy(static kvp => kvp.Key, StringComparer.Ordinal))
+        // Round-robin across configured kinds so a high-volume kind never starves later kinds within one pass budget.
+        while (activeKinds.Count > 0)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var remainingBatches = batchOptions.MaxBatchesPerRun - totalBatches;
-            var remainingDuration = batchOptions.MaxRunDuration - timeProvider.GetElapsedTime(startedAt);
-
-            if (remainingBatches <= 0 || remainingDuration <= TimeSpan.Zero)
+            for (var i = 0; i < activeKinds.Count; )
             {
-                hasMore = true;
-                break;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            var storedKind = LeaseRequestResolver.ResolveKind(kind);
-            var perKindBudget = new RetentionBatchOptions
-            {
-                BatchSize = batchOptions.BatchSize,
-                MaxBatchesPerRun = remainingBatches,
-                MaxRunDuration = remainingDuration,
-            };
-
-            var kindResult = await RetentionDrainRunner
-                .RunAsync(
-                    perKindBudget,
-                    (batchSize, ct) => store.PurgeBatchAsync(storedKind, window, batchSize, ct),
-                    timeProvider,
-                    cancellationToken
+                if (
+                    totalBatches >= batchOptions.MaxBatchesPerRun
+                    || timeProvider.GetElapsedTime(startedAt) >= batchOptions.MaxRunDuration
                 )
-                .ConfigureAwait(false);
+                {
+                    hasMore = true;
+                    return new RetentionTargetResult
+                    {
+                        DeletedCount = totalDeleted,
+                        BatchesExecuted = totalBatches,
+                        HasMore = hasMore,
+                    };
+                }
 
-            totalDeleted += kindResult.DeletedCount;
-            totalBatches += kindResult.BatchesExecuted;
-            if (kindResult.HasMore)
-            {
-                hasMore = true;
+                var (storedKind, window) = activeKinds[i];
+                var deleted = await store
+                    .PurgeBatchAsync(storedKind, window, batchOptions.BatchSize, cancellationToken)
+                    .ConfigureAwait(false);
+
+                totalDeleted += deleted;
+                totalBatches++;
+
+                if (deleted < batchOptions.BatchSize)
+                {
+                    activeKinds.RemoveAt(i);
+                }
+                else
+                {
+                    i++;
+                }
             }
         }
 

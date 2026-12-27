@@ -47,13 +47,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     private readonly string _beginConfirmSql;
     private readonly string _cancelSql;
     private readonly string _markBlobDeletedSql;
+    private readonly string _markBlobsDeletedSql;
     private readonly string _expireDueSql;
     private readonly string _selectUnclaimedBlobsSql;
-    private readonly string _findRetentionCandidatesSql;
-    private readonly string _findRetentionCandidatesAfterCursorSql;
-    private readonly string _lockPurgeableRunsSql;
-    private readonly string _deleteRowResultsBatchSql;
-    private readonly string _deleteLockedRunsSql;
+
+    internal string FindRetentionCandidatesSql { get; }
+
+    internal string FindRetentionCandidatesAfterCursorSql { get; }
+
+    internal string LockPurgeableRunsSql { get; }
+
+    internal string DeleteRowResultsBatchSql { get; }
+
+    internal string DeleteLockedRunsSql { get; }
 
     public RelationalTabularImportStore(RelationalTabularStorage storage, TimeProvider timeProvider)
     {
@@ -260,18 +266,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             )
         );
 
-        var retentionReadTable = _dialect.ReadWithoutWaiting(t.Table);
-        var retentionSeekTable =
-            retentionReadTable.Length > 0 && retentionReadTable[^1] == ')'
-                ? string.Concat(retentionReadTable.AsSpan(0, retentionReadTable.Length - 1), ", FORCESEEK)")
-                : retentionReadTable;
+        var isSqlServer = string.Equals(_dialect.DisplayName, "SQL Server", StringComparison.OrdinalIgnoreCase);
+        // Under SQL Server RCSI = OFF, READPAST + ROWLOCK + READCOMMITTED + FORCESEEK seeks the filtered retention
+        // index without page-lock waits and allows snapshot reads under RCSI = ON without forcing shared locks.
+        var retentionSeekTable = isSqlServer
+            ? $"{t.Table} WITH (READPAST, ROWLOCK, READCOMMITTED, FORCESEEK)"
+            : t.Table;
         var retentionCutoff = _dialect.ShiftByDuration(now, "Retention", subtract: true);
         var retentionFilter =
             $"{t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) "
             + $"AND {t.LeaseState} <> {activeLease} "
             + $"AND {t.UpdatedAt} <= {retentionCutoff}";
 
-        _findRetentionCandidatesSql = _dialect.Render(
+        FindRetentionCandidatesSql = _dialect.Render(
             new SqlClockedStatement(
                 $"""
                 SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted}, {t.UpdatedAt}
@@ -283,7 +290,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             )
         );
 
-        _findRetentionCandidatesAfterCursorSql = _dialect.Render(
+        FindRetentionCandidatesAfterCursorSql = _dialect.Render(
             new SqlClockedStatement(
                 $"""
                 SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted}, {t.UpdatedAt}
@@ -303,7 +310,15 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
 
         var keysInTuples = _dialect.InTuples([t.TenantId, t.ImportId], "Keys", _RunKeyTypes);
 
-        _lockPurgeableRunsSql = _dialect.Render(
+        _markBlobsDeletedSql = _dialect.Render(
+            new SqlClockedStatement(
+                isSqlServer
+                    ? $"UPDATE t SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END FROM {t.Table} AS t WITH (FORCESEEK) WHERE {keysInTuples};"
+                    : $"UPDATE {t.Table} SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END WHERE {keysInTuples};"
+            )
+        );
+
+        LockPurgeableRunsSql = _dialect.Render(
             new SqlLockBatch(
                 t.Table,
                 [t.TenantId, t.ImportId],
@@ -311,13 +326,21 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 [t.TenantId, t.ImportId],
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
         );
 
-        _deleteRowResultsBatchSql = _dialect.Render(
+        DeleteRowResultsBatchSql = _dialect.Render(
             new SqlDeleteBatch(t.RowResultsTable, [t.TenantId, t.ImportId, t.RowNumber], keysInTuples, "ChildBatchSize")
+            {
+                Seek = true,
+            }
         );
 
-        _deleteLockedRunsSql = $"DELETE FROM {t.Table} WHERE {keysInTuples};";
+        DeleteLockedRunsSql = isSqlServer
+            ? $"DELETE t FROM {t.Table} AS t WITH (FORCESEEK) WHERE {keysInTuples};"
+            : $"DELETE FROM {t.Table} WHERE {keysInTuples};";
     }
 
     public void ValidateEnlistment(IUnitOfWork unitOfWork)
@@ -1204,6 +1227,38 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             .ConfigureAwait(false);
     }
 
+    public async ValueTask MarkBlobsDeletedAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        if (keys.Count == 1)
+        {
+            await MarkBlobDeletedAsync(keys.First(), cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var rows = _ToTupleRows(keys);
+
+        await _RunAutonomousAsync(
+                "tabular.mark-blobs-deleted",
+                async (connection, transaction, ct) =>
+                {
+                    await using var cmd = _Command(_markBlobsDeletedSql, connection, transaction);
+                    _AddTupleParameters(cmd, "Keys", rows);
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
         TimeSpan retentionWindow,
         TabularRetentionCursor? afterCursor,
@@ -1215,7 +1270,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             "tabular.retention-candidates",
             async (connection, ct) =>
             {
-                var sql = afterCursor is null ? _findRetentionCandidatesSql : _findRetentionCandidatesAfterCursorSql;
+                var sql = afterCursor is null ? FindRetentionCandidatesSql : FindRetentionCandidatesAfterCursorSql;
                 await using var cmd = _Command(sql, connection, transaction: null);
                 _dialect.AddDuration(cmd, "Retention", retentionWindow);
                 _dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, batchSize);
@@ -1254,7 +1309,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         );
     }
 
-    public ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
+    public async ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
         IReadOnlyCollection<TabularImportRunKey> keys,
         TimeSpan retentionWindow,
         CancellationToken cancellationToken = default
@@ -1262,18 +1317,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     {
         if (keys.Count == 0)
         {
-            return ValueTask.FromResult(new TabularRetentionDeleteResult(0, 0));
+            return new TabularRetentionDeleteResult(0, 0);
         }
 
-        return _RunAutonomousAsync(
-            "tabular.retention-delete",
-            async (connection, transaction, ct) =>
-            {
-                var inputRows = _ToTupleRows(keys);
-                var lockedKeys = new List<TabularImportRunKey>(keys.Count);
+        var inputRows = _ToTupleRows(keys);
 
-                await using (var lockCmd = _Command(_lockPurgeableRunsSql, connection, transaction))
+        // Step 1: verify which candidate keys are terminal, unleased, blob-deleted, and past the DB-clock window.
+        // Terminal status is irreversible, so verified runs can never receive new row results while children drain.
+        var verifiedKeys = await _RunAutonomousAsync(
+                "tabular.retention-verify",
+                async (connection, transaction, ct) =>
                 {
+                    var locked = new List<TabularImportRunKey>(keys.Count);
+                    await using var lockCmd = _Command(LockPurgeableRunsSql, connection, transaction);
                     _dialect.AddDuration(lockCmd, "Retention", retentionWindow);
                     _dialect.AddParameter(lockCmd, "BatchSize", SqlColumnType.Int32, keys.Count);
                     _AddTupleParameters(lockCmd, "Keys", inputRows);
@@ -1281,48 +1337,110 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                     await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        lockedKeys.Add(new TabularImportRunKey(reader.GetString(0), reader.GetString(1)));
+                        locked.Add(new TabularImportRunKey(reader.GetString(0), reader.GetString(1)));
                     }
-                }
 
-                if (lockedKeys.Count == 0)
-                {
-                    return new TabularRetentionDeleteResult(0, 0);
-                }
+                    return locked;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-                var lockedRows = _ToTupleRows(lockedKeys);
-                var totalDeletedRowResults = 0;
+        if (verifiedKeys.Count == 0)
+        {
+            return new TabularRetentionDeleteResult(0, 0);
+        }
 
-                while (true)
-                {
-                    await using var deleteChildrenCmd = _Command(_deleteRowResultsBatchSql, connection, transaction);
-                    _dialect.AddParameter(
-                        deleteChildrenCmd,
-                        "ChildBatchSize",
-                        SqlColumnType.Int32,
-                        _MaxRetentionChildRowsPerDelete
-                    );
-                    _AddTupleParameters(deleteChildrenCmd, "Keys", lockedRows);
+        var verifiedRows = _ToTupleRows(verifiedKeys);
+        var totalDeletedRowResults = 0;
 
-                    var deletedChunk = await deleteChildrenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                    totalDeletedRowResults += deletedChunk;
-
-                    if (deletedChunk < _MaxRetentionChildRowsPerDelete)
+        // Step 2: commit each child delete chunk in its own short autonomous transaction (<= 4,000 rows) so SQL Server
+        // never accumulates locks past its ~5,000-row per-transaction table lock escalation threshold.
+        while (true)
+        {
+            var deletedChunk = await _RunAutonomousAsync(
+                    "tabular.retention-delete-children",
+                    async (connection, transaction, ct) =>
                     {
-                        break;
-                    }
-                }
+                        await using var deleteChildrenCmd = _Command(DeleteRowResultsBatchSql, connection, transaction);
+                        _dialect.AddParameter(
+                            deleteChildrenCmd,
+                            "ChildBatchSize",
+                            SqlColumnType.Int32,
+                            _MaxRetentionChildRowsPerDelete
+                        );
+                        _AddTupleParameters(deleteChildrenCmd, "Keys", verifiedRows);
 
-                int deletedRuns;
-                await using (var deleteParentsCmd = _Command(_deleteLockedRunsSql, connection, transaction))
+                        return await deleteChildrenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            totalDeletedRowResults += deletedChunk;
+
+            if (deletedChunk < _MaxRetentionChildRowsPerDelete)
+            {
+                break;
+            }
+        }
+
+        // Step 3: re-lock verified parent runs, remove any straggler children, and delete parent runs atomically.
+        var parentResult = await _RunAutonomousAsync(
+                "tabular.retention-delete",
+                async (connection, transaction, ct) =>
                 {
-                    _AddTupleParameters(deleteParentsCmd, "Keys", lockedRows);
-                    deletedRuns = await deleteParentsCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                    var lockedKeys = new List<TabularImportRunKey>(verifiedKeys.Count);
 
-                return new TabularRetentionDeleteResult(deletedRuns, totalDeletedRowResults);
-            },
-            cancellationToken
+                    await using (var lockCmd = _Command(LockPurgeableRunsSql, connection, transaction))
+                    {
+                        _dialect.AddDuration(lockCmd, "Retention", retentionWindow);
+                        _dialect.AddParameter(lockCmd, "BatchSize", SqlColumnType.Int32, verifiedKeys.Count);
+                        _AddTupleParameters(lockCmd, "Keys", verifiedRows);
+
+                        await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            lockedKeys.Add(new TabularImportRunKey(reader.GetString(0), reader.GetString(1)));
+                        }
+                    }
+
+                    if (lockedKeys.Count == 0)
+                    {
+                        return new TabularRetentionDeleteResult(0, 0);
+                    }
+
+                    var lockedRows = _ToTupleRows(lockedKeys);
+                    int remainingChildren;
+
+                    await using (var stragglerCmd = _Command(DeleteRowResultsBatchSql, connection, transaction))
+                    {
+                        _dialect.AddParameter(
+                            stragglerCmd,
+                            "ChildBatchSize",
+                            SqlColumnType.Int32,
+                            _MaxRetentionChildRowsPerDelete
+                        );
+                        _AddTupleParameters(stragglerCmd, "Keys", lockedRows);
+                        remainingChildren = await stragglerCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    int deletedRuns;
+                    await using (var deleteParentsCmd = _Command(DeleteLockedRunsSql, connection, transaction))
+                    {
+                        _AddTupleParameters(deleteParentsCmd, "Keys", lockedRows);
+                        deletedRuns = await deleteParentsCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    return new TabularRetentionDeleteResult(deletedRuns, remainingChildren);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return new TabularRetentionDeleteResult(
+            parentResult.DeletedRuns,
+            totalDeletedRowResults + parentResult.DeletedRowResults
         );
     }
 

@@ -660,4 +660,46 @@ public sealed class FencedLeasesTests : TestBase
         await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("connection");
         context.Store.ReceivedCalls().Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData(" exports")]
+    [InlineData("exports ")]
+    [InlineData("exp\0orts")]
+    [InlineData("")]
+    public void should_reject_non_portable_kind_windows_keys_in_retention_validator(string invalidKind)
+    {
+        var validator = new FencingRetentionOptionsValidator();
+        var options = new FencingRetentionOptions();
+        options.KindWindows[invalidKind] = TimeSpan.FromDays(7);
+
+        validator.Validate(options).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_round_robin_fencing_retention_kinds_so_a_busy_kind_does_not_starve_later_kinds()
+    {
+        // given — "alpha" keeps returning full batches, "zeta" has 1 batch; budget = 2 batches total
+        var context = new FencingTestContext();
+        context.Options.Retention.BatchSize = 2;
+        context.Options.Retention.MaxBatchesPerRun = 2;
+        context.Options.Retention.KindWindows["alpha"] = TimeSpan.FromDays(7);
+        context.Options.Retention.KindWindows["zeta"] = TimeSpan.FromDays(7);
+
+        context.Store.PurgeBatchAsync("alpha", TimeSpan.FromDays(7), 2, AbortToken).Returns(2);
+        context.Store.PurgeBatchAsync("zeta", TimeSpan.FromDays(7), 2, AbortToken).Returns(1);
+
+        var monitor = Substitute.For<Microsoft.Extensions.Options.IOptionsMonitor<FencingOptions>>();
+        monitor.CurrentValue.Returns(context.Options);
+        var target = new FencingRetentionTarget(context.Store, monitor, TimeProvider.System);
+
+        // when
+        var result = await target.RunAsync(AbortToken);
+
+        // then — both kinds received a batch in round 1 before the 2-batch budget stopped the pass
+        result.DeletedCount.Should().Be(3);
+        result.BatchesExecuted.Should().Be(2);
+        result.HasMore.Should().BeTrue();
+        await context.Store.Received(1).PurgeBatchAsync("alpha", TimeSpan.FromDays(7), 2, AbortToken);
+        await context.Store.Received(1).PurgeBatchAsync("zeta", TimeSpan.FromDays(7), 2, AbortToken);
+    }
 }

@@ -40,9 +40,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     private readonly string _revokeSingleSql;
     private readonly string _updateFactorProofsSql;
     private readonly string _updateScopeSql;
-    private readonly string _purgeIdleExpiredSql;
-    private readonly string _purgeAbsoluteExpiredSql;
-    private readonly string _purgeRevokedSql;
+    private readonly string[] _purgeArmSqls;
+    private int _purgeArmOffset;
 
     public RelationalSessionStore(
         ISqlDialect dialect,
@@ -233,7 +232,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         // Three single-predicate arms so every arm seeks its own timestamp index (idle, absolute, or revoked) without
         // scanning the table, and revoked sessions inside RevokedRetention are never deleted early by expiry arms.
         var retentionCutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        _purgeIdleExpiredSql = dialect.Render(
+        PurgeIdleExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.SessionId],
@@ -244,7 +243,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 Seek = true,
             }
         );
-        _purgeAbsoluteExpiredSql = dialect.Render(
+        PurgeAbsoluteExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.SessionId],
@@ -255,7 +254,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 Seek = true,
             }
         );
-        _purgeRevokedSql = dialect.Render(
+        PurgeRevokedSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.SessionId],
@@ -266,7 +265,14 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 Seek = true,
             }
         );
+        _purgeArmSqls = [PurgeIdleExpiredSql, PurgeAbsoluteExpiredSql, PurgeRevokedSql];
     }
+
+    internal string PurgeIdleExpiredSql { get; }
+
+    internal string PurgeAbsoluteExpiredSql { get; }
+
+    internal string PurgeRevokedSql { get; }
 
     public Task<SessionStoreRecord> CreateAsync(SessionStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -1141,8 +1147,11 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             async (connection, transaction, ct) =>
             {
                 var deleted = 0;
+                var startArm = (int)(
+                    (uint)(Interlocked.Increment(ref _purgeArmOffset) - 1) % (uint)_purgeArmSqls.Length
+                );
 
-                foreach (var sql in new[] { _purgeIdleExpiredSql, _purgeAbsoluteExpiredSql, _purgeRevokedSql })
+                for (var i = 0; i < _purgeArmSqls.Length; i++)
                 {
                     var remaining = batchSize - deleted;
                     if (remaining <= 0)
@@ -1150,6 +1159,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                         break;
                     }
 
+                    var sql = _purgeArmSqls[(startArm + i) % _purgeArmSqls.Length];
                     await using var command = _Command(connection, transaction, sql);
                     _dialect.AddDuration(command, "Retention", retention);
                     _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);

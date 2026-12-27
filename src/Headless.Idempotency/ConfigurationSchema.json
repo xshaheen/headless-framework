@@ -44,7 +44,7 @@
                 "null"
               ],
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how often the retention purge deletes records past their retention whose lease is no longer live. null disables the purge, for hosts that run it elsewhere or keep records forever. Default: 1 hour.",
+              "description": "Gets or sets how often the built-in retention background service deletes records past their retention whose lease is no longer live. null disables the background service, for hosts that keep records forever or delegate scheduled purging to UseRetentionRunner / external retention run. Default: 1 hour.",
               "default": "01:00:00"
             },
             "Retention": {
@@ -53,8 +53,8 @@
               "properties": {
                 "BatchSize": {
                   "type": "integer",
-                  "description": "Gets or sets the maximum number of rows deleted in a single database batch. Defaults to 500. Range: 1 to 4,000.",
-                  "default": 500
+                  "description": "Gets or sets the maximum number of idempotency records deleted in a single database batch. Defaults to 1,000. Range: 1 to 4,000.",
+                  "default": 1000
                 },
                 "MaxBatchesPerRun": {
                   "type": "integer",
@@ -81,6 +81,11 @@
                 }
               },
               "additionalProperties": false
+            },
+            "UseRetentionRunner": {
+              "type": "boolean",
+              "description": "Gets or sets whether scheduled RunAllAsync passes (such as the headless.retention cron job or bare retention run) own idempotency retention instead of the built-in PurgeInterval background loop. When true, the background loop stays idle and the idempotency.records retention target is enabled (for stores that delete records). When false (default), setting PurgeInterval to null disables scheduled purging completely so records are kept until manually purged via retention run --target idempotency.records.",
+              "default": false
             }
           },
           "additionalProperties": false

@@ -9,6 +9,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -114,7 +115,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // then
         service.ExecuteTask!.IsCompletedSuccessfully.Should().BeTrue();
-        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -133,7 +134,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         await _time.WaitForTimerAsync(AbortToken);
 
         // then — a disabled purge keeps re-checking on a fixed cadence instead of exiting the hosted service
-        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
         service.ExecuteTask!.IsCompleted.Should().BeFalse();
 
         await service.StopAsync(AbortToken);
@@ -160,7 +161,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
         await _time.WaitForTimerAsync(AbortToken);
-        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
 
         // and then the option reloads back to a value on the already-running service
         _options.PurgeInterval = _Interval;
@@ -225,7 +226,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         await _time.WaitForTimerAsync(AbortToken);
 
         // then: did not purge because standby node is not elected
-        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
         duty.DidNotReceive().RecordProgress();
 
         // when: PurgeInterval reloads to null -> duty must be disposed/withdrawn
@@ -282,7 +283,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         await cacheService.StartAsync(AbortToken);
         await cacheService.ExecuteTask!.Bounded();
-        await cacheStore.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await cacheStore.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
         standbyElection.DidNotReceiveWithAnyArgs().Declare(default!, default);
     }
 
@@ -320,7 +321,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         opts.Retention.BatchSize.Should().Be(250);
         opts.Retention.MaxBatchesPerRun.Should().Be(5);
 
-        // Target is disabled for scheduled RunAllAsync while PurgeInterval is non-null, yet runs on explicit RunAsync.
+        // Target is disabled for scheduled RunAllAsync by default (UseRetentionRunner = false), yet runs on explicit RunAsync.
         var runner = provider.GetRequiredService<IRetentionRunner>();
         var listed = await runner.ListTargetsAsync(AbortToken);
         listed
@@ -332,6 +333,121 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         var outcome = await runner.RunAsync("idempotency.records", AbortToken);
         outcome.Status.Should().Be(RetentionTargetStatus.Succeeded);
         outcome.DeletedCount.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task should_keep_retention_target_disabled_when_purge_interval_is_null_without_use_retention_runner()
+    {
+        // given — PurgeInterval = null alone means "keep records forever", never auto-enabling RunAllAsync
+        var store = Substitute.For<IIdempotencyRecordStore>();
+        store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessIdempotency(setup =>
+        {
+            setup.RegisterExtension(new StubExtension(store));
+            setup.ConfigureOptions(o => o.PurgeInterval = null);
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then
+        summary.Outcomes.Should().ContainSingle().Which.Status.Should().Be(RetentionTargetStatus.Skipped);
+        await store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_enable_retention_target_and_keep_hosted_service_idle_when_use_retention_runner_is_true()
+    {
+        // given
+        var store = Substitute.For<IIdempotencyRecordStore>();
+        store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+        store.PurgeAsync(TimeSpan.Zero, 1_000, Arg.Any<CancellationToken>()).Returns(3);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessIdempotency(setup =>
+        {
+            setup.RegisterExtension(new StubExtension(store));
+            setup.ConfigureOptions(o => o.UseRetentionRunner = true);
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then
+        summary.Outcomes.Should().ContainSingle().Which.Status.Should().Be(RetentionTargetStatus.Succeeded);
+        summary.TotalDeletedCount.Should().Be(3);
+
+        // Hosted service stays idle and declares no duty when UseRetentionRunner is true
+        _options.UseRetentionRunner = true;
+        _store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+        var election = Substitute.For<IClusterDutyElection>();
+        using var service = _Service(election);
+
+        await service.StartAsync(AbortToken);
+        await _time.WaitForTimerAsync(AbortToken);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await _time.WaitForTimerAsync(AbortToken);
+        await service.StopAsync(AbortToken);
+
+        election.DidNotReceiveWithAnyArgs().Declare(default!, default);
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_skip_duty_progress_when_di_retention_runner_reports_target_failure()
+    {
+        // given — real RetentionRunner wired into IdempotencyRetentionService
+        var store = Substitute.For<IIdempotencyRecordStore>();
+        store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+        store
+            .PurgeAsync(TimeSpan.Zero, 1_000, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<int>>(_ => throw new InvalidOperationException("transient store outage"));
+
+        var clock = new TimerSignalingFakeTimeProvider();
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(true);
+        var election = Substitute.For<IClusterDutyElection>();
+        election.Declare(IdempotencyRetentionService.RetentionDuty, TimeSpan.FromMinutes(10)).Returns(duty);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IClusterDutyElection>(election);
+        services.AddHeadlessIdempotency(setup =>
+        {
+            setup.RegisterExtension(new StubExtension(store));
+            setup.ConfigureOptions(o => o.PurgeInterval = TimeSpan.FromMinutes(10));
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var service = provider.GetServices<IHostedService>().OfType<IdempotencyRetentionService>().Single();
+
+        // when
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var delay = await clock.WaitForTimerAsync(AbortToken);
+            clock.Advance(delay);
+            await clock.WaitForTimerAsync(AbortToken);
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then — failure isolated by RetentionRunner must NOT advance cluster duty progress
+        await store.Received(1).PurgeAsync(TimeSpan.Zero, 1_000, Arg.Any<CancellationToken>());
+        duty.DidNotReceive().RecordProgress();
     }
 
     private IdempotencyRetentionService _Service(IClusterDutyElection? dutyElection = null)

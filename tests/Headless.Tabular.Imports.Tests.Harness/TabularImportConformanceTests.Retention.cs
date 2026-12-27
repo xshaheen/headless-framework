@@ -48,6 +48,8 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             configureOptions: o =>
             {
                 o.DeleteStagedBlobOnComplete = true;
+                o.DefaultPreviewTtl = TimeSpan.FromDays(30);
+                o.MaxPreviewTtl = TimeSpan.FromDays(30);
                 o.Retention.Window = TimeSpan.FromDays(7);
                 o.Retention.BatchSize = 2;
                 o.Retention.MaxBatchesPerRun = 2;
@@ -78,14 +80,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             oldRuns.Add(await _CompleteRunAsync(pipeline, $"sku,price\nSKU-{i},10\nBAD-SKU,5\n", $"old-{i}.csv"));
         }
 
-        await Fixture.AgeRunsUpdatedAtAsync(
-            [.. oldRuns.Select(static r => (r.TenantId, r.ImportId))],
-            TimeSpan.FromDays(10),
-            AbortToken
-        );
-
-        // Fresh in-window completed run and active staged run must survive (even under +30d skewed FakeTimeProvider on relational).
-        var recentCompleted = await _CompleteRunAsync(pipeline, "sku,price\nRECENT-1,10\n", "recent.csv");
+        // Active Staged and Previewed runs created BEFORE aging so even aged non-terminal runs must survive.
         await using var stagedStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nSTAGED-1,10\n"));
         var activeStaged = await pipeline.StageAsync(
             new TabularImportStageRequest
@@ -97,6 +92,32 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             },
             AbortToken
         );
+
+        await using var previewStream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nPREVIEW-1,10\n"));
+        var activePreviewed = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "previewed.csv",
+                Content = previewStream,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(activePreviewed.ImportId, cancellationToken: AbortToken);
+
+        await Fixture.AgeRunsUpdatedAtAsync(
+            [
+                .. oldRuns.Select(static r => (r.TenantId, r.ImportId)),
+                (activeStaged.TenantId, activeStaged.ImportId),
+                (activePreviewed.TenantId, activePreviewed.ImportId),
+            ],
+            TimeSpan.FromDays(10),
+            AbortToken
+        );
+
+        // Fresh in-window completed run must survive (even under +30d skewed FakeTimeProvider on relational).
+        var recentCompleted = await _CompleteRunAsync(pipeline, "sku,price\nRECENT-1,10\n", "recent.csv");
 
         // Pass 1: BatchSize=2, MaxBatchesPerRun=2 -> deletes 4 of 5 old runs, HasMore=true.
         var pass1 = await retention.PurgeAsync(AbortToken);
@@ -124,6 +145,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>
 
         (await inspector.GetAsync(recentCompleted.ImportId, AbortToken)).Should().NotBeNull();
         (await inspector.GetAsync(activeStaged.ImportId, AbortToken)).Should().NotBeNull();
+        (await inspector.GetAsync(activePreviewed.ImportId, AbortToken)).Should().NotBeNull();
     }
 
     [Fact]
@@ -175,25 +197,41 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             runB = await _CompleteRunAsync(pipeline, "sku,price\nB-1,20\nBAD-1,5\n", "b-ready-file.csv");
         }
 
+        // Host-scoped run (TenantId == ""): blob delete must explicitly reset ambient tenant to null even when PurgeAsync
+        // is invoked while another tenant is active.
+        TabularImportRun runHost;
+        using (currentTenant.Change(null))
+        {
+            runHost = await _CompleteRunAsync(pipeline, "sku,price\nH-1,30\nBAD-1,5\n", "host-file.csv");
+        }
+
         await Fixture.AgeRunsUpdatedAtAsync(
-            [(runA.TenantId, runA.ImportId), (runB.TenantId, runB.ImportId)],
+            [(runA.TenantId, runA.ImportId), (runB.TenantId, runB.ImportId), (runHost.TenantId, runHost.ImportId)],
             TimeSpan.FromDays(14),
             AbortToken
         );
 
-        // Fail blob deletes for tenantA only.
+        // Fail blob deletes for tenantA only, and run PurgeAsync inside tenantA's ambient scope to verify host reset.
         tenantBlobStorage.FailTenantId = tenantA;
 
-        // Pass 1: runA fails blob delete and is preserved; keyset cursor still advances and deletes runB!
-        var pass1 = await retention.PurgeAsync(AbortToken);
-        pass1.DeletedRuns.Should().Be(1);
-        pass1.DeletedRowResults.Should().Be(1);
-        pass1.DeletedBlobs.Should().Be(1);
+        TabularImportRetentionResult pass1;
+        using (currentTenant.Change(tenantA))
+        {
+            pass1 = await retention.PurgeAsync(AbortToken);
+        }
+
+        pass1.DeletedRuns.Should().Be(2);
+        pass1.DeletedRowResults.Should().Be(2);
+        pass1.DeletedBlobs.Should().Be(2);
         pass1.FailedBlobDeletes.Should().Be(1);
         pass1.HasMore.Should().BeFalse();
 
-        // Tenant context was switched accurately for each blob delete.
-        tenantBlobStorage.ObservedDeleteTenants.Should().Contain(tenantA).And.Contain(tenantB);
+        // Tenant context was switched accurately for tenantA, tenantB, AND explicitly reset to null for host run.
+        tenantBlobStorage
+            .ObservedDeleteTenants.Should()
+            .Contain(tenantA)
+            .And.Contain(tenantB)
+            .And.Contain((string?)null);
 
         // Warning log is count-only and leaks zero blob paths, file names, or tenant IDs.
         var warnings = logSink
@@ -313,7 +351,26 @@ public abstract partial class TabularImportConformanceTests<TFixture>
             string container,
             IReadOnlyCollection<string> paths,
             CancellationToken cancellationToken = default
-        ) => _inner.BulkDeleteAsync(container, paths, cancellationToken);
+        )
+        {
+            var tenantId = _currentTenant?.Id;
+            ObservedDeleteTenants.Add(tenantId);
+            if (FailTenantId is not null && string.Equals(tenantId, FailTenantId, StringComparison.Ordinal))
+            {
+                IReadOnlyList<BlobBulkResult> failed =
+                [
+                    .. paths.Select(path =>
+                        BlobBulkResult.Failed(
+                            new BlobLocation(container, path),
+                            new IOException($"Simulated failure for secret path {container}/{path}")
+                        )
+                    ),
+                ];
+                return ValueTask.FromResult(failed);
+            }
+
+            return _inner.BulkDeleteAsync(container, paths, cancellationToken);
+        }
 
         public ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
             _inner.DeleteAllAsync(query, cancellationToken);

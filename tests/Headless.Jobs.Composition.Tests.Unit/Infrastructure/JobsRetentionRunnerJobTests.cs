@@ -214,6 +214,39 @@ public sealed class JobsRetentionRunnerJobTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_fail_headless_retention_job_when_any_target_fails()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRetentionTarget<FailingRetentionTarget>();
+        services.AddHeadlessJobs();
+
+        await using var provider = services.BuildServiceProvider();
+        var registry = provider.GetRequiredService<JobFunctionRegistry>();
+        registry.Functions.Should().ContainKey(JobsRetentionOptions.RetentionJobName);
+        var registration = registry.Functions[JobsRetentionOptions.RetentionJobName];
+
+        await using var scope = provider.CreateAsyncScope();
+        var jobContext = new JobContext { FunctionName = JobsRetentionOptions.RetentionJobName };
+
+        // when
+        var act = async () => await registration.Delegate(scope.ServiceProvider, jobContext, AbortToken);
+
+        // then — JobContext.Fail throws non-retryable JobFailedException naming the failed target and exception type
+        await act.Should().ThrowAsync<JobFailedException>().WithMessage("*failing.target*InvalidOperationException*");
+    }
+
+    private sealed class FailingRetentionTarget : IRetentionTarget
+    {
+        public string Name => "failing.target";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Store unreachable.");
+    }
+
     private sealed class InvocationTracker
     {
         public int Count { get; set; }

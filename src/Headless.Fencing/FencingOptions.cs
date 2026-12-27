@@ -110,13 +110,12 @@ internal sealed class FencingRetentionOptionsValidator : AbstractValidator<Fenci
             .LessThanOrEqualTo(RetentionBatchOptions.MaxRunDurationLimit);
         RuleForEach(x => x.KindWindows)
             .Must(static kvp =>
-                !string.IsNullOrWhiteSpace(kvp.Key)
-                && kvp.Key.Length <= FencingFieldLimits.KindMaxLength
+                LeaseRequestResolver.IsValidKind(kvp.Key)
                 && kvp.Value >= TimeSpan.Zero
                 && kvp.Value <= RetentionBatchOptions.MaxRetentionWindow
             )
             .WithMessage(
-                "Each Retention.KindWindows entry must specify a valid lease kind and a non-negative window up to 36,500 days."
+                "Each Retention.KindWindows entry must specify a valid portable lease kind and a non-negative window up to 36,500 days."
             );
     }
 }

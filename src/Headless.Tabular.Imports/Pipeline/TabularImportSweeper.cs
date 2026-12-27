@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Blobs;
+using Headless.MultiTenancy;
 using Headless.Tabular.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,6 +14,7 @@ namespace Headless.Tabular.Pipeline;
 internal sealed class TabularImportSweeper(
     ITabularImportStore store,
     IServiceProvider serviceProvider,
+    ICurrentTenant currentTenant,
     IOptionsMonitor<TabularImportsOptions> options,
     ILogger<TabularImportSweeper> logger
 ) : ITabularImportSweeper
@@ -57,13 +59,17 @@ internal sealed class TabularImportSweeper(
                 expiredCount++;
             }
 
+            var deleted = false;
             try
             {
+                using var tenantScope = currentTenant.Change(
+                    string.IsNullOrEmpty(candidate.Key.TenantId) ? null : candidate.Key.TenantId
+                );
+
                 await blobStorage.DeleteAsync(candidate.StagedBlob, cancellationToken).ConfigureAwait(false);
-                await store.MarkBlobDeletedAsync(candidate.Key, cancellationToken).ConfigureAwait(false);
-                deletedCount++;
+                deleted = true;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -76,6 +82,12 @@ internal sealed class TabularImportSweeper(
                     candidate.StagedBlob.Path,
                     ex
                 );
+            }
+
+            if (deleted)
+            {
+                await store.MarkBlobDeletedAsync(candidate.Key, cancellationToken).ConfigureAwait(false);
+                deletedCount++;
             }
         }
 

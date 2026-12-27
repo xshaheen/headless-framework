@@ -7,9 +7,8 @@ namespace Headless.Idempotency;
 
 /// <summary>
 /// Registers idempotency retention with <see cref="IRetentionRunner"/>. Enabled for scheduled <c>RunAllAsync</c> passes
-/// only when the backing store deletes expired records and the built-in background loop
-/// (<see cref="IdempotentOperationsOptions.PurgeInterval"/>) is disabled; explicit <c>RunAsync("idempotency.records")</c>
-/// calls still run on demand.
+/// only when the backing store deletes expired records and <see cref="IdempotentOperationsOptions.UseRetentionRunner"/>
+/// is <see langword="true"/>; explicit <c>RunAsync("idempotency.records")</c> calls still run on demand.
 /// </summary>
 internal sealed class IdempotencyRetentionTarget(
     IIdempotencyRecordStore store,
@@ -21,7 +20,7 @@ internal sealed class IdempotencyRetentionTarget(
 
     public string Name => TargetName;
 
-    public bool IsEnabled => (store.Info?.PurgeDeletesRecords ?? true) && options.CurrentValue.PurgeInterval is null;
+    public bool IsEnabled => (store.Info?.PurgeDeletesRecords ?? true) && options.CurrentValue.UseRetentionRunner;
 
     public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken)
     {
@@ -32,7 +31,7 @@ internal sealed class IdempotencyRetentionTarget(
 
         var current = options.CurrentValue;
         return RetentionDrainRunner.RunAsync(
-            current.Retention,
+            current.Retention.ToBatchOptions(),
             (batchSize, ct) => store.PurgeAsync(TimeSpan.Zero, batchSize, ct),
             timeProvider,
             cancellationToken

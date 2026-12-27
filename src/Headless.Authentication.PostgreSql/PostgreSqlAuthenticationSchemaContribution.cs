@@ -33,6 +33,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         var challengesExpiresIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_expires_at");
         var challengesConsumedIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_consumed_at");
         var challengesRevokedIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_revoked_at");
+        var challengesExpiredRetentionIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_exp_ret");
 
         var sessionsPk = dialect.Quote("pk_" + options.SessionsTableName);
         var sessionsSubjectIdx = dialect.Quote("ix_" + options.SessionsTableName + "_subject_id");
@@ -41,6 +42,8 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         var sessionsAbsoluteIdx = dialect.Quote("ix_" + options.SessionsTableName + "_absolute_expires_at");
         var sessionsIdleIdx = dialect.Quote("ix_" + options.SessionsTableName + "_idle_expires_at");
         var sessionsRevokedIdx = dialect.Quote("ix_" + options.SessionsTableName + "_revoked_at");
+        var sessionsIdleRetentionIdx = dialect.Quote("ix_" + options.SessionsTableName + "_idle_ret");
+        var sessionsAbsoluteRetentionIdx = dialect.Quote("ix_" + options.SessionsTableName + "_abs_ret");
 
         var authenticatorsPk = dialect.Quote("pk_" + options.AuthenticatorsTableName);
         var recoveryCodesPk = dialect.Quote("pk_" + options.RecoveryCodesTableName);
@@ -156,6 +159,18 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             CREATE INDEX IF NOT EXISTS {challengesRevokedIdx}
                 ON {challengesTable} ({c.RevokedAt})
                 WHERE {c.RevokedAt} IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS {challengesExpiredRetentionIdx}
+                ON {challengesTable} ({c.ExpiresAt})
+                WHERE {c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL;
+
+            CREATE INDEX IF NOT EXISTS {sessionsIdleRetentionIdx}
+                ON {sessionsTable} ({s.IdleExpiresAt})
+                WHERE {s.RevokedAt} IS NULL;
+
+            CREATE INDEX IF NOT EXISTS {sessionsAbsoluteRetentionIdx}
+                ON {sessionsTable} ({s.AbsoluteExpiresAt})
+                WHERE {s.RevokedAt} IS NULL;
             """;
 
         return new SchemaContribution(

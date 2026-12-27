@@ -453,7 +453,8 @@ Rules every store honors:
 | `ListKindsAsync(ct)` | Return every distinct kind with a row, in ordinal order. |
 | `RevokeAsync(key, ct)` | End the active attempt, live or expired, as revoked, committed before it returns. Clear progress and takeover count, keep the holder, and return the ended lease or `null`. |
 | `ClaimExpiredEnlistedAsync(unit, kind, after, ct)` | Claim one expired, active lease of `kind` inside the unit, skipping rows another transaction holds, and mark it abandoned in the same statement. Visit leases in (expiry, tenant id, resource) order, strictly after `after`; a `null` `after` starts from the earliest expiry. Return the `ExpiredLease` with its count after the abandonment and its last progress, or `null` when none is left. |
-| `PurgeAsync(kind, olderThan, ct)` | Delete, in bounded batches on the store's own connection, the settled, released, abandoned, and revoked leases of `kind` that ended at least `olderThan` before the store clock. Return the count deleted. |
+| `PurgeAsync(kind, olderThan, ct)` | Delete, in bounded batches on the store's own connection, the settled, released, abandoned, and revoked leases of `kind` that ended at least `olderThan` before the store clock. Return the count deleted. `IFencedLeases.PurgeAsync` and `fencing.leases` drive `PurgeBatchAsync` directly. |
+| `PurgeBatchAsync(kind, olderThan, batchSize, ct)` | Delete at most `batchSize` settled, released, abandoned, or revoked leases of `kind` that ended at least `olderThan` before the store clock, in one transaction on the store's own connection, skipping rows held by concurrent transactions. Return the count deleted. |
 
 A relational store can build its statements on the SQL store kit; see [Store statement kit](sql.md#store-statement-kit-for-provider-authors).
 

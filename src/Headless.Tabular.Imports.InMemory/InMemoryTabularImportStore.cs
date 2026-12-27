@@ -716,15 +716,31 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
 
     public ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default)
     {
+        return MarkBlobsDeletedAsync([key], cancellationToken);
+    }
+
+    public ValueTask MarkBlobsDeletedAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    )
+    {
         cancellationToken.ThrowIfCancellationRequested();
+        if (keys.Count == 0)
+        {
+            return ValueTask.CompletedTask;
+        }
+
         var now = timeProvider.GetUtcNow();
 
         lock (_gate)
         {
-            if (_entries.TryGetValue(key, out var entry))
+            foreach (var key in keys)
             {
-                var updatedAt = _IsTerminal(entry.Run.Status) ? entry.Run.UpdatedAt : now;
-                entry.Run = entry.Run with { BlobDeleted = true, UpdatedAt = updatedAt };
+                if (_entries.TryGetValue(key, out var entry))
+                {
+                    var updatedAt = _IsTerminal(entry.Run.Status) ? entry.Run.UpdatedAt : now;
+                    entry.Run = entry.Run with { BlobDeleted = true, UpdatedAt = updatedAt };
+                }
             }
         }
 

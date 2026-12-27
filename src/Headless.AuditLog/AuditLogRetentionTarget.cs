@@ -68,9 +68,10 @@ internal sealed class AuditLogRetentionExecutor<TContext>(IAuditLogRetention<TCo
 internal static partial class AuditLogRetentionLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 3,
+        EventName = "AuditLogEntriesPurged",
         Level = LogLevel.Information,
         Message = "Purged {DeletedCount} audit log entries from {Storage} storage."
     )]
-    public static partial void PurgedEntries(this ILogger logger, int deletedCount, string storage);
+    internal static partial void PurgedEntries(this ILogger logger, int deletedCount, string storage);
 }

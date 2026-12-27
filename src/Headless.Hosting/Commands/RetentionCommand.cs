@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -115,27 +116,73 @@ internal sealed class RetentionCommand : IHostCommand
         }
 
         var timeout = arguments.Timeout ?? _DefaultTimeout;
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        using var budget = BudgetedStep.CreateBudget(timeout, cancellationToken);
 
-        IReadOnlyList<RetentionTargetOutcome> outcomes;
+        var targetsToRun =
+            requestedTargets.Count == 0
+                ? registered
+                : requestedTargets
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(name =>
+                        registered.First(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))
+                    )
+                    .ToList();
 
-        if (requestedTargets.Count == 0)
+        var outcomes = new List<RetentionTargetOutcome>(targetsToRun.Count);
+
+        foreach (var target in targetsToRun)
         {
-            var summary = await runner.RunAllAsync(timeoutCts.Token).ConfigureAwait(false);
-            outcomes = summary.Outcomes;
-        }
-        else
-        {
-            var distinctNames = requestedTargets.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var list = new List<RetentionTargetOutcome>(distinctNames.Count);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            foreach (var name in distinctNames)
+            if (requestedTargets.Count == 0 && !target.IsEnabled)
             {
-                list.Add(await runner.RunAsync(name, timeoutCts.Token).ConfigureAwait(false));
+                outcomes.Add(
+                    new RetentionTargetOutcome
+                    {
+                        Name = target.Name,
+                        Status = RetentionTargetStatus.Skipped,
+                        Duration = TimeSpan.Zero,
+                    }
+                );
+                continue;
             }
 
-            outcomes = list;
+            if (budget.Token.IsCancellationRequested)
+            {
+                outcomes.Add(
+                    new RetentionTargetOutcome
+                    {
+                        Name = target.Name,
+                        Status = RetentionTargetStatus.Failed,
+                        Duration = TimeSpan.Zero,
+                        Error = new TimeoutException("The timeout elapsed before this retention target started."),
+                    }
+                );
+                continue;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+
+            try
+            {
+                outcomes.Add(await runner.RunAsync(target.Name, budget.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException ex)
+                when (!cancellationToken.IsCancellationRequested && budget.Token.IsCancellationRequested)
+            {
+                outcomes.Add(
+                    new RetentionTargetOutcome
+                    {
+                        Name = target.Name,
+                        Status = RetentionTargetStatus.Failed,
+                        Duration = Stopwatch.GetElapsedTime(started),
+                        Error = new TimeoutException(
+                            "The timeout elapsed while this retention target was running.",
+                            ex
+                        ),
+                    }
+                );
+            }
         }
 
         await context
@@ -145,7 +192,7 @@ internal sealed class RetentionCommand : IHostCommand
             )
             .ConfigureAwait(false);
 
-        return outcomes.Any(static o => o.Status == RetentionTargetStatus.Failed)
+        return outcomes.Exists(static o => o.Status == RetentionTargetStatus.Failed)
             ? HostCommandExitCodes.Failure
             : HostCommandExitCodes.Success;
     }
@@ -157,6 +204,10 @@ internal sealed class RetentionCommand : IHostCommand
         {
             RetentionTargetStatus.Failed => outcome.Error?.GetType().Name ?? "Failed",
             RetentionTargetStatus.Skipped => "Disabled.",
+            _ when outcome.FailedSideEffects > 0 && outcome.HasMore =>
+                $"{outcome.FailedSideEffects.ToString(CultureInfo.InvariantCulture)} side-effect cleanup failure(s); more eligible rows remain.",
+            _ when outcome.FailedSideEffects > 0 =>
+                $"{outcome.FailedSideEffects.ToString(CultureInfo.InvariantCulture)} side-effect cleanup failure(s).",
             _ when outcome.HasMore => "More eligible rows remain for the next pass.",
             _ => "",
         };

@@ -580,6 +580,20 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             AbortToken
         );
 
+    protected Task<(
+        ServiceProvider Provider,
+        InMemoryTestBlobStorage Blobs,
+        TestProductHandlerState State
+    )> CreateHostAsync(
+        int chunkSize = 100,
+        TimeSpan? previewTtl = null,
+        TimeSpan? leaseDuration = null,
+        bool enlistInUnitOfWork = false,
+        Action<TabularImportsOptions>? configureOptions = null,
+        Action<IServiceCollection>? configureServices = null
+    ) =>
+        _CreateHostAsync(chunkSize, previewTtl, leaseDuration, enlistInUnitOfWork, configureOptions, configureServices);
+
     private async Task<(
         ServiceProvider Provider,
         InMemoryTestBlobStorage Blobs,

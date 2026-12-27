@@ -202,10 +202,10 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 
 Row-level retention for `TabularImportRuns` and `TabularImportRowResults` is opt-in: set `TabularImportsOptions.Retention.Window` (for example `TimeSpan.FromDays(90)`). `AddHeadlessTabularImports` registers `ITabularImportRetention` and the `IRetentionTarget` named `tabular.imports` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target tabular.imports`).
 
-- **Two-phase safety:** eligible terminal runs (`Completed`, `Failed`, `Cancelled`, `Expired`, never `Staged`, `Previewed`, `Queued`, `Importing`, or leased) whose `UpdatedAt` is older than `Retention.Window` on the store clock first have any remaining staged blob deleted under the run's tenant scope before transactional child-first deletion (`TabularImportRowResults` then `TabularImportRuns`). A blob deletion failure skips that run for the current pass so its row stays retryable without orphaning blobs.
+- **Two-phase safety:** eligible terminal runs (`Completed`, `Failed`, `Cancelled`, `Expired`, never `Staged`, `Previewed`, `Confirming`, or actively leased) whose `UpdatedAt` is older than `Retention.Window` on the store clock first have any remaining staged blobs deleted in tenant-scoped batches before transactional child-first deletion (`TabularImportRowResults` in separate bounded chunks, then `TabularImportRuns`). A blob deletion failure skips that run for the current pass so its row stays retryable without orphaning blobs.
 - **Deduplication window:** `ContentSha256` idempotency checks only inspect existing run rows. Once a terminal run row is deleted past `Retention.Window`, uploading the same file again is accepted as a new import.
 
-**Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `tabular.imports` is `Enabled`, and invoke `ITabularImportRetention.PurgeExpiredAsync` or `retention run --target tabular.imports` against expired terminal runs.
+**Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `tabular.imports` is `Enabled`, and invoke `ITabularImportRetention.PurgeAsync` or `retention run --target tabular.imports` against expired terminal runs.
 
 ### Import job retries
 

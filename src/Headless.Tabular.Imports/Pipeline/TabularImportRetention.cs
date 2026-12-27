@@ -26,6 +26,8 @@ internal sealed class TabularImportRetention(
     ILogger<TabularImportRetention> logger
 ) : ITabularImportRetention
 {
+    private const int _MaxConsecutiveBlobFailureGroups = 5;
+
     public async ValueTask<TabularImportRetentionResult> PurgeAsync(CancellationToken cancellationToken = default)
     {
         var current = options.CurrentValue;
@@ -36,9 +38,13 @@ internal sealed class TabularImportRetention(
 
         IBlobStorage? blobStorage = null;
         TabularRetentionCursor? cursor = null;
+        var startedAt = timeProvider.GetTimestamp();
         var totalDeletedRowResults = 0;
         var totalDeletedBlobs = 0;
         var totalFailedBlobDeletes = 0;
+        var consecutiveBlobFailureGroups = 0;
+        var blobOutageTripped = false;
+        var stoppedByBudget = false;
 
         var drain = await RetentionDrainRunner
             .RunAsync(
@@ -54,15 +60,16 @@ internal sealed class TabularImportRetention(
                         return new RetentionBatchStep(DeletedCount: 0, HasMoreCandidates: false);
                     }
 
-                    var last = candidates[^1];
-                    cursor = new TabularRetentionCursor(last.UpdatedAt, last.Key.TenantId, last.Key.ImportId);
-
                     var readyKeys = new List<TabularImportRunKey>(candidates.Count);
+                    var pendingBlobGroups =
+                        new Dictionary<(string TenantId, string Container), List<TabularRetentionCandidate>>();
                     var batchFailedBlobDeletes = 0;
+                    TabularRetentionCandidate? lastVisited = null;
 
                     foreach (var candidate in candidates)
                     {
                         ct.ThrowIfCancellationRequested();
+                        lastVisited = candidate;
 
                         if (candidate.BlobDeleted)
                         {
@@ -70,32 +77,137 @@ internal sealed class TabularImportRetention(
                             continue;
                         }
 
+                        var groupKey = (candidate.Key.TenantId, candidate.StagedBlob.Container);
+                        if (!pendingBlobGroups.TryGetValue(groupKey, out var group))
+                        {
+                            group = [];
+                            pendingBlobGroups[groupKey] = group;
+                        }
+
+                        group.Add(candidate);
+                    }
+
+                    if (pendingBlobGroups.Count > 0)
+                    {
                         blobStorage ??= string.IsNullOrWhiteSpace(current.BlobStoreName)
                             ? serviceProvider.GetRequiredService<IBlobStorage>()
                             : serviceProvider.GetRequiredKeyedService<IBlobStorage>(current.BlobStoreName);
 
-                        try
-                        {
-                            using var tenantScope = string.IsNullOrEmpty(candidate.Key.TenantId)
-                                ? null
-                                : currentTenant.Change(candidate.Key.TenantId);
+                        var newlyDeletedBlobKeys = new List<TabularImportRunKey>();
 
-                            await blobStorage.DeleteAsync(candidate.StagedBlob, ct).ConfigureAwait(false);
-                            await store.MarkBlobDeletedAsync(candidate.Key, ct).ConfigureAwait(false);
-                            totalDeletedBlobs++;
-                            readyKeys.Add(candidate.Key);
-                        }
-                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        foreach (var ((tenantId, container), group) in pendingBlobGroups)
                         {
-                            throw;
-                        }
-#pragma warning disable CA1031, ERP022 // Transient blob-delete failures are counted and logged without PII; failed rows stay intact for the next pass.
-                        catch (Exception)
-                        {
-                            batchFailedBlobDeletes++;
-                            totalFailedBlobDeletes++;
-                        }
+                            ct.ThrowIfCancellationRequested();
+
+                            if (
+                                blobOutageTripped
+                                || timeProvider.GetElapsedTime(startedAt) >= current.Retention.MaxRunDuration
+                            )
+                            {
+                                stoppedByBudget = true;
+                                break;
+                            }
+
+                            var paths = group
+                                .Select(static c => c.StagedBlob.Path)
+                                .Distinct(StringComparer.Ordinal)
+                                .ToList();
+                            IReadOnlyList<BlobBulkResult>? results = null;
+                            var groupThrew = false;
+
+                            try
+                            {
+                                // Always call Change(...) so host-scoped runs (TenantId == "") explicitly clear any
+                                // ambient tenant to null and restore the caller's tenant when disposed.
+                                using var tenantScope = currentTenant.Change(
+                                    string.IsNullOrEmpty(tenantId) ? null : tenantId
+                                );
+
+                                results = await blobStorage.BulkDeleteAsync(container, paths, ct).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+#pragma warning disable CA1031, ERP022 // Transient blob-delete failures are counted without PII; failed rows stay intact for retry.
+                            catch (Exception)
+                            {
+                                groupThrew = true;
+                                batchFailedBlobDeletes += group.Count;
+                                totalFailedBlobDeletes += group.Count;
+                                consecutiveBlobFailureGroups++;
+                                if (consecutiveBlobFailureGroups >= _MaxConsecutiveBlobFailureGroups)
+                                {
+                                    blobOutageTripped = true;
+                                    stoppedByBudget = true;
+                                    break;
+                                }
+                            }
 #pragma warning restore CA1031, ERP022
+
+                            if (groupThrew || results is null)
+                            {
+                                continue;
+                            }
+
+                            var clearedPaths = new HashSet<string>(StringComparer.Ordinal);
+                            foreach (var bulkResult in results)
+                            {
+                                if (!bulkResult.IsFailed)
+                                {
+                                    clearedPaths.Add(bulkResult.Path);
+                                }
+                            }
+
+                            var groupSucceeded = 0;
+                            var groupFailed = 0;
+                            foreach (var candidate in group)
+                            {
+                                if (!clearedPaths.Contains(candidate.StagedBlob.Path))
+                                {
+                                    groupFailed++;
+                                    batchFailedBlobDeletes++;
+                                    totalFailedBlobDeletes++;
+                                }
+                                else
+                                {
+                                    groupSucceeded++;
+                                    totalDeletedBlobs++;
+                                    newlyDeletedBlobKeys.Add(candidate.Key);
+                                    readyKeys.Add(candidate.Key);
+                                }
+                            }
+
+                            if (groupSucceeded > 0)
+                            {
+                                consecutiveBlobFailureGroups = 0;
+                            }
+                            else if (groupFailed > 0)
+                            {
+                                consecutiveBlobFailureGroups++;
+                                if (consecutiveBlobFailureGroups >= _MaxConsecutiveBlobFailureGroups)
+                                {
+                                    blobOutageTripped = true;
+                                    stoppedByBudget = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        // Persist BlobDeleted outside the blob catch so relational store failures propagate immediately.
+                        if (newlyDeletedBlobKeys.Count > 0)
+                        {
+                            await store.MarkBlobsDeletedAsync(newlyDeletedBlobKeys, ct).ConfigureAwait(false);
+                        }
+                    }
+
+                    if (lastVisited is not null)
+                    {
+                        cursor = new TabularRetentionCursor(
+                            lastVisited.UpdatedAt,
+                            lastVisited.Key.TenantId,
+                            lastVisited.Key.ImportId
+                        );
                     }
 
                     var batchDeletedRuns = 0;
@@ -104,6 +216,15 @@ internal sealed class TabularImportRetention(
                         var deleted = await store.DeletePurgeableRunsAsync(readyKeys, window, ct).ConfigureAwait(false);
                         batchDeletedRuns = deleted.DeletedRuns;
                         totalDeletedRowResults += deleted.DeletedRowResults;
+                    }
+
+                    if (blobOutageTripped || stoppedByBudget)
+                    {
+                        return new RetentionBatchStep(
+                            DeletedCount: batchDeletedRuns,
+                            HasMoreCandidates: false,
+                            FailedSideEffects: batchFailedBlobDeletes
+                        );
                     }
 
                     return new RetentionBatchStep(
@@ -129,7 +250,7 @@ internal sealed class TabularImportRetention(
             DeletedBlobs = totalDeletedBlobs,
             FailedBlobDeletes = totalFailedBlobDeletes,
             BatchesExecuted = drain.BatchesExecuted,
-            HasMore = drain.HasMore,
+            HasMore = drain.HasMore || blobOutageTripped || stoppedByBudget,
         };
     }
 }

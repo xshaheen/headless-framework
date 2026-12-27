@@ -212,6 +212,82 @@ public sealed class RetentionRunnerTests : TestBase
         public int Count => 1;
     }
 
+    [Fact]
+    public async Task should_isolate_exception_thrown_from_target_is_enabled_property()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddRetentionTarget<ThrowingIsEnabledTarget>();
+        services.AddRetentionTarget<HealthyTarget>();
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then
+        summary.HasFailures.Should().BeTrue();
+        summary.Outcomes.Should().HaveCount(2);
+        summary.Outcomes[0].Name.Should().Be("throwing.enabled");
+        summary.Outcomes[0].Status.Should().Be(RetentionTargetStatus.Failed);
+        summary.Outcomes[1].Name.Should().Be("healthy.store");
+        summary.Outcomes[1].Status.Should().Be(RetentionTargetStatus.Succeeded);
+        summary.Outcomes[1].DeletedCount.Should().Be(42);
+    }
+
+    [Fact]
+    public async Task should_rethrow_caller_cancellation_but_isolate_target_internal_operation_canceled_exception()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddRetentionTarget<InternalTimeoutTarget>();
+        services.AddRetentionTarget<HealthyTarget>();
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when: target throws OperationCanceledException without caller cancellation
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then: isolated as Failed and healthy sibling still runs
+        summary.HasFailures.Should().BeTrue();
+        summary.Outcomes.Should().HaveCount(2);
+        summary.Outcomes[0].Name.Should().Be("timeout.store");
+        summary.Outcomes[0].Status.Should().Be(RetentionTargetStatus.Failed);
+        summary.Outcomes[0].Error.Should().BeOfType<OperationCanceledException>();
+        summary.Outcomes[1].Name.Should().Be("healthy.store");
+        summary.Outcomes[1].Status.Should().Be(RetentionTargetStatus.Succeeded);
+
+        // when: caller cancels its own token
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var act = async () => await runner.RunAllAsync(cts.Token);
+
+        // then: caller cancellation propagates instead of being swallowed
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private sealed class InternalTimeoutTarget : IRetentionTarget
+    {
+        public string Name => "timeout.store";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            throw new OperationCanceledException("Internal provider timeout.");
+    }
+
+    private sealed class ThrowingIsEnabledTarget : IRetentionTarget
+    {
+        public string Name => "throwing.enabled";
+        public bool IsEnabled => throw new InvalidOperationException("Options invalid.");
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty);
+    }
+
     private sealed class ScopedTarget(ScopedStoreDependency dependency) : IRetentionTarget
     {
         public string Name => "scoped.store";

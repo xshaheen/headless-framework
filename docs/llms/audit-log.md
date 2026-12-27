@@ -207,7 +207,7 @@ For scheduled purging without writing a custom job wrapper, configure `AuditLogR
 
 | `AuditLogRetentionOptions` | Default | Range / Rules |
 | --- | --- | --- |
-| `Window` | `null` (disabled) | Positive, up to `36,500` days. Must be `>= AuditLogStorageOptions.MinimumRetention` when both are set, or startup validation fails. |
+| `Window` | `null` (disabled) | Positive, up to `36,500` days. Must be `>= AuditLogStorageOptions.MinimumRetention` when both are set, or startup validation fails. When using PostgreSQL `AuditLogPurgeAuthority.Owner`, add a clock-skew buffer above `MinimumRetention` because the purge cutoff uses `TimeProvider` while the database function checks `pg_catalog.now()`. |
 | `BatchSize` | `500` | `1..4_000` |
 | `MaxBatchesPerRun` | `20` | `1..1_000` |
 | `MaxRunDuration` | 30 seconds | `(0, 10m]` |

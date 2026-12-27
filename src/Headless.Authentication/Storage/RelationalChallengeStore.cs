@@ -42,9 +42,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly string _isExpiredSql;
     private readonly string _findLatestByTargetWithTenantSql;
     private readonly string _findLatestByTargetAllTenantsSql;
-    private readonly string _purgeExpiredSql;
-    private readonly string _purgeConsumedSql;
-    private readonly string _purgeRevokedSql;
+    private readonly string[] _purgeArmSqls;
+    private int _purgeArmOffset;
 
     public RelationalChallengeStore(
         ISqlDialect dialect,
@@ -236,7 +235,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         // Three single-predicate arms so every arm seeks its own timestamp index (expires_at, consumed_at, or
         // revoked_at), and consumed/revoked challenges inside ConsumedRetention are never deleted early by expires_at.
         var cutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        _purgeExpiredSql = dialect.Render(
+        PurgeExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
@@ -247,7 +246,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                 Seek = true,
             }
         );
-        _purgeConsumedSql = dialect.Render(
+        PurgeConsumedSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
@@ -258,7 +257,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                 Seek = true,
             }
         );
-        _purgeRevokedSql = dialect.Render(
+        PurgeRevokedSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
@@ -269,7 +268,14 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                 Seek = true,
             }
         );
+        _purgeArmSqls = [PurgeExpiredSql, PurgeConsumedSql, PurgeRevokedSql];
     }
+
+    internal string PurgeExpiredSql { get; }
+
+    internal string PurgeConsumedSql { get; }
+
+    internal string PurgeRevokedSql { get; }
 
     public Task<ChallengeRecord> CreateAsync(ChallengeStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -759,8 +765,11 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             async (connection, transaction, ct) =>
             {
                 var deleted = 0;
+                var startArm = (int)(
+                    (uint)(Interlocked.Increment(ref _purgeArmOffset) - 1) % (uint)_purgeArmSqls.Length
+                );
 
-                foreach (var sql in new[] { _purgeExpiredSql, _purgeConsumedSql, _purgeRevokedSql })
+                for (var i = 0; i < _purgeArmSqls.Length; i++)
                 {
                     var remaining = batchSize - deleted;
                     if (remaining <= 0)
@@ -768,6 +777,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                         break;
                     }
 
+                    var sql = _purgeArmSqls[(startArm + i) % _purgeArmSqls.Length];
                     await using var command = _Command(connection, transaction, sql);
                     _dialect.AddDuration(command, "Retention", consumedRetention);
                     _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);

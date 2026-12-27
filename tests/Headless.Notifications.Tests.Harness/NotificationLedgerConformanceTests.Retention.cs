@@ -91,20 +91,8 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
             oldIds.Add((id, key, token));
         }
 
-        // Age old rows past the 7-day window.
-        if (Fixture.IsRelational)
-        {
-            foreach (var (id, _, _) in oldIds)
-            {
-                await Fixture.ShiftUpdatedAtIntoPastAsync(id, TimeSpan.FromDays(10), AbortToken);
-            }
-        }
-        else
-        {
-            await Fixture.ShiftUpdatedAtIntoPastAsync(oldIds[0].Id, TimeSpan.FromDays(10), AbortToken);
-        }
-
-        // Create rows that MUST survive: Pending, Retrying, actively leased Pending, and in-window Sent.
+        // Create rows that MUST survive: Pending, Retrying, and actively leased Pending (created BEFORE aging so both
+        // relational and InMemory fixtures age their UpdatedAt past the 7-day retention window).
         var pendingKey = _Key(tenantId, eventId, NotificationChannels.Email, "user", "pending-1");
         var pendingId = (await store.TryInsertAsync(_PendingInsert(pendingKey), null, AbortToken)).SendId!.Value;
 
@@ -113,15 +101,24 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
 
         var leasedKey = _Key(tenantId, eventId, NotificationChannels.Email, "user", "leased-1");
         var leasedId = (await store.TryInsertAsync(_PendingInsert(leasedKey), null, AbortToken)).SendId!.Value;
-        var claimed = await store.ClaimForSendAsync(leasedId, TimeSpan.FromMinutes(10), "worker-1", AbortToken);
+        var claimed = await store.ClaimForSendAsync(leasedId, TimeSpan.FromDays(30), "worker-1", AbortToken);
         claimed.Status.Should().Be(NotificationClaimStatus.Claimed);
 
+        // Age old terminal AND non-terminal/leased rows past the 7-day window.
         if (Fixture.IsRelational)
         {
-            // Even if Pending/Retrying/leased rows are old on the DB clock, they must never be deleted by retention.
+            foreach (var (id, _, _) in oldIds)
+            {
+                await Fixture.ShiftUpdatedAtIntoPastAsync(id, TimeSpan.FromDays(10), AbortToken);
+            }
+
             await Fixture.ShiftUpdatedAtIntoPastAsync(pendingId, TimeSpan.FromDays(20), AbortToken);
             await Fixture.ShiftUpdatedAtIntoPastAsync(retryingId, TimeSpan.FromDays(20), AbortToken);
             await Fixture.ShiftUpdatedAtIntoPastAsync(leasedId, TimeSpan.FromDays(20), AbortToken);
+        }
+        else
+        {
+            await Fixture.ShiftUpdatedAtIntoPastAsync(oldIds[0].Id, TimeSpan.FromDays(10), AbortToken);
         }
 
         var freshSentKey = _Key(tenantId, eventId, NotificationChannels.Email, "user", "fresh-sent");

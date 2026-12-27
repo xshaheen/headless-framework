@@ -223,6 +223,9 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
                 $"{t.Kind} = @Kind AND {t.State} <> {active} AND {t.EndedAt} <= {_dialect.ShiftByDuration(now, "OlderThan", subtract: true)}",
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
         );
     }
 
@@ -1286,7 +1289,7 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
         string kind,
         TimeSpan olderThan,
         int batchSize,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(kind);

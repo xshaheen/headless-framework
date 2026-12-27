@@ -58,7 +58,27 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
         string container,
         IReadOnlyCollection<string> paths,
         CancellationToken cancellationToken = default
-    ) => throw new NotSupportedException();
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var results = new List<BlobBulkResult>(paths.Count);
+        foreach (var path in paths)
+        {
+            var location = new BlobLocation(container, path);
+            if (FailDeletes)
+            {
+                results.Add(
+                    BlobBulkResult.Failed(location, new IOException("Simulated transient blob delete failure."))
+                );
+                continue;
+            }
+
+            var removed = _blobs.TryRemove((container, path), out _);
+            results.Add(removed ? BlobBulkResult.Succeeded(location) : BlobBulkResult.NotFound(location));
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<BlobBulkResult>>(results);
+    }
 
     public ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();

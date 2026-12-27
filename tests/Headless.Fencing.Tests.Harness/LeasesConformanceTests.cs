@@ -787,6 +787,53 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         (await Fixture.ReadLeaseAsync(HostKey(kind, resource), AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
+    public virtual async Task should_cap_purge_batches_according_to_retention_options_and_preserve_active_leases()
+    {
+        var kind = CreateKind();
+        await using var host = await Fixture.CreateHostAsync(
+            configure: setup =>
+                setup.ConfigureOptions(o =>
+                {
+                    o.Retention.BatchSize = 2;
+                    o.Retention.MaxBatchesPerRun = 2;
+                }),
+            cancellationToken: AbortToken
+        );
+
+        var age = TimeSpan.FromHours(2);
+        var settledResources = new List<string>();
+        for (var i = 0; i < 5; i++)
+        {
+            var res = CreateResource();
+            var g = await host.Leases.GrantAsync(kind, res, LongDuration, AbortToken);
+            await host.Leases.SettleAsync(g.Lease!, AbortToken);
+            await Fixture.ShiftIntoPastAsync(HostKey(kind, res), age, AbortToken);
+            settledResources.Add(res);
+        }
+
+        var activeResource = CreateResource();
+        await host.Leases.GrantAsync(kind, activeResource, LongDuration, AbortToken);
+        await Fixture.ShiftIntoPastAsync(HostKey(kind, activeResource), age, AbortToken);
+
+        // Pass 1: BatchSize = 2, MaxBatchesPerRun = 2 -> deletes at most 4 of the 5 ended rows
+        var firstDeleted = await host.Leases.PurgeAsync(kind, TimeSpan.FromHours(1), AbortToken);
+        firstDeleted.Should().Be(4);
+
+        // Pass 2: deletes remaining 1 ended row
+        var secondDeleted = await host.Leases.PurgeAsync(kind, TimeSpan.FromHours(1), AbortToken);
+        secondDeleted.Should().Be(1);
+
+        foreach (var res in settledResources)
+        {
+            (await Fixture.ReadLeaseAsync(HostKey(kind, res), AbortToken)).Should().BeNull();
+        }
+
+        (await Fixture.ReadLeaseAsync(HostKey(kind, activeResource), AbortToken))!
+            .State.Should()
+            .Be(StoredLeaseState.Active);
+    }
+
     #endregion
 
     #region Progress and takeover count

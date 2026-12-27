@@ -268,7 +268,7 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt; see [Send-time steps](#send-time-steps) |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
-| `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`, `Cancelled`). `null` disables row deletion |
+| `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`). `null` disables row deletion |
 | `Retention.BatchSize` | `500` | Maximum rows deleted per retention batch (`1..4_000`) |
 | `Retention.MaxBatchesPerRun` | `20` | Maximum batches executed per retention pass (`1..1_000`) |
 | `Retention.MaxRunDuration` | 30 seconds | Soft monotonic time budget per retention pass (`(0, 10m]`) |
@@ -277,10 +277,10 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 
 Send-ledger retention is opt-in: set `NotificationsOptions.Retention.Window` (for example `TimeSpan.FromDays(90)`). `AddHeadlessNotifications` registers `INotificationLedgerRetention` and the `IRetentionTarget` named `notifications.sends` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target notifications.sends`).
 
-- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`, `Cancelled`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first.
+- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first.
 - **Natural-key dedup and late webhooks:** `NotificationRequest.Key` deduplication and delivery-status webhook correlation only match existing ledger rows. Once a terminal row is deleted past `Retention.Window`, reusing the same natural key creates a new send, and late provider callbacks for that send return `NotFound`.
 
-**Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `notifications.sends` is `Enabled`, and invoke `INotificationLedgerRetention.PurgeExpiredAsync` or `retention run --target notifications.sends`.
+**Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `notifications.sends` is `Enabled`, and invoke `INotificationLedgerRetention.PurgeAsync` or `retention run --target notifications.sends`.
 
 ---
 

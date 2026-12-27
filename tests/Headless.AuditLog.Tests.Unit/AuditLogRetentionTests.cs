@@ -4,13 +4,14 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Headless.AuditLog;
 using Headless.Hosting;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-public sealed class AuditLogRetentionTests
+public sealed class AuditLogRetentionTests : TestBase
 {
     [Fact]
     public void should_default_retention_window_to_null_so_compliance_data_is_opt_in()
@@ -113,11 +114,11 @@ public sealed class AuditLogRetentionTests
         var runner = provider.GetRequiredService<IRetentionRunner>();
 
         // when
-        var summary = await runner.RunAllAsync();
+        var summary = await runner.RunAllAsync(AbortToken);
 
         // then
         summary.Outcomes.Should().ContainSingle().Which.Status.Should().Be(RetentionTargetStatus.Skipped);
-        await retention.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        await retention.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -142,7 +143,7 @@ public sealed class AuditLogRetentionTests
         var runner = provider.GetRequiredService<IRetentionRunner>();
 
         // when
-        var result = await runner.RunAsync(AuditLogRetentionTarget.TargetName);
+        var result = await runner.RunAsync(AuditLogRetentionTarget.TargetName, AbortToken);
 
         // then
         result.Status.Should().Be(RetentionTargetStatus.Succeeded);
@@ -236,6 +237,31 @@ public sealed class AuditLogRetentionTests
         measurements
             .Should()
             .Equal((42L, AuditLogMetrics.StoragePostgreSql), (7L, AuditLogMetrics.StorageEntityFramework));
+    }
+
+    [Fact]
+    public async Task should_fail_target_when_window_is_configured_without_storage_retention_executor()
+    {
+        // given: custom storage extension that registers no IAuditLogRetentionExecutor
+        var services = new ServiceCollection();
+        services.AddHeadlessAuditLog(setup =>
+        {
+            setup.RegisterExtension(new NoopStorageExtension());
+            setup.ConfigureRetention(o => o.Window = TimeSpan.FromDays(90));
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+
+        // then
+        summary.HasFailures.Should().BeTrue();
+        var outcome = summary.Outcomes.Should().ContainSingle().Subject;
+        outcome.Name.Should().Be(AuditLogRetentionTarget.TargetName);
+        outcome.Status.Should().Be(RetentionTargetStatus.Failed);
+        outcome.Error.Should().BeOfType<InvalidOperationException>();
     }
 
     private sealed class NoopStorageExtension : IAuditLogStorageOptionsExtension

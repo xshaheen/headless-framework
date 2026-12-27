@@ -327,12 +327,7 @@ public interface ILeaseStore
     /// <param name="batchSize">The maximum number of rows deleted in this batch; positive.</param>
     /// <param name="cancellationToken">Token used to cancel the database call.</param>
     /// <returns>The number of rows deleted in this batch.</returns>
-    ValueTask<int> PurgeBatchAsync(
-        string kind,
-        TimeSpan olderThan,
-        int batchSize,
-        CancellationToken cancellationToken = default
-    );
+    ValueTask<int> PurgeBatchAsync(string kind, TimeSpan olderThan, int batchSize, CancellationToken cancellationToken);
 
     /// <summary>
     /// Reads, on the provider's own connection and without a row lock or transaction, at most

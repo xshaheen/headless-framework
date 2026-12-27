@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using AwesomeAssertions;
-using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.MultiTenancy;
+using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.Tabular;
+using Headless.Tabular.Storage;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -16,23 +19,162 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
     : TabularImportConformanceTests<SqlServerTabularFixture>(fixture)
 {
     [Fact]
-    public async Task should_seek_filtered_retention_index_in_sql_server_query_plan()
+    public async Task should_seek_filtered_retention_index_and_avoid_deadlocks_under_rcsi_off_concurrent_imports()
     {
         var services = new ServiceCollection();
-        services.AddHeadlessTabularImports(tabular => Fixture.ConfigureTabular(tabular));
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            Fixture.ConfigureTabular(tabular);
+            tabular.ConfigureOptions(o =>
+            {
+                o.DeleteStagedBlobOnComplete = true;
+                o.Retention.Window = TimeSpan.FromDays(7);
+                o.Retention.BatchSize = 50;
+                o.Retention.MaxBatchesPerRun = 5;
+            });
+        });
         await using var sp = services.BuildServiceProvider();
         await new SchemaRunner(sp.GetServices<SchemaContribution>()).ApplyAsync(AbortToken);
 
         await using var connection = (SqlConnection)Fixture.CreateConnection();
         await connection.OpenAsync(AbortToken);
 
-        var table = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRuns]";
-        var completed = (short)TabularImportStatus.Completed;
-        var failed = (short)TabularImportStatus.Failed;
-        var expired = (short)TabularImportStatus.Expired;
-        var cancelled = (short)TabularImportStatus.Cancelled;
-        var active = (short)RowLeaseState.Active;
+        // Confirm RCSI = OFF so reader/writer lock-ordering deadlocks are genuinely exercised.
+        await using (
+            var rcsiCmd = new SqlCommand(
+                "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME();",
+                connection
+            )
+        )
+        {
+            var rcsiOn = (bool)(await rcsiCmd.ExecuteScalarAsync(AbortToken))!;
+            rcsiOn.Should().BeFalse();
+        }
 
+        // Capture ShowPlanXML on the store's actual rendered initial AND cursor-paged candidate queries.
+        var store = (RelationalTabularImportStore)sp.GetRequiredService<ITabularImportStore>();
+        var dialect = SqlServerDialect.Instance;
+
+        var initialPlan = await _CapturePlanXmlAsync(connection, store.FindRetentionCandidatesSql, cmd =>
+        {
+            dialect.AddDuration(cmd, "Retention", TimeSpan.FromDays(7));
+            dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, 100);
+        });
+        initialPlan.Should().Contain("IX_TabularImportRuns_Retention").And.Contain("Index Seek");
+
+        var cursorPlan = await _CapturePlanXmlAsync(connection, store.FindRetentionCandidatesAfterCursorSql, cmd =>
+        {
+            dialect.AddDuration(cmd, "Retention", TimeSpan.FromDays(7));
+            dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, 100);
+            dialect.AddParameter(
+                cmd,
+                "AfterUpdatedAt",
+                SqlColumnType.Timestamp,
+                new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            );
+            dialect.AddParameter(
+                cmd,
+                "AfterTenantId",
+                SqlColumnType.KeyText(TabularImportFieldLimits.TenantIdMaxLength),
+                ""
+            );
+            dialect.AddParameter(
+                cmd,
+                "AfterImportId",
+                SqlColumnType.KeyText(TabularImportFieldLimits.ImportIdMaxLength),
+                "a"
+            );
+        });
+        cursorPlan.Should().Contain("IX_TabularImportRuns_Retention").And.Contain("Index Seek");
+
+        // Concurrent RCSI = OFF writer/retention purge proof: confirm live imports while retention drains aged runs.
+        var (hostSp, _, _) = await CreateHostAsync(configureOptions: o =>
+        {
+            o.DeleteStagedBlobOnComplete = true;
+            o.Retention.Window = TimeSpan.FromDays(7);
+            o.Retention.BatchSize = 5;
+            o.Retention.MaxBatchesPerRun = 10;
+        });
+        await using var _ = hostSp;
+
+        var pipeline = hostSp.GetRequiredService<ITabularImportPipeline>();
+        var retention = hostSp.GetRequiredService<ITabularImportRetention>();
+        var currentTenant = hostSp.GetRequiredService<ICurrentTenant>();
+        var tenantId = $"rcsi-{Guid.NewGuid():N}";
+        using var __ = currentTenant.Change(tenantId);
+
+        var agedKeys = new List<(string, string)>();
+        for (var i = 0; i < 12; i++)
+        {
+            await using var s = new MemoryStream(Encoding.UTF8.GetBytes($"sku,price\nOLD-{i},10\n"));
+            var staged = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "catalog.products",
+                    Format = TabularFormat.Csv,
+                    FileName = $"old-{i}.csv",
+                    Content = s,
+                },
+                AbortToken
+            );
+            await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+            var confirmed = await pipeline.ConfirmAsync(
+                staged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+            agedKeys.Add((confirmed.Run.TenantId, confirmed.Run.ImportId));
+        }
+
+        await Fixture.AgeRunsUpdatedAtAsync(agedKeys, TimeSpan.FromDays(14), AbortToken);
+
+        var writerTask = Task.Run(
+            async () =>
+            {
+                using var ___ = currentTenant.Change(tenantId);
+                for (var i = 0; i < 6; i++)
+                {
+                    await using var s = new MemoryStream(Encoding.UTF8.GetBytes($"sku,price\nLIVE-{i},20\n"));
+                    var staged = await pipeline.StageAsync(
+                        new TabularImportStageRequest
+                        {
+                            ImportType = "catalog.products",
+                            Format = TabularFormat.Csv,
+                            FileName = $"live-{i}.csv",
+                            Content = s,
+                        },
+                        AbortToken
+                    );
+                    await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+                    await pipeline.ConfirmAsync(
+                        staged.ImportId,
+                        new TabularImportConfirmRequest
+                        {
+                            ExpectedContentSha256 = staged.ContentSha256,
+                            Mode = TabularConfirmMode.Inline,
+                        },
+                        AbortToken
+                    );
+                }
+            },
+            AbortToken
+        );
+
+        var purgeTask = Task.Run(async () => await retention.PurgeAsync(AbortToken), AbortToken);
+        await Task.WhenAll(writerTask, purgeTask);
+        (await purgeTask).DeletedRuns.Should().Be(12);
+    }
+
+    private async Task<string> _CapturePlanXmlAsync(
+        SqlConnection connection,
+        string sql,
+        Action<SqlCommand> bindParameters
+    )
+    {
         await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
         {
             await xmlOn.ExecuteNonQueryAsync(AbortToken);
@@ -41,19 +183,8 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
         string? planXml = null;
         try
         {
-            await using var query = new SqlCommand(
-                $"""
-                DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
-                SELECT [TenantId], [ImportId], [BlobContainer], [BlobPath], [BlobDeleted], [UpdatedAt]
-                FROM {table} WITH (READCOMMITTED, FORCESEEK)
-                WHERE [Status] IN ({completed}, {failed}, {expired}, {cancelled})
-                  AND [LeaseState] <> {active}
-                  AND [UpdatedAt] <= DATEADD(day, -7, @now)
-                ORDER BY [UpdatedAt] ASC, [TenantId] ASC, [ImportId] ASC
-                OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY;
-                """,
-                connection
-            );
+            await using var query = new SqlCommand(sql, connection);
+            bindParameters(query);
 
             await using var reader = await query.ExecuteReaderAsync(AbortToken);
             do
@@ -78,7 +209,7 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
         }
 
         planXml.Should().NotBeNull();
-        planXml.Should().Contain("IX_TabularImportRuns_Retention").And.Contain("Index Seek");
+        return planXml!;
     }
 }
 

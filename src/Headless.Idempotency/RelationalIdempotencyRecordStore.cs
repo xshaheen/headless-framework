@@ -258,6 +258,9 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                 $"{t.RetentionUntil} <= {_dialect.ShiftByDuration(now, "OlderThan", subtract: true)} AND NOT ({live})",
                 "Limit"
             )
+            {
+                Seek = true,
+            }
         );
 
         var settled = IdempotencyTable.StateLiteral(RowLeaseState.Settled);

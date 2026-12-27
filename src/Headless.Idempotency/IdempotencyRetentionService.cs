@@ -52,8 +52,9 @@ internal sealed partial class IdempotencyRetentionService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                // Read on every round, so an interval changed through options reload applies to the next one.
-                var interval = options.CurrentValue.PurgeInterval;
+                // Read on every round, so an interval or runner delegation change through options reload applies next.
+                var current = options.CurrentValue;
+                var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
 
                 try
                 {
@@ -127,7 +128,7 @@ internal sealed partial class IdempotencyRetentionService(
         var current = options.CurrentValue;
         var result = await RetentionDrainRunner
             .RunAsync(
-                current.Retention,
+                current.Retention.ToBatchOptions(),
                 (batchSize, ct) => store.PurgeAsync(TimeSpan.Zero, batchSize, ct),
                 timeProvider,
                 cancellationToken

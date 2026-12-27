@@ -94,6 +94,11 @@ internal interface ITabularImportStore
 
     ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default);
 
+    ValueTask MarkBlobsDeletedAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
         TimeSpan retentionWindow,
         TabularRetentionCursor? afterCursor,

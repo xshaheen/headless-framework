@@ -670,7 +670,7 @@ internal sealed class InMemoryLeaseStore(
         string kind,
         TimeSpan olderThan,
         int batchSize,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(kind);

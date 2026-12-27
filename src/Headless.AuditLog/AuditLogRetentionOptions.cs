@@ -78,7 +78,10 @@ internal sealed class AuditLogRetentionOptionsValidator : AbstractValidator<Audi
             )
             .When(x => x.Window is not null)
             .WithMessage(_ =>
-                $"AuditLog retention Window must be greater than or equal to {nameof(AuditLogStorageOptions)}.{nameof(AuditLogStorageOptions.MinimumRetention)} ({storageOptions?.Value.MinimumRetention})."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"AuditLog retention Window must be greater than or equal to {nameof(AuditLogStorageOptions)}.{nameof(AuditLogStorageOptions.MinimumRetention)} ({storageOptions?.Value.MinimumRetention})."
+                )
             );
     }
 }

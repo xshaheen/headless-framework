@@ -216,4 +216,36 @@ public sealed class RunHeadlessRetentionTests : TestBase
         public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Boom");
     }
+
+    [Fact]
+    public async Task should_preserve_completed_target_output_and_exit_1_when_timeout_expires()
+    {
+        // given — first target succeeds immediately; second target blocks until budget token cancels
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+                builder.Services.AddRetentionTarget<SlowTarget>();
+            },
+            ["retention", "run", "--timeout", "1"],
+            AbortToken
+        );
+
+        // then — completed target row is still printed alongside the timed-out target row
+        run.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        run.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded").And.Contain("12");
+        run.StandardOutput.Should().Contain("slow.store").And.Contain("Failed").And.Contain("TimeoutException");
+    }
+
+    private sealed class SlowTarget : IRetentionTarget
+    {
+        public string Name => "slow.store";
+        public bool IsEnabled => true;
+
+        public async ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return RetentionTargetResult.Empty;
+        }
+    }
 }

@@ -39,6 +39,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         {
             await using var enable = connection.CreateCommand();
             enable.Transaction = transaction;
+            enable.CommandTimeout = table.Options.CommandTimeoutSeconds;
             enable.CommandText = statements.Enable;
             await enable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -48,6 +49,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         await using (var delete = connection.CreateCommand())
         {
             delete.Transaction = transaction;
+            delete.CommandTimeout = table.Options.CommandTimeoutSeconds;
             delete.CommandText = statements.Delete;
             table.BindCreatedAt(delete, "Cutoff", cutoff);
             dialect.AddParameter(delete, "Limit", SqlColumnType.Int32, limit);
@@ -61,6 +63,7 @@ internal sealed class RelationalAuditLogRetention<TContext>(
         {
             await using var disable = connection.CreateCommand();
             disable.Transaction = transaction;
+            disable.CommandTimeout = table.Options.CommandTimeoutSeconds;
             disable.CommandText = statements.Disable;
             await disable.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }

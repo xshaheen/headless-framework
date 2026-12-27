@@ -4,6 +4,8 @@ using System.Data;
 using Headless.Authentication;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
+using Headless.Sql;
+using Headless.Sql.SqlServer;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,37 +31,21 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
     public async Task should_seek_timestamp_indexes_for_all_session_and_challenge_retention_arms()
     {
         await using var host = await CreateHostAsync();
+        var sessionStore = (RelationalSessionStore)host.Services.GetRequiredService<ISessionStore>();
+        var challengeStore = (RelationalChallengeStore)host.Services.GetRequiredService<IChallengeStore>();
+        var dialect = SqlServerDialect.Instance;
+
         await using var connection = new SqlConnection(Fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        var schema = HeadlessStorageDefaults.Schema;
-        var sessions = $"[{schema}].[{host.SessionsTable}]";
-        var challenges = $"[{schema}].[{host.ChallengesTable}]";
-
-        var cases = new (string Table, string Filter, string ExpectedIndex)[]
+        var cases = new (string Sql, TimeSpan Retention, string ExpectedIndex)[]
         {
-            (
-                sessions,
-                "[RevokedAt] IS NULL AND [IdleExpiresAt] <= DATEADD(day, -7, @now)",
-                $"IX_{host.SessionsTable}_IdleExpiresAt"
-            ),
-            (
-                sessions,
-                "[RevokedAt] IS NULL AND [AbsoluteExpiresAt] <= DATEADD(day, -7, @now)",
-                $"IX_{host.SessionsTable}_AbsoluteExpiresAt"
-            ),
-            (
-                sessions,
-                "[RevokedAt] IS NOT NULL AND [RevokedAt] <= DATEADD(day, -7, @now)",
-                $"IX_{host.SessionsTable}_RevokedAt"
-            ),
-            (
-                challenges,
-                "[ConsumedAt] IS NULL AND [RevokedAt] IS NULL AND [ExpiresAt] <= @now",
-                $"IX_{host.ChallengesTable}_ExpiresAt"
-            ),
-            (challenges, "[ConsumedAt] IS NOT NULL AND [ConsumedAt] <= @now", $"IX_{host.ChallengesTable}_ConsumedAt"),
-            (challenges, "[RevokedAt] IS NOT NULL AND [RevokedAt] <= @now", $"IX_{host.ChallengesTable}_RevokedAt"),
+            (sessionStore.PurgeIdleExpiredSql, TimeSpan.FromDays(7), $"IX_{host.SessionsTable}_IdleRetention"),
+            (sessionStore.PurgeAbsoluteExpiredSql, TimeSpan.FromDays(7), $"IX_{host.SessionsTable}_AbsoluteRetention"),
+            (sessionStore.PurgeRevokedSql, TimeSpan.FromDays(7), $"IX_{host.SessionsTable}_RevokedAt"),
+            (challengeStore.PurgeExpiredSql, TimeSpan.Zero, $"IX_{host.ChallengesTable}_ExpiredRetention"),
+            (challengeStore.PurgeConsumedSql, TimeSpan.Zero, $"IX_{host.ChallengesTable}_ConsumedAt"),
+            (challengeStore.PurgeRevokedSql, TimeSpan.Zero, $"IX_{host.ChallengesTable}_RevokedAt"),
         };
 
         await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
@@ -69,22 +55,13 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
 
         try
         {
-            foreach (var (table, filter, expectedIndex) in cases)
+            foreach (var (sql, retention, expectedIndex) in cases)
             {
-#pragma warning disable CA2100 // Test-generated table names from Fixture.
-                await using var cmd = new SqlCommand(
-                    $"""
-                    DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
-                    WITH doomed AS (
-                        SELECT TOP (500) *
-                        FROM {table} WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
-                        WHERE {filter}
-                    )
-                    DELETE FROM doomed;
-                    """,
-                    connection
-                );
+#pragma warning disable CA2100 // Store-rendered SQL with validated identifiers.
+                await using var cmd = new SqlCommand(sql, connection);
 #pragma warning restore CA2100
+                dialect.AddDuration(cmd, "Retention", retention);
+                dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, 500);
 
                 string? planXml = null;
                 await using var reader = await cmd.ExecuteReaderAsync(AbortToken);

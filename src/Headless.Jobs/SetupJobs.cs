@@ -588,7 +588,7 @@ public static class SetupJobs
 
     private static readonly JobFunctionDelegate _RetentionJobDispatch = static async (
         serviceProvider,
-        _,
+        jobContext,
         cancellationToken
     ) =>
     {
@@ -598,7 +598,17 @@ public static class SetupJobs
             return;
         }
 
-        await runner.RunAllAsync(cancellationToken).ConfigureAwait(false);
+        var summary = await runner.RunAllAsync(cancellationToken).ConfigureAwait(false);
+        if (summary.HasFailures)
+        {
+            var failed = string.Join(
+                ", ",
+                summary
+                    .Outcomes.Where(static o => o.Status == RetentionTargetStatus.Failed)
+                    .Select(static o => $"{o.Name} ({o.Error?.GetType().Name ?? "Failed"})")
+            );
+            jobContext.Fail($"Retention failed for target(s): {failed}.");
+        }
     };
 
     private static JobFunctionRegistry _BuildRegistry(
