@@ -50,7 +50,7 @@ Requeue, Cancel, and Delete need a reason and a confirmation (typed past 100 row
 | --- | --- | --- |
 | `jobs.requeue` | `run` | failed, cancelled, or skipped, and the requeue rules accept it |
 | `jobs.cancel` | `run` | a queued or running time job with no cancel requested yet |
-| `jobs.delete` | `run` | not running, and not a keyed time job |
+| `jobs.delete` | `run` | not running, not a keyed time job, and not a fan-out branch or join (delete the job that fans out instead) |
 | `jobs.run-now` | `cron-job` | not paused, and not running when the cron job forbids overlap; the done row's `reason` is the new run's id |
 | `jobs.pause` / `jobs.resume` | `cron-job` | active / paused and not removed from code; each is the other's inverse |
 | `jobs.edit-cron` | `cron-job` | not defined in code; arguments `expression` (required) and `timeZoneId` |

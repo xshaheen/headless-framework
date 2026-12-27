@@ -393,6 +393,49 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
+    public virtual Task a_delete_scope_and_guarded_delete_exclude_plain_fan_out_branches_and_join() =>
+        _RunAsync("reads-delete-fanout", async (store, _, ct) =>
+        {
+            var at = _Minute(-60);
+            var join = _TimeJob(JobStatus.Failed, at);
+            join.JoinPolicy = JoinPolicy.AllSucceeded;
+            join.RunCondition = RunCondition.OnSuccess;
+            var branch1 = _TimeJob(JobStatus.Failed, at);
+            branch1.JoinId = join.Id;
+            branch1.RunCondition = RunCondition.OnSuccess;
+            var branch2 = _TimeJob(JobStatus.Failed, at);
+            branch2.JoinId = join.Id;
+            branch2.RunCondition = RunCondition.OnSuccess;
+            var fanOut = _TimeJob(JobStatus.Failed, at);
+            fanOut.Children = [branch1, branch2, join];
+            await store.AddTimeJobsAsync([fanOut], ct);
+
+            var highWater = (await store.GetLatestChangeMarkerAsync(ct))!.Value;
+            var scope = _Scope(JobOperationKind.Delete, highWater);
+
+            var count = await store.CountJobOperationScopeAsync(scope, cancellationToken: ct);
+            var chunk = await store.ReadJobOperationScopeAsync(scope, after: null, chunkSize: 10, ct);
+            var branchRun = (await store.GetJobRunAsync(branch1.Id, ct))!;
+            var joinRun = (await store.GetJobRunAsync(join.Id, ct))!;
+            var branchDeleted = await store.RemoveTimeJobIfUnchangedAsync(branch1.Id, branchRun.ChangedAt, ct);
+            var joinDeleted = await store.RemoveTimeJobIfUnchangedAsync(join.Id, joinRun.ChangedAt, ct);
+
+            count.Should().Be(new JobRunCount(1, Capped: false));
+            chunk.Targets.Select(x => x.Id).Should().Equal(fanOut.Id);
+            branchDeleted.Should().BeFalse();
+            joinDeleted.Should().BeFalse();
+            (await store.GetTimeJobByIdAsync(branch1.Id, ct)).Should().NotBeNull();
+            (await store.GetTimeJobByIdAsync(join.Id, ct)).Should().NotBeNull();
+
+            var fanOutDeleted = await store.RemoveTimeJobIfUnchangedAsync(fanOut.Id, chunk.Targets[0].ChangedAt, ct);
+            fanOutDeleted.Should().BeTrue();
+            (await store.GetTimeJobByIdAsync(fanOut.Id, ct)).Should().BeNull();
+            (await store.GetTimeJobByIdAsync(branch1.Id, ct)).Should().BeNull();
+            (await store.GetTimeJobByIdAsync(branch2.Id, ct)).Should().BeNull();
+            (await store.GetTimeJobByIdAsync(join.Id, ct)).Should().BeNull();
+        });
+
+    [Fact]
     public virtual Task the_overview_figures_count_the_last_24_hours_and_the_24_hours_before() =>
         _RunAsync("reads-overview", async (store, _, ct) =>
         {

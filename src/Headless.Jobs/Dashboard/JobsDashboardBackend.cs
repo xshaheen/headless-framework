@@ -6,6 +6,8 @@ using Headless.Hosting;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Temps;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Headless.Jobs;
 
@@ -36,6 +38,10 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
     private JobsRequestSerializationOptions Serialization =>
         field ??= _services.GetRequiredService<JobsRequestSerializationOptions>();
+
+    private ILogger Logger =>
+        field ??= _services.GetService<ILogger<JobsDashboardBackend<TTimeJob, TCronJob>>>()
+            ?? NullLogger<JobsDashboardBackend<TTimeJob, TCronJob>>.Instance;
 
     public TimeZoneInfo SchedulerTimeZone => SchedulerOptions.SchedulerTimeZone;
 
@@ -768,44 +774,58 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             return occurrence.Id;
         }
 
-        var acquired = Store is IJobImmediateAdmission<TCronJob> admission
-            ? await admission
-                .QueueImmediateCronOccurrencesAsync([occurrence.Id], cancellationToken)
-                .ConfigureAwait(false)
-            : [];
         var admitted = false;
 
-        if (acquired.Length > 0)
+        try
         {
-            var claimed = acquired[0];
-            var context = new JobExecutionState
+            // The occurrence is already committed; the claim uses CancellationToken.None so a cancelled request cannot
+            // strand a committed lease. Dispatch keeps the caller's token and hands claims back on cancellation.
+            var acquired = Store is IJobImmediateAdmission<TCronJob> admission
+                ? await admission
+                    .QueueImmediateCronOccurrencesAsync([occurrence.Id], CancellationToken.None)
+                    .ConfigureAwait(false)
+                : [];
+
+            if (acquired.Length > 0)
             {
-                ParentId = claimed.CronJobId,
-                FunctionName = claimed.Function,
-                ContractVersion = claimed.ContractVersion,
-                CorrelationId = claimed.CorrelationId,
-                CausationId = claimed.CausationId,
-                TraceParent = claimed.TraceParent,
-                TenantId = claimed.TenantId,
-                Culture = claimed.Culture,
-                UICulture = claimed.UICulture,
-                JobId = claimed.Id,
-                Type = JobType.CronJobOccurrence,
-                Retries = claimed.CronJob.Retries,
-                RetryDelays = claimed.CronJob.RetryDelays,
-                ScheduledAt = claimed.ScheduledAt,
-                ClaimOwner = claimed.Lease.Holder,
-                ClaimGeneration = claimed.Lease.Generation,
-            };
+                var claimed = acquired[0];
+                var context = new JobExecutionState
+                {
+                    ParentId = claimed.CronJobId,
+                    FunctionName = claimed.Function,
+                    ContractVersion = claimed.ContractVersion,
+                    CorrelationId = claimed.CorrelationId,
+                    CausationId = claimed.CausationId,
+                    TraceParent = claimed.TraceParent,
+                    TenantId = claimed.TenantId,
+                    Culture = claimed.Culture,
+                    UICulture = claimed.UICulture,
+                    JobId = claimed.Id,
+                    Type = JobType.CronJobOccurrence,
+                    Retries = claimed.CronJob.Retries,
+                    RetryDelays = claimed.CronJob.RetryDelays,
+                    ScheduledAt = claimed.ScheduledAt,
+                    ClaimOwner = claimed.Lease.Holder,
+                    ClaimGeneration = claimed.Lease.Generation,
+                };
 
-            // Canonical hydration: also stamps CachedMaxConcurrency, so an on-demand run acquires the same
-            // per-function concurrency gate as scheduler pickups instead of silently bypassing the limit.
-            JobsExecutionContext.CacheFunctionReferences(context, Registry);
+                // Canonical hydration: also stamps CachedMaxConcurrency, so an on-demand run acquires the same
+                // per-function concurrency gate as scheduler pickups instead of silently bypassing the limit.
+                JobsExecutionContext.CacheFunctionReferences(context, Registry);
 
-            await dispatcher.DispatchAsync([context], _ => admitted = true, cancellationToken).ConfigureAwait(false);
+                await dispatcher
+                    .DispatchAsync([context], _ => admitted = true, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+#pragma warning disable CA1031 // The occurrence is already committed; immediate admission is best-effort and the scheduler recovers.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            Logger.LogRunNowImmediateStartFailed(exception, occurrence.Id, id);
         }
 
-        // Nothing started here, whether the claim took no row or the dispatcher handed it back.
+        // Nothing started here: the claim took no row, the dispatcher handed it back, or the start failed.
         if (!admitted)
         {
             HostScheduler.Restart();
@@ -957,4 +977,20 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
         return value is null ? null : JobsHelper.CreateJobRequest(value, requestType.Item2, Serialization);
     }
+}
+
+internal static partial class JobsDashboardBackendLog
+{
+    [LoggerMessage(
+        EventId = 3413,
+        EventName = "RunNowImmediateStartFailed",
+        Level = LogLevel.Warning,
+        Message = "Immediate start for committed run-now occurrence {OccurrenceId} of cron job {CronJobId} failed; the scheduler was woken to claim it."
+    )]
+    internal static partial void LogRunNowImmediateStartFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid occurrenceId,
+        Guid cronJobId
+    );
 }

@@ -48,10 +48,12 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
         await manager.Received(1).SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task draining_pool_hands_the_queued_claim_back_without_starting_it()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task draining_pool_hands_the_queued_claim_back_without_starting_it(bool startedAgain)
     {
-        // given: a row this node claimed (Queued, owned, leased) and a pool a graceful stop is draining
+        // given: a row this node claimed (Queued, owned, leased) and queued before a graceful stop drained the pool
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
@@ -77,7 +79,6 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
             ClaimGeneration = job.Lease.Generation,
         };
         await using var pool = new JobsTaskScheduler(maxConcurrency: 1, TimeProvider.System);
-        pool.BeginDrain();
 
         // A null handler proves execution is never reached: the delegate would throw on it.
         var work = JobsAdmissionWorkItem.Create(
@@ -88,6 +89,12 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
             claim,
             isDue: false
         );
+        pool.BeginDrain();
+        if (startedAgain)
+        {
+            // The pool gave the item up without its function's permit, so a new start must not let it run a job.
+            pool.Resume();
+        }
 
         // when: the stop already cancelled the item's token
         await work(new CancellationToken(canceled: true));

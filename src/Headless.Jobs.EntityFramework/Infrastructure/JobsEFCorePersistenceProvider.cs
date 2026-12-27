@@ -1413,6 +1413,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
                     if (groupParentIds.Any(parentId => parentId is not { } id || !visited.Contains(id)))
                     {
+                        if (rootGuard is not null)
+                        {
+                            return 0;
+                        }
+
                         throw TimeJobEditGuard.FanOutPartialDeleteRefused();
                     }
 

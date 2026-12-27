@@ -59,6 +59,8 @@ internal static class JobsRules
     public const string CompensationJobMutation =
         "Compensation undo jobs are owned by workflow rollback and cannot be mutated individually";
     public const string ActiveWorkflowDelete = "Workflow is still running, compensating, or awaiting repair";
+    public const string FanOutMemberDelete =
+        "Part of a fan-out — delete the job that fans out, which removes the whole group";
 
     public static string? Requeue(JobRunSummary run, bool isChainMember)
     {
@@ -141,6 +143,11 @@ internal static class JobsRules
             {
                 return status == JobWorkflowStatus.Running ? RunningWorkflowDelete : ActiveWorkflowDelete;
             }
+        }
+
+        if (run.Kind == JobRunKind.TimeJob && (run.JoinId is not null || run.JoinPolicy is not null))
+        {
+            return FanOutMemberDelete;
         }
 
         return null;

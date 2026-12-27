@@ -220,7 +220,7 @@ internal sealed class JobsFallbackBackgroundService(
                                         ),
                                         function.CachedPriority,
                                         capacityCancellationToken: loopToken,
-                                        executionCancellationToken: jobsTaskScheduler.ExecutionCancellationToken,
+                                        executionCancellationToken: null,
                                         concurrencyGate: semaphore,
                                         claim: function
                                     )

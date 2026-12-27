@@ -614,7 +614,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task infrastructure_fault_restart_is_logged_and_rate_limited()
     {
-        var timeProvider = new ToggleThrowingTimeProvider { ThrowOnGetUtcNow = true };
+        var timeProvider = new ToggleThrowingTimeProvider { ThrowOnGetTimestamp = true };
         var backoffClock = new TimerSignalingFakeTimeProvider();
         var logger = new FaultCountingLogger();
         await using var scheduler = _Create(
@@ -635,7 +635,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
         // The second consecutive fault waits twice as long.
         (await backoffClock.WaitForTimerAsync(AbortToken)).Should().Be(TimeSpan.FromMilliseconds(200));
         logger.Faults.Should().Be(2);
-        timeProvider.ThrowOnGetUtcNow = false;
+        timeProvider.ThrowOnGetTimestamp = false;
         backoffClock.Advance(TimeSpan.FromMilliseconds(199));
         completed.Task.IsCompleted.Should().BeFalse();
         backoffClock.Advance(TimeSpan.FromMilliseconds(1));
@@ -825,30 +825,30 @@ public sealed class JobsTaskSchedulerTests : TestBase
     {
         private int _thrown;
 
-        public override DateTimeOffset GetUtcNow() =>
+        public override long GetTimestamp() =>
             Interlocked.Exchange(ref _thrown, 1) == 0
                 ? throw new InvalidOperationException("Expected test clock failure.")
-                : base.GetUtcNow();
+                : base.GetTimestamp();
     }
 
     private sealed class ToggleThrowingTimeProvider : TimeProvider
     {
-        private int _throwOnGetUtcNow;
+        private int _throwOnGetTimestamp;
 
-        public bool ThrowOnGetUtcNow
+        public bool ThrowOnGetTimestamp
         {
-            get => Volatile.Read(ref _throwOnGetUtcNow) != 0;
-            set => Volatile.Write(ref _throwOnGetUtcNow, value ? 1 : 0);
+            get => Volatile.Read(ref _throwOnGetTimestamp) != 0;
+            set => Volatile.Write(ref _throwOnGetTimestamp, value ? 1 : 0);
         }
 
-        public override DateTimeOffset GetUtcNow()
+        public override long GetTimestamp()
         {
-            if (ThrowOnGetUtcNow)
+            if (ThrowOnGetTimestamp)
             {
                 throw new InvalidOperationException("Expected test clock failure.");
             }
 
-            return base.GetUtcNow();
+            return base.GetTimestamp();
         }
     }
 }

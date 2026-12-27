@@ -131,6 +131,7 @@ public static class SetupJobs
                 || reconcileInterval > TimeSpan.Zero,
             "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
         );
+        _ = schedulerOptionsBuilder.ResolveLeaseRenewalInterval();
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
         Ensure.True(
             schedulerOptionsBuilder.ProgressReportInterval > TimeSpan.Zero

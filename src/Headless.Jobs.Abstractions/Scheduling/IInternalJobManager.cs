@@ -215,8 +215,6 @@ internal interface IInternalJobManager
         CancellationToken cancellationToken = default
     );
 
-    Task DeleteJob(Guid jobId, JobType type, CancellationToken cancellationToken = default);
-
     /// <summary>
     /// Recovers the time jobs and cron occurrences one dead owner held, applying each row's <c>OnNodeDeath</c> policy.
     /// </summary>

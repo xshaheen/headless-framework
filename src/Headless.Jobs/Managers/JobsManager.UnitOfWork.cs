@@ -115,6 +115,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
                 || !ReferenceEquals(_original.Transaction, Transaction)
                 || Connection.State != ConnectionState.Open
                 || !ReferenceEquals(Transaction.Connection, Connection)
+                || IsTransactionCompleted
             )
             {
                 throw new InvalidOperationException(
@@ -283,9 +284,19 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private sealed record TimeJobsCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, TimeJobDue[] Jobs)
         : JobsPostCommitSignal(Jobs is [var single] ? single.Id.ToString() : $"time batch ({Jobs.Length})")
     {
-        public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
-            return Manager._RunTimeJobSideEffectsAsync(Jobs, now, cancellationToken, StartedTogether);
+            await Manager
+                ._RunTimeJobSideEffectsAsync(
+                    Jobs,
+                    now,
+                    claimCancellationToken: cancellationToken,
+                    dispatchCancellationToken: cancellationToken,
+                    startedTogether: StartedTogether
+                )
+                .ConfigureAwait(false);
+
+            await Manager._NotifyTimeJobsAddedAsync(Jobs).ConfigureAwait(false);
         }
     }
 

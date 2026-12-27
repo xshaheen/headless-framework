@@ -66,6 +66,59 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_deleting_plain_fan_out_branches_and_join_while_allowing_the_fan_out_node_and_preserving_workflow_branch_text()
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        var now = _time.GetUtcNow();
+        var join = JobsModuleNode.FailedJob(now);
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        join.RunCondition = RunCondition.OnSuccess;
+        var branch1 = JobsModuleNode.FailedJob(now);
+        branch1.JoinId = join.Id;
+        branch1.RunCondition = RunCondition.OnSuccess;
+        var branch2 = JobsModuleNode.FailedJob(now);
+        branch2.JoinId = join.Id;
+        branch2.RunCondition = RunCondition.OnSuccess;
+        var fanOut = JobsModuleNode.FailedJob(now);
+        fanOut.Children = [branch1, branch2, join];
+        await node.Store.AddTimeJobsAsync([fanOut], AbortToken);
+
+        var fanOutAllowed = await _AllowedAsync(node, fanOut.Id);
+        var branchAllowed = await _AllowedAsync(node, branch1.Id);
+        var joinAllowed = await _AllowedAsync(node, join.Id);
+
+        _Answer(fanOutAllowed, "jobs.delete").Allowed.Should().BeTrue();
+        _Answer(branchAllowed, "jobs.delete").Allowed.Should().BeFalse();
+        _Answer(branchAllowed, "jobs.delete").DisabledReason.Should().Contain("fan-out");
+        _Answer(joinAllowed, "jobs.delete").Allowed.Should().BeFalse();
+        _Answer(joinAllowed, "jobs.delete")
+            .DisabledReason.Should()
+            .Be(_Answer(branchAllowed, "jobs.delete").DisabledReason);
+
+        (await node.Module.ExecuteAsync(_Command("jobs.delete", branch1.Id), AbortToken))
+            .Refusal.Should()
+            .Be(_Answer(branchAllowed, "jobs.delete").DisabledReason);
+        (await node.Module.ExecuteAsync(_Command("jobs.delete", join.Id), AbortToken))
+            .Refusal.Should()
+            .Be(_Answer(joinAllowed, "jobs.delete").DisabledReason);
+
+        // Workflow fan-out branch still reports WorkflowMemberDelete rather than the plain fan-out refusal.
+        var workflowBranch = new JobRunSummary
+        {
+            Id = Guid.NewGuid(),
+            Kind = JobRunKind.TimeJob,
+            Function = JobsModuleNode.Charge,
+            Status = JobStatus.Failed,
+            WorkflowId = Guid.NewGuid(),
+            ParentId = Guid.NewGuid(),
+            JoinId = Guid.NewGuid(),
+            CreatedAt = now,
+            ChangedAt = now,
+        };
+        JobsRules.Delete(workflowBranch).Should().Be(JobsRules.WorkflowMemberDelete);
+    }
+
+    [Fact]
     public async Task should_allow_deleting_a_finished_workflow_root_and_respect_instance_high_water_mark_in_bulk_delete()
     {
         await using var node = JobsModuleNode.Create(_time);

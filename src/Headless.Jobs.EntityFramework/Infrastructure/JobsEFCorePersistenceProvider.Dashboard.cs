@@ -805,6 +805,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.JoinId == null
+                    && x.JoinPolicy == null
                     && x.CompensationForStepId == null
                     && (
                         x.WorkflowId == null
@@ -830,6 +832,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.JoinId == null
+                    && x.JoinPolicy == null
                     && x.CompensationForStepId == null
                     && x.WorkflowId == null
                 ),

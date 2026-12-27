@@ -53,6 +53,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     // path (no DI registration) and in standalone hosts with no tenancy, where it is treated as no ambient tenant.
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
+    private readonly bool _tenantRequired = tenancyOptions?.Value.TenantContextRequired ?? false;
     private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
     private readonly TimeSpan _signalEarlyReplyLifetime = schedulerOptions?.SignalEarlyReplyLifetime
         ?? JobValueLimits.DefaultSignalEarlyReplyLifetime;
@@ -346,8 +347,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     return entity;
                 }
 
-                await _RunTimeJobSideEffectsAsync([createdDue], nodeUtcNow: null, cancellationToken)
-                    .ConfigureAwait(false);
+                await _RunDirectTimeJobSideEffectsAsync([createdDue], cancellationToken).ConfigureAwait(false);
                 return entity;
             }
 
@@ -378,7 +378,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobSideEffectsAsync([_CaptureDue(entity, dueTimes)], nodeUtcNow: null, cancellationToken)
+            await _RunDirectTimeJobSideEffectsAsync([_CaptureDue(entity, dueTimes)], cancellationToken)
                 .ConfigureAwait(false);
 
             return entity;
@@ -392,14 +392,41 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    // Side effects of one time-job write: dispatch the due roots, wake the scheduler for the rest, then notify, so the
-    // dashboard reads the rows as the dispatch left them. Runs in-band on the direct path and after the commit on the
-    // coordinated path, where the row is already committed, so the claim on its own connection observes it.
-    // `startedTogether` holds the roots a shared pass of the post-commit worker already started.
+    // A direct add has stored its rows when this runs, so nothing here may reach the caller as a failed enqueue: a
+    // caller that retries would store the job twice. The claim ignores the caller's cancellation, because a cancelled
+    // claim may have committed, and its rows would stay leased to nobody until the lease runs out.
+    private async Task _RunDirectTimeJobSideEffectsAsync(TimeJobDue[] written, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _RunTimeJobSideEffectsAsync(
+                    written,
+                    nodeUtcNow: null,
+                    claimCancellationToken: CancellationToken.None,
+                    dispatchCancellationToken: cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // The rows are stored and the scheduler starts them, so a failed start is only logged.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            _logger.LogTimeJobSideEffectsFailed(exception, written.Length);
+            _jobsHostScheduler.Restart();
+        }
+
+        await _TryNotifyTimeJobsAddedAsync(written).ConfigureAwait(false);
+    }
+
+    // Side effects of one time-job write: dispatch the due roots and wake the scheduler for the rest. The caller
+    // notifies afterwards, so the dashboard reads the rows as the dispatch left them. Runs in-band on the direct path
+    // and after the commit on the coordinated path, where the row is already committed, so the claim on its own
+    // connection observes it. `startedTogether` holds the roots a shared pass of the post-commit worker already started.
     private async Task _RunTimeJobSideEffectsAsync(
         TimeJobDue[] written,
         DateTimeOffset? nodeUtcNow,
-        CancellationToken cancellationToken,
+        CancellationToken claimCancellationToken,
+        CancellationToken dispatchCancellationToken,
         IReadOnlySet<Guid>? startedTogether = null
     )
     {
@@ -423,9 +450,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         if (due.Count > 0)
         {
-            var acquired = await _QueueImmediateTimeJobsAsync([.. due], cancellationToken).ConfigureAwait(false);
+            var acquired = await _QueueImmediateTimeJobsAsync([.. due], claimCancellationToken).ConfigureAwait(false);
             var admitted = 0;
-            await _DispatchAcquiredAsync(acquired, _ => admitted++, cancellationToken).ConfigureAwait(false);
+            await _DispatchAcquiredAsync(acquired, _ => admitted++, dispatchCancellationToken).ConfigureAwait(false);
 
             // The ordinary scheduler claims due rows the fast path did not start: cluster-limited jobs, rows another node
             // took, every row of a custom store without immediate admission, and rows the dispatcher handed back. A
@@ -441,13 +468,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         {
             _jobsHostScheduler.RestartIfNeeded(earliestWake);
         }
+    }
 
-        // A write of many jobs names none of them; the dashboard's change reader picks those rows up.
-        await (
-            written is [var single]
-                ? notificationHubSender.AddTimeJobNotifyAsync(single.Id)
-                : notificationHubSender.AddTimeJobsBatchNotifyAsync()
-        ).ConfigureAwait(false);
+    // A write of many jobs names none of them; the dashboard's change reader picks those rows up.
+    private Task _NotifyTimeJobsAddedAsync(TimeJobDue[] written)
+    {
+        return written is [var single]
+            ? notificationHubSender.AddTimeJobNotifyAsync(single.Id)
+            : notificationHubSender.AddTimeJobsBatchNotifyAsync();
     }
 
     // Claims the due roots of several writes in one statement batch, starts them in the order they were written, and
@@ -649,7 +677,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueAt);
 
-        await notificationHubSender.AddCronJobNotifyAsync(entity).ConfigureAwait(false);
+        await _TryNotifyCronJobAddedAsync(entity).ConfigureAwait(false);
 
         return entity;
     }
@@ -724,6 +752,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
             // sets it.
             _StoreScheduledTimesInUtc(timeJob);
+            _EnsureValidRetries(timeJob);
 
             if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
             {
@@ -791,6 +820,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         try
         {
             _EnsureValidRecoverySettings(cronJob);
+            _EnsureValidRetries(cronJob.Retries, cronJob.Function);
             (cronJob.Culture, cronJob.UICulture) = JobCultureValidation.ResolveForSchedule(
                 cronJob.Culture,
                 cronJob.UICulture,
@@ -882,9 +912,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
     private async Task<JobResult<TCronJob>> _DeleteCronJobAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        var affectedRows = await persistenceProvider
-            .RemoveCronJobsAsync([id], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        int affectedRows;
+        try
+        {
+            affectedRows = await persistenceProvider
+                .RemoveCronJobsAsync([id], cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            return new JobResult<TCronJob>(e);
+        }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => x.ParentId == id))
         {
@@ -971,9 +1009,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             );
         }
 
-        // Re-validate final root tags after the pipeline completes so application schedule middleware running after
-        // Early cannot persist invalid or oversized culture values.
+        // Re-validate final root tags and tenant after the pipeline completes so application schedule middleware
+        // running after Early cannot persist values the built-in middleware would have rejected.
         JobCultureValidation.ValidateFinalTags(entity);
+        JobTenantValidation.ValidateFinalTenant(entity, _currentTenant?.Id, _rejectCrossTenant, _tenantRequired);
     }
 
     private sealed class EmptyServiceProvider : IServiceProvider
@@ -1440,9 +1479,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobSideEffectsAsync(
+            await _RunDirectTimeJobSideEffectsAsync(
                     [.. entities.Select(x => _CaptureDue(x, dueTimes))],
-                    nodeUtcNow: null,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -1575,7 +1613,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             // Send notifications for all
             foreach (var entity in validEntities)
             {
-                await notificationHubSender.AddCronJobNotifyAsync(entity).ConfigureAwait(false);
+                await _TryNotifyCronJobAddedAsync(entity).ConfigureAwait(false);
             }
         }
 
@@ -1718,7 +1756,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         if (node.TenantId is { } explicitTenant)
         {
-            JobTenantValidation.ValidateExplicitTenantId(explicitTenant);
+            JobTenantValidation.ValidateTenantId(explicitTenant);
 
             // Same lateral guard as the root resolution: reject only when the seam opted in, warn otherwise.
             if (JobTenantValidation.CheckCrossTenant(explicitTenant, ambientTenantId, _rejectCrossTenant))
@@ -1842,6 +1880,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
                 // The store stamps UpdatedAt from its own clock, as on the single-job path.
                 _StoreScheduledTimesInUtc(timeJob);
+                _EnsureValidRetries(timeJob);
             }
             catch (Exception ex)
             {
@@ -1938,6 +1977,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             try
             {
                 _EnsureValidRecoverySettings(cronJob);
+                _EnsureValidRetries(cronJob.Retries, cronJob.Function);
                 (cronJob.Culture, cronJob.UICulture) = JobCultureValidation.ResolveForSchedule(
                     cronJob.Culture,
                     cronJob.UICulture,
@@ -2105,9 +2145,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken = default
     )
     {
-        var affectedRows = await persistenceProvider
-            .RemoveCronJobsAsync([.. ids], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        int affectedRows;
+        try
+        {
+            affectedRows = await persistenceProvider
+                .RemoveCronJobsAsync([.. ids], cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            return new JobResult<TCronJob>(e);
+        }
 
         if (affectedRows > 0 && _executionContext.Functions.Any(x => ids.Contains(x.ParentId ?? Guid.Empty)))
         {
@@ -2121,6 +2169,37 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
 
         return new JobResult<TCronJob>(affectedRows);
+    }
+
+    // Tells open dashboards an add committed. The add is already durable: a failed notification is logged and never
+    // turns the enqueue into an error, because dashboard change readers catch up.
+    private async Task _TryNotifyTimeJobsAddedAsync(TimeJobDue[] written)
+    {
+        try
+        {
+            await _NotifyTimeJobsAddedAsync(written).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Notification failure must never abort a committed add; change readers recover.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            var scope = written is [var one] ? one.Id.ToString() : $"batch ({written.Length})";
+            _logger.LogAddNotificationFailed(exception, "Time job", scope);
+        }
+    }
+
+    private async Task _TryNotifyCronJobAddedAsync(TCronJob entity)
+    {
+        try
+        {
+            await notificationHubSender.AddCronJobNotifyAsync(entity).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Notification failure must never abort a committed add; change readers recover.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            _logger.LogAddNotificationFailed(exception, "Cron job", entity.Id.ToString());
+        }
     }
 
     // Tells open dashboards a delete committed, so every client drops the rows instead of showing them until its next
@@ -2145,6 +2224,27 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
 internal static partial class JobsManagerTenancyLog
 {
+    [LoggerMessage(
+        EventId = 3411,
+        EventName = "TimeJobSideEffectsFailed",
+        Level = LogLevel.Warning,
+        Message = "Immediate start for {Count} committed time job(s) failed; the scheduler was woken to claim them."
+    )]
+    internal static partial void LogTimeJobSideEffectsFailed(this ILogger logger, Exception exception, int count);
+
+    [LoggerMessage(
+        EventId = 3412,
+        EventName = "JobAddNotificationFailed",
+        Level = LogLevel.Warning,
+        Message = "{Kind} ({Scope}) was added, but the dashboard notification failed."
+    )]
+    internal static partial void LogAddNotificationFailed(
+        this ILogger logger,
+        Exception exception,
+        string kind,
+        string scope
+    );
+
     [LoggerMessage(
         EventId = 3239,
         EventName = "JobRemovalNotificationFailed",

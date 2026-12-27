@@ -2,7 +2,16 @@
 
 using Headless.UnitOfWork;
 
+#pragma warning disable MA0048 // Topic file grouping ICoordinatedJobWriter with its internal keyed-write result carrier.
+
 namespace Headless.Jobs;
+
+/// <summary>
+/// Internal outcome of a coordinated keyed schedule write: the public <see cref="JobScheduleResult" /> plus the id of
+/// the superseded row when <see cref="JobScheduleResult.Disposition" /> is <see cref="JobScheduleDisposition.Replaced" />,
+/// so post-commit change-marker re-stamping covers both rows without widening the public result type.
+/// </summary>
+internal readonly record struct KeyedJobWriteResult(JobScheduleResult Result, Guid? ReplacedRunId = null);
 
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
@@ -41,7 +50,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     );
 
     /// <summary>Executes keyed scheduling inside the caller transaction. The result remains provisional until outer commit.</summary>
-    Task<JobScheduleResult> WriteKeyedTimeJobAsync(
+    Task<KeyedJobWriteResult> WriteKeyedTimeJobAsync(
         JobKey key,
         TTimeJob job,
         long? expectedGeneration,

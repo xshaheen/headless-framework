@@ -23,6 +23,7 @@ namespace Tests;
 public sealed class JobsGracefulStopReleaseTests : TestBase
 {
     private const string _Function = "graceful.stop";
+    private const string _GatedNormalFunction = "graceful.stop.normal.gated";
     private const string _LongRunningFunction = "graceful.stop.long-running";
     private const string _GatedLongRunningFunction = "graceful.stop.long-running.gated";
     private const string _ShutdownReason = "interrupted by host shutdown";
@@ -410,6 +411,46 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     }
 
     [Fact]
+    public async Task should_release_a_claimed_normal_job_parked_on_a_function_gate_uncharged()
+    {
+        // given: a normal-priority run that ignores cancellation holds its function's only permit, and a second
+        // claimed run is parked behind that gate.
+        var probe = new StopProbe(StopProbeMode.BlockIgnoringCancellation);
+        using var host = _BuildHost(probe, maxConcurrency: 4);
+        await host.StartAsync(AbortToken);
+        var scheduler = _Scheduler(host);
+        var store = _Store(host);
+        var pool = host.Services.GetRequiredService<JobsTaskScheduler>();
+        Guid waiting;
+        TimeJobEntity stored;
+        try
+        {
+            await scheduler.EnqueueAsync<GatedStopJob>(o => o.WithRetries(3), AbortToken);
+            await probe.Started.WaitAsync(_WaitBudget, AbortToken);
+
+            waiting = await scheduler.EnqueueAsync<GatedStopJob>(o => o.WithRetries(3), AbortToken);
+            await Eventually.UntilAsync(() => pool.ParkedTasks == 1, _WaitBudget, cancellationToken: AbortToken);
+            (await store.GetTimeJobByIdAsync(waiting, AbortToken))!.Status.Should().Be(JobStatus.Queued);
+
+            // when
+            await host.StopAsync(AbortToken);
+
+            // Read while the holder still blocks so the waiting run cannot piggyback on permit release.
+            stored = await _WaitForAsync(store, waiting, _IsSettled);
+        }
+        finally
+        {
+            probe.Release();
+        }
+
+        // then
+        probe.Invocations.Should().Be(1, "the parked run must not start once the stop began");
+        stored.Status.Should().Be(JobStatus.Idle);
+        stored.RetryCount.Should().Be(0, "a graceful stop is not an attempt the job used up");
+        stored.Lease.State.Should().NotBe(RowLeaseState.Active);
+    }
+
+    [Fact]
     public async Task should_accept_an_enqueue_while_the_scheduler_drains_and_leave_the_job_idle_for_the_next_owner()
     {
         // given: a running job keeps the drain open
@@ -449,6 +490,65 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored.RetryCount.Should().Be(0);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.ScheduledAt.Should().Be(_Now, "the next owner claims it as soon as it polls");
+    }
+
+    [Fact]
+    public async Task should_run_a_job_enqueued_after_the_scheduler_was_stopped_and_started_again()
+    {
+        // given
+        var probe = new StopProbe(StopProbeMode.Succeed);
+        using var host = _BuildHost(probe);
+        await host.StartAsync(AbortToken);
+        var hostScheduler = host.Services.GetRequiredService<IJobsHostScheduler>();
+        await hostScheduler.StopAsync(AbortToken);
+        await hostScheduler.StartAsync(AbortToken);
+
+        // when
+        var id = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+
+        // then
+        var done = await _WaitForAsync(_Store(host), id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
+        done.RetryCount.Should().Be(0);
+        probe.Invocations.Should().Be(1);
+        await host.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_run_a_job_the_stop_handed_back_once_the_scheduler_starts_again(bool startDuringStop)
+    {
+        // given: one job holds the only worker, and a second one waits behind it when the stop begins
+        var probe = new StopProbe(StopProbeMode.BlockUntilReleased);
+        using var host = _BuildHost(
+            probe,
+            maxConcurrency: 1,
+            stopBudget: TimeSpan.FromMinutes(1),
+            fallbackInterval: TimeSpan.FromMilliseconds(200)
+        );
+        await host.StartAsync(AbortToken);
+        var running = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+        await probe.Started.WaitAsync(_WaitBudget, AbortToken);
+        var waiting = await _Scheduler(host).EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
+        var hostScheduler = host.Services.GetRequiredService<IJobsHostScheduler>();
+
+        // when
+        var stop = hostScheduler.StopAsync(CancellationToken.None);
+        var start = startDuringStop ? hostScheduler.StartAsync(AbortToken) : null;
+        probe.Release();
+        await stop.WaitAsync(_WaitBudget, AbortToken);
+        await (start ?? hostScheduler.StartAsync(AbortToken)).WaitAsync(_WaitBudget, AbortToken);
+
+        // then
+        var store = _Store(host);
+        foreach (var id in new[] { running, waiting })
+        {
+            var done = await _WaitForAsync(store, id, row => row.Status is JobStatus.Succeeded or JobStatus.DueDone);
+            done.RetryCount.Should().Be(0);
+        }
+
+        probe.Invocations.Should().Be(2, "each job runs once");
+        await host.StopAsync(AbortToken);
     }
 
     private static IHost _BuildHost(
@@ -597,6 +697,12 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
             ValueTask.CompletedTask;
     }
 
+    public sealed class GatedStopJob : IJob
+    {
+        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
     public sealed class LongRunningStopJob : IJob
     {
         public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
@@ -619,6 +725,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                 {
                     [_Function] = _Registration(JobPriority.Normal, 0, typeof(StopJob)),
+                    [_GatedNormalFunction] = _Registration(JobPriority.Normal, 1, typeof(GatedStopJob)),
                     [_LongRunningFunction] = _Registration(JobPriority.LongRunning, 0, typeof(LongRunningStopJob)),
                     [_GatedLongRunningFunction] = _Registration(
                         JobPriority.LongRunning,
@@ -631,6 +738,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
                 {
                     [_Function] = new(_Function, null, string.Empty, JobPriority.Normal, 0),
+                    [_GatedNormalFunction] = new(_GatedNormalFunction, null, string.Empty, JobPriority.Normal, 1),
                     [_LongRunningFunction] = new(_LongRunningFunction, null, string.Empty, JobPriority.LongRunning, 0),
                     [_GatedLongRunningFunction] = new(
                         _GatedLongRunningFunction,

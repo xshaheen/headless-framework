@@ -36,7 +36,9 @@ public interface ITimeJobManager<TTimeJob>
     /// every chain descendant, inside the unit's transaction and defers dispatch / scheduler-restart / notify to
     /// post-commit; the returned entity then means the rows commit with the unit, not that dispatch ran. The injected
     /// manager never enlists: it inserts the whole tree atomically in its own transaction and runs the side effects
-    /// in-band. Any failure throws — so an enlisted caller's unit of work rolls back rather than completing without
+    /// in-band. Once the direct insert commits, the call returns the persisted entity even when immediate start or
+    /// notification fails or <paramref name="cancellationToken"/> is cancelled, and the scheduler starts the job.
+    /// Any failure before commit throws — so an enlisted caller's unit of work rolls back rather than completing without
     /// the job row. (Update/Delete keep returning <see cref="JobResult{TTimeJob}" />; only the Add path throws.)
     /// </remarks>
     /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>

@@ -41,6 +41,8 @@ namespace Tests;
 public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     private sealed record CapstoneMessage(Guid JobId);
 
     [Fact]
