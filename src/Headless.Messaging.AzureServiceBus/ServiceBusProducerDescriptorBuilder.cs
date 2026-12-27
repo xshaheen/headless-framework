@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Messaging.AzureServiceBus;
 
 /// <summary>
@@ -9,7 +11,7 @@ namespace Headless.Messaging.AzureServiceBus;
 /// <typeparam name="T">The message type this producer will publish.</typeparam>
 public sealed class ServiceBusProducerDescriptorBuilder<T>
 {
-    private string TopicPath { get; set; } = null!;
+    private string? TopicPath { get; set; }
     private bool CreateSubscription { get; set; }
     private bool EnableSessions { get; set; }
 
@@ -18,9 +20,10 @@ public sealed class ServiceBusProducerDescriptorBuilder<T>
     /// </summary>
     /// <param name="topicPath">The topic path relative to the Service Bus namespace.</param>
     /// <returns>The same builder for chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="topicPath"/> is null, empty, or whitespace.</exception>
     public ServiceBusProducerDescriptorBuilder<T> UseTopic(string topicPath)
     {
-        TopicPath = topicPath;
+        TopicPath = Argument.IsNotNullOrWhiteSpace(topicPath);
         return this;
     }
 
@@ -47,8 +50,16 @@ public sealed class ServiceBusProducerDescriptorBuilder<T>
     }
 
     /// <summary>Builds the configured <see cref="ServiceBusProducerDescriptor{T}"/>.</summary>
+    /// <exception cref="InvalidOperationException"><see cref="UseTopic"/> was not called.</exception>
     public ServiceBusProducerDescriptor<T> Build()
     {
+        if (string.IsNullOrWhiteSpace(TopicPath))
+        {
+            throw new InvalidOperationException(
+                "A custom Azure Service Bus producer requires a topic path. Call UseTopic(...) before building."
+            );
+        }
+
         return new ServiceBusProducerDescriptor<T>(TopicPath, CreateSubscription, EnableSessions);
     }
 }

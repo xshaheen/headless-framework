@@ -140,7 +140,7 @@ internal sealed class KafkaTransport(ILogger<KafkaTransport> logger, IKafkaProdu
 internal static partial class KafkaTransportLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 6,
         EventName = "KafkaTopicMessagePublished",
         Level = LogLevel.Debug,
         Message = "kafka topic message [{GetName}] has been published."

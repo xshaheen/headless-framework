@@ -82,4 +82,64 @@ public sealed class KafkaMessagingOptionsTests : TestBase
 
         result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(KafkaMessagingOptions.MaxDeliveryCount));
     }
+
+    [Fact]
+    public void should_reject_null_topic_options()
+    {
+        var options = new KafkaMessagingOptions { Servers = "localhost:9092", TopicOptions = null! };
+
+        var result = new KafkaMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(e => e.PropertyName == nameof(KafkaMessagingOptions.TopicOptions));
+    }
+
+    [Theory]
+    [InlineData((short)0, (short)-1)]
+    [InlineData((short)-2, (short)-1)]
+    [InlineData((short)-1, (short)0)]
+    [InlineData((short)-1, (short)-2)]
+    public void should_reject_invalid_topic_partitions_or_replication_factor(
+        short numPartitions,
+        short replicationFactor
+    )
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "localhost:9092",
+            TopicOptions = new KafkaTopicOptions
+            {
+                NumPartitions = numPartitions,
+                ReplicationFactor = replicationFactor,
+            },
+        };
+
+        var result = new KafkaMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData((short)-1, (short)-1)]
+    [InlineData((short)1, (short)1)]
+    [InlineData((short)6, (short)3)]
+    public void should_accept_valid_topic_partitions_and_replication_factor(
+        short numPartitions,
+        short replicationFactor
+    )
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "localhost:9092",
+            TopicOptions = new KafkaTopicOptions
+            {
+                NumPartitions = numPartitions,
+                ReplicationFactor = replicationFactor,
+            },
+        };
+
+        var result = new KafkaMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeTrue();
+    }
 }

@@ -105,7 +105,7 @@ public sealed class AzureServiceBusTopologyProvisionerTests : TestBase
         var plan = AzureServiceBusTopologyProvisioner.Plan(_Topology, _Options());
 
         // then
-        plan.Topics.Should().Equal((_TopicPath, true));
+        plan.Topics.Should().Equal((_TopicPath, true, false));
         plan.Subscriptions.Should()
             .ContainSingle()
             .Which.Should()
@@ -464,6 +464,122 @@ public sealed class AzureServiceBusTopologyProvisionerTests : TestBase
         _namespace.Topics.Should().BeEquivalentTo([_TopicPath]);
         _namespace.Subscriptions[_SubscriptionKey].Keys.Should().BeEquivalentTo([_OrderPlaced]);
         _namespace.Queues.Should().BeEquivalentTo([_InvoiceQueue]);
+    }
+
+    [Fact]
+    public async Task should_ignore_already_deleted_rule_during_concurrent_rule_sync()
+    {
+        _namespace.Topics.Add(_TopicPath);
+        _namespace.AddSubscription(_TopicPath, _Subscription, RuleProperties.DefaultRuleName, _OrderPlaced);
+        _namespace
+            .Administration.DeleteRuleAsync(
+                _TopicPath,
+                _Subscription,
+                RuleProperties.DefaultRuleName,
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+                Task.FromException<Azure.Response>(
+                    new Azure.Messaging.ServiceBus.ServiceBusException(
+                        "already gone",
+                        Azure.Messaging.ServiceBus.ServiceBusFailureReason.MessagingEntityNotFound
+                    )
+                )
+            );
+
+        var act = () => _CreateProvisioner().ProvisionAsync(_Topology, AbortToken);
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_honor_per_producer_enable_sessions_on_provision_purge_and_runtime_subscribe()
+    {
+        var options = _Options();
+        options.EnableSessions = false;
+        options.CustomProducers.Add(
+            new ServiceBusProducerDescriptor(
+                "SessionOrder",
+                "orders-session",
+                createSubscription: true,
+                enableSessions: true
+            )
+        );
+        var createdOptions = new Dictionary<string, CreateSubscriptionOptions>(StringComparer.OrdinalIgnoreCase);
+        _namespace
+            .Administration.When(admin =>
+            {
+                _ = admin.CreateSubscriptionAsync(Arg.Any<CreateSubscriptionOptions>(), Arg.Any<CancellationToken>());
+            })
+            .Do(call =>
+            {
+                var opt = call.Arg<CreateSubscriptionOptions>();
+                createdOptions[FakeServiceBusNamespace.Key(opt.TopicName, opt.SubscriptionName)] = opt;
+            });
+        _namespace
+            .Administration.When(admin =>
+            {
+                _ = admin.CreateSubscriptionAsync(
+                    Arg.Any<CreateSubscriptionOptions>(),
+                    Arg.Any<CreateRuleOptions>(),
+                    Arg.Any<CancellationToken>()
+                );
+            })
+            .Do(call =>
+            {
+                var opt = call.Arg<CreateSubscriptionOptions>();
+                createdOptions[FakeServiceBusNamespace.Key(opt.TopicName, opt.SubscriptionName)] = opt;
+            });
+
+        _namespace
+            .Client.AcceptNextSessionAsync(
+                "orders-session",
+                _Subscription,
+                Arg.Any<Azure.Messaging.ServiceBus.ServiceBusSessionReceiverOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+                Task.FromException<Azure.Messaging.ServiceBus.ServiceBusSessionReceiver>(
+                    new Azure.Messaging.ServiceBus.ServiceBusException(
+                        "empty",
+                        Azure.Messaging.ServiceBus.ServiceBusFailureReason.ServiceTimeout
+                    )
+                )
+            );
+
+        var provisioner = _CreateProvisioner(options);
+        await provisioner.ProvisionAsync(_Topology, AbortToken);
+
+        createdOptions[FakeServiceBusNamespace.Key("orders-session", _Subscription)].RequiresSession.Should().BeTrue();
+        createdOptions[_SubscriptionKey].RequiresSession.Should().BeFalse();
+
+        await provisioner.PurgeAsync(_Topology, AbortToken);
+        await _namespace
+            .Client.Received(1)
+            .AcceptNextSessionAsync(
+                "orders-session",
+                _Subscription,
+                Arg.Any<Azure.Messaging.ServiceBus.ServiceBusSessionReceiverOptions>(),
+                AbortToken
+            );
+
+        // Runtime subscription must also honor the custom producer's EnableSessions setting.
+        createdOptions.Clear();
+        _namespace.Subscriptions.Clear();
+        await using var factory = new AzureServiceBusConsumerClientFactory(
+            NullLoggerFactory.Instance,
+            Options.Create(options),
+            new ServiceCollection().BuildServiceProvider(),
+            _namespace.Pool
+        );
+        await using var runtimeClient = await factory.CreateAsync(
+            new ConsumerClientRequest(_Identity, 1, MessageLane.Bus) { ProvisionsTopology = true },
+            AbortToken
+        );
+        await runtimeClient.SubscribeAsync([_OrderPlaced], AbortToken);
+
+        createdOptions[FakeServiceBusNamespace.Key("orders-session", _Subscription)].RequiresSession.Should().BeTrue();
+        createdOptions[_SubscriptionKey].RequiresSession.Should().BeFalse();
     }
 
     private static AzureServiceBusMessagingOptions _Options() =>

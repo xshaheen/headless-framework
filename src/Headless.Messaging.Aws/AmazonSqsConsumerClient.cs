@@ -121,7 +121,23 @@ internal sealed class AmazonSqsConsumerClient(
         OnLogCallback = onLog;
     }
 
-    public BrokerAddress BrokerAddress => new("aws_sqs", _queueUrl);
+    public BrokerAddress BrokerAddress => new("aws_sqs", _ResolveBrokerEndpoint());
+
+    private string _ResolveBrokerEndpoint()
+    {
+        if (!string.IsNullOrWhiteSpace(_queueUrl))
+        {
+            return _queueUrl;
+        }
+
+        var queueUrls = _GetQueueUrlsSnapshot();
+        if (queueUrls.Length > 0 && !string.IsNullOrWhiteSpace(queueUrls[0]))
+        {
+            return queueUrls[0];
+        }
+
+        return AwsBrokerEndpoint.Resolve(_amazonSqsOptions.SqsServiceUrl, "sqs", _amazonSqsOptions);
+    }
 
     public async ValueTask<ICollection<string>> FetchMessageNamesAsync(
         IEnumerable<string> messageNames,
@@ -242,8 +258,7 @@ internal sealed class AmazonSqsConsumerClient(
 
     public async ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        await _ConnectAsync(initSns: lane == MessageLane.Bus, initSqs: true, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         if (lane == MessageLane.Bus && _GetQueueUrlsSnapshot().Length == 0)
         {
@@ -1253,33 +1268,39 @@ internal sealed class AmazonSqsConsumerClient(
         CancellationToken cancellationToken = default
     )
     {
+        var needsSns = initSns && _snsClient is null;
+        var needsSqs = initSqs && _sqsClient is null;
+        var needsBusQueueUrl = initSqs && lane == MessageLane.Bus && string.IsNullOrWhiteSpace(_queueUrl);
+
         // Fast path if already initialized for requested resources
-        if ((initSns && _snsClient == null) || (initSqs && _sqsClient == null))
+        if (!needsSns && !needsSqs && !needsBusQueueUrl)
         {
-            if (_snsClient == null && initSns)
-            {
-                lock (_connectionLock)
-                {
-                    _snsClient ??= AwsClientFactory.CreateSnsClient(_amazonSqsOptions);
-                }
-            }
+            return;
+        }
 
-            if (_sqsClient == null && initSqs)
+        if (needsSns)
+        {
+            lock (_connectionLock)
             {
-                lock (_connectionLock)
-                {
-                    _sqsClient ??= AwsClientFactory.CreateSqsClient(_amazonSqsOptions);
-                }
-
-                if (lane == MessageLane.Bus && string.IsNullOrWhiteSpace(_queueUrl))
-                {
-                    _queueUrl = await _ResolveQueueUrlAsync(
-                            AwsPhysicalAddress.BusSubscriptionQueue(_amazonSqsOptions.HostPrefix, subscriptionName),
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                }
+                _snsClient ??= AwsClientFactory.CreateSnsClient(_amazonSqsOptions);
             }
+        }
+
+        if (needsSqs)
+        {
+            lock (_connectionLock)
+            {
+                _sqsClient ??= AwsClientFactory.CreateSqsClient(_amazonSqsOptions);
+            }
+        }
+
+        if (needsBusQueueUrl)
+        {
+            _queueUrl = await _ResolveQueueUrlAsync(
+                    AwsPhysicalAddress.BusSubscriptionQueue(_amazonSqsOptions.HostPrefix, subscriptionName),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         }
     }
 
@@ -1461,9 +1482,20 @@ internal sealed class AmazonSqsConsumerClient(
         return sender switch
         {
             InflightSqsMessage inflight => inflight,
-            string receiptHandle => new InflightSqsMessage(_queueUrl, receiptHandle),
+            string receiptHandle => new InflightSqsMessage(_ResolveFallbackQueueUrl(), receiptHandle),
             _ => throw new InvalidOperationException("SQS commit state is missing the receipt handle."),
         };
+    }
+
+    private string _ResolveFallbackQueueUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(_queueUrl))
+        {
+            return _queueUrl;
+        }
+
+        var queueUrls = _GetQueueUrlsSnapshot();
+        return queueUrls.Length == 1 ? queueUrls[0] : _queueUrl;
     }
 
     private void _InvalidIdFormatLog(string exceptionMessage)

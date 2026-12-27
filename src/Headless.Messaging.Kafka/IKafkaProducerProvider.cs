@@ -58,7 +58,7 @@ internal sealed class KafkaProducerProvider : IKafkaProducerProvider, IDisposabl
         _producerFactory = producerFactory ?? (static config => new ProducerBuilder<string, byte[]>(config).Build());
 
         // Every send reads it for the broker address, and the servers never change after construction.
-        ServersAddress = BrokerAddressDisplay.FormatMany(_options.Servers);
+        ServersAddress = BrokerAddressDisplay.FormatMany(KafkaTopics.ResolveBootstrapServers(_options));
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -92,10 +92,10 @@ internal sealed class KafkaProducerProvider : IKafkaProducerProvider, IDisposabl
     /// <summary>Builds the producer configuration from <paramref name="options"/>.</summary>
     internal static ProducerConfig BuildConfig(KafkaMessagingOptions options)
     {
-        var config = new ProducerConfig(new Dictionary<string, string>(options.MainConfig, StringComparer.Ordinal))
-        {
-            BootstrapServers = options.Servers,
-        };
+        var config = new ProducerConfig(
+            KafkaTopics.CopyMainConfig(options, includeProducerDotNet: true, includeConsumerDotNet: false)
+        );
+        config.BootstrapServers ??= options.Servers;
 
         // A retried produce request must not write a second copy of the record.
         if (config.EnableIdempotence is null && _AllowsIdempotence(options.MainConfig))

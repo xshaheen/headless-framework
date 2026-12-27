@@ -60,8 +60,14 @@ internal sealed class NatsConsumerClient(
     private readonly InFlightHandlerTracker _inFlightHandlers = new();
 
     // Cancelled when shutdown starts, so a delivery waiting for a handler slot gives up instead of starting a handler
-    // after the drain looked.
-    private readonly CancellationTokenSource _stopping = new();
+    // after the drain looked. Pre-caches its token so concurrent consume loops never hit ObjectDisposedException.
+    private readonly StoppingSignal _stopping = new();
+
+#pragma warning disable CA2213 // Fix makes the code worse: PauseAsync/ResumeAsync serialize through this gate without disposing it while held; SemaphoreSlim allocates no WaitHandle unless AvailableWaitHandle is read.
+    private readonly SemaphoreSlim _pauseTransitionLock = new(1, 1);
+#pragma warning restore CA2213
+
+    private string? _brokerEndpoint;
 
     // Bounded drain budget on shutdown. Aligned with the default AckWait (30s): a handler still
     // running past this would have its message redelivered by JetStream anyway (at-least-once).
@@ -132,13 +138,18 @@ internal sealed class NatsConsumerClient(
     /// <summary>The core's re-established callback, reported when the subscription may have missed messages.</summary>
     internal Func<CancellationToken, Task>? OnReestablished { get; private set; }
 
-    public BrokerAddress BrokerAddress =>
-        new(
-            "nats",
-            _natsOptions.ConnectionFactory is null
-                ? BrokerAddressDisplay.FormatMany(_natsOptions.Servers)
-                : serviceProvider.GetRequiredService<INatsConnectionPool>().ServersAddress
-        );
+    public BrokerAddress BrokerAddress => new("nats", _brokerEndpoint ??= _ResolveBrokerEndpoint());
+
+    private string _ResolveBrokerEndpoint()
+    {
+        if (_natsOptions.ConnectionFactory is not null)
+        {
+            return serviceProvider.GetRequiredService<INatsConnectionPool>().ServersAddress;
+        }
+
+        return serviceProvider.GetService<INatsConnectionPool>()?.ServersAddress
+            ?? BrokerAddressDisplay.FormatMany(_natsOptions.BuildNatsOpts().Url);
+    }
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -264,11 +275,12 @@ internal sealed class NatsConsumerClient(
         cancellationToken.ThrowIfCancellationRequested();
 
         var names = messageNames.ToList();
+        var derivedNames = names.Where(name => ExternalBinding(name) is null).ToList();
         _subscribedMessageNames = names;
         _arrivalNames = NatsArrivalNames.Create(
             lane,
-            names,
-            ResolveShardedMessageNames(names),
+            derivedNames,
+            ResolveShardedMessageNames(derivedNames),
             _LaneMessageNames(),
             names.Select(ExternalBinding).OfType<NatsExternalBinding>(),
             _natsOptions.HostPrefix
@@ -296,7 +308,10 @@ internal sealed class NatsConsumerClient(
 
         return metadata is null
             ? []
-            : metadata.GetAll().Where(route => route.Route.Lane == lane).Select(route => route.Route.MessageName);
+            : metadata
+                .GetAll()
+                .Where(route => route.Route.Lane == lane && ExternalBinding(route.Route.MessageName) is null)
+                .Select(route => route.Route.MessageName);
     }
 
     public async ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -427,8 +442,6 @@ internal sealed class NatsConsumerClient(
         CancellationToken cancellationToken
     )
     {
-        var retryDelay = TimeSpan.FromSeconds(1);
-        var readyReported = false;
         var maxConsecutiveFailures = _natsOptions.MaxConsecutiveConsumeFailures;
         var ackWait = consumerConfig.AckWait;
 
@@ -493,6 +506,49 @@ internal sealed class NatsConsumerClient(
 
         var consumeOpts = BuildConsumeOpts(groupConcurrent, OnConsumeNotificationAsync);
 
+        try
+        {
+            await _ConsumeDurableLoopAsync(
+                    streamName,
+                    consumerConfig,
+                    legacyDurables,
+                    consumeOpts,
+                    ackWait,
+                    startupReady,
+                    RecordConsumeFailureOrThrow,
+                    () => Interlocked.Exchange(ref consecutiveFailures, 0),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Cancelled while awaiting retry backoff between bind attempts.
+        }
+        finally
+        {
+            if (!startupReady.Task.IsCompleted)
+            {
+                startupReady.TrySetCanceled(cancellationToken);
+            }
+        }
+    }
+
+    private async Task _ConsumeDurableLoopAsync(
+        string streamName,
+        ConsumerConfig consumerConfig,
+        IReadOnlyList<string> legacyDurables,
+        NatsJSConsumeOpts consumeOpts,
+        TimeSpan ackWait,
+        TaskCompletionSource startupReady,
+        Action<Exception> recordConsumeFailureOrThrow,
+        Action resetConsecutiveFailures,
+        CancellationToken cancellationToken
+    )
+    {
+        var readyReported = false;
+        var retryDelay = TimeSpan.FromSeconds(1);
+
         // A disposed client stops for good: its connection is gone, so binding again could only fail.
         while (!cancellationToken.IsCancellationRequested && !IsDisposed)
         {
@@ -529,7 +585,7 @@ internal sealed class NatsConsumerClient(
 
                 void OnMessageReceived()
                 {
-                    Interlocked.Exchange(ref consecutiveFailures, 0);
+                    resetConsecutiveFailures();
                     retryDelay = TimeSpan.FromSeconds(1);
                 }
 
@@ -621,7 +677,7 @@ internal sealed class NatsConsumerClient(
             }
             catch (NatsJSApiException ex)
             {
-                RecordConsumeFailureOrThrow(ex);
+                recordConsumeFailureOrThrow(ex);
 
                 OnLogCallback?.Invoke(
                     new LogMessageEventArgs
@@ -636,7 +692,7 @@ internal sealed class NatsConsumerClient(
             }
             catch (Exception ex)
             {
-                RecordConsumeFailureOrThrow(ex);
+                recordConsumeFailureOrThrow(ex);
 
                 OnLogCallback?.Invoke(
                     new LogMessageEventArgs
@@ -699,7 +755,8 @@ internal sealed class NatsConsumerClient(
         {
             // Listener stopping.
         }
-        catch (OperationCanceledException) when (PauseGate.IsPaused || _stopping.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (leaseToken.IsCancellationRequested || _stopping.IsCancellationRequested)
         {
             // Lease paused or shutdown started.
         }
@@ -768,7 +825,8 @@ internal sealed class NatsConsumerClient(
             {
                 return;
             }
-            catch (OperationCanceledException) when (PauseGate.IsPaused || _stopping.IsCancellationRequested)
+            catch (OperationCanceledException)
+                when (leaseToken.IsCancellationRequested || _stopping.IsCancellationRequested)
             {
                 return;
             }
@@ -1455,12 +1513,36 @@ internal sealed class NatsConsumerClient(
             return;
         }
 
-        if (!await PauseGate.PauseAsync().ConfigureAwait(false))
+        ReceiveTokenState? stateToCancel = null;
+        await _pauseTransitionLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
         {
-            return;
+            if (Volatile.Read(ref _disposed) != 0 || !await PauseGate.PauseAsync().ConfigureAwait(false))
+            {
+                return;
+            }
+
+            lock (_receiveLock)
+            {
+                // Capture and ref-count this pause's generation so a concurrent ResumeAsync that replaces
+                // _receiveTokenState cannot have its new generation cancelled by this pause.
+                stateToCancel = _receiveTokenState;
+                stateToCancel.RefCount++;
+            }
+        }
+        finally
+        {
+            _pauseTransitionLock.Release();
         }
 
-        await _CancelReceives().ConfigureAwait(false);
+        try
+        {
+            await _CancelReceiveStateAsync(stateToCancel).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ReleaseReceiveTokenState(stateToCancel);
+        }
     }
 
     public async ValueTask ResumeAsync(CancellationToken cancellationToken = default)
@@ -1470,17 +1552,24 @@ internal sealed class NatsConsumerClient(
             return;
         }
 
-        if (!PauseGate.IsPaused)
+        ReceiveTokenState? stateToDispose = null;
+        await _pauseTransitionLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
         {
-            return;
+            if (Volatile.Read(ref _disposed) != 0 || !PauseGate.IsPaused)
+            {
+                return;
+            }
+
+            stateToDispose = _ResetReceiveTokenUnderLock();
+            _ = await PauseGate.ResumeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _pauseTransitionLock.Release();
         }
 
-        _ResetReceiveToken();
-
-        if (!await PauseGate.ResumeAsync().ConfigureAwait(false))
-        {
-            return;
-        }
+        stateToDispose?.Dispose();
     }
 
     public ValueTask DisposeAsync()
@@ -1647,8 +1736,21 @@ internal sealed class NatsConsumerClient(
         lock (_receiveLock)
         {
             receiveTokenState = _receiveTokenState;
+            receiveTokenState.RefCount++;
         }
 
+        try
+        {
+            await _CancelReceiveStateAsync(receiveTokenState).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ReleaseReceiveTokenState(receiveTokenState);
+        }
+    }
+
+    private static async Task _CancelReceiveStateAsync(ReceiveTokenState receiveTokenState)
+    {
         try
         {
             await receiveTokenState.Source.CancelAsync().ConfigureAwait(false);
@@ -1659,22 +1761,31 @@ internal sealed class NatsConsumerClient(
         }
     }
 
-    private void _ResetReceiveToken()
+    private ReceiveTokenState? _ResetReceiveTokenUnderLock()
     {
-        ReceiveTokenState? receiveTokenStateToDispose = null;
         lock (_receiveLock)
         {
             var previousState = _receiveTokenState;
             previousState.Retired = true;
             _receiveTokenState = new ReceiveTokenState();
 
-            if (previousState.RefCount == 0)
-            {
-                receiveTokenStateToDispose = previousState;
-            }
+            return previousState.RefCount == 0 ? previousState : null;
         }
+    }
 
-        receiveTokenStateToDispose?.Dispose();
+    private sealed class StoppingSignal : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+
+        public StoppingSignal() => Token = _cts.Token;
+
+        public CancellationToken Token { get; }
+
+        public bool IsCancellationRequested => Token.IsCancellationRequested;
+
+        public Task CancelAsync() => _cts.CancelAsync();
+
+        public void Dispose() => _cts.Dispose();
     }
 
     private void _ReleaseReceiveTokenState(ReceiveTokenState receiveTokenState)

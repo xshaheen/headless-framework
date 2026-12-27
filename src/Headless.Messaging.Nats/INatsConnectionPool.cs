@@ -84,7 +84,7 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 
             _ownsConnections = true;
             ConnectionOpts = natsOpts;
-            ServersAddress = BrokerAddressDisplay.FormatMany(opts.Servers);
+            ServersAddress = BrokerAddressDisplay.FormatMany(natsOpts.Url);
         }
 
         if (logger.IsEnabled(LogLevel.Debug))
@@ -139,7 +139,7 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 internal static partial class NatsConnectionPoolLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 3,
         EventName = "NatsConnectionPoolCreated",
         Level = LogLevel.Debug,
         Message = "NATS connection pool created with {PoolSize} connections to {Servers}."

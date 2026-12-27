@@ -686,6 +686,68 @@ public sealed class AmazonSqsConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_broker_address_for_queue_lane_before_and_after_subscribe()
+    {
+        await using var client = _CreateClientWithSqs(lane: MessageLane.Queue, queueUrl: string.Empty);
+
+        client.BrokerAddress.Name.Should().Be("aws_sqs");
+        client.BrokerAddress.Endpoint.Should().Be("localhost:4566");
+
+        const string queueUrl = "https://sqs.us-east-1.amazonaws.com/123456789/queue-orders";
+        await client.SubscribeAsync([queueUrl], AbortToken);
+
+        client.BrokerAddress.Name.Should().Be("aws_sqs");
+        client.BrokerAddress.Endpoint.Should().Be(queueUrl);
+    }
+
+    [Fact]
+    public async Task should_retry_resolving_bus_queue_url_when_first_attempt_fails()
+    {
+        await using var client = _CreateClientWithSqs(lane: MessageLane.Bus, queueUrl: string.Empty);
+        var attempts = 0;
+        _sqs.GetQueueUrlAsync("bus-test-group", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    return Task.FromException<GetQueueUrlResponse>(new AmazonSQSException("transient"));
+                }
+
+                return Task.FromResult(new GetQueueUrlResponse { QueueUrl = "https://sqs.local/1/bus-test-group" });
+            });
+
+        await FluentActions
+            .Awaiting(() => client.SubscribeAsync(["TestEvent"], AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<Exception>();
+
+        await client.SubscribeAsync(["TestEvent"], AbortToken);
+
+        await _sqs.Received(2).GetQueueUrlAsync("bus-test-group", Arg.Any<CancellationToken>());
+        client.BrokerAddress.Endpoint.Should().Be("https://sqs.local/1/bus-test-group");
+    }
+
+    [Fact]
+    public async Task should_not_create_sns_client_when_bus_listening_starts()
+    {
+        await using var client = _CreateClientWithSqs(lane: MessageLane.Bus, queueUrl: "https://sqs.local/1/bus-test");
+        _sqs.ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromCanceled<ReceiveMessageResponse>(call.Arg<CancellationToken>()));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await FluentActions
+            .Awaiting(() => client.ListeningAsync(TimeSpan.FromMilliseconds(10), cts.Token).AsTask())
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        var snsClient = typeof(AmazonSqsConsumerClient)
+            .GetField("_snsClient", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
+            .GetValue(client);
+        snsClient.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_delete_json_deserialization_error_without_redelivery()
     {
         await using var client = _CreateClientWithSqs();

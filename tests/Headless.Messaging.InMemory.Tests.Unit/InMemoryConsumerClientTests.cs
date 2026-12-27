@@ -1454,6 +1454,139 @@ public sealed class InMemoryConsumerClientTests : TestBase
         await cts.CancelAsync();
     }
 
+    [Fact]
+    public async Task should_drop_paused_delivery_without_invoking_callback_on_shutdown()
+    {
+        var client = new InMemoryConsumerClient(_queue, "paused-shutdown-group", 1);
+        await client.SubscribeAsync(["paused-shutdown-messageName"], AbortToken);
+        await client.PauseAsync(AbortToken);
+
+        var callbackCount = 0;
+        client.OnMessageCallback = (_, _) =>
+        {
+            Interlocked.Increment(ref callbackCount);
+            return Task.CompletedTask;
+        };
+
+        using var cts = new CancellationTokenSource();
+        var listening = _ListenAsync(client, cts.Token);
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        _queue.SendBus(_CreateTestMessage("msg-paused", "paused-shutdown-messageName"));
+        await _WaitForDeliveryAwaitingStartAsync(client);
+
+        // Shutdown before cancelling the listening token must drop the parked delivery instead of invoking callback.
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await cts.CancelAsync();
+        await listening.Bounded();
+
+        Volatile.Read(ref callbackCount).Should().Be(0);
+        _queue.ReadDeliveryCounts().Outstanding.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_drop_slot_waiting_delivery_without_invoking_callback_on_shutdown()
+    {
+        var client = new InMemoryConsumerClient(_queue, "slot-shutdown-group", 1);
+        await client.SubscribeAsync(["slot-shutdown-messageName"], AbortToken);
+
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliveredIds = new ConcurrentQueue<string>();
+
+        client.OnMessageCallback = async (message, sender) =>
+        {
+            deliveredIds.Enqueue(message.Id);
+            if (string.Equals(message.Id, "msg-1", StringComparison.Ordinal))
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.ConfigureAwait(false);
+            }
+
+            await client.CommitAsync(sender, AbortToken).ConfigureAwait(false);
+        };
+
+        using var cts = new CancellationTokenSource();
+        var listening = _ListenAsync(client, cts.Token);
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        _queue.SendBus(_CreateTestMessage("msg-1", "slot-shutdown-messageName"));
+        await firstEntered.Task.Bounded();
+
+        _queue.SendBus(_CreateTestMessage("msg-2", "slot-shutdown-messageName"));
+        await _WaitForDeliveryAwaitingStartAsync(client);
+
+        // Start shutdown while msg-1 holds the only slot and msg-2 is parked waiting for it.
+        var shutdownTask = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        releaseFirst.TrySetResult();
+        await shutdownTask.Bounded();
+        await cts.CancelAsync();
+        await listening.Bounded();
+
+        deliveredIds.Should().Equal("msg-1");
+        _queue.ReadDeliveryCounts().Outstanding.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_clamp_redelivery_delay_above_task_delay_limit_instead_of_dropping_message()
+    {
+        var clock = new FakeTimeProvider();
+        await using var client = new InMemoryConsumerClient(_queue, "max-delay-group", 1, redeliveryClock: clock);
+        await client.SubscribeAsync(["max-delay-messageName"], AbortToken);
+
+        var deliveries = 0;
+        var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var redelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        client.OnMessageCallback = async (_, sender) =>
+        {
+            if (Interlocked.Increment(ref deliveries) == 1)
+            {
+                await client.RejectAsync(sender, TimeSpan.MaxValue, AbortToken);
+                rejected.TrySetResult();
+                return;
+            }
+
+            await client.CommitAsync(sender, AbortToken);
+            redelivered.TrySetResult();
+        };
+
+        using var cts = new CancellationTokenSource();
+        _StartListening(client, cts.Token);
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        _queue.SendBus(_CreateTestMessage("msg-max", "max-delay-messageName"));
+        await rejected.Task.Bounded();
+
+        clock.Advance(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+
+        await redelivered.Task.Bounded(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+        Volatile.Read(ref deliveries).Should().Be(2);
+    }
+
+    private static async Task _WaitForDeliveryAwaitingStartAsync(InMemoryConsumerClient client)
+    {
+        var field = typeof(InMemoryConsumerClient).GetField(
+            "_deliveryAwaitingStart",
+            System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.DeclaredOnly
+        )!;
+
+        for (var i = 0; i < 10_000; i++)
+        {
+            if (field.GetValue(client) is not null)
+            {
+                return;
+            }
+
+            await Task.Yield();
+        }
+
+        throw new TimeoutException("Expected delivery to park in _deliveryAwaitingStart.");
+    }
+
     // The first redelivery waits about a second, jittered down by at most a quarter.
     private static readonly TimeSpan _MinFirstRedeliveryDelay = TimeSpan.FromMilliseconds(750);
     private static readonly TimeSpan _MaxFirstRedeliveryDelay = TimeSpan.FromSeconds(1);

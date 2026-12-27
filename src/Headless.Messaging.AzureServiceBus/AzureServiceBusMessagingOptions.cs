@@ -55,8 +55,8 @@ public sealed class AzureServiceBusMessagingOptions
     /// <summary>
     /// The fully-qualified Service Bus namespace hostname
     /// (for example <c>"mybus.servicebus.windows.net"</c>). Required when authenticating via
-    /// <see cref="TokenCredential"/>; ignored when <see cref="ConnectionString"/> is set.
-    /// Defaults to <see langword="null"/>.
+    /// <see cref="TokenCredential"/>; mutually exclusive with <see cref="ConnectionString"/> (setting both fails
+    /// validation). Defaults to <see langword="null"/>.
     /// </summary>
     public string? Namespace { get; set; }
 
@@ -160,6 +160,7 @@ public sealed class AzureServiceBusMessagingOptions
 
     /// <summary>
     /// Represents the Azure Active Directory token provider for Azure Managed Service Identity integration.
+    /// Requires <see cref="Namespace"/> and is mutually exclusive with <see cref="ConnectionString"/>.
     /// </summary>
     public TokenCredential? TokenCredential { get; set; }
 
@@ -204,13 +205,21 @@ public sealed class AzureServiceBusMessagingOptions
     internal void ApplyHostPrefix(string hostPrefix)
     {
         HostPrefix = hostPrefix;
-        TopicPath = AzureServiceBusPhysicalAddress.Topic(hostPrefix, TopicPath);
+        if (!string.IsNullOrWhiteSpace(TopicPath))
+        {
+            TopicPath = AzureServiceBusPhysicalAddress.Topic(hostPrefix, TopicPath);
+        }
+
         CustomProducers =
         [
-            .. CustomProducers.Select(producer => new PrefixedProducerDescriptor(
-                producer,
-                AzureServiceBusPhysicalAddress.Topic(hostPrefix, producer.TopicPath)
-            )),
+            .. CustomProducers.Select(producer =>
+                string.IsNullOrWhiteSpace(producer.TopicPath)
+                    ? producer
+                    : new PrefixedProducerDescriptor(
+                        producer,
+                        AzureServiceBusPhysicalAddress.Topic(hostPrefix, producer.TopicPath)
+                    )
+            ),
         ];
     }
 
@@ -248,14 +257,24 @@ public sealed class AzureServiceBusMessagingOptions
 
 internal sealed class AzureServiceBusMessagingOptionsValidator : AbstractValidator<AzureServiceBusMessagingOptions>
 {
+    private static readonly TimeSpan _MinAutoDeleteOnIdle = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan _MaxMessageLockDuration = TimeSpan.FromMinutes(5);
+
     public AzureServiceBusMessagingOptionsValidator()
     {
         RuleFor(x => x)
             .Must(x =>
-                !string.IsNullOrWhiteSpace(x.ConnectionString)
-                || (!string.IsNullOrWhiteSpace(x.Namespace) && x.TokenCredential is not null)
-            )
-            .WithMessage("Azure Service Bus requires either a ConnectionString or both Namespace and TokenCredential.");
+            {
+                var hasConnectionString = !string.IsNullOrWhiteSpace(x.ConnectionString);
+                var hasNamespace = !string.IsNullOrWhiteSpace(x.Namespace);
+                var hasTokenCredential = x.TokenCredential is not null;
+
+                return (hasConnectionString && !hasNamespace && !hasTokenCredential)
+                    || (!hasConnectionString && hasNamespace && hasTokenCredential);
+            })
+            .WithMessage(
+                "Azure Service Bus requires either a ConnectionString alone, or both Namespace and TokenCredential without ConnectionString."
+            );
 
         // Null falls back to the main authentication; a blank value is a configuration slip, not a request to fall back.
         RuleFor(x => x.AdministrationConnectionString)
@@ -268,6 +287,25 @@ internal sealed class AzureServiceBusMessagingOptionsValidator : AbstractValidat
         RuleFor(x => x.TopicPath).NotEmpty();
         RuleFor(x => x.PrefetchCount).GreaterThanOrEqualTo(0);
         RuleFor(x => x.SubscriptionMaxDeliveryCount).GreaterThanOrEqualTo(1);
+        RuleFor(x => x.SubscriptionAutoDeleteOnIdle)
+            .GreaterThanOrEqualTo(_MinAutoDeleteOnIdle)
+            .WithMessage("SubscriptionAutoDeleteOnIdle must be at least 5 minutes.");
+        RuleFor(x => x.SubscriptionMessageLockDuration)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(_MaxMessageLockDuration)
+            .WithMessage("SubscriptionMessageLockDuration must be greater than zero and at most 5 minutes.");
+        RuleFor(x => x.SubscriptionDefaultMessageTimeToLive)
+            .GreaterThan(TimeSpan.Zero)
+            .WithMessage("SubscriptionDefaultMessageTimeToLive must be greater than zero.");
+        RuleFor(x => x.MaxAutoLockRenewalDuration)
+            .Must(value => value >= TimeSpan.Zero || value == Timeout.InfiniteTimeSpan)
+            .WithMessage("MaxAutoLockRenewalDuration must be non-negative or Timeout.InfiniteTimeSpan.");
+        RuleFor(x => x.SessionIdleTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .When(x => x.SessionIdleTimeout.HasValue)
+            .WithMessage("SessionIdleTimeout must be greater than zero when set.");
+
+        RuleForEach(x => x.CustomProducers).ChildRules(producer => producer.RuleFor(p => p.TopicPath).NotEmpty());
 
         // A send picks its producer by message name, so a second producer for one name would leave the topic ambiguous.
         RuleFor(x => x.CustomProducers)

@@ -190,7 +190,7 @@ public sealed class KafkaConsumerClientTests : TestBase
     }
 
     [Fact]
-    public async Task should_create_only_the_concrete_topics_of_a_runtime_subscription()
+    public async Task should_create_the_topics_of_a_runtime_subscription()
     {
         var adminClient = Substitute.For<IAdminClient>();
         adminClient.CreateTopicsAsync(default!, default).ReturnsForAnyArgs(Task.CompletedTask);
@@ -200,15 +200,16 @@ public sealed class KafkaConsumerClientTests : TestBase
             provisionsTopology: true
         );
 
-        var result = await client.FetchMessageNamesAsync(["orders.created", "orders.*"], AbortToken);
+        var result = await client.FetchMessageNamesAsync(["orders.created", "orders.updated"], AbortToken);
 
-        result.Should().Contain("orders.created");
-        result.Should().Contain(x => x.StartsWith("^orders\\.", StringComparison.Ordinal));
+        result.Should().Equal("orders.created", "orders.updated");
         await adminClient
             .Received(1)
             .CreateTopicsAsync(
                 Arg.Is<IEnumerable<TopicSpecification>>(specs =>
-                    specs.Select(x => x.Name).SequenceEqual(new[] { "orders.created" }, StringComparer.Ordinal)
+                    specs
+                        .Select(x => x.Name)
+                        .SequenceEqual(new[] { "orders.created", "orders.updated" }, StringComparer.Ordinal)
                 ),
                 Arg.Any<CreateTopicsOptions>()
             );
@@ -310,6 +311,44 @@ public sealed class KafkaConsumerClientTests : TestBase
         client.Connect();
 
         capturedConfig!.IsolationLevel.Should().Be(IsolationLevel.ReadCommitted);
+    }
+
+    [Fact]
+    public void should_let_per_consumer_isolation_level_override_main_config()
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "localhost:9092",
+            MainConfig = { ["isolation.level"] = "read_uncommitted" },
+        };
+
+        var config = KafkaConsumerClient.BuildConfig(
+            options,
+            "orders",
+            new KafkaConsumerConfig(IsolationLevel.ReadCommitted)
+        );
+
+        config.IsolationLevel.Should().Be(IsolationLevel.ReadCommitted);
+    }
+
+    [Fact]
+    public void should_strip_producer_dotnet_keys_when_building_real_consumer()
+    {
+        var options = new KafkaMessagingOptions
+        {
+            Servers = "invalid-host:9092",
+            MainConfig =
+            {
+                ["dotnet.producer.enable.delivery.reports"] = "true",
+                ["dotnet.consumer.consume.result.fields"] = "all",
+                ["socket.timeout.ms"] = "100",
+            },
+        };
+
+        var config = KafkaConsumerClient.BuildConfig(options, "orders", consumerConfig: null);
+        using var consumer = new ConsumerBuilder<string, byte[]>(config).Build();
+
+        consumer.Should().NotBeNull();
     }
 
     [Fact]
@@ -598,6 +637,67 @@ public sealed class KafkaConsumerClientTests : TestBase
         await client.PauseAsync(AbortToken);
         await client.ResumeAsync(AbortToken);
         await client.ResumeAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_keep_circuit_paused_so_retry_resumes_when_consumer_resume_throws()
+    {
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        var assignment = new List<TopicPartition> { new("orders", new Partition(0)) };
+        consumer.Assignment.Returns(assignment);
+        var resumeCalls = 0;
+        consumer
+            .When(c => c.Resume(Arg.Any<IEnumerable<TopicPartition>>()))
+            .Do(_ =>
+            {
+                if (Interlocked.Increment(ref resumeCalls) == 1)
+                {
+                    throw new KafkaException(new Error(ErrorCode.Local_State, "transient resume error"));
+                }
+            });
+
+        await using var client = _CreateClient(consumer: consumer);
+        client.Connect();
+        await client.PauseAsync(AbortToken);
+
+        await FluentActions
+            .Awaiting(() => client.ResumeAsync(AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<KafkaException>();
+
+        await client.ResumeAsync(AbortToken);
+
+        resumeCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_keep_circuit_closed_so_retry_pauses_when_consumer_pause_throws()
+    {
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        var assignment = new List<TopicPartition> { new("orders", new Partition(0)) };
+        consumer.Assignment.Returns(assignment);
+        var pauseCalls = 0;
+        consumer
+            .When(c => c.Pause(Arg.Any<IEnumerable<TopicPartition>>()))
+            .Do(_ =>
+            {
+                if (Interlocked.Increment(ref pauseCalls) == 1)
+                {
+                    throw new KafkaException(new Error(ErrorCode.Local_State, "transient pause error"));
+                }
+            });
+
+        await using var client = _CreateClient(consumer: consumer);
+        client.Connect();
+
+        await FluentActions
+            .Awaiting(() => client.PauseAsync(AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<KafkaException>();
+
+        await client.PauseAsync(AbortToken);
+
+        pauseCalls.Should().Be(2);
     }
 
     [Fact]
@@ -907,6 +1007,22 @@ public sealed class KafkaConsumerClientTests : TestBase
 
         // then: the loop passed its fault check twice after the error and kept polling
         scope.Task.IsCompleted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_report_main_config_bootstrap_servers_in_broker_address()
+    {
+        var options = Options.Create(
+            new KafkaMessagingOptions
+            {
+                Servers = "default-broker:9092",
+                MainConfig = { ["bootstrap.servers"] = "override-broker:9092" },
+            }
+        );
+
+        await using var client = _CreateClient(options: options);
+
+        client.BrokerAddress.Endpoint.Should().Be("override-broker:9092");
     }
 
     private static ConsumeResult<string, byte[]> _CreateConsumeResult(

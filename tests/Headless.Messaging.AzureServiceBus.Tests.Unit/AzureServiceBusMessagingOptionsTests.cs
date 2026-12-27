@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Azure.Core;
 using Headless.Messaging.AzureServiceBus;
 
 namespace Tests;
@@ -198,5 +199,120 @@ public sealed class AzureServiceBusMessagingOptionsTests
 
         // then
         result.IsValid.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public void should_reject_mixed_authentication_modes(
+        bool setConnectionString,
+        bool setNamespace,
+        bool setTokenCredential
+    )
+    {
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString = setConnectionString
+                ? "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v"
+                : null,
+            Namespace = setNamespace ? "ns.servicebus.windows.net" : null,
+            TokenCredential = setTokenCredential ? Substitute.For<TokenCredential>() : null,
+        };
+
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_accept_namespace_with_token_credential_alone()
+    {
+        var options = new AzureServiceBusMessagingOptions
+        {
+            Namespace = "ns.servicebus.windows.net",
+            TokenCredential = Substitute.For<TokenCredential>(),
+        };
+
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_custom_producer_with_blank_topic_path(string? topicPath)
+    {
+        var options = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString = "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v",
+        };
+        options.CustomProducers.Add(new ServiceBusProducerDescriptor("Order", topicPath!));
+
+        var result = new AzureServiceBusMessagingOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_reject_out_of_range_timespan_options()
+    {
+        static AzureServiceBusMessagingOptions valid() =>
+            new()
+            {
+                ConnectionString = "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v",
+            };
+
+        var validator = new AzureServiceBusMessagingOptionsValidator();
+
+        var shortIdle = valid();
+        shortIdle.SubscriptionAutoDeleteOnIdle = TimeSpan.FromMinutes(4);
+        validator.Validate(shortIdle).IsValid.Should().BeFalse();
+
+        var zeroLock = valid();
+        zeroLock.SubscriptionMessageLockDuration = TimeSpan.Zero;
+        validator.Validate(zeroLock).IsValid.Should().BeFalse();
+
+        var longLock = valid();
+        longLock.SubscriptionMessageLockDuration = TimeSpan.FromMinutes(6);
+        validator.Validate(longLock).IsValid.Should().BeFalse();
+
+        var zeroTtl = valid();
+        zeroTtl.SubscriptionDefaultMessageTimeToLive = TimeSpan.Zero;
+        validator.Validate(zeroTtl).IsValid.Should().BeFalse();
+
+        var negativeRenewal = valid();
+        negativeRenewal.MaxAutoLockRenewalDuration = TimeSpan.FromSeconds(-5);
+        validator.Validate(negativeRenewal).IsValid.Should().BeFalse();
+
+        var zeroSessionIdle = valid();
+        zeroSessionIdle.SessionIdleTimeout = TimeSpan.Zero;
+        validator.Validate(zeroSessionIdle).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_accept_documented_boundary_timespan_options()
+    {
+        var validator = new AzureServiceBusMessagingOptionsValidator();
+
+        var infiniteRenewal = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString = "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v",
+            SubscriptionAutoDeleteOnIdle = TimeSpan.FromMinutes(5),
+            SubscriptionMessageLockDuration = TimeSpan.FromMinutes(5),
+            SubscriptionDefaultMessageTimeToLive = TimeSpan.FromSeconds(1),
+            MaxAutoLockRenewalDuration = Timeout.InfiniteTimeSpan,
+            SessionIdleTimeout = TimeSpan.FromSeconds(1),
+        };
+        validator.Validate(infiniteRenewal).IsValid.Should().BeTrue();
+
+        var zeroRenewal = new AzureServiceBusMessagingOptions
+        {
+            ConnectionString = "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=k;SharedAccessKey=v",
+            MaxAutoLockRenewalDuration = TimeSpan.Zero,
+        };
+        validator.Validate(zeroRenewal).IsValid.Should().BeTrue();
     }
 }
