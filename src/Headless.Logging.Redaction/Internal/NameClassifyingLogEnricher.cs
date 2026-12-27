@@ -23,10 +23,7 @@ internal sealed class NameClassifyingLogEnricher(ILogEnricher inner, LogProperty
         }
         finally
         {
-            // The collector outlives the call on its thread, so it lets go of this host's objects; otherwise a
-            // disposed host's provider collector and redactors stay reachable until the thread enriches again.
-            classifying.Inner = null!;
-            classifying.Redactors = null!;
+            classifying.Return();
         }
     }
 }
@@ -42,8 +39,8 @@ internal sealed class NameClassifyingStaticLogEnricher(IStaticLogEnricher inner,
 
 internal sealed class NameClassifyingTagCollector : IEnrichmentTagCollector
 {
-    // Dynamic enrichers run on every entry; one collector per thread keeps that path free of allocations. Enrichment
-    // is synchronous and does not nest, so the instance is never in use twice on one thread.
+    // Dynamic enrichers run on every entry; keeping one idle collector per thread avoids per-entry allocations.
+    // Taken out of the thread slot while in use so a nested log call on the same thread gets its own collector.
     [ThreadStatic]
     private static NameClassifyingTagCollector? _cached;
 
@@ -53,11 +50,21 @@ internal sealed class NameClassifyingTagCollector : IEnrichmentTagCollector
 
     public static NameClassifyingTagCollector Rent(IEnrichmentTagCollector inner, LogPropertyRedactors redactors)
     {
-        var collector = _cached ??= new NameClassifyingTagCollector();
+        var collector = _cached ?? new NameClassifyingTagCollector();
+        _cached = null;
         collector.Inner = inner;
         collector.Redactors = redactors;
 
         return collector;
+    }
+
+    public void Return()
+    {
+        // Let go of this host's objects before returning to the thread slot, so a disposed host's provider collector
+        // and redactors never stay reachable until the thread enriches again.
+        Inner = null!;
+        Redactors = null!;
+        _cached ??= this;
     }
 
     public void Add(string tagName, object tagValue)

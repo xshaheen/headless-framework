@@ -4,9 +4,11 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq.Expressions;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Compliance.Classification;
 using Microsoft.Extensions.Compliance.Redaction;
 
@@ -55,12 +57,12 @@ namespace Headless.Logging.Internal;
 /// </remarks>
 internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvider)
 {
-    private const int _MaxDepth = 8;
+    internal const int MaxDepth = 8;
 
     // A sequence is read this far and no further, so one log call never walks an unbounded or huge collection.
-    private const int _MaxElements = 100;
+    internal const int MaxElements = 100;
 
-    private const string _Truncated = "...";
+    internal const string Truncated = "...";
 
     // One log call looks at this many values at most, so a wide graph costs a bounded walk rather than one that grows
     // with the product of its collection sizes.
@@ -91,6 +93,68 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         && value is not (Guid or DateTimeOffset or TimeSpan or DateOnly or TimeOnly);
 
     /// <summary>
+    /// Whether <paramref name="type"/> has a classification on itself, an unshown classified member, or any own member
+    /// that is classified or not statically safe. Decided once per type.
+    /// </summary>
+    internal static bool HasOwnMembersToCheck(Type type) => _GetShape(type).HasOwnMembersToCheck;
+
+    /// <summary>
+    /// Projects a pair-sequence state when the state type itself is classified, has an unshown classified member, or
+    /// holds a classified value in one of its own members. The sequence's elements are never read, because the named
+    /// pass handles them separately.
+    /// </summary>
+    public bool TryProjectOwnMembers(object? value, out string projection)
+    {
+        projection = null!;
+
+        if (value is null || !MayNeedProjection(value))
+        {
+            return false;
+        }
+
+        Walk? walk = null;
+
+        try
+        {
+            var shape = _GetShape(value.GetType());
+
+            if (!shape.HasOwnMembersToCheck)
+            {
+                return false;
+            }
+
+            walk = _cachedWalk ?? new Walk();
+            _cachedWalk = null;
+
+            if (!_NeedsOwnMembers(value, shape, walk))
+            {
+                return false;
+            }
+
+            _ProjectOwnMembers(value, shape, walk);
+            var builder = walk.Builder;
+            projection = builder.Length > _MaxChars ? builder.ToString(0, _MaxChars) + Truncated : builder.ToString();
+
+            return true;
+        }
+#pragma warning disable CA1031 // A log call is the boundary: a state whose members, redactor, or metadata throw is replaced, never rethrown into the caller.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            projection = RedactionFailure.Text(value, ex);
+
+            return true;
+        }
+        finally
+        {
+            if (walk is not null && walk.TryReset())
+            {
+                _cachedWalk = walk;
+            }
+        }
+    }
+
+    /// <summary>
     /// Returns the projected text when <paramref name="value"/> needs one; otherwise <see langword="false"/> and no
     /// allocation.
     /// </summary>
@@ -108,24 +172,26 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return false;
         }
 
-        // A safe type is decided before any walk state is allocated, so the common case stays allocation-free.
-        var shape = _GetShape(value.GetType());
-
-        // `{@Name}` asks for the members, which a type whose ToString prints only its name would otherwise lose.
-        var expand = captured && shape.ExpandsWhenCaptured;
-
-        if ((shape.Kind == ShapeKind.Safe && !expand) || (shape.Kind == ShapeKind.Exception && !captured))
-        {
-            return false;
-        }
-
-        // The thread's walk is taken out of its slot while in use: a getter or redactor that logs projects with a
-        // walk of its own instead of clearing this one halfway through.
-        var walk = _cachedWalk ?? new Walk();
-        _cachedWalk = null;
+        Walk? walk = null;
 
         try
         {
+            // A safe type is decided before any walk state is allocated, so the common case stays allocation-free.
+            var shape = _GetShape(value.GetType());
+
+            // `{@Name}` asks for the members, which a type whose ToString prints only its name would otherwise lose.
+            var expand = captured && shape.ExpandsWhenCaptured;
+
+            if ((shape.Kind == ShapeKind.Safe && !expand) || (shape.Kind == ShapeKind.Exception && !captured))
+            {
+                return false;
+            }
+
+            // The thread's walk is taken out of its slot while in use: a getter or redactor that logs projects with a
+            // walk of its own instead of clearing this one halfway through.
+            walk = _cachedWalk ?? new Walk();
+            _cachedWalk = null;
+
             if (!expand && !_Needs(value, captured, 0, walk, inProjection: false))
             {
                 return false;
@@ -135,7 +201,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             var builder = walk.Builder;
 
             // A single long member can overshoot the budget between checks; the text is cut there.
-            projection = builder.Length > _MaxChars ? builder.ToString(0, _MaxChars) + _Truncated : builder.ToString();
+            projection = builder.Length > _MaxChars ? builder.ToString(0, _MaxChars) + Truncated : builder.ToString();
 
             return true;
         }
@@ -149,10 +215,73 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         }
         finally
         {
-            if (walk.TryReset())
+            if (walk is not null && walk.TryReset())
             {
                 _cachedWalk = walk;
             }
+        }
+    }
+
+    private static bool _NeedsOwnMembers(object value, TypeShape shape, Walk walk)
+    {
+        if (shape.Kind == ShapeKind.TypeClassified || shape.AlwaysProject)
+        {
+            return true;
+        }
+
+        walk.Seen.Add(value);
+
+        foreach (var member in shape.Members)
+        {
+            if (member.Classifications is not null)
+            {
+                return true;
+            }
+
+            if (member.StaticallySafe)
+            {
+                continue;
+            }
+
+            if (!_TryGet(member, value, walk, out var nested))
+            {
+                return true;
+            }
+
+            if (nested is not null && _Needs(nested, captured: false, depth: 1, walk, inProjection: false))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void _ProjectOwnMembers(object value, TypeShape shape, Walk walk)
+    {
+        if (shape.Kind == ShapeKind.TypeClassified)
+        {
+            walk.Builder.Append(_RedactScalar(redactorProvider.GetRedactor(shape.TypeClassifications!), value));
+
+            return;
+        }
+
+        if (!shape.IsRecord)
+        {
+            walk.Builder.Append(value.GetType().ToString());
+
+            return;
+        }
+
+        walk.Projecting.Add(value);
+
+        try
+        {
+            _ProjectComposite(value, shape, captured: false, depth: 0, walk);
+        }
+        finally
+        {
+            walk.Projecting.Remove(value);
         }
     }
 
@@ -192,8 +321,13 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
                 return true;
         }
 
+        if (shape.AlwaysProject)
+        {
+            return true;
+        }
+
         // Below the cap nothing is looked at, so a value its type does not prove safe may hold a classified member.
-        if (depth > _MaxDepth)
+        if (depth > MaxDepth)
         {
             return true;
         }
@@ -214,31 +348,6 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return true;
         }
 
-        if (shape.Kind == ShapeKind.Sequence)
-        {
-            // An enumerator that threw left elements unread, which may hold a classified member.
-            if (walk.Reads.Read((IEnumerable)value) is not { } items)
-            {
-                return true;
-            }
-
-            // Elements past the cap are not read, so they may hold a classified member: project and truncate.
-            if (items.Count > _MaxElements)
-            {
-                return true;
-            }
-
-            foreach (var item in items)
-            {
-                if (item is not null && _Needs(item, captured, depth + 1, walk, inProjection))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         foreach (var member in shape.Members)
         {
             if (member.Classifications is not null)
@@ -246,12 +355,39 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
                 return true;
             }
 
-            if (!member.StaticallySafe && _TryGet(member, value, walk, out var nested) && nested is not null)
+            if (member.StaticallySafe)
             {
-                if (_Needs(nested, captured, depth + 1, walk, inProjection))
-                {
-                    return true;
-                }
+                continue;
+            }
+
+            if (!_TryGet(member, value, walk, out var nested))
+            {
+                return true;
+            }
+
+            if (nested is not null && _Needs(nested, captured, depth + 1, walk, inProjection))
+            {
+                return true;
+            }
+        }
+
+        if (shape.Kind != ShapeKind.Sequence || shape.ElementsSafe)
+        {
+            return false;
+        }
+
+        // Elements that are not read, because the sequence computes them, its enumerator threw, or they lie past the cap,
+        // may hold a classified member.
+        if (!shape.IsMaterialized || walk.Reads.Read((IEnumerable)value) is not { } items || items.Count > MaxElements)
+        {
+            return true;
+        }
+
+        foreach (var item in items)
+        {
+            if (item is not null && _Needs(item, captured, depth + 1, walk, inProjection))
+            {
+                return true;
             }
         }
 
@@ -300,8 +436,16 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     {
         var builder = walk.Builder;
 
-        if (shape.Kind == ShapeKind.Sequence)
+        // A record prints its members even when it is a sequence.
+        if (shape is { Kind: ShapeKind.Sequence, IsRecord: false })
         {
+            if (!shape.IsMaterialized)
+            {
+                builder.Append(value.GetType().ToString());
+
+                return;
+            }
+
             if (walk.Reads.Read((IEnumerable)value) is not { } items)
             {
                 builder.Append(_EnumeratorThrew(walk.Reads, value));
@@ -309,7 +453,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
                 return;
             }
 
-            var count = Math.Min(items.Count, _MaxElements);
+            var count = Math.Min(items.Count, MaxElements);
 
             for (var i = 0; i < count; i++)
             {
@@ -345,6 +489,11 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
         foreach (var member in shape.Members)
         {
+            if (member.IsHidden)
+            {
+                continue;
+            }
+
             if (!first)
             {
                 builder.Append(", ");
@@ -412,7 +561,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
         // Below the depth cap or past the budget a value is not walked: a classified type is still redacted whole, and
         // anything else prints as its type name, never through a ToString that could print a classified member.
-        if ((depth > _MaxDepth || walk.Exhausted) && kind != ShapeKind.TypeClassified)
+        if ((depth > MaxDepth || walk.Exhausted) && kind != ShapeKind.TypeClassified)
         {
             builder.Append(value.GetType().ToString());
 
@@ -447,10 +596,17 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         var redactor = redactorProvider.GetRedactor(classifications);
         var builder = walk.Builder;
 
-        // A sequence the walk does not read is redacted as one value, from the text its type prints.
-        if (value is not IEnumerable sequence || _IsSingleValue(value) || !_IsMaterialized(value.GetType()))
+        if (value is not IEnumerable sequence || _IsSingleValue(value))
         {
             builder.Append(_RedactScalar(redactor, value));
+
+            return;
+        }
+
+        // A sequence the walk does not read prints as its type name without enumerating or calling its own ToString().
+        if (!IsMaterialized(value.GetType()))
+        {
+            builder.Append(value.GetType().ToString());
 
             return;
         }
@@ -462,7 +618,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return;
         }
 
-        var count = Math.Min(items.Count, _MaxElements);
+        var count = Math.Min(items.Count, MaxElements);
         builder.Append('[');
 
         for (var i = 0; i < count; i++)
@@ -482,9 +638,9 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     // At most the element cap is printed, then a marker when the sequence held more.
     private static void _AppendTruncation(StringBuilder builder, int read)
     {
-        if (read > _MaxElements)
+        if (read > MaxElements)
         {
-            builder.Append(", ").Append(_Truncated);
+            builder.Append(", ").Append(Truncated);
         }
     }
 
@@ -613,9 +769,12 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return TypeShape.Safe;
         }
 
-        if (_ReadClassifications(type) is { } typeClassifications)
+        if (_ReadTypeClassifications(type) is { } typeClassifications)
         {
-            return new TypeShape(ShapeKind.TypeClassified, typeClassifications, [], IsRecord: false);
+            return new TypeShape(ShapeKind.TypeClassified, typeClassifications, [], IsRecord: false)
+            {
+                HasOwnMembersToCheck = true,
+            };
         }
 
         if (WalkLeaves.IsLeaf(type))
@@ -649,69 +808,333 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return TypeShape.Exception;
         }
 
-        if (typeof(IEnumerable).IsAssignableFrom(type))
+        if (type.IsArray)
         {
-            var element = _ElementType(type);
+            return _CreateSequence(type, [], inProgress);
+        }
 
-            // A sequence of statically safe elements is safe; otherwise each element of a collection is checked by its
-            // value, and any other sequence is not read at all.
-            if (element is not null && _IsStaticallySafeDeclared(element, inProgress))
-            {
-                return TypeShape.Safe;
-            }
-
-            return _IsMaterialized(type)
-                ? new TypeShape(ShapeKind.Sequence, TypeClassifications: null, [], IsRecord: false)
+        if (_IsMemoryOrSpan(type))
+        {
+            return _IsStaticallySafeDeclared(type.GetGenericArguments()[0], inProgress)
+                ? TypeShape.Safe
                 : TypeShape.Opaque;
         }
 
-        var members = new List<MemberShape>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var allSafe = true;
+        var (members, hasDirectClassification, hasUnshownClassifiedMember, allSafe) = _CollectMembers(type, inProgress);
 
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
-        IEnumerable<MemberInfo> candidates = [.. type.GetProperties(flags), .. type.GetFields(flags)];
-
-        // Most-derived first so a member hidden with `new` appears once, as the derived declaration. The sort is
-        // stable, so within one type properties come before fields.
-        foreach (var member in candidates.OrderByDescending(m => _InheritanceDepth(m.DeclaringType)))
+        // A sequence that declares a classified member of its own is shown by its members, like any other object.
+        if (typeof(IEnumerable).IsAssignableFrom(type) && !hasDirectClassification && !hasUnshownClassifiedMember)
         {
-            if (!_IsDataMember(member) || !seen.Add(member.Name))
-            {
-                continue;
-            }
-
-            var classifications = member is PropertyInfo property
-                ? _ReadPropertyClassifications(property, type)
-                : _ReadClassifications(member);
-
-            var memberSafe = classifications is null && _IsStaticallySafeDeclared(_MemberType(member), inProgress);
-            allSafe &= memberSafe;
-            members.Add(new MemberShape(member, classifications, memberSafe, Getter: null));
+            return _CreateSequence(type, members, inProgress);
         }
 
         var expandsWhenCaptured = members.Count > 0 && _PrintsOnlyItsName(type);
 
-        // Compile member getters once per shape only when the type's members can actually be walked.
-        MemberShape[] orderedMembers =
-        [
-            .. members
-                .OrderBy(m => _InheritanceDepth(m.Member.DeclaringType))
-                .Select(m => !allSafe || expandsWhenCaptured ? m with { Getter = _CompileGetter(m.Member) } : m),
-        ];
-
-        // Base members first, as a record prints them. Reflection keeps no order between a type's fields and its
-        // properties, so a type that interleaves them prints its properties first.
         return new TypeShape(
             allSafe ? ShapeKind.Safe : ShapeKind.Members,
             TypeClassifications: null,
-            orderedMembers,
+            _InPrintOrder(members, compileGetters: !allSafe || expandsWhenCaptured),
             _IsRecord(type)
         )
         {
             ExpandsWhenCaptured = expandsWhenCaptured,
+            AlwaysProject = hasUnshownClassifiedMember,
+            HasOwnMembersToCheck = !allSafe,
         };
     }
+
+    // Base members first, as a record prints them. Reflection keeps no order between a type's fields and its properties,
+    // so a type that interleaves them prints its properties first. The getters are compiled once per shape, and only when
+    // the members can be walked.
+    private static MemberShape[] _InPrintOrder(List<MemberShape> members, bool compileGetters) =>
+        [
+            .. members
+                .OrderBy(static m => _InheritanceDepth(m.Member.DeclaringType))
+                .Select(m => compileGetters ? m with { Getter = _CompileGetter(m.Member) } : m),
+        ];
+
+    // The members of a sequence are checked by value, because a provider that calls its ToString() can print what they
+    // hold. Only a record is shown by its members; any other sequence prints as its elements and keeps the members to
+    // check.
+    private static TypeShape _CreateSequence(Type type, List<MemberShape> members, HashSet<Type> inProgress)
+    {
+        var isRecord = _IsRecord(type);
+        var elementsSafe = _HasOnlyStaticallySafeElements(type, inProgress);
+        var kept = isRecord
+            ? members
+            : members.FindAll(static m => !m.StaticallySafe && !_IsDeclaredByFramework(m.Member));
+
+        if (elementsSafe && kept.TrueForAll(static m => m.StaticallySafe))
+        {
+            return TypeShape.Safe;
+        }
+
+        var isMaterialized = IsMaterialized(type);
+
+        // Its elements are never read, so one of them could hold a classified member unnoticed.
+        if (!isMaterialized && !elementsSafe && !isRecord)
+        {
+            return kept.Count == 0
+                ? TypeShape.Opaque
+                : new TypeShape(
+                    ShapeKind.Opaque,
+                    TypeClassifications: null,
+                    _InPrintOrder(kept, compileGetters: true),
+                    IsRecord: false
+                )
+                {
+                    HasOwnMembersToCheck = true,
+                };
+        }
+
+        return new TypeShape(
+            ShapeKind.Sequence,
+            TypeClassifications: null,
+            _InPrintOrder(kept, compileGetters: true),
+            isRecord
+        )
+        {
+            ElementsSafe = elementsSafe,
+            IsMaterialized = isMaterialized,
+            HasOwnMembersToCheck = kept.Exists(static m => m.Classifications is not null || !m.StaticallySafe),
+        };
+    }
+
+    private static (
+        List<MemberShape> Members,
+        bool HasDirectClassification,
+        bool HasUnshownClassifiedMember,
+        bool AllSafe
+    ) _CollectMembers(Type type, HashSet<Type> inProgress)
+    {
+        List<MemberShape> members = [];
+        Dictionary<string, int> memberIndexes = [with(StringComparer.Ordinal)];
+        var hasDirectClassification = false;
+        var hasUnshownClassifiedMember = false;
+        var allSafe = true;
+
+        const BindingFlags publicFlags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+        const BindingFlags nonPublicFlags = BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+        // Walk most-derived first so a member hidden with `new` is shown once, as the derived declaration. The hidden
+        // declaration still counts: its classification moves to the shown member, and its value is checked. Within one
+        // type properties come before fields.
+        for (
+            var current = type;
+            current is not null && current != typeof(object) && current != typeof(ValueType);
+            current = current.BaseType
+        )
+        {
+            foreach (var property in current.GetProperties(publicFlags))
+            {
+                if (_IsRecordContract(property))
+                {
+                    continue;
+                }
+
+                if (!_IsDataMember(property))
+                {
+                    if (_ReadClassifications(property) is not null)
+                    {
+                        hasUnshownClassifiedMember = true;
+                        allSafe = false;
+                    }
+
+                    continue;
+                }
+
+                _AddPublicMember(
+                    property,
+                    type,
+                    current,
+                    inProgress,
+                    members,
+                    memberIndexes,
+                    ref hasDirectClassification,
+                    ref allSafe
+                );
+            }
+
+            foreach (var field in current.GetFields(publicFlags))
+            {
+                if (!_IsDataMember(field))
+                {
+                    if (_ReadClassifications(field) is not null)
+                    {
+                        hasUnshownClassifiedMember = true;
+                        allSafe = false;
+                    }
+
+                    continue;
+                }
+
+                _AddPublicMember(
+                    field,
+                    type,
+                    current,
+                    inProgress,
+                    members,
+                    memberIndexes,
+                    ref hasDirectClassification,
+                    ref allSafe
+                );
+            }
+
+            // A classified non-public property, indexer, explicit interface member, or field cannot be shown, so the
+            // type must always project instead of letting its own ToString() run.
+            if (!hasUnshownClassifiedMember)
+            {
+                foreach (var property in current.GetProperties(nonPublicFlags))
+                {
+                    if (_ReadClassifications(property) is not null)
+                    {
+                        hasUnshownClassifiedMember = true;
+                        allSafe = false;
+
+                        break;
+                    }
+                }
+            }
+
+            if (!hasUnshownClassifiedMember)
+            {
+                foreach (var field in current.GetFields(nonPublicFlags))
+                {
+                    if (_ReadClassifications(field) is not null)
+                    {
+                        hasUnshownClassifiedMember = true;
+                        allSafe = false;
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Classifications declared on an interface property apply to the type's public member of the same name, or
+        // force projection when the type has no public member of that name (explicit or default interface member).
+        const BindingFlags interfaceFlags =
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+        foreach (var contract in type.GetInterfaces())
+        {
+            foreach (var property in contract.GetProperties(interfaceFlags))
+            {
+                var interfaceClassifications = _ReadClassifications(property);
+
+                if (interfaceClassifications is null)
+                {
+                    continue;
+                }
+
+                if (
+                    property.GetMethod is { IsPublic: true }
+                    && property.GetIndexParameters().Length == 0
+                    && memberIndexes.TryGetValue(property.Name, out var existingIndex)
+                )
+                {
+                    var existing = members[existingIndex];
+                    var merged = existing.Classifications is { } existingClassifications
+                        ? existingClassifications.Union(interfaceClassifications)
+                        : interfaceClassifications;
+                    members[existingIndex] = existing with { Classifications = merged, StaticallySafe = false };
+                    hasDirectClassification = true;
+                    allSafe = false;
+                }
+                else
+                {
+                    hasUnshownClassifiedMember = true;
+                    allSafe = false;
+                }
+            }
+        }
+
+        return (members, hasDirectClassification, hasUnshownClassifiedMember, allSafe);
+    }
+
+    private static void _AddPublicMember(
+        MemberInfo member,
+        Type shapedType,
+        Type declaringType,
+        HashSet<Type> inProgress,
+        List<MemberShape> members,
+        Dictionary<string, int> memberIndexes,
+        ref bool hasDirectClassification,
+        ref bool allSafe
+    )
+    {
+        if (memberIndexes.TryGetValue(member.Name, out var existingIndex))
+        {
+            var hiddenClassifications = member is PropertyInfo hiddenProperty
+                ? _ReadPropertyClassifications(hiddenProperty, declaringType)
+                : _ReadClassifications(member);
+
+            if (hiddenClassifications is not null)
+            {
+                var existing = members[existingIndex];
+                var merged = existing.Classifications is { } existingClassifications
+                    ? existingClassifications.Union(hiddenClassifications)
+                    : hiddenClassifications;
+                members[existingIndex] = existing with { Classifications = merged, StaticallySafe = false };
+                hasDirectClassification = true;
+                allSafe = false;
+            }
+            else if (
+                !_IsOverrideOf(members[existingIndex].Member, member)
+                && !_IsStaticallySafeDeclared(_MemberType(member), inProgress)
+            )
+            {
+                members.Add(
+                    new MemberShape(member, Classifications: null, StaticallySafe: false, Getter: null)
+                    {
+                        IsHidden = true,
+                    }
+                );
+                allSafe = false;
+            }
+
+            return;
+        }
+
+        var classifications = member is PropertyInfo property
+            ? _ReadPropertyClassifications(property, shapedType)
+            : _ReadClassifications(member);
+
+        var memberSafe = classifications is null && _IsStaticallySafeDeclared(_MemberType(member), inProgress);
+        hasDirectClassification |= classifications is not null;
+        allSafe &= memberSafe;
+        memberIndexes[member.Name] = members.Count;
+        members.Add(new MemberShape(member, classifications, memberSafe, Getter: null));
+    }
+
+    // The members a .NET or ASP.NET Core collection declares (Comparer, Keys, SyncRoot, Root) describe its storage or
+    // repeat its elements, which are checked anyway.
+    private static bool _IsDeclaredByFramework(MemberInfo member) =>
+        member.DeclaringType?.Namespace is { } name
+        && (
+            string.Equals(name, "System", StringComparison.Ordinal)
+            || name.StartsWith("System.", StringComparison.Ordinal)
+            || name.StartsWith("Microsoft.", StringComparison.Ordinal)
+        );
+
+    // A by-ref-like span cannot be read through reflection, and a memory's elements are not its members, so the element
+    // type alone decides.
+    private static bool _IsMemoryOrSpan(Type type) =>
+        type.IsGenericType
+        && type.GetGenericTypeDefinition() is var definition
+        && (
+            definition == typeof(Memory<>)
+            || definition == typeof(ReadOnlyMemory<>)
+            || definition == typeof(Span<>)
+            || definition == typeof(ReadOnlySpan<>)
+        );
+
+    private static bool _IsOverrideOf(MemberInfo derived, MemberInfo baseMember) =>
+        derived is PropertyInfo derivedProperty
+        && baseMember is PropertyInfo baseProperty
+        && derivedProperty.GetMethod is { } derivedGet
+        && baseProperty.GetMethod is { } baseGet
+        && derivedGet.GetBaseDefinition() == baseGet.GetBaseDefinition();
 
     private static bool _IsDataMember(MemberInfo member)
     {
@@ -736,6 +1159,13 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     {
         var type = Nullable.GetUnderlyingType(declared) ?? declared;
 
+        // A slot declared as an interface or an unsealed class can hold a classified subclass or a type with classified
+        // members, so its runtime value decides.
+        if (!type.IsValueType && !type.IsSealed)
+        {
+            return false;
+        }
+
         if (_IsScalar(type))
         {
             return true;
@@ -745,26 +1175,6 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         if (inProgress.Contains(type))
         {
             return false;
-        }
-
-        if (type.IsArray || (!type.IsValueType && !type.IsSealed))
-        {
-            // A generic collection of safe elements is safe whatever the collection class.
-            if ((!type.IsArray && !typeof(IEnumerable).IsAssignableFrom(type)) || _ElementType(type) is not { } element)
-            {
-                return false;
-            }
-
-            inProgress.Add(type);
-
-            try
-            {
-                return _IsStaticallySafeDeclared(element, inProgress);
-            }
-            finally
-            {
-                inProgress.Remove(type);
-            }
         }
 
         var shape = _Shapes.TryGetValue(type, out var known) ? known : _CreateShape(type, inProgress);
@@ -792,6 +1202,12 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         // Its Directory, Parent, and Root chain reaches the depth cap, and reading its members stats the file on every
         // log call; the provider prints the path it was created with.
         || typeof(FileSystemInfo).IsAssignableFrom(type)
+        // A JSON node is text, and its Parent and Root lead from any node to the whole document.
+        || typeof(JsonNode).IsAssignableFrom(type)
+        // Headers are text, and reading a typed header parses and caches its values.
+        || type == typeof(HttpRequestHeaders)
+        || type == typeof(HttpResponseHeaders)
+        || type == typeof(HttpContentHeaders)
         // It holds no data of its own, and reading its WaitHandle allocates an event the token then keeps.
         || type == typeof(CancellationToken)
         || (Nullable.GetUnderlyingType(type) is { } underlying && _IsScalar(underlying));
@@ -809,13 +1225,13 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
     /// Whether enumerating a value of <paramref name="type"/> only reads elements it already holds. A query, an iterator,
     /// or an EF Core <c>DbSet</c> computes them on enumeration, which can run a database query or throw.
     /// </summary>
-    private static bool _IsMaterialized(Type type) => _Materialized.GetOrAdd(type, static t => _ComputeMaterialized(t));
+    internal static bool IsMaterialized(Type type) => _Materialized.GetOrAdd(type, static t => _ComputeMaterialized(t));
 
     private static readonly ConcurrentDictionary<Type, bool> _Materialized = new();
 
     private static bool _ComputeMaterialized(Type type)
     {
-        if (typeof(IQueryable).IsAssignableFrom(type))
+        if (typeof(IQueryable).IsAssignableFrom(type) || WalkLeaves.IsLeaf(type))
         {
             return false;
         }
@@ -840,17 +1256,39 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         return false;
     }
 
-    private static Type? _ElementType(Type type)
+    private static bool _HasOnlyStaticallySafeElements(Type type, HashSet<Type> inProgress)
     {
         if (type.IsArray)
         {
-            return type.GetElementType();
+            return type.GetElementType() is { } element && _IsStaticallySafeDeclared(element, inProgress);
         }
 
-        return type.GetInterfaces()
-            .Append(type)
-            .FirstOrDefault(static i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-            ?.GetGenericArguments()[0];
+        var found = false;
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+        {
+            found = true;
+
+            if (!_IsStaticallySafeDeclared(type.GetGenericArguments()[0], inProgress))
+            {
+                return false;
+            }
+        }
+
+        foreach (var contract in type.GetInterfaces())
+        {
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+            {
+                found = true;
+
+                if (!_IsStaticallySafeDeclared(contract.GetGenericArguments()[0], inProgress))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return found;
     }
 
     // The compiler adds EqualityContract to records; it is not data.
@@ -858,16 +1296,53 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         string.Equals(property.Name, "EqualityContract", StringComparison.Ordinal)
         && property.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false);
 
-    // A record whose ToString is the compiler's prints its members, so showing them hides nothing it did not show.
+    // A record (class or struct) whose ToString is the compiler's prints its members, so showing them hides nothing it
+    // did not show. Both record classes and record structs synthesize PrintMembers(StringBuilder), whereas <Clone>$ is
+    // emitted for record classes only.
     private static bool _IsRecord(Type type) =>
-        type.GetMethod("<Clone>$") is not null
+        type.GetMethod(
+            "PrintMembers",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            binder: null,
+            [typeof(StringBuilder)],
+            modifiers: null
+        )
+            is not null
         && type.GetMethod(nameof(ToString), Type.EmptyTypes) is { } toString
         && toString.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false);
+
+    /// <summary>
+    /// Whether <paramref name="type"/> overrides <see cref="object.ToString"/> (neither <see cref="object"/>'s nor
+    /// <see cref="ValueType"/>'s default), decided once per type.
+    /// </summary>
+    internal static bool HasCustomToString(Type type) =>
+        _CustomToString.GetOrAdd(type, static t => !_PrintsOnlyItsName(t));
+
+    private static readonly ConcurrentDictionary<Type, bool> _CustomToString = new();
 
     // The ToString of object and ValueType prints the type name; any override is the type's own chosen text.
     private static bool _PrintsOnlyItsName(Type type) =>
         type.GetMethod(nameof(ToString), Type.EmptyTypes)?.DeclaringType is { } declaring
         && (declaring == typeof(object) || declaring == typeof(ValueType));
+
+    private static DataClassificationSet? _ReadTypeClassifications(Type type)
+    {
+        List<DataClassification>? classifications = null;
+        _Collect(
+            Attribute.GetCustomAttributes(type, typeof(DataClassificationAttribute), inherit: true),
+            ref classifications
+        );
+
+        foreach (var contract in type.GetInterfaces())
+        {
+            _Collect(
+                Attribute.GetCustomAttributes(contract, typeof(DataClassificationAttribute), inherit: false),
+                ref classifications
+            );
+        }
+
+        return classifications is null ? null : new DataClassificationSet(classifications);
+    }
 
     private static DataClassificationSet? _ReadClassifications(MemberInfo member)
     {
@@ -889,11 +1364,10 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             Attribute.GetCustomAttributes(property, typeof(DataClassificationAttribute), inherit: true),
             ref classifications
         );
-        _CollectParameters(shapedType, property, ref classifications);
 
-        if (property.DeclaringType is { } declaring && declaring != shapedType)
+        for (var current = shapedType; current is not null && current != typeof(object); current = current.BaseType)
         {
-            _CollectParameters(declaring, property, ref classifications);
+            _CollectParameters(current, property, ref classifications);
         }
 
         return classifications is null ? null : new DataClassificationSet(classifications);
@@ -957,12 +1431,15 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         TypeClassified,
         Exception,
 
-        /// <summary>A materialized collection, read once per log call.</summary>
+        /// <summary>
+        /// A collection, read at most once per log call, or a sequence of safe elements whose own members have to be
+        /// checked.
+        /// </summary>
         Sequence,
 
         /// <summary>
-        /// A sequence that is not a collection, or a type whose members have effects; it is never read and prints as its
-        /// type name.
+        /// A sequence that is not a collection and could hold a classified element, or a type whose members have effects;
+        /// it is never read and prints as its type name.
         /// </summary>
         Opaque,
         Members,
@@ -991,6 +1468,28 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         /// only its name.
         /// </summary>
         public bool ExpandsWhenCaptured { get; init; }
+
+        /// <summary>
+        /// The type has a classified member that cannot be shown, which its own <c>ToString()</c> could print.
+        /// </summary>
+        public bool AlwaysProject { get; init; }
+
+        /// <summary>
+        /// Every element type of a <see cref="ShapeKind.Sequence"/> is statically safe, so the check skips its elements.
+        /// </summary>
+        public bool ElementsSafe { get; init; }
+
+        /// <summary>
+        /// The elements of a <see cref="ShapeKind.Sequence"/> can be read. When they cannot and the sequence needs
+        /// projection, it prints as its type name, or by its members when it is a record.
+        /// </summary>
+        public bool IsMaterialized { get; init; }
+
+        /// <summary>
+        /// The type itself is classified, has an unshown classified member, or declares an own member that is
+        /// classified or not statically safe.
+        /// </summary>
+        public bool HasOwnMembersToCheck { get; init; }
     }
 
     // The elements a collection gave, or the name of the exception its enumerator threw.
@@ -1017,7 +1516,13 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         DataClassificationSet? Classifications,
         bool StaticallySafe,
         Func<object, object?>? Getter
-    );
+    )
+    {
+        /// <summary>
+        /// A derived type hides this member with <see langword="new"/>: its value is checked and never shown.
+        /// </summary>
+        public bool IsHidden { get; init; }
+    }
 
     // The elements each collection gave during one log call, so detection and rendering see the same elements even
     // when another thread changes the collection between them, and each collection is enumerated once. A logged
@@ -1056,7 +1561,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
                     items.Add(item);
 
                     // One element past the cap is enough to know the sequence was cut.
-                    if (items.Count > _MaxElements)
+                    if (items.Count > MaxElements)
                     {
                         break;
                     }
@@ -1137,14 +1642,16 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 }
 
 /// <summary>
-/// Whether a message state of type <typeparamref name="TState"/> can carry an object at all, decided once per type, so
-/// a state built from scalars only is never boxed to look.
+/// Whether a message state of type <typeparamref name="TState"/> can carry an object or own classified members,
+/// decided once per type, so ordinary struct states are never boxed to look.
 /// </summary>
 internal static class LogStateShape<TState>
 {
-    public static readonly bool MayCarryObjects = _Compute(typeof(TState));
+    public static readonly bool MayCarryObjects = _ComputeMayCarryObjects(typeof(TState));
 
-    private static bool _Compute(Type type)
+    public static readonly bool MayHaveOwnClassifiedMembers = _ComputeMayHaveOwnClassifiedMembers(typeof(TState));
+
+    private static bool _ComputeMayCarryObjects(Type type)
     {
         // A reference-type state is read without boxing, so it is always looked at.
         if (!type.IsValueType)
@@ -1152,7 +1659,37 @@ internal static class LogStateShape<TState>
             return true;
         }
 
-        // Microsoft's LoggerMessage.Define states are generic structs over the message's argument types.
-        return !type.IsGenericType || !type.GetGenericArguments().All(ClassifiedObjectProjection.IsStaticallySafe);
+        try
+        {
+            // Microsoft's LoggerMessage.Define states are generic structs over the message's argument types.
+            return !type.IsGenericType || !type.GetGenericArguments().All(ClassifiedObjectProjection.IsStaticallySafe);
+        }
+#pragma warning disable CA1031 // A type whose classification attribute throws fails closed so TryProject can contain it.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            return true;
+        }
+    }
+
+    private static bool _ComputeMayHaveOwnClassifiedMembers(Type type)
+    {
+        // Reference types are inspected by runtime type without boxing; value types decide once here so ordinary
+        // struct states (FormattedLogValues, LoggerMessage.Define structs) are never boxed for the question.
+        if (!type.IsValueType)
+        {
+            return true;
+        }
+
+        try
+        {
+            return ClassifiedObjectProjection.HasOwnMembersToCheck(type);
+        }
+#pragma warning disable CA1031 // A type whose classification attribute throws fails closed so TryProjectOwnMembers can contain it.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            return true;
+        }
     }
 }

@@ -28,9 +28,12 @@ internal sealed class LogPropertyRedactors(FrozenDictionary<string, Redactor> re
     ) => Redactors.TryGetValue(name, out redactor);
 
     /// <summary>
-    /// Redacts a value found under a classified name: a collection element by element, anything else, a string or
-    /// buffer included, as one value, so the result is a string or a string array whatever the value's type. A value
-    /// whose enumeration, text, or redactor throws becomes a placeholder naming the exception type.
+    /// Redacts a value found under a classified name: a materialized collection element by element up to
+    /// <see cref="ClassifiedObjectProjection.MaxElements"/> (with <see cref="ClassifiedObjectProjection.Truncated"/>
+    /// appended when more elements exist), a non-materialized sequence as its type name without enumerating or calling
+    /// its own <c>ToString()</c>, and anything else, a string or buffer included, as one value, so the result is a
+    /// string or a string array whatever the value's type. A value whose enumeration, text, or redactor throws becomes
+    /// a placeholder naming the exception type.
     /// </summary>
     public static object Redact(Redactor redactor, object value)
     {
@@ -50,10 +53,22 @@ internal sealed class LogPropertyRedactors(FrozenDictionary<string, Redactor> re
     {
         if (value is IEnumerable items && !IsSingleValue(value))
         {
+            if (!ClassifiedObjectProjection.IsMaterialized(value.GetType()))
+            {
+                return value.GetType().ToString();
+            }
+
             List<string> redacted = [];
 
             foreach (var item in items)
             {
+                if (redacted.Count >= ClassifiedObjectProjection.MaxElements)
+                {
+                    redacted.Add(ClassifiedObjectProjection.Truncated);
+
+                    break;
+                }
+
                 redacted.Add(item is null ? NullText : _RedactScalar(redactor, item));
             }
 
