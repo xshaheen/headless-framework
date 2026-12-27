@@ -13,6 +13,17 @@ internal static class CatalogEmitter
 {
     private const string _GeneratorName = "Headless.Generator.Resources";
 
+    private static readonly HashSet<string> _SystemObjectMembers =
+    [
+        with(StringComparer.Ordinal),
+        "Equals",
+        "ReferenceEquals",
+        "ToString",
+        "GetHashCode",
+        "GetType",
+        "MemberwiseClone",
+    ];
+
     public static void EmitCatalog(
         SourceProductionContext context,
         CatalogEmitModel catalog,
@@ -124,30 +135,72 @@ internal static class CatalogEmitter
             return;
         }
 
-        var selectedSet =
-            target.SelectedCatalogFullNames.Count > 0
-                ? new HashSet<string>(target.SelectedCatalogFullNames, StringComparer.Ordinal)
-                : null;
+        List<CatalogEmitModel> matchingCatalogs;
+        if (target.SelectedCatalogFullNames.Count == 0)
+        {
+            matchingCatalogs = [.. catalogs.Where(c => c.Errors is not null)];
+        }
+        else
+        {
+            var errorCatalogs = catalogs.Where(c => c.Errors is not null).ToList();
+            var matchedIndices = new HashSet<int>();
 
-        var matchingCatalogs = catalogs
-            .Where(c =>
+            foreach (var selector in target.SelectedCatalogFullNames)
             {
-                if (c.Errors is null)
+                // Semicolon separates ordered lexical scope levels; stop at the first scope that matches a catalog.
+                foreach (var scope in selector.Split(';'))
                 {
-                    return false;
-                }
+                    if (scope.Length == 0)
+                    {
+                        continue;
+                    }
 
-                if (selectedSet is null)
+                    var exactCandidates = new HashSet<string>(StringComparer.Ordinal);
+                    var wildcardCandidates = new HashSet<string>(StringComparer.Ordinal);
+
+                    foreach (var candidate in scope.Split(','))
+                    {
+                        if (candidate.StartsWith("*", StringComparison.Ordinal))
+                        {
+                            wildcardCandidates.Add(candidate.Substring(1));
+                        }
+                        else if (candidate.Length > 0)
+                        {
+                            exactCandidates.Add(candidate);
+                        }
+                    }
+
+                    var matchedInScope = false;
+                    for (var i = 0; i < errorCatalogs.Count; i++)
+                    {
+                        var c = errorCatalogs[i];
+                        var fullName = string.IsNullOrEmpty(c.Namespace)
+                            ? c.Errors!.ClassName
+                            : $"{c.Namespace}.{c.Errors!.ClassName}";
+
+                        if (exactCandidates.Contains(fullName) || wildcardCandidates.Contains(c.Errors!.ClassName))
+                        {
+                            matchedIndices.Add(i);
+                            matchedInScope = true;
+                        }
+                    }
+
+                    if (matchedInScope)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            matchingCatalogs = [];
+            for (var i = 0; i < errorCatalogs.Count; i++)
+            {
+                if (matchedIndices.Contains(i))
                 {
-                    return true;
+                    matchingCatalogs.Add(errorCatalogs[i]);
                 }
-
-                var fullName = string.IsNullOrEmpty(c.Namespace)
-                    ? c.Errors.ClassName
-                    : $"{c.Namespace}.{c.Errors.ClassName}";
-                return selectedSet.Contains(fullName) || selectedSet.Contains("*" + c.Errors.ClassName);
-            })
-            .ToList();
+            }
+        }
 
         var sb = new SourceCodeBuilder();
         sb.AppendSourceHeader(_GeneratorName);
@@ -301,7 +354,11 @@ internal static class CatalogEmitter
         HashSet<string> partialOverrides
     )
     {
-        sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        if (section.EmitGeneratedCodeAttribute)
+        {
+            sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        }
+
         sb.AppendLine($"{catalog.Visibility} static partial class {section.ClassName}");
         sb.OpenBracket();
 
@@ -312,7 +369,7 @@ internal static class CatalogEmitter
         if (section.Kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages)
         {
             sb.AppendSummary($"Machine-readable wire codes for <see cref=\"{section.ClassName}\"/>.");
-            sb.AppendLine("public static class Codes");
+            sb.AppendLine("public static partial class Codes");
             sb.OpenBracket();
             _EmitCodesNode(sb, section.Root);
             sb.CloseBracket();
@@ -349,8 +406,9 @@ internal static class CatalogEmitter
             }
 
             sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
+            var constNew = _SystemObjectMembers.Contains(entry.MemberName) ? "new " : string.Empty;
             sb.AppendLine(
-                $"public const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
+                $"public {constNew}const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
             );
             first = false;
         }
@@ -362,7 +420,8 @@ internal static class CatalogEmitter
                 sb.NewLine();
             }
 
-            sb.AppendLine($"public static class {child.Name}");
+            var classNew = _SystemObjectMembers.Contains(child.Name) ? "new " : string.Empty;
+            sb.AppendLine($"public {classNew}static partial class {child.Name}");
             sb.OpenBracket();
             _EmitCodesNode(sb, child);
             sb.CloseBracket();
@@ -413,7 +472,8 @@ internal static class CatalogEmitter
                 sb.NewLine();
             }
 
-            sb.AppendLine($"public static partial class {child.Name}");
+            var classNew = _SystemObjectMembers.Contains(child.Name) ? "new " : string.Empty;
+            sb.AppendLine($"public {classNew}static partial class {child.Name}");
             sb.OpenBracket();
             _EmitMembersNode(
                 sb,
@@ -603,7 +663,8 @@ internal static class CatalogEmitter
             return;
         }
 
-        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+        var hasAncestorOfNeutral = _HasAncestorOfNeutral(localized, neutral.Culture);
+        var hasRegional = hasAncestorOfNeutral || localized.Exists(t => t.Culture.IndexOf('-') >= 0);
 
         if (!hasRegional)
         {
@@ -624,6 +685,16 @@ internal static class CatalogEmitter
         // Multi-level fallback: walk CultureInfo.Parent chain (e.g., ar-EG -> ar -> neutral) with zero allocations.
         sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
+
+        if (hasAncestorOfNeutral)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(neutral.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine("break;");
+            sb.CloseBracket();
+        }
 
         foreach (var tmpl in localized)
         {
@@ -654,7 +725,8 @@ internal static class CatalogEmitter
             return;
         }
 
-        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+        var hasAncestorOfNeutral = _HasAncestorOfNeutral(localized, neutral.Culture);
+        var hasRegional = hasAncestorOfNeutral || localized.Exists(t => t.Culture.IndexOf('-') >= 0);
 
         if (!hasRegional)
         {
@@ -676,6 +748,16 @@ internal static class CatalogEmitter
         sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
 
+        if (hasAncestorOfNeutral)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(neutral.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine("break;");
+            sb.CloseBracket();
+        }
+
         foreach (var tmpl in localized)
         {
             sb.AppendLine(
@@ -689,6 +771,29 @@ internal static class CatalogEmitter
 
         sb.CloseBracket();
         sb.AppendLine($"{target} = __resolved ?? {renderExpr(neutral)};");
+    }
+
+    private static bool _HasAncestorOfNeutral(List<LocaleTemplateModel> localized, string neutralCulture)
+    {
+        if (string.IsNullOrEmpty(neutralCulture) || neutralCulture.IndexOf('-') < 0)
+        {
+            return false;
+        }
+
+        foreach (var tmpl in localized)
+        {
+            if (
+                tmpl.Culture.Length > 0
+                && tmpl.Culture.Length < neutralCulture.Length
+                && neutralCulture[tmpl.Culture.Length] == '-'
+                && neutralCulture.StartsWith(tmpl.Culture, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string _RenderInterpolatedTemplate(
@@ -775,7 +880,7 @@ internal static class CatalogEmitter
                     sb.Append("}}");
                     break;
                 default:
-                    if (char.IsControl(ch))
+                    if (char.IsControl(ch) || ch is '\u0085' or '\u2028' or '\u2029')
                     {
                         sb.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
                     }
@@ -801,8 +906,25 @@ internal static class CatalogEmitter
                 case '\\':
                     sb.Append("\\\\");
                     break;
+                case '\r':
+                    sb.Append("\\r");
+                    break;
+                case '\n':
+                    sb.Append("\\n");
+                    break;
+                case '\t':
+                    sb.Append("\\t");
+                    break;
                 default:
-                    sb.Append(ch);
+                    if (char.IsControl(ch) || ch is '\u0085' or '\u2028' or '\u2029')
+                    {
+                        sb.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                    }
+
                     break;
             }
         }
@@ -841,6 +963,9 @@ internal static class CatalogEmitter
             .Replace("<", "&lt;")
             .Replace(">", "&gt;")
             .Replace('\r', ' ')
-            .Replace('\n', ' ');
+            .Replace('\n', ' ')
+            .Replace('\u0085', ' ')
+            .Replace('\u2028', ' ')
+            .Replace('\u2029', ' ');
     }
 }

@@ -14,7 +14,7 @@ namespace MyApp.Billing;
 public static partial class BillingErrors
 {
     /// <summary>Machine-readable wire codes for <see cref="BillingErrors"/>.</summary>
-    public static class Codes
+    public static partial class Codes
     {
         /// <summary>Wire code <c>billing:card_expired</c>: Card is expired.</summary>
         public const string CardExpired = "billing:card_expired";

@@ -45,7 +45,8 @@ internal sealed record CatalogParameterModel(
     string EscapedParameterName,
     string GenericTypeName,
     bool IsParam,
-    bool IsPluralCount
+    bool IsPluralCount,
+    string RawName = ""
 );
 
 internal sealed record TemplateSegmentModel(bool IsPlaceholder, string LiteralOrName, int? Alignment, string? Format);
@@ -85,7 +86,12 @@ internal sealed record CatalogNodeModel(
     EquatableArray<CatalogNodeModel> Children
 );
 
-internal sealed record CatalogSectionModel(CatalogSectionKind Kind, string ClassName, CatalogNodeModel Root);
+internal sealed record CatalogSectionModel(
+    CatalogSectionKind Kind,
+    string ClassName,
+    CatalogNodeModel Root,
+    bool EmitGeneratedCodeAttribute = true
+);
 
 internal sealed record CatalogEmitModel(
     string HintNameBase,

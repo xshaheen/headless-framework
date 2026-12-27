@@ -14,9 +14,9 @@ namespace MyApp.Orders;
 public static partial class OrderErrors
 {
     /// <summary>Machine-readable wire codes for <see cref="OrderErrors"/>.</summary>
-    public static class Codes
+    public static partial class Codes
     {
-        public static class Payment
+        public static partial class Payment
         {
             /// <summary>Wire code <c>order:payment:retry_limit_exceeded</c>: Too many attempts ({@maxAttempts}). Try again in {wait}.</summary>
             public const string RetryLimitExceeded = "order:payment:retry_limit_exceeded";

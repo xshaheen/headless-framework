@@ -3842,7 +3842,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX001
 
-**Error.** A resource catalog file is not valid JSON, or a value has the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
+**Error.** A resource catalog file is not valid JSON (including nesting deeper than 64, unpaired UTF-16 surrogates, or non-ASCII digits), duplicates a culture file in the same catalog group, uses an invalid `visibility` value, or has a value with the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
 
 **Wrong**
 
@@ -3977,7 +3977,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX006
 
-**Error.** A placeholder is malformed: positional (`{0}`), empty, unclosed, or with a bad alignment or format. Use named placeholders and write a literal brace as `{{` or `}}`.
+**Error.** A placeholder is malformed: positional (`{0}`), empty, underscore-only (`{_}`), unclosed, colliding with another placeholder after camelCase normalization (`{Name}` and `{name}`), or with a bad alignment or format. Use named placeholders and write a literal brace as `{{` or `}}`.
 
 **Wrong**
 
@@ -4037,7 +4037,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX009
 
-**Error.** A plural entry is invalid: `$plural` must name a parameter, the categories are `zero`, `one`, `two`, `few`, `many`, and `other`, each must be a string, and `other` is required.
+**Error.** A plural entry is invalid: `$plural` must name a parameter, the categories are `zero`, `one`, `two`, `few`, `many`, and `other`, each category must be supported by the locale's CLDR rule (with `zero` allowed on every locale as an exact-`0` override), each value must be a string, and `other` is required.
 
 **Wrong**
 
@@ -4087,7 +4087,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX011
 
-**Error.** A key produces a C# name that clashes with another key, with its enclosing class, or with the reserved `Codes` class, or that is not a valid identifier. Two entries clash also when they are under different [error kinds](#hresx016).
+**Error.** A key produces a C# name that clashes with another key (including across catalogs sharing a namespace and base name), with its enclosing class, or with the reserved `Codes` class, or that is not a valid identifier. Two entries clash also when they are under different [error kinds](#hresx016).
 
 **Wrong**
 
@@ -4107,7 +4107,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX012
 
-**Warning.** A locale file's `AdditionalFiles` item sets `Namespace`, `ClassName`, `Prefix`, `Visibility`, or `CodeSeparator` differently from the neutral file's. Only the neutral file's value is used.
+**Warning.** A locale file sets JSON or `AdditionalFiles` metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, or `CodeSeparator`) differently from the neutral file's effective value. Only the neutral file's value is used.
 
 **Wrong**
 

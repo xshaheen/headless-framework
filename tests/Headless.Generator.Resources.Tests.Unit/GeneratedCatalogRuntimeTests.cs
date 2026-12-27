@@ -490,4 +490,652 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             .IsOptional.Should()
             .BeFalse();
     }
+
+    [Fact]
+    public void should_merge_multiple_catalogs_sharing_namespace_and_base_name_with_distinct_members()
+    {
+        const string firstJson = """
+            {
+              "name": "Order",
+              "prefix": "order_a",
+              "namespace": "SharedCatalogDemo",
+              "errors": {
+                "conflict": {
+                  "first_failed": "First failed."
+                },
+                "payment": {
+                  "conflict": {
+                    "card_declined": "Card declined."
+                  }
+                }
+              }
+            }
+            """;
+
+        const string secondJson = """
+            {
+              "name": "Order",
+              "prefix": "order_b",
+              "namespace": "SharedCatalogDemo",
+              "errors": {
+                "conflict": {
+                  "second_failed": "Second failed."
+                },
+                "payment": {
+                  "conflict": {
+                    "wallet_empty": "Wallet empty."
+                  }
+                }
+              }
+            }
+            """;
+
+        const string partialOverride = """
+            using Headless.Primitives;
+
+            namespace SharedCatalogDemo;
+
+            public static partial class OrderErrors
+            {
+                public static ConflictError FirstFailed(string detail) =>
+                    _FirstFailed().WithParam("detail", detail);
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [("/proj/A/Orders.en.res.json", firstJson), ("/proj/B/Orders.en.res.json", secondJson)],
+            csharpSources: [("/proj/OrderErrors.Partial.cs", partialOverride)]
+        );
+
+        var orderErrors = loaded.Assembly.GetType("SharedCatalogDemo.OrderErrors", throwOnError: true)!;
+        var codes = orderErrors.GetNestedType("Codes", BindingFlags.Public)!;
+        var paymentCodes = codes.GetNestedType("Payment", BindingFlags.Public)!;
+
+        codes.GetField("FirstFailed")!.GetRawConstantValue().Should().Be("order_a:first_failed");
+        codes.GetField("SecondFailed")!.GetRawConstantValue().Should().Be("order_b:second_failed");
+        paymentCodes.GetField("CardDeclined")!.GetRawConstantValue().Should().Be("order_a:payment:card_declined");
+        paymentCodes.GetField("WalletEmpty")!.GetRawConstantValue().Should().Be("order_b:payment:wallet_empty");
+
+        var overridden = (ConflictError)orderErrors.GetMethod("FirstFailed", [typeof(string)])!.Invoke(null, ["ctx"])!;
+        overridden.Code.Should().Be("order_a:first_failed");
+        overridden.Params.Should().ContainKey("detail").WhoseValue.Should().Be("ctx");
+    }
+
+    [Fact]
+    public void should_compile_translations_and_format_specifiers_with_unicode_line_separators()
+    {
+        const string json = """
+            {
+              "name": "LineSep",
+              "prefix": "linesep",
+              "namespace": "LineSepDemo",
+              "errors": {
+                "conflict": {
+                  "plain_sep": "LineA\u2028LineB\u2029LineC\u0085End",
+                  "param_sep": "LineA\u2028{value}\u2029LineB\u0085End",
+                  "fmt_sep": "Amt: {amount:0\u20280}"
+                }
+              }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [("/proj/LineSep.res.json", json)]
+        );
+
+        var errorsType = loaded.Assembly.GetType("LineSepDemo.LineSepErrors", throwOnError: true)!;
+
+        var plain = (ConflictError)
+            errorsType.GetMethod("PlainSep", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.InvariantCulture])!;
+        plain.Message.Should().Be("LineA\u2028LineB\u2029LineC\u0085End");
+
+        var paramMethod = errorsType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "ParamSep", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+        var paramErr = (ConflictError)
+            paramMethod.Invoke(null, ["X", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
+        paramErr.Message.Should().Be("LineA\u2028X\u2029LineB\u0085End");
+
+        var fmtMethod = errorsType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "FmtSep", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(int));
+        var fmtErr = (ConflictError)
+            fmtMethod.Invoke(null, [42, CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
+        fmtErr.Message.Should().Be("Amt: 4\u20282");
+    }
+
+    [Fact]
+    public void should_match_regional_neutral_culture_before_parent_language_sibling()
+    {
+        const string enUsJson = """
+            {
+              "name": "RegionalNeutral",
+              "prefix": "rn",
+              "namespace": "RegionalNeutralDemo",
+              "errors": {
+                "conflict": {
+                  "color": "Color {item}."
+                }
+              },
+              "text": {
+                "label": "US label"
+              }
+            }
+            """;
+
+        const string enJson = """
+            {
+              "errors": {
+                "color": "Colour {item}."
+              },
+              "text": {
+                "label": "Base EN label"
+              }
+            }
+            """;
+
+        const string arEgJson = """
+            {
+              "errors": {
+                "color": "لون {item}."
+              },
+              "text": {
+                "label": "تسمية مصرية"
+              }
+            }
+            """;
+
+        var globalOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["build_property.HeadlessResourcesNeutralCulture"] = "en-US",
+        };
+
+        // Case 1: only base sibling "en" alongside regional neutral "en-US" (no '-' in siblings)
+        using (
+            var loadedBaseOnly = ResourceGeneratorTestHarness.CompileAndLoad(
+                additionalFiles: [("/proj/Regional.en-US.res.json", enUsJson), ("/proj/Regional.en.res.json", enJson)],
+                globalOptions: globalOptions
+            )
+        )
+        {
+            var textType = loadedBaseOnly.Assembly.GetType(
+                "RegionalNeutralDemo.RegionalNeutralText",
+                throwOnError: true
+            )!;
+            var label = textType.GetMethod("Label", [typeof(CultureInfo)])!;
+
+            label.Invoke(null, [CultureInfo.GetCultureInfo("en-US")]).Should().Be("US label");
+            label.Invoke(null, [CultureInfo.GetCultureInfo("en-GB")]).Should().Be("Base EN label");
+            label.Invoke(null, [CultureInfo.GetCultureInfo("en")]).Should().Be("Base EN label");
+            label.Invoke(null, [CultureInfo.GetCultureInfo("fr-FR")]).Should().Be("US label");
+
+            var errorsType = loadedBaseOnly.Assembly.GetType(
+                "RegionalNeutralDemo.RegionalNeutralErrors",
+                throwOnError: true
+            )!;
+            var color = errorsType
+                .GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Single(m => string.Equals(m.Name, "Color", StringComparison.Ordinal))
+                .MakeGenericMethod(typeof(string));
+
+            var usErr = (ConflictError)
+                color.Invoke(null, ["box", CultureInfo.GetCultureInfo("en-US"), CultureInfo.InvariantCulture])!;
+            var gbErr = (ConflictError)
+                color.Invoke(null, ["box", CultureInfo.GetCultureInfo("en-GB"), CultureInfo.InvariantCulture])!;
+
+            usErr.Message.Should().Be("Color box.");
+            gbErr.Message.Should().Be("Colour box.");
+        }
+
+        // Case 2: also has another regional sibling "ar-EG" (Parent loop path)
+        using (
+            var loadedWithRegional = ResourceGeneratorTestHarness.CompileAndLoad(
+                additionalFiles:
+                [
+                    ("/proj/Regional.en-US.res.json", enUsJson),
+                    ("/proj/Regional.en.res.json", enJson),
+                    ("/proj/Regional.ar-EG.res.json", arEgJson),
+                ],
+                globalOptions: globalOptions
+            )
+        )
+        {
+            var textType = loadedWithRegional.Assembly.GetType(
+                "RegionalNeutralDemo.RegionalNeutralText",
+                throwOnError: true
+            )!;
+            var label = textType.GetMethod("Label", [typeof(CultureInfo)])!;
+
+            label.Invoke(null, [CultureInfo.GetCultureInfo("en-US")]).Should().Be("US label");
+            label.Invoke(null, [CultureInfo.GetCultureInfo("en-GB")]).Should().Be("Base EN label");
+            label.Invoke(null, [CultureInfo.GetCultureInfo("ar-EG")]).Should().Be("تسمية مصرية");
+        }
+    }
+
+    [Fact]
+    public void should_compile_parameterized_errors_and_messages_with_description_placeholder()
+    {
+        const string json = """
+            {
+              "name": "DescParam",
+              "prefix": "desc",
+              "namespace": "DescParamDemo",
+              "errors": {
+                "validation": {
+                  "invalid_item": "Invalid description: {@description}",
+                  "invalid_message": "Invalid message: {@message}"
+                }
+              },
+              "messages": {
+                "updated": "Updated description: {description}"
+              }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [("/proj/DescParam.res.json", json)]
+        );
+
+        var errorsType = loaded.Assembly.GetType("DescParamDemo.DescParamErrors", throwOnError: true)!;
+        var invalidItem = errorsType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "InvalidItem", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+
+        var err = (ValidationError)
+            invalidItem.Invoke(null, ["too short", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
+        err.Message.Should().Be("Invalid description: too short");
+        err.Params.Should().ContainKey("description").WhoseValue.Should().Be("too short");
+
+        var invalidMessage = errorsType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "InvalidMessage", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+
+        var msgErr = (ValidationError)
+            invalidMessage.Invoke(null, ["blank", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
+        msgErr.Message.Should().Be("Invalid message: blank");
+        msgErr.Params.Should().ContainKey("message").WhoseValue.Should().Be("blank");
+
+        var messagesType = loaded.Assembly.GetType("DescParamDemo.DescParamMessages", throwOnError: true)!;
+        var updated = messagesType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "Updated", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+
+        var msg = (MessageDescriptor)
+            updated.Invoke(null, ["saved", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
+        msg.Description.Should().Be("Updated description: saved");
+    }
+
+    [Fact]
+    public void should_allow_sparse_regional_override_of_neutral_culture_without_HRESX003()
+    {
+        const string enJson = """
+            {
+              "name": "Locale",
+              "prefix": "loc",
+              "namespace": "SparseNeutralDemo",
+              "text": {
+                "color": "Color",
+                "items": {
+                  "$plural": "count",
+                  "one": "1 item",
+                  "other": "{count} items"
+                }
+              }
+            }
+            """;
+
+        const string enGbJson = """
+            {
+              "text": {
+                "color": "Colour"
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/Locale.en.res.json", enJson), ("/proj/Locale.en-GB.res.json", enGbJson)]
+        );
+        diagnostics.Should().BeEmpty();
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [("/proj/Locale.en.res.json", enJson), ("/proj/Locale.en-GB.res.json", enGbJson)]
+        );
+
+        var textType = loaded.Assembly.GetType("SparseNeutralDemo.LocaleText", throwOnError: true)!;
+        var color = textType.GetMethod("Color", [typeof(CultureInfo)])!;
+        var items = textType.GetMethod("Items", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
+
+        color.Invoke(null, [CultureInfo.GetCultureInfo("en-GB")]).Should().Be("Colour");
+        color.Invoke(null, [CultureInfo.GetCultureInfo("en-US")]).Should().Be("Color");
+        items
+            .Invoke(null, [3L, CultureInfo.GetCultureInfo("en-GB"), CultureInfo.InvariantCulture])
+            .Should()
+            .Be("3 items");
+    }
+
+    [Fact]
+    public void should_compile_without_CS0108_warnings_when_keys_match_system_object_members()
+    {
+        const string json = """
+            {
+              "name": "ObjectMembers",
+              "prefix": "obj",
+              "namespace": "ObjectMembersDemo",
+              "errors": {
+                "conflict": {
+                  "equals": "Equals error.",
+                  "to_string": "ToString error.",
+                  "get_hash_code": "GetHashCode error.",
+                  "get_type": "GetType error.",
+                  "reference_equals": "ReferenceEquals error.",
+                  "finalize": "Finalize error."
+                },
+                "memberwise_clone": {
+                  "conflict": {
+                    "inner": "Inner error."
+                  }
+                }
+              },
+              "messages": {
+                "equals": {
+                  "done": "Nested equals message."
+                }
+              },
+              "text": {
+                "get_type": {
+                  "label": "Nested get_type text."
+                },
+                "reference_equals": "ReferenceEquals text."
+              }
+            }
+            """;
+
+        var (_, outputCompilation, genDiagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/ObjectMembers.res.json", json)]
+        );
+
+        genDiagnostics.Should().BeEmpty();
+
+        var strictDiagnostics = outputCompilation
+            .GetDiagnostics(AbortToken)
+            .Where(d =>
+                d.Severity
+                    is Microsoft.CodeAnalysis.DiagnosticSeverity.Error
+                        or Microsoft.CodeAnalysis.DiagnosticSeverity.Warning
+            )
+            .Where(d => d.Id is "CS0108" or "CS0109" || d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
+            .ToList();
+
+        strictDiagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_treat_non_culture_two_letter_stems_as_bare_catalogs_and_accept_three_letter_bcp47_locales()
+    {
+        const string uiJson = """
+            {
+              "namespace": "StemDemo",
+              "text": {
+                "title": "Dashboard UI"
+              }
+            }
+            """;
+
+        const string dbJson = """
+            {
+              "namespace": "StemDemo",
+              "text": {
+                "status": "Connected"
+              }
+            }
+            """;
+
+        const string enJson = """
+            {
+              "name": "Orders",
+              "namespace": "Bcp47Demo",
+              "text": {
+                "greeting": "Hello"
+              }
+            }
+            """;
+
+        const string filJson = """
+            {
+              "text": {
+                "greeting": "Kamusta"
+              }
+            }
+            """;
+
+        const string ckbJson = """
+            {
+              "text": {
+                "greeting": "سڵاو"
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                ("/proj/Order.UI.res.json", uiJson),
+                ("/proj/Headless.Db.res.json", dbJson),
+                ("/proj/Orders.en.res.json", enJson),
+                ("/proj/Orders.fil.res.json", filJson),
+                ("/proj/Orders.ckb.res.json", ckbJson),
+            ]
+        );
+        diagnostics.Should().BeEmpty();
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles:
+            [
+                ("/proj/Order.UI.res.json", uiJson),
+                ("/proj/Headless.Db.res.json", dbJson),
+                ("/proj/Orders.en.res.json", enJson),
+                ("/proj/Orders.fil.res.json", filJson),
+                ("/proj/Orders.ckb.res.json", ckbJson),
+            ]
+        );
+
+        var uiText = loaded.Assembly.GetType("StemDemo.OrderUIText", throwOnError: true)!;
+        uiText
+            .GetMethod("Title", [typeof(CultureInfo)])!
+            .Invoke(null, [CultureInfo.InvariantCulture])
+            .Should()
+            .Be("Dashboard UI");
+
+        var ordersText = loaded.Assembly.GetType("Bcp47Demo.OrdersText", throwOnError: true)!;
+        var greeting = ordersText.GetMethod("Greeting", [typeof(CultureInfo)])!;
+        greeting.Invoke(null, [CultureInfo.GetCultureInfo("fil")]).Should().Be("Kamusta");
+        greeting.Invoke(null, [CultureInfo.GetCultureInfo("ckb")]).Should().Be("سڵاو");
+        greeting.Invoke(null, [CultureInfo.GetCultureInfo("en")]).Should().Be("Hello");
+    }
+
+    [Fact]
+    public void should_honor_namespace_qualification_in_generate_error_localizer_for_same_compilation_catalogs()
+    {
+        const string billingEn = """
+            {
+              "name": "Order",
+              "prefix": "billing",
+              "namespace": "MyApp.Billing",
+              "errors": {
+                "conflict": {
+                  "failed": "Billing failed."
+                }
+              }
+            }
+            """;
+
+        const string billingAr = """
+            {
+              "errors": {
+                "failed": "فشل الفوترة."
+              }
+            }
+            """;
+
+        const string shippingEn = """
+            {
+              "name": "Order",
+              "prefix": "shipping",
+              "namespace": "MyApp.Shipping",
+              "errors": {
+                "conflict": {
+                  "failed": "Shipping failed."
+                }
+              }
+            }
+            """;
+
+        const string shippingAr = """
+            {
+              "errors": {
+                "failed": "فشل الشحن."
+              }
+            }
+            """;
+
+        const string localizerCode = """
+            using Headless.Primitives;
+
+            namespace MyApp.Localization;
+
+            [GenerateErrorLocalizer(typeof(MyApp.Billing.OrderErrors))]
+            public sealed partial class BillingOnlyErrorLocalizer;
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles:
+            [
+                ("/proj/Billing/Order.en.res.json", billingEn),
+                ("/proj/Billing/Order.ar.res.json", billingAr),
+                ("/proj/Shipping/Order.en.res.json", shippingEn),
+                ("/proj/Shipping/Order.ar.res.json", shippingAr),
+            ],
+            csharpSources: [("/proj/BillingOnlyErrorLocalizer.cs", localizerCode)]
+        );
+
+        var localizerType = loaded.Assembly.GetType(
+            "MyApp.Localization.BillingOnlyErrorLocalizer",
+            throwOnError: true
+        )!;
+        var localizer = (IErrorDescriptionLocalizer)Activator.CreateInstance(localizerType)!;
+
+        var originalUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+
+            localizer.Localize(new ConflictError("billing:failed", "fallback")).Should().Be("فشل الفوترة.");
+            localizer.Localize(new ConflictError("shipping:failed", "fallback")).Should().BeNull();
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = originalUi;
+        }
+    }
+
+    [Fact]
+    public void should_resolve_unqualified_generate_error_localizer_in_lexical_namespace_scope_order()
+    {
+        const string innerEn = """
+            {
+              "name": "Order",
+              "prefix": "inner",
+              "namespace": "MyApp",
+              "errors": { "conflict": { "failed": "Inner failed." } }
+            }
+            """;
+
+        const string innerAr = """{ "errors": { "failed": "فشل داخلي." } }""";
+
+        const string importedEn = """
+            {
+              "name": "Order",
+              "prefix": "imported",
+              "namespace": "MyApp.Imported",
+              "errors": { "conflict": { "failed": "Imported failed." } }
+            }
+            """;
+
+        const string importedAr = """{ "errors": { "failed": "فشل مستورد." } }""";
+
+        const string otherEn = """
+            {
+              "name": "Order",
+              "prefix": "other",
+              "namespace": "MyApp.Other",
+              "errors": { "conflict": { "failed": "Other failed." } }
+            }
+            """;
+
+        const string otherAr = """{ "errors": { "failed": "فشل آخر." } }""";
+
+        const string localizerCode = """
+            using Headless.Primitives;
+            using MyApp.Imported;
+
+            namespace MyApp
+            {
+                [GenerateErrorLocalizer(typeof(OrderErrors))]
+                public sealed partial class InnerScopeLocalizer;
+            }
+
+            namespace MyApp.Consumer
+            {
+                using MyApp.Imported;
+
+                [GenerateErrorLocalizer(typeof(OrderErrors))]
+                public sealed partial class ImportedScopeLocalizer;
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles:
+            [
+                ("/proj/Inner/Order.en.res.json", innerEn),
+                ("/proj/Inner/Order.ar.res.json", innerAr),
+                ("/proj/Imported/Order.en.res.json", importedEn),
+                ("/proj/Imported/Order.ar.res.json", importedAr),
+                ("/proj/Other/Order.en.res.json", otherEn),
+                ("/proj/Other/Order.ar.res.json", otherAr),
+            ],
+            csharpSources: [("/proj/ScopeLocalizers.cs", localizerCode)]
+        );
+
+        var innerLocalizer = (IErrorDescriptionLocalizer)
+            Activator.CreateInstance(loaded.Assembly.GetType("MyApp.InnerScopeLocalizer", throwOnError: true)!)!;
+        var importedLocalizer = (IErrorDescriptionLocalizer)
+            Activator.CreateInstance(
+                loaded.Assembly.GetType("MyApp.Consumer.ImportedScopeLocalizer", throwOnError: true)!
+            )!;
+
+        var originalUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+
+            // InnerScopeLocalizer sits in namespace MyApp, so MyApp.OrderErrors shadows using MyApp.Imported.
+            innerLocalizer.Localize(new ConflictError("inner:failed", "fb")).Should().Be("فشل داخلي.");
+            innerLocalizer.Localize(new ConflictError("imported:failed", "fb")).Should().BeNull();
+            innerLocalizer.Localize(new ConflictError("other:failed", "fb")).Should().BeNull();
+
+            // ImportedScopeLocalizer sits in MyApp.Consumer with inner `using MyApp.Imported;` which shadows outer MyApp.
+            importedLocalizer.Localize(new ConflictError("imported:failed", "fb")).Should().Be("فشل مستورد.");
+            importedLocalizer.Localize(new ConflictError("inner:failed", "fb")).Should().BeNull();
+            importedLocalizer.Localize(new ConflictError("other:failed", "fb")).Should().BeNull();
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = originalUi;
+        }
+    }
 }

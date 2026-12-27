@@ -29,6 +29,7 @@ internal static class TemplateParser
         var segments = new List<TemplateSegmentModel>();
         var parameters = new List<CatalogParameterModel>();
         var paramByName = new Dictionary<string, int>(StringComparer.Ordinal);
+        var rawNameByCamel = new Dictionary<string, string>(StringComparer.Ordinal);
         var literal = new StringBuilder();
 
         var i = 0;
@@ -104,6 +105,16 @@ internal static class TemplateParser
 
                 if (paramByName.TryGetValue(camelName, out var existingIndex))
                 {
+                    var priorRawName = rawNameByCamel[camelName];
+                    if (!string.Equals(priorRawName, rawName, StringComparison.Ordinal))
+                    {
+                        return new(
+                            template: null,
+                            $"Placeholders '{{{priorRawName}}}' and '{{{rawName}}}' both normalize to parameter '{camelName}'.",
+                            invalidParamOutsideErrors: null
+                        );
+                    }
+
                     var existing = parameters[existingIndex];
                     if (existing.IsParam != isParam)
                     {
@@ -119,7 +130,10 @@ internal static class TemplateParser
                     var escaped = EscapeParameterName(camelName);
                     var genericType = "T" + ToPascalCase(camelName);
                     paramByName.Add(camelName, parameters.Count);
-                    parameters.Add(new CatalogParameterModel(camelName, escaped, genericType, isParam, isPluralCount));
+                    rawNameByCamel.Add(camelName, rawName!);
+                    parameters.Add(
+                        new CatalogParameterModel(camelName, escaped, genericType, isParam, isPluralCount, rawName!)
+                    );
                 }
 
                 segments.Add(new TemplateSegmentModel(IsPlaceholder: true, camelName, alignment, format));
@@ -279,6 +293,7 @@ internal static class TemplateParser
             return false;
         }
 
+        var hasLetterOrDigit = first != '_';
         for (var i = 1; i < name.Length; i++)
         {
             var c = name[i];
@@ -286,9 +301,14 @@ internal static class TemplateParser
             {
                 return false;
             }
+
+            if (c != '_')
+            {
+                hasLetterOrDigit = true;
+            }
         }
 
-        return true;
+        return hasLetterOrDigit;
     }
 
     public static string ToPascalCase(string input)

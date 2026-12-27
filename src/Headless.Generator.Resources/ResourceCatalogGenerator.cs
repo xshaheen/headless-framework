@@ -340,16 +340,24 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         {
             if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Kind == TypedConstantKind.Array)
             {
-                foreach (var item in attr.ConstructorArguments[0].Values)
+                var syntaxTypeArgs = _ExtractTypeOfSyntaxes(attr);
+                var values = attr.ConstructorArguments[0].Values;
+
+                for (var i = 0; i < values.Length; i++)
                 {
-                    if (item.Value is INamedTypeSymbol catalogType)
+                    if (values[i].Value is not INamedTypeSymbol catalogType)
                     {
-                        // A catalog type emitted by this same generator run may still be an IErrorTypeSymbol during
-                        // attribute extraction; match by simple class name in that case.
-                        selectedCatalogs.Add(
-                            catalogType.TypeKind == TypeKind.Error ? "*" + catalogType.Name : _FullTypeName(catalogType)
-                        );
+                        continue;
                     }
+
+                    if (catalogType.TypeKind != TypeKind.Error)
+                    {
+                        selectedCatalogs.Add(_FullTypeName(catalogType));
+                        continue;
+                    }
+
+                    var typeSyntax = i < syntaxTypeArgs.Count ? syntaxTypeArgs[i] : null;
+                    _AddErrorCatalogSelection(selectedCatalogs, catalogType, typeSyntax, context.SemanticModel, symbol);
                 }
             }
         }
@@ -372,6 +380,252 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
             IsValid: diagnostics.Count == 0,
             Diagnostics: diagnostics.ToEquatableArray()
         );
+    }
+
+    private static List<TypeSyntax> _ExtractTypeOfSyntaxes(AttributeData attr)
+    {
+        var result = new List<TypeSyntax>();
+        if (attr.ApplicationSyntaxReference?.GetSyntax() is not AttributeSyntax { ArgumentList: { } argList })
+        {
+            return result;
+        }
+
+        foreach (var arg in argList.Arguments)
+        {
+            if (arg.NameEquals is not null || arg.NameColon is not null)
+            {
+                continue;
+            }
+
+            _CollectTypeOfSyntaxes(arg.Expression, result);
+        }
+
+        return result;
+    }
+
+    private static void _CollectTypeOfSyntaxes(ExpressionSyntax expr, List<TypeSyntax> result)
+    {
+        switch (expr)
+        {
+            case TypeOfExpressionSyntax typeOfExpr:
+                result.Add(typeOfExpr.Type);
+                break;
+            case ArrayCreationExpressionSyntax { Initializer: { } init }:
+                foreach (var item in init.Expressions)
+                {
+                    _CollectTypeOfSyntaxes(item, result);
+                }
+
+                break;
+            case ImplicitArrayCreationExpressionSyntax { Initializer: { } init }:
+                foreach (var item in init.Expressions)
+                {
+                    _CollectTypeOfSyntaxes(item, result);
+                }
+
+                break;
+            case CollectionExpressionSyntax collection:
+                foreach (var elem in collection.Elements)
+                {
+                    if (elem is ExpressionElementSyntax exprElem)
+                    {
+                        _CollectTypeOfSyntaxes(exprElem.Expression, result);
+                    }
+                }
+
+                break;
+        }
+    }
+
+    private static void _AddErrorCatalogSelection(
+        List<string> selectedCatalogs,
+        INamedTypeSymbol catalogType,
+        TypeSyntax? typeSyntax,
+        SemanticModel semanticModel,
+        INamedTypeSymbol targetSymbol
+    )
+    {
+        if (typeSyntax is QualifiedNameSyntax qualified)
+        {
+            var leftSymbol = semanticModel.GetSymbolInfo(qualified.Left).Symbol;
+            if (leftSymbol is INamespaceSymbol { IsGlobalNamespace: false } resolvedNs)
+            {
+                selectedCatalogs.Add($"{resolvedNs.ToDisplayString()}.{qualified.Right.Identifier.ValueText}");
+                return;
+            }
+
+            if (leftSymbol is INamedTypeSymbol resolvedType)
+            {
+                selectedCatalogs.Add($"{_FullTypeName(resolvedType)}.{qualified.Right.Identifier.ValueText}");
+                return;
+            }
+
+            var rawQualified = _ExtractDottedTypeName(qualified, out var isGlobalQualified);
+            if (!string.IsNullOrEmpty(rawQualified))
+            {
+                if (isGlobalQualified)
+                {
+                    selectedCatalogs.Add(rawQualified);
+                }
+                else
+                {
+                    // Search enclosing namespaces innermost-first, then global, stopping at the first match.
+                    var scopes = new List<string>();
+                    _AddEnclosingNamespaceCandidates(scopes, targetSymbol.ContainingNamespace, rawQualified);
+                    scopes.Add(rawQualified);
+                    selectedCatalogs.Add(string.Join(";", scopes));
+                }
+
+                return;
+            }
+        }
+        else if (typeSyntax is AliasQualifiedNameSyntax aliasQualified)
+        {
+            if (string.Equals(aliasQualified.Alias.Identifier.ValueText, "global", StringComparison.Ordinal))
+            {
+                selectedCatalogs.Add(aliasQualified.Name.Identifier.ValueText);
+                return;
+            }
+
+            var aliasSymbol = semanticModel.GetSymbolInfo(aliasQualified.Alias).Symbol;
+            if (aliasSymbol is INamespaceSymbol { IsGlobalNamespace: false } aliasNs)
+            {
+                selectedCatalogs.Add($"{aliasNs.ToDisplayString()}.{aliasQualified.Name.Identifier.ValueText}");
+                return;
+            }
+        }
+        else if (typeSyntax is IdentifierNameSyntax identifier)
+        {
+            var simpleName = identifier.Identifier.ValueText;
+            var scopes = _BuildLexicalScopeCandidates(identifier, targetSymbol.ContainingNamespace, simpleName);
+            // Fall back to simple-name match only if no lexical scope matched (e.g., global usings in another file).
+            scopes.Add("*" + simpleName);
+            selectedCatalogs.Add(string.Join(";", scopes));
+            return;
+        }
+
+        selectedCatalogs.Add("*" + catalogType.Name);
+    }
+
+    private static List<string> _BuildLexicalScopeCandidates(
+        SyntaxNode node,
+        INamespaceSymbol? containingNs,
+        string simpleName
+    )
+    {
+        var scopes = new List<string>();
+
+        // Walk syntax scopes from innermost enclosing namespace outward to compilation unit, mirroring C# name lookup:
+        // at each namespace level, check the namespace itself first, then its using directives.
+        var nsStack = new List<string>();
+        for (var ns = containingNs; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            nsStack.Add(ns.ToDisplayString());
+        }
+
+        var nsIndex = 0;
+        for (var current = node.Parent; current is not null; current = current.Parent)
+        {
+            if (current is BaseNamespaceDeclarationSyntax nsDecl)
+            {
+                var declParts = _CountNamespaceSegments(nsDecl.Name);
+                var remaining = Math.Min(declParts, nsStack.Count - nsIndex);
+
+                // In C#, `namespace A.B { using X; }` searches A.B, then X, then A.
+                if (remaining > 0)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                }
+
+                var usings = _ExtractUsingCandidates(nsDecl.Usings, simpleName);
+                if (usings.Count > 0)
+                {
+                    scopes.Add(string.Join(",", usings));
+                }
+
+                for (var i = 1; i < remaining; i++)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                }
+            }
+            else if (current is CompilationUnitSyntax cu)
+            {
+                while (nsIndex < nsStack.Count)
+                {
+                    scopes.Add($"{nsStack[nsIndex++]}.{simpleName}");
+                }
+
+                scopes.Add(simpleName);
+
+                var usings = _ExtractUsingCandidates(cu.Usings, simpleName);
+                if (usings.Count > 0)
+                {
+                    scopes.Add(string.Join(",", usings));
+                }
+            }
+        }
+
+        return scopes;
+    }
+
+    private static int _CountNamespaceSegments(NameSyntax name)
+    {
+        return name is QualifiedNameSyntax qualified ? _CountNamespaceSegments(qualified.Left) + 1 : 1;
+    }
+
+    private static List<string> _ExtractUsingCandidates(SyntaxList<UsingDirectiveSyntax> usings, string simpleName)
+    {
+        var list = new List<string>();
+        foreach (var u in usings)
+        {
+            if (u.Alias is not null || u.StaticKeyword.IsKind(SyntaxKind.StaticKeyword) || u.Name is null)
+            {
+                continue;
+            }
+
+            var nsName = _ExtractDottedTypeName(u.Name, out _);
+            if (!string.IsNullOrEmpty(nsName))
+            {
+                list.Add($"{nsName}.{simpleName}");
+            }
+        }
+
+        return list;
+    }
+
+    private static string _ExtractDottedTypeName(TypeSyntax syntax, out bool isGlobalQualified)
+    {
+        switch (syntax)
+        {
+            case IdentifierNameSyntax id:
+                isGlobalQualified = false;
+                return id.Identifier.ValueText;
+            case AliasQualifiedNameSyntax alias:
+                isGlobalQualified = string.Equals(alias.Alias.Identifier.ValueText, "global", StringComparison.Ordinal);
+                return isGlobalQualified
+                    ? alias.Name.Identifier.ValueText
+                    : $"{alias.Alias.Identifier.ValueText}.{alias.Name.Identifier.ValueText}";
+            case QualifiedNameSyntax qualified:
+                var left = _ExtractDottedTypeName(qualified.Left, out isGlobalQualified);
+                return string.IsNullOrEmpty(left)
+                    ? qualified.Right.Identifier.ValueText
+                    : $"{left}.{qualified.Right.Identifier.ValueText}";
+            default:
+                isGlobalQualified = false;
+                return string.Empty;
+        }
+    }
+
+    private static void _AddEnclosingNamespaceCandidates(
+        List<string> selectedCatalogs,
+        INamespaceSymbol? containingNs,
+        string typePath
+    )
+    {
+        for (var ns = containingNs; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            selectedCatalogs.Add($"{ns.ToDisplayString()}.{typePath}");
+        }
     }
 
     private static string _FullTypeName(INamedTypeSymbol type)
