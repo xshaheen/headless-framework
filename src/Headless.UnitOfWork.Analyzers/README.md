@@ -1,10 +1,10 @@
 # Headless.UnitOfWork.Analyzers
 
-Roslyn analyzers and code fixes that flag a write made through an autonomous service while a unit of work is in scope.
+Roslyn analyzers and code fixes that flag a write made through an autonomous service while a unit of work is in scope, or a unit that begins on a context already tracking entities.
 
 ## Why use this package
 
-Holding an `IUnitOfWork` and still calling `IBus.PublishAsync`, `IJobScheduler`, or another injected service compiles and passes tests, but that write commits on its own and atomicity is lost silently. These analyzers report each such call and name the enlisted receiver on your unit, such as `unit.Outbox`, and the code fix rewrites the call where the swap is one-to-one. Every rule is a suggestion by default; raise it per ID in `.editorconfig`.
+Holding an `IUnitOfWork` and still calling `IBus.PublishAsync`, `IJobScheduler`, or another injected service compiles and passes tests, but that write commits on its own and atomicity is lost silently. These analyzers report each such call and name the enlisted receiver on your unit, such as `unit.Outbox`, and the code fix rewrites the call where the swap is one-to-one. Another rule reports `RunAsync(db, …)` on a `DbContext` the same method may already have left tracking entities, which otherwise throws only at run time. Every rule is a suggestion by default; raise it per ID in `.editorconfig`.
 
 ## Install
 

@@ -1,7 +1,7 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
-    <Description>Roslyn analyzers and code fixes that flag autonomous writes made while a Headless unit of work is in scope.</Description>
+    <Description>Roslyn analyzers and code fixes that flag autonomous writes made while a Headless unit of work is in scope, and units that begin on a context already tracking entities.</Description>
     <PackageTags>headless;unit-of-work;analyzers;roslyn;dotnet</PackageTags>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackCodeFixesAssembly</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>

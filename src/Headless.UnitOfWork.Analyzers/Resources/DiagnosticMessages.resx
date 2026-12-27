@@ -57,4 +57,13 @@
   <data name="IdempotencyReceiverDescription" xml:space="preserve">
     <value>IIdempotentOperations records admission, completion, and recovery points outside the transaction, so a retry can replay a result whose effect rolled back, or repeat an effect whose record was lost. The unit's Idempotency receiver writes the record with the effect. A provider that refuses enlistment, such as the cache provider, throws when the enlisted receiver is used.</value>
   </data>
+  <data name="TrackedContextTitle" xml:space="preserve">
+    <value>Unit of work begins on a context that may already track entities</value>
+  </data>
+  <data name="TrackedContextMessage" xml:space="preserve">
+    <value>'{0}' may already track entities here, and a unit of work refuses to begin on such a context; load and change them inside the block, or call '{0}.ChangeTracker.Clear()' first</value>
+  </data>
+  <data name="TrackedContextDescription" xml:space="preserve">
+    <value>RunAsync throws InvalidOperationException when it begins its own unit of work on a DbContext that tracks an entity, because a replay of the block cannot repeat a change or a read made outside it. An earlier write, save, tracking query, or RunAsync block in the same method leaves entities tracked, and so does the previous round of a loop. Move the work into the block, read with AsNoTracking, or clear the change tracker between two blocks. A block that joins a live unit may run on tracked entities.</value>
+  </data>
 </root>

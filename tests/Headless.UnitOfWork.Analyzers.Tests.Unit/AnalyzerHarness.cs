@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using System.Data.Common;
 using Headless.DistributedLocks;
+using Headless.EntityFramework;
 using Headless.Fencing;
 using Headless.Idempotency;
 using Headless.Jobs;
@@ -37,6 +38,12 @@ internal static class AnalyzerHarness
             typeof(System.Text.Json.Serialization.Metadata.JsonTypeInfo).Assembly,
             typeof(HeadlessDbConnectionUnitOfWorkExtensions).Assembly,
             typeof(HeadlessDbContextUnitOfWorkExtensions).Assembly,
+            typeof(HeadlessUnitOfWorkFactoryConflictExtensions).Assembly,
+            typeof(ConstraintViolation).Assembly,
+            typeof(Headless.Primitives.ErrorDescriptor).Assembly,
+            typeof(System.ComponentModel.IListSource).Assembly,
+            typeof(IQueryable).Assembly,
+            typeof(Queryable).Assembly,
             typeof(IBus).Assembly,
             typeof(IQueue).Assembly,
             typeof(UnitOfWorkOutbox).Assembly,
@@ -152,7 +159,7 @@ internal static class AnalyzerHarness
             .BeEmpty("test sources must compile before the analyzer runs");
 
         var diagnostics = await compilation
-            .WithAnalyzers([new AutonomousReceiverAnalyzer()])
+            .WithAnalyzers([new AutonomousReceiverAnalyzer(), new TrackedContextAnalyzer()])
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];
@@ -198,7 +205,7 @@ internal static class AnalyzerHarness
             .BeEmpty("the fixed source must compile without new errors or warnings");
 
         var remaining = await compilation
-            .WithAnalyzers([new AutonomousReceiverAnalyzer()])
+            .WithAnalyzers([new AutonomousReceiverAnalyzer(), new TrackedContextAnalyzer()])
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         remaining.Should().BeEmpty("a rewritten call goes through the enlisted receiver");
