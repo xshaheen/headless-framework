@@ -391,6 +391,131 @@ public sealed class NonSeekableStreamTests : TestBase
         inner.DisposeCount.Should().Be(1);
     }
 
+    [Fact]
+    public void should_throw_argument_null_when_inner_stream_is_null()
+    {
+        // when
+        var act = () => new NonSeekableStream(null!);
+
+        // then
+        act.Should().Throw<ArgumentNullException>().WithParameterName("stream");
+    }
+
+    [Fact]
+    public async Task should_dispose_inner_stream_asynchronously_without_calling_sync_dispose()
+    {
+        // given
+        var inner = new AsyncOnlyDisposeStream();
+        var sut = new NonSeekableStream(inner);
+
+        // when
+        await sut.DisposeAsync();
+        await sut.DisposeAsync();
+
+        // then
+        sut.IsDisposed.Should().BeTrue();
+        inner.AsyncDisposeCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void should_forward_timeout_properties_and_apm_methods_to_inner_stream()
+    {
+        // given
+        using var inner = new TimeoutAndApmStream();
+        using var sut = new NonSeekableStream(inner);
+        var buffer = new byte[4];
+
+        // when
+        sut.ReadTimeout = 1500;
+        sut.WriteTimeout = 2500;
+        var readResult = sut.BeginRead(buffer, 0, buffer.Length, null, null);
+        var bytesRead = sut.EndRead(readResult);
+        var writeResult = sut.BeginWrite(buffer, 0, buffer.Length, null, null);
+        sut.EndWrite(writeResult);
+
+        // then
+        sut.CanTimeout.Should().BeTrue();
+        sut.ReadTimeout.Should().Be(1500);
+        sut.WriteTimeout.Should().Be(2500);
+        inner.ReadTimeout.Should().Be(1500);
+        inner.WriteTimeout.Should().Be(2500);
+        bytesRead.Should().Be(2);
+        inner.BeginReadCalled.Should().BeTrue();
+        inner.EndReadCalled.Should().BeTrue();
+        inner.BeginWriteCalled.Should().BeTrue();
+        inner.EndWriteCalled.Should().BeTrue();
+    }
+
+    private sealed class AsyncOnlyDisposeStream : MemoryStream
+    {
+        public int AsyncDisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                throw new InvalidOperationException("Synchronous operations are disallowed.");
+            }
+
+            base.Dispose(disposing);
+        }
+
+#pragma warning disable CA2215 // Intentionally avoids base.DisposeAsync(), which routes to sync Dispose().
+        public override ValueTask DisposeAsync()
+        {
+            AsyncDisposeCount++;
+            GC.SuppressFinalize(this);
+            return ValueTask.CompletedTask;
+        }
+#pragma warning restore CA2215
+    }
+
+    private sealed class TimeoutAndApmStream : MemoryStream
+    {
+        public override bool CanTimeout => true;
+        public override int ReadTimeout { get; set; }
+        public override int WriteTimeout { get; set; }
+        public bool BeginReadCalled { get; private set; }
+        public bool EndReadCalled { get; private set; }
+        public bool BeginWriteCalled { get; private set; }
+        public bool EndWriteCalled { get; private set; }
+
+        public override IAsyncResult BeginRead(
+            byte[] buffer,
+            int offset,
+            int count,
+            AsyncCallback? callback,
+            object? state
+        )
+        {
+            BeginReadCalled = true;
+            return Task.FromResult(2);
+        }
+
+        public override int EndRead(IAsyncResult asyncResult)
+        {
+            EndReadCalled = true;
+            return ((Task<int>)asyncResult).Result;
+        }
+
+        public override IAsyncResult BeginWrite(
+            byte[] buffer,
+            int offset,
+            int count,
+            AsyncCallback? callback,
+            object? state
+        )
+        {
+            BeginWriteCalled = true;
+            return Task.CompletedTask;
+        }
+
+        public override void EndWrite(IAsyncResult asyncResult)
+        {
+            EndWriteCalled = true;
+        }
+    }
+
     private sealed class DisposeCountingStream : MemoryStream
     {
         public int DisposeCount { get; private set; }

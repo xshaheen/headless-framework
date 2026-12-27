@@ -44,6 +44,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -75,6 +76,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -129,6 +131,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,
@@ -160,6 +163,7 @@ public static class ProcessHelper
         {
             FileName = fileName,
             RedirectStandardError = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             ErrorDialog = false,
             UseShellExecute = false,

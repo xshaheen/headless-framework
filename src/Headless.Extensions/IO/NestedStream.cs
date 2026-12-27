@@ -66,23 +66,15 @@ internal sealed class NestedStream : Stream, IHasIsDisposed
 
     public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     {
-        Argument.IsNotNull(buffer);
-        Argument.IsPositiveOrZero(count);
-        Argument.IsPositiveOrZero(offset);
-
-        if (offset + count > buffer.Length)
-        {
-            throw new ArgumentException("Invalid offset and count combination.", nameof(count));
-        }
-
+        ValidateBufferArguments(buffer, offset, count);
         Ensure.NotDisposed(IsDisposed, this);
 
-        count = (int)Math.Min(count, _remainingBytes);
-
-        if (count <= 0)
+        if (_remainingBytes <= 0 || count == 0)
         {
             return 0;
         }
+
+        count = (int)Math.Min(count, _remainingBytes);
 
         var bytesRead = await _underlyingStream
             .ReadAsync(buffer.AsMemory(offset, count), cancellationToken)
@@ -95,23 +87,15 @@ internal sealed class NestedStream : Stream, IHasIsDisposed
 
     public override int Read(byte[] buffer, int offset, int count)
     {
-        Argument.IsNotNull(buffer);
-        Argument.IsPositiveOrZero(count);
-        Argument.IsPositiveOrZero(offset);
-
-        if (offset + count > buffer.Length)
-        {
-            throw new ArgumentException("Invalid offset and count combination.", nameof(count));
-        }
-
+        ValidateBufferArguments(buffer, offset, count);
         Ensure.NotDisposed(IsDisposed, this);
 
-        count = (int)Math.Min(count, _remainingBytes);
-
-        if (count <= 0)
+        if (_remainingBytes <= 0 || count == 0)
         {
             return 0;
         }
+
+        count = (int)Math.Min(count, _remainingBytes);
 
         var bytesRead = _underlyingStream.Read(buffer, offset, count);
         _remainingBytes -= bytesRead;
@@ -174,21 +158,21 @@ internal sealed class NestedStream : Stream, IHasIsDisposed
             throw new NotSupportedException("The underlying stream does not support seeking.");
         }
 
-        // Recalculate offset relative to the current position
-        var newOffset = origin switch
+        var targetPosition = origin switch
         {
-            SeekOrigin.Current => offset,
-            SeekOrigin.End => _length + offset - Position,
-            SeekOrigin.Begin => offset - Position,
+            SeekOrigin.Current => checked(Position + offset),
+            SeekOrigin.End => checked(_length + offset),
+            SeekOrigin.Begin => offset,
             _ => throw new ArgumentOutOfRangeException(nameof(origin), "Invalid seek origin."),
         };
 
         // Determine whether the requested position is within the bounds of the stream
-        if (Position + newOffset < 0)
+        if (targetPosition < 0)
         {
             throw new IOException("An attempt was made to move the position before the beginning of the stream.");
         }
 
+        var newOffset = checked(targetPosition - Position);
         var currentPosition = _underlyingStream.Position;
         var newPosition = _underlyingStream.Seek(newOffset, SeekOrigin.Current);
         _remainingBytes -= newPosition - currentPosition;

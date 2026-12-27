@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using Headless.Checks;
 
 namespace Headless.Reflection;
 
@@ -82,7 +83,9 @@ public static class TypeHelper
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type type
     )
     {
-        return type.IsValueType ? Activator.CreateInstance(type) : null;
+        Argument.IsNotNull(type);
+
+        return type.IsValueType && type != typeof(void) ? Activator.CreateInstance(type) : null;
     }
 
     /// <summary>Gets the non-nullable form of <typeparamref name="T"/>, unwrapping <see cref="Nullable{T}"/>.</summary>
@@ -102,29 +105,25 @@ public static class TypeHelper
     }
 
     /// <summary>
-    /// Scans the given assemblies for concrete public classes assignable to <typeparamref name="TAction"/>. Assemblies
-    /// whose types cannot be loaded are traced and skipped rather than aborting the scan.
+    /// Scans the given assemblies for concrete publicly visible, closed classes assignable to
+    /// <typeparamref name="TAction"/>. When an assembly fails to load some types, loader errors are traced and the
+    /// remaining loadable matching types are still returned.
     /// </summary>
     /// <typeparam name="TAction">The base type or interface the discovered types must be assignable to.</typeparam>
     /// <param name="assemblies">The assemblies to scan.</param>
-    /// <returns>The concrete public, non-abstract classes assignable to <typeparamref name="TAction"/>.</returns>
+    /// <returns>The concrete publicly visible, closed classes assignable to <typeparamref name="TAction"/>.</returns>
     [RequiresUnreferencedCode("Uses assembly scanning which is not compatible with trimming.")]
     public static IEnumerable<Type> GetDerivedTypes<TAction>(IEnumerable<Assembly> assemblies)
     {
+        Argument.IsNotNull(assemblies);
+
         var types = new List<Type>();
 
         foreach (var assembly in assemblies)
         {
             try
             {
-                var values = assembly
-                    .GetLoadableDefinedTypes()
-                    .Where(type =>
-                        type is { IsClass: true, IsNotPublic: false, IsAbstract: false }
-                        && typeof(TAction).IsAssignableFrom(type)
-                    );
-
-                types.AddRange(values);
+                types.AddRange(assembly.DefinedTypes.Where(isMatchingType));
             }
             catch (ReflectionTypeLoadException ex)
             {
@@ -139,9 +138,15 @@ public static class TypeHelper
                     typeof(TAction).Name,
                     loaderMessages
                 );
+
+                types.AddRange(ex.Types.Where(type => type is not null && isMatchingType(type))!);
             }
         }
 
         return types;
+
+        static bool isMatchingType(Type type) =>
+            type is { IsClass: true, IsVisible: true, IsAbstract: false, ContainsGenericParameters: false }
+            && typeof(TAction).IsAssignableFrom(type);
     }
 }

@@ -95,7 +95,7 @@ public sealed class UserValidator : AbstractValidator<User>
 | Localized text | `HasAnyTranslation`, `HasTranslation(culture)`, `HasRequiredCultures(cultures)`, `MinTranslationLength(min)`, `MaxTranslationLength(max)`, `AllowedCultures(cultures)`, `ValidCultures` (for `LocalizedText`; `null` passes each rule so pair with `NotNull()` when required) |
 | Date and time | `InThePast`, `InTheFuture`, `NotInThePast`, `NotInTheFuture`, `MinimumAge`, for `DateTime`, `DateTimeOffset`, `DateOnly`, and their nullable forms. "Now" comes from an injectable `TimeProvider`. |
 | Enum | `EnumName(typeof(TEnum))` |
-| Safe text | `NoScripts` (rejects markup) |
+| Safe text | `NoScripts` (rejects `<script>` elements and unclosed opening tags) |
 | Storage identifier | `IsValidIdentifierFor(StorageProvider)` for a known dialect, `IsValidCrossProviderIdentifier` when the dialect is known only at run time |
 | ID | `Id` (non-empty `Guid`, positive `int` or `long`) |
 

@@ -13,8 +13,9 @@ public static class DirectoryHelper
     /// <summary>
     /// The set of characters not allowed in a directory name, shared with
     /// <see cref="FileNames.InvalidFileNameChars"/>: quote, angle brackets, pipe, colon, asterisk, question mark, both
-    /// path separators (<c>\</c> and <c>/</c>), and control characters <c>U+0000</c> through <c>U+001F</c>. Used by
-    /// <see cref="IsValidDirectoryName"/>.
+    /// path separators (<c>\</c> and <c>/</c>), C0/DEL/C1 control characters (<c>U+0000</c>–<c>U+001F</c>,
+    /// <c>U+007F</c>–<c>U+009F</c>), and Unicode bidirectional overrides/isolates (<c>U+202A</c>–<c>U+202E</c>,
+    /// <c>U+2066</c>–<c>U+2069</c>). Used by <see cref="IsValidDirectoryName"/>.
     /// </summary>
     public static readonly SearchValues<char> InvalidDirectoryNameChars = FileNames.InvalidFileNameChars;
 

@@ -210,6 +210,77 @@ public sealed class ReflectionHelperTests
         results.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_inherit_attributes_on_overridden_properties_and_events_when_inherit_is_true()
+    {
+        // given
+        var derivedProperty = typeof(DerivedClass).GetProperty(
+            nameof(DerivedClass.Tagged),
+            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        )!;
+        var derivedEvent = typeof(DerivedClass).GetEvent(
+            nameof(DerivedClass.TaggedEvent),
+            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+        )!;
+
+        // when
+        var singlePropAttr = derivedProperty.GetSingleAttributeOfMemberOrDeclaringTypeOrDefault<SampleAttribute>(
+            inherit: true
+        );
+        var allPropAttrs = derivedProperty
+            .GetAttributesOfMemberOrDeclaringType<SampleAttribute>(inherit: true)
+            .ToList();
+        var singleEventAttr = derivedEvent.GetSingleAttributeOfMemberOrDeclaringTypeOrDefault<SampleAttribute>(
+            inherit: true
+        );
+        var allEventAttrs = derivedEvent.GetAttributesOfMemberOrDeclaringType<SampleAttribute>(inherit: true).ToList();
+
+        // then
+        singlePropAttr.Should().NotBeNull();
+        singlePropAttr!.Label.Should().Be("hello");
+        allPropAttrs.Should().ContainSingle(a => a.Label == "hello");
+
+        singleEventAttr.Should().NotBeNull();
+        singleEventAttr!.Label.Should().Be("event-hello");
+        allEventAttrs.Should().ContainSingle(a => a.Label == "event-hello");
+
+        derivedProperty
+            .GetSingleAttributeOfMemberOrDeclaringTypeOrDefault<SampleAttribute>(inherit: false)
+            .Should()
+            .BeNull();
+    }
+
+    // ----- IsSubClassOfGeneric -----
+
+    [Fact]
+    public void should_distinguish_closed_generics_and_nested_or_interface_type_arguments_in_is_subclass_of_generic()
+    {
+        // unrelated interface and static-ctor type arguments must not collapse to open-generic matching
+        typeof(BarHandler).IsSubClassOfGeneric(typeof(IHandler<IFoo>)).Should().BeFalse();
+        typeof(BarHandler).IsSubClassOfGeneric(typeof(IHandler<TypeWithStaticCtor>)).Should().BeFalse();
+        typeof(FooHandler).IsSubClassOfGeneric(typeof(IHandler<IFoo>)).Should().BeTrue();
+        typeof(BarHandler).IsSubClassOfGeneric(typeof(IHandler<>)).Should().BeTrue();
+        typeof(IHandler<IFoo>).IsSubClassOfGeneric(typeof(IHandler<>)).Should().BeTrue();
+        typeof(IHandler<FooImpl>).IsSubClassOfGeneric(typeof(IHandler<IFoo>)).Should().BeTrue();
+        typeof(IHandler<Bar>).IsSubClassOfGeneric(typeof(IHandler<IFoo>)).Should().BeFalse();
+
+        // distinct closed generic arguments with identical simple Name/Namespace/Assembly must not collide
+        typeof(BoxOfStringList).IsSubClassOfGeneric(typeof(Box<List<int>>)).Should().BeFalse();
+        typeof(BoxOfStringList).IsSubClassOfGeneric(typeof(Box<List<string>>)).Should().BeTrue();
+        typeof(BoxOfOuterAItem).IsSubClassOfGeneric(typeof(Box<OuterB.Item>)).Should().BeFalse();
+        typeof(BoxOfOuterAItem).IsSubClassOfGeneric(typeof(Box<OuterA.Item>)).Should().BeTrue();
+
+        // non-first interface type argument implemented by concrete type argument
+        typeof(ImplPair).IsSubClassOfGeneric(typeof(IPair<int, IMyInterface>)).Should().BeTrue();
+        typeof(ImplPair).IsSubClassOfGeneric(typeof(IPair<int, IFoo>)).Should().BeFalse();
+
+        // null guards
+        var actNullChild = () => ((Type)null!).IsSubClassOfGeneric(typeof(IHandler<>));
+        var actNullParent = () => typeof(BarHandler).IsSubClassOfGeneric(null!);
+        actNullChild.Should().Throw<ArgumentNullException>();
+        actNullParent.Should().Throw<ArgumentNullException>();
+    }
+
     // ----- Test support types -----
 
     [Flags]
@@ -244,14 +315,73 @@ public sealed class ReflectionHelperTests
     {
         [Sample("hello")]
         public virtual string? Tagged { get; set; }
+
+        [Sample("event-hello")]
+        public virtual event EventHandler? TaggedEvent
+        {
+            add { }
+            remove { }
+        }
     }
 
     private sealed class DerivedClass : BaseClass
     {
         public override string? Tagged { get; set; }
 
+        public override event EventHandler? TaggedEvent
+        {
+            add { }
+            remove { }
+        }
+
         public string? OwnProp { get; set; }
     }
+
+    private interface IFoo;
+
+    private interface IMyInterface;
+
+    private sealed class FooImpl : IFoo;
+
+    private sealed class Bar;
+
+    private sealed class MyImpl : IMyInterface;
+
+    private sealed class TypeWithStaticCtor
+    {
+        public static int Value { get; }
+
+        static TypeWithStaticCtor()
+        {
+            Value = 1;
+        }
+    }
+
+    private interface IHandler<T>;
+
+    private sealed class BarHandler : IHandler<Bar>;
+
+    private sealed class FooHandler : IHandler<FooImpl>;
+
+    private interface IPair<T1, T2>;
+
+    private sealed class ImplPair : IPair<int, MyImpl>;
+
+    private class Box<T>;
+
+    private sealed class BoxOfStringList : Box<List<string>>;
+
+    private static class OuterA
+    {
+        public sealed class Item;
+    }
+
+    private static class OuterB
+    {
+        public sealed class Item;
+    }
+
+    private sealed class BoxOfOuterAItem : Box<OuterA.Item>;
 
     [Sample("class")]
     private sealed class AnnotatedClassWithTypeAttr

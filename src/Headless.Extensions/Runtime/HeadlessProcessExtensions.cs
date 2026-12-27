@@ -10,6 +10,10 @@ namespace System.Diagnostics;
 /// <summary>Extension methods for running a <see cref="Process"/> from a <see cref="ProcessStartInfo"/> as a task or an asynchronous output stream, plus safe termination.</summary>
 public static class HeadlessProcessExtensions
 {
+    private static readonly TimeSpan _StdioDrainIdleTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _StdioDrainMaxTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _KillWaitTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Executes a process asynchronously based on the provided <see cref="ProcessStartInfo"/> configuration
     /// and waits for its completion while supporting cancellation.
@@ -34,16 +38,30 @@ public static class HeadlessProcessExtensions
 
         using (var process = new Process())
         {
-            process.StartInfo = psi;
+            var processExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stdoutDone = psi.RedirectStandardOutput
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            var stderrDone = psi.RedirectStandardError
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            var lastActivityTicks = Stopwatch.GetTimestamp();
 
-            if (psi.RedirectStandardError)
+            process.StartInfo = psi;
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) => processExited.TrySetResult();
+
+            if (stderrDone is not null)
             {
                 process.ErrorDataReceived += (_, e) =>
                 {
                     if (e.Data is null)
                     {
+                        stderrDone.TrySetResult();
                         return;
                     }
+
+                    Volatile.Write(ref lastActivityTicks, Stopwatch.GetTimestamp());
 
                     lock (logs)
                     {
@@ -52,14 +70,17 @@ public static class HeadlessProcessExtensions
                 };
             }
 
-            if (psi.RedirectStandardOutput)
+            if (stdoutDone is not null)
             {
                 process.OutputDataReceived += (_, e) =>
                 {
                     if (e.Data is null)
                     {
+                        stdoutDone.TrySetResult();
                         return;
                     }
+
+                    Volatile.Write(ref lastActivityTicks, Stopwatch.GetTimestamp());
 
                     lock (logs)
                     {
@@ -73,50 +94,97 @@ public static class HeadlessProcessExtensions
                 throw new InvalidOperationException("Cannot start the process");
             }
 
-            if (psi.RedirectStandardError)
-            {
-                process.BeginErrorReadLine();
-            }
-
-            if (psi.RedirectStandardOutput)
-            {
-                process.BeginOutputReadLine();
-            }
-
-            if (psi.RedirectStandardInput)
-            {
-                process.StandardInput.Close();
-            }
-
-            CancellationTokenRegistration registration = default;
+            var outputReadingStarted = false;
+            var errorReadingStarted = false;
+            var killedByCancellation = 0;
 
             try
             {
-                if (cancellationToken.CanBeCanceled && !process.HasExited)
+                if (stderrDone is not null)
                 {
-                    // ReSharper disable once AccessToDisposedClosure
-                    registration = cancellationToken.Register(process.TryToKill);
+                    process.BeginErrorReadLine();
+                    errorReadingStarted = true;
                 }
 
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                if (stdoutDone is not null)
+                {
+                    process.BeginOutputReadLine();
+                    outputReadingStarted = true;
+                }
+
+                if (psi.RedirectStandardInput)
+                {
+                    _TryCloseStandardInput(process);
+                }
+
+                if (process.HasExited)
+                {
+                    processExited.TrySetResult();
+                }
+
+                CancellationTokenRegistration registration = default;
+
+                try
+                {
+                    if (cancellationToken.CanBeCanceled && !processExited.Task.IsCompleted && !process.HasExited)
+                    {
+                        registration = cancellationToken.Register(() =>
+                        {
+                            if (!processExited.Task.IsCompleted && !process.HasExited)
+                            {
+                                Volatile.Write(ref killedByCancellation, 1);
+                                process.TryToKill();
+                            }
+                        });
+                    }
+
+                    try
+                    {
+                        await processExited.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (Volatile.Read(ref killedByCancellation) == 0 && process.HasExited)
+                    {
+                        // The OS process exited before cancellation could terminate it, even though the Process.Exited
+                        // callback had not yet run on the thread pool; finished work wins.
+                        processExited.TrySetResult();
+                    }
+                }
+                finally
+                {
+                    await registration.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (Volatile.Read(ref killedByCancellation) != 0)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                await _DrainStdioAsync(
+                        process,
+                        stdoutDone?.Task,
+                        stderrDone?.Task,
+                        outputReadingStarted,
+                        errorReadingStarted,
+                        () => Volatile.Read(ref lastActivityTicks),
+                        stopDrainToken: CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+
+                exitCode = process.ExitCode;
             }
-            finally
+            catch
             {
-                await registration.DisposeAsync().ConfigureAwait(false);
+                if (!processExited.Task.IsCompleted)
+                {
+                    process.TryToKill();
+                    await _WaitForTerminationBoundedAsync(processExited.Task).ConfigureAwait(false);
+                }
+
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                throw;
             }
-
-            // Drain any buffered stdout/stderr callbacks before reading the exit code and logs.
-            // WaitForExitAsync returns as soon as the process exits, but async stdio event callbacks
-            // may still be in-flight; the no-argument WaitForExit() blocks until all redirected streams
-            // have been fully read, so trailing output is captured in the logs list.
-#pragma warning disable CA1849 // The process has exited, so this only drains redirected stdio, which WaitForExitAsync does not guarantee.
-            process.WaitForExit();
-#pragma warning restore CA1849
-
-            exitCode = process.ExitCode;
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
 
         return new ProcessResult(exitCode, logs);
     }
@@ -147,36 +215,57 @@ public static class HeadlessProcessExtensions
             new UnboundedChannelOptions { SingleReader = true }
         );
 
-        var process = new Process();
+        using var stopDrainCts = new CancellationTokenSource();
+        var processExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stdoutDone = psi.RedirectStandardOutput
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
+        var stderrDone = psi.RedirectStandardError
+            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            : null;
+        var lastActivityTicks = Stopwatch.GetTimestamp();
+        var started = false;
+        var outputReadingStarted = false;
+        var errorReadingStarted = false;
         Task? exited = null;
+
+        using var process = new Process();
 
         try
         {
             process.StartInfo = psi;
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) => processExited.TrySetResult();
 
-            if (psi.RedirectStandardError)
+            if (stderrDone is not null)
             {
                 process.ErrorDataReceived += (_, e) =>
                 {
-                    if (e.Data is not null)
+                    if (e.Data is null)
                     {
-                        channel.Writer.TryWrite(
-                            new ProcessStreamedOutput(ProcessStreamedOutputType.StandardError, e.Data)
-                        );
+                        stderrDone.TrySetResult();
+                        return;
                     }
+
+                    Volatile.Write(ref lastActivityTicks, Stopwatch.GetTimestamp());
+                    channel.Writer.TryWrite(new ProcessStreamedOutput(ProcessStreamedOutputType.StandardError, e.Data));
                 };
             }
 
-            if (psi.RedirectStandardOutput)
+            if (stdoutDone is not null)
             {
                 process.OutputDataReceived += (_, e) =>
                 {
-                    if (e.Data is not null)
+                    if (e.Data is null)
                     {
-                        channel.Writer.TryWrite(
-                            new ProcessStreamedOutput(ProcessStreamedOutputType.StandardOutput, e.Data)
-                        );
+                        stdoutDone.TrySetResult();
+                        return;
                     }
+
+                    Volatile.Write(ref lastActivityTicks, Stopwatch.GetTimestamp());
+                    channel.Writer.TryWrite(
+                        new ProcessStreamedOutput(ProcessStreamedOutputType.StandardOutput, e.Data)
+                    );
                 };
             }
 
@@ -185,23 +274,42 @@ public static class HeadlessProcessExtensions
                 throw new InvalidOperationException("Cannot start the process");
             }
 
-            if (psi.RedirectStandardError)
+            started = true;
+
+            if (stderrDone is not null)
             {
                 process.BeginErrorReadLine();
+                errorReadingStarted = true;
             }
 
-            if (psi.RedirectStandardOutput)
+            if (stdoutDone is not null)
             {
                 process.BeginOutputReadLine();
+                outputReadingStarted = true;
             }
 
             if (psi.RedirectStandardInput)
             {
-                process.StandardInput.Close();
+                _TryCloseStandardInput(process);
+            }
+
+            if (process.HasExited)
+            {
+                processExited.TrySetResult();
             }
 
 #pragma warning disable CA2025 // False positive: the finally block awaits this task before it disposes the process, on every path.
-            exited = _CompleteOnExitAsync(process, channel.Writer);
+            exited = _CompleteOnExitAsync(
+                process,
+                processExited.Task,
+                stdoutDone?.Task,
+                stderrDone?.Task,
+                outputReadingStarted,
+                errorReadingStarted,
+                () => Volatile.Read(ref lastActivityTicks),
+                channel.Writer,
+                stopDrainCts.Token
+            );
 #pragma warning restore CA2025
 
             await foreach (var item in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -214,32 +322,56 @@ public static class HeadlessProcessExtensions
             if (exited is not null)
             {
                 // The consumer stopped before the process exited: by cancellation, an exception, or breaking out of
-                // the loop. Kill the tree so it does not outlive the enumeration, then wait so the process is not
-                // disposed while its stdio callbacks are still draining.
+                // the loop. Kill the tree and stop any lingering stdio drain (for example from a noisy detached
+                // grandchild), then wait so the process is not disposed while teardown is still running.
                 if (!exited.IsCompleted)
                 {
                     process.TryToKill();
+                    await stopDrainCts.CancelAsync().ConfigureAwait(false);
                 }
 
                 await exited.ConfigureAwait(false);
             }
+            else if (started)
+            {
+                // Post-Start setup threw before _CompleteOnExitAsync started; kill the process so it is not orphaned.
+                if (!processExited.Task.IsCompleted)
+                {
+                    process.TryToKill();
+                    await _WaitForTerminationBoundedAsync(processExited.Task).ConfigureAwait(false);
+                }
 
-            process.Dispose();
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+            }
         }
     }
 
-    private static async Task _CompleteOnExitAsync(Process process, ChannelWriter<ProcessStreamedOutput> writer)
+    private static async Task _CompleteOnExitAsync(
+        Process process,
+        Task processExited,
+        Task? stdoutDone,
+        Task? stderrDone,
+        bool outputReadingStarted,
+        bool errorReadingStarted,
+        Func<long> getLastActivityTicks,
+        ChannelWriter<ProcessStreamedOutput> writer,
+        CancellationToken stopDrainToken
+    )
     {
         try
         {
-            await process.WaitForExitAsync().ConfigureAwait(false);
+            await processExited.ConfigureAwait(false);
 
-            // WaitForExitAsync returns as soon as the process exits, but async stdio event callbacks may still be
-            // in-flight. The no-argument WaitForExit() blocks until all redirected streams have been fully read, so
-            // the exit-code item is always the last one written.
-#pragma warning disable CA1849 // Synchronous WaitForExit() is intentional: the async overload does not guarantee redirected stdio has drained.
-            process.WaitForExit();
-#pragma warning restore CA1849
+            await _DrainStdioAsync(
+                    process,
+                    stdoutDone,
+                    stderrDone,
+                    outputReadingStarted,
+                    errorReadingStarted,
+                    getLastActivityTicks,
+                    stopDrainToken
+                )
+                .ConfigureAwait(false);
 
             writer.TryWrite(
                 new ProcessStreamedOutput(
@@ -254,6 +386,119 @@ public static class HeadlessProcessExtensions
         {
             // Hand any failure to the reader instead of losing it on an unobserved task.
             writer.TryComplete(exception);
+        }
+    }
+
+    private static async Task _DrainStdioAsync(
+        Process process,
+        Task? stdoutDone,
+        Task? stderrDone,
+        bool outputReadingStarted,
+        bool errorReadingStarted,
+        Func<long> getLastActivityTicks,
+        CancellationToken stopDrainToken
+    )
+    {
+        var pending = (stdoutDone, stderrDone) switch
+        {
+            (not null, not null) => Task.WhenAll(stdoutDone, stderrDone),
+            (not null, null) => stdoutDone,
+            (null, not null) => stderrDone,
+            _ => Task.CompletedTask,
+        };
+
+        var drainStarted = Stopwatch.GetTimestamp();
+
+        while (!pending.IsCompleted)
+        {
+            if (stopDrainToken.IsCancellationRequested)
+            {
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                return;
+            }
+
+            var remainingMax = _StdioDrainMaxTimeout - Stopwatch.GetElapsedTime(drainStarted);
+
+            if (remainingMax <= TimeSpan.Zero)
+            {
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                return;
+            }
+
+            var waitWindow = remainingMax < _StdioDrainIdleTimeout ? remainingMax : _StdioDrainIdleTimeout;
+            var ticksBefore = getLastActivityTicks();
+
+            try
+            {
+                await pending.WaitAsync(waitWindow, stopDrainToken).ConfigureAwait(false);
+                return;
+            }
+            catch (TimeoutException)
+            {
+                // Keep draining up to _StdioDrainMaxTimeout if output lines are still actively arriving; otherwise a
+                // detached grandchild is holding the pipe open after the direct process exited.
+                if (getLastActivityTicks() == ticksBefore)
+                {
+                    _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stopDrainToken.IsCancellationRequested)
+            {
+                _TryCancelAsyncReads(process, outputReadingStarted, errorReadingStarted);
+                return;
+            }
+        }
+    }
+
+    private static async Task _WaitForTerminationBoundedAsync(Task processExited)
+    {
+        try
+        {
+            await processExited.WaitAsync(_KillWaitTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Best-effort bounded teardown wait so a stuck process cannot hang cancellation forever.
+        }
+    }
+
+    private static void _TryCloseStandardInput(Process process)
+    {
+        try
+        {
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // The child exited before stdin was closed (broken pipe).
+        }
+    }
+
+    private static void _TryCancelAsyncReads(Process process, bool outputReadingStarted, bool errorReadingStarted)
+    {
+        if (outputReadingStarted)
+        {
+            try
+            {
+                process.CancelOutputRead();
+            }
+            catch (InvalidOperationException)
+            {
+                // Output reading already ended or was not active.
+            }
+        }
+
+        if (errorReadingStarted)
+        {
+            try
+            {
+                process.CancelErrorRead();
+            }
+            catch (InvalidOperationException)
+            {
+                // Error reading already ended or was not active.
+            }
         }
     }
 
