@@ -720,7 +720,7 @@ describe('virtualized keyset table', () => {
     )
     expect(row(/^r2\b/).textContent).toContain('No longer matches')
 
-    // r2 is deleted from rows: frame.checked prunes it.
+    // r2 is deleted from rows: frame.checked prunes it, while refusal tags on remaining rows stay intact.
     act(() =>
       updateRows([
         { id: 'r1', status: 'Failed', version: '1' },
@@ -734,6 +734,63 @@ describe('virtualized keyset table', () => {
     act(() => updateRows([]))
     await user.keyboard('x')
     expect(screen.getByRole('status', { name: 'Checked count' }).textContent).toBe('0')
+  })
+
+  it('keeps refusal tags on surviving rows when deleted checked rows are pruned, and preserves checked ids when preserveChecked is set', async () => {
+    const user = userEvent.setup()
+    let updateRows!: (next: Run[]) => void
+    let markRefused!: (reasons: ReadonlyMap<string, string>) => void
+    let setPreserve!: (value: boolean) => void
+
+    function RefusedAndAllMatching() {
+      const [items, setItems] = useState<Run[]>([
+        { id: 'r1', status: 'Failed', version: '1' },
+        { id: 'r2', status: 'Failed', version: '1' },
+      ])
+      const [preserve, updatePreserve] = useState(false)
+      updateRows = setItems
+      setPreserve = updatePreserve
+      const frame = usePageFrame({ viewId: 'diag.bulk-refused', rows: items, preserveChecked: preserve })
+      markRefused = frame.setRefused
+
+      return (
+        <PageFrame
+          frame={frame}
+          header={
+            <>
+              <output aria-label="Checked ids">{[...frame.checked].join(',')}</output>
+              <output aria-label="Refused ids">{[...frame.refused.keys()].join(',')}</output>
+            </>
+          }
+        >
+          <DataTable
+            label="Runs"
+            rows={items}
+            columns={runColumns}
+            frame={frame}
+            selectionMode="multiple"
+            emptyState="No runs yet."
+          />
+        </PageFrame>
+      )
+    }
+
+    const router = createMemoryRouter([{ path: '/', element: <RefusedAndAllMatching /> }])
+    render(withDashboard(<RouterProvider router={router} />))
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select r1' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select r2' }))
+    act(() => markRefused(new Map([['r2', 'Running']])))
+
+    // Deleting r1 prunes r1 from checked but keeps r2's refusal reason on screen.
+    act(() => updateRows([{ id: 'r2', status: 'Failed', version: '1' }]))
+    expect(screen.getByRole('status', { name: 'Checked ids' }).textContent).toBe('r2')
+    expect(screen.getByRole('status', { name: 'Refused ids' }).textContent).toBe('r2')
+
+    // When preserveChecked is active (e.g. Select all matching), live row removal does not churn checked identity.
+    act(() => setPreserve(true))
+    act(() => updateRows([]))
+    expect(screen.getByRole('status', { name: 'Checked ids' }).textContent).toBe('r2')
   })
 
   it('fires single-key shortcuts such as R while a row checkbox has focus', async () => {

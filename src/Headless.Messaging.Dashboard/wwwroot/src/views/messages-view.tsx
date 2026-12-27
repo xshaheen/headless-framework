@@ -204,9 +204,9 @@ export function MessagesView({ kind }: { kind: MessageKind }) {
     : undefined
   const matches = (row: MessageRow) => messageMatches(row, filter, range) && (!searched || searched.has(row.id))
   const viewId = `messaging.${kind}`
-  const frame = usePageFrame({ viewId, rows: items, matches })
-  const newRows = useNewRows<MessageRow>(topic, matches)
   const [allMatching, setAllMatching] = useState(false)
+  const frame = usePageFrame({ viewId, rows: items, matches, preserveChecked: allMatching })
+  const newRows = useNewRows<MessageRow>(topic, matches)
   // A live change can move a checked row out of the list while the cache still holds it: the bar counts and acts on
   // the checked rows the list shows, never on hidden ones.
   const checkedRows = items.filter((row) => frame.checked.has(row.id) && matches(row))
@@ -712,7 +712,9 @@ function MessagesTable({
       matches={matches}
       hasMore={messages.hasMore}
       isLoadingMore={messages.isLoadingMore}
+      loadMoreError={messages.loadMoreError}
       onLoadMore={messages.loadMore}
+      onRetryLoadMore={messages.retryLoadMore}
       newRows={newRows}
       selectionMode="multiple"
       matchingCount={onSelectAllMatching ? messages.count?.value : undefined}

@@ -20,6 +20,8 @@ import {
  * Pass `presets` and `defaultRange` from module scope rather than as inline literals: the returned range keeps its
  * identity while they and the three params stay the same.
  */
+const presetPicks = new WeakMap<TimeRange, number>()
+
 export function useTimeRangeSearch({
   presets = timeRangePresets,
   defaultRange,
@@ -32,8 +34,14 @@ export function useTimeRangeSearch({
   const value = useMemo(() => {
     const resolved = timeRangeFromSearch({ range, from, to }, { presets, defaultRange })
 
-    // A fresh object per explicit pick lets `useListRange` advance a rolling preset to now when re-picked.
-    return resolved?.kind === 'preset' ? { ...resolved } : resolved
+    // Tag each explicit pick so `useListRange` advances a rolling preset to now when re-picked without keying on raw identity.
+    if (resolved?.kind === 'preset') {
+      const next: TimeRange = { ...resolved }
+      presetPicks.set(next, pick)
+      return next
+    }
+
+    return resolved
   }, [range, from, to, presets, defaultRange, pick])
 
   function change(next: TimeRange | undefined) {
@@ -70,17 +78,18 @@ export function useListRange(
   presets: readonly TimeRangePreset[] = timeRangePresets,
 ): ListRange | undefined {
   const { timeZone } = useLocale()
-  const presetRange = range?.kind === 'preset' ? range : undefined
+  const preset = range?.kind === 'preset' ? range.preset : undefined
+  const pick = range ? (presetPicks.get(range) ?? 0) : 0
   const start = range?.kind === 'custom' ? range.start : undefined
   const end = range?.kind === 'custom' ? range.end : undefined
 
   return useMemo(() => {
-    if (presetRange !== undefined) {
-      return toListRange(presetRange, { timeZone, presets })
+    if (preset !== undefined) {
+      return toListRange({ kind: 'preset', preset }, { timeZone, presets })
     }
 
     return start !== undefined && end !== undefined
       ? toListRange({ kind: 'custom', start, end }, { timeZone, presets })
       : undefined
-  }, [presetRange, start, end, timeZone, presets])
+  }, [preset, pick, start, end, timeZone, presets])
 }

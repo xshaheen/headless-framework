@@ -242,4 +242,21 @@ describe('useTimeRangeSearch', () => {
     const nextEnd = Date.parse(shown('List range')!.split(' ')[1]!)
     expect(nextEnd).toBeGreaterThanOrEqual(initialEnd + 5 * 60_000)
   })
+
+  it('keeps an inline preset object stable across re-renders in useListRange', () => {
+    vi.setSystemTime(new Date('2026-11-10T10:00:00Z'))
+    const seen: (string | undefined)[] = []
+
+    function InlinePreset({ tick }: { tick: number }) {
+      const resolved = useListRange({ kind: 'preset', preset: '15m' })
+      seen.push(resolved?.end)
+      return <output aria-label="Inline tick">{tick}</output>
+    }
+
+    const { rerender } = render(inZone('UTC', <InlinePreset tick={1} />))
+    vi.advanceTimersByTime(60_000)
+    rerender(inZone('UTC', <InlinePreset tick={2} />))
+
+    expect(seen).toEqual(['2026-11-10T10:00:00.000Z', '2026-11-10T10:00:00.000Z'])
+  })
 })

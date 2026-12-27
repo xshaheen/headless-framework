@@ -112,6 +112,39 @@ describe('FieldGrid', () => {
     )
     expect(field.value).toBe('0 0 * * * draft')
 
+    // Server normalization: pressing Enter commits trimmed text and accepts the stored value without saving twice on blur.
+    const normalizedSave = vi.fn<(next: string) => Promise<void>>(async () => undefined)
+    let setStored!: (next: string) => void
+
+    function NormalizedField() {
+      const [stored, updateStored] = useState('initial')
+      setStored = updateStored
+
+      return (
+        <FieldGrid>
+          <GridField
+            label="Normalized"
+            edit={{
+              value: stored,
+              onCommit: async (next) => {
+                await normalizedSave(next)
+                updateStored(next.trim())
+              },
+            }}
+          />
+        </FieldGrid>
+      )
+    }
+
+    const normView = render(<NormalizedField />)
+    const normInput = normView.getByRole('textbox', { name: 'Normalized' }) as HTMLInputElement
+    await user.clear(normInput)
+    await user.type(normInput, 'abc {Enter}')
+    expect(normInput.value).toBe('abc')
+    await user.tab()
+    expect(normalizedSave).toHaveBeenCalledTimes(1)
+    expect(setStored).toBeTypeOf('function')
+
     // Concurrent select commits: a slower earlier failure must not overwrite a newer commit or revert to a stale value.
     let rejectFirst!: (reason: Error) => void
     let resolveSecond!: () => void

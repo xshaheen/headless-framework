@@ -286,7 +286,9 @@ function ConfiguredChannel<TRow extends CaptureRow, TDetail extends CaptureRow>(
             matches={matches}
             hasMore={list.hasMore}
             isLoadingMore={list.isLoadingMore}
+            loadMoreError={list.loadMoreError}
             onLoadMore={list.loadMore}
+            onRetryLoadMore={list.retryLoadMore}
             newRows={newRows}
             emptyIcon={ReceivedIcon}
             emptyTitle={search ? `No ${nouns.many} match the search` : `No ${nouns.many} captured yet`}

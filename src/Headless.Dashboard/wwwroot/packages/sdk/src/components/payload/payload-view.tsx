@@ -61,74 +61,74 @@ export function formatJson(text: string): string | null {
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!
 
-      if (inString) {
-        out += char
-
-        if (out.length > maxFormattedLength) {
-          return null
-        }
-
-        if (escaped) {
-          escaped = false
-        } else if (char === '\\') {
-          escaped = true
-        } else if (char === '"') {
-          inString = false
-        }
-
-        continue
-      }
-
-      if (/\s/.test(char)) {
-        continue
-      }
-
-      switch (char) {
-        case '"':
-          inString = true
-          out += char
-          break
-        case '{':
-        case '[': {
-          const close = char === '{' ? '}' : ']'
-          let next = at + 1
-
-          while (next < text.length && /\s/.test(text[next]!)) {
-            next++
-          }
-
-          if (text[next] === close) {
-            out += char + close
-            at = next
-          } else {
-            depth++
-
-            if (depth > maxFormatDepth) {
-              return null
-            }
-
-            out += char + newline()
-          }
-          break
-        }
-        case '}':
-        case ']':
-          depth--
-          out += newline() + char
-          break
-        case ',':
-          out += char + newline()
-          break
-        case ':':
-          out += ': '
-          break
-        default:
-          out += char
-      }
+    if (inString) {
+      out += char
 
       if (out.length > maxFormattedLength) {
         return null
       }
+
+      if (escaped) {
+        escaped = false
+      } else if (char === '\\') {
+        escaped = true
+      } else if (char === '"') {
+        inString = false
+      }
+
+      continue
+    }
+
+    if (/\s/.test(char)) {
+      continue
+    }
+
+    switch (char) {
+      case '"':
+        inString = true
+        out += char
+        break
+      case '{':
+      case '[': {
+        const close = char === '{' ? '}' : ']'
+        let next = at + 1
+
+        while (next < text.length && /\s/.test(text[next]!)) {
+          next++
+        }
+
+        if (text[next] === close) {
+          out += char + close
+          at = next
+        } else {
+          depth++
+
+          if (depth > maxFormatDepth) {
+            return null
+          }
+
+          out += char + newline()
+        }
+        break
+      }
+      case '}':
+      case ']':
+        depth--
+        out += newline() + char
+        break
+      case ',':
+        out += char + newline()
+        break
+      case ':':
+        out += ': '
+        break
+      default:
+        out += char
+    }
+
+    if (out.length > maxFormattedLength) {
+      return null
+    }
   }
 
   return out

@@ -37,10 +37,17 @@ export function toEpoch(at: TimeInput) {
   return at instanceof Date ? at.getTime() : typeof at === 'number' ? at : Date.parse(at)
 }
 
+const validTimeZones = new Set<string>(['UTC'])
+
 /** Whether the runtime knows `timeZone` as an IANA zone name. */
 export function isTimeZone(timeZone: string) {
+  if (validTimeZones.has(timeZone)) {
+    return true
+  }
+
   try {
     new Intl.DateTimeFormat(undefined, { timeZone })
+    validTimeZones.add(timeZone)
     return true
   } catch {
     return false
@@ -83,8 +90,13 @@ export function createFormatters(locale: string, timeZone: string): Formatters {
       return String(at)
     }
 
-    const safeZone = isTimeZone(zone) ? zone : displayZone
-    let format = exacts.get(safeZone)
+    let safeZone = zone
+    let format = exacts.get(zone)
+
+    if (!format) {
+      safeZone = isTimeZone(zone) ? zone : displayZone
+      format = exacts.get(safeZone)
+    }
 
     if (!format) {
       // UTC reads as itself; any other zone shows its offset, and its name follows so the operator knows which zone.

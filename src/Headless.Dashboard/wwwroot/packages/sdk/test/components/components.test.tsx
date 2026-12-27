@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -138,7 +138,56 @@ describe('toasts and buttons', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(store.getToasts()).toEqual([])
     } finally {
-      vi.useRealTimers()
+      await restoreRealTimers()
+    }
+  })
+
+  it('keeps a toast alive while either keyboard focus or hover holds, and auto-dismisses once both clear', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let showToast!: (message: string) => void
+
+      function Trigger() {
+        const { toasts } = useDashboard()
+        showToast = (message) => toasts.show({ message })
+        return null
+      }
+
+      render(
+        withDashboard(
+          <>
+            <Trigger />
+            <ToastRegion />
+          </>,
+        ),
+      )
+
+      act(() => {
+        showToast('Saved changes')
+      })
+
+      const group = screen.getByRole('group', { name: 'Saved changes' })
+      const dismiss = screen.getByRole('button', { name: 'Dismiss' })
+
+      // Focus Dismiss, then hover and unhover the toast: focus alone must still keep auto-dismiss paused.
+      fireEvent.focus(dismiss)
+      fireEvent.mouseEnter(group)
+      fireEvent.mouseLeave(group)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(screen.queryByText('Saved changes')).toBeTruthy()
+
+      // Moving focus out resumes auto-dismiss.
+      fireEvent.blur(dismiss, { relatedTarget: document.body })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000)
+      })
+      expect(screen.queryByText('Saved changes')).toBeNull()
+    } finally {
+      await restoreRealTimers()
     }
   })
 

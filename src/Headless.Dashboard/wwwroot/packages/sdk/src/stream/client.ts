@@ -349,14 +349,14 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
     }
 
     syncedPeers.add(targetTab)
-    post({ type: 'event', name: 'subscribed', data: lastSubscribed.data, id: lastSubscribed.id, to: targetTab })
+    post({ type: 'event', name: 'subscribed', data: lastSubscribed.data, id: '', to: targetTab })
 
     for (const entry of moduleStale.values()) {
-      post({ type: 'event', name: 'module.stale', data: entry.data, id: entry.id, to: targetTab })
+      post({ type: 'event', name: 'module.stale', data: entry.data, id: '', to: targetTab })
     }
 
     for (const entry of nodeStale.values()) {
-      post({ type: 'event', name: 'node.stale', data: entry.data, id: entry.id, to: targetTab })
+      post({ type: 'event', name: 'node.stale', data: entry.data, id: '', to: targetTab })
     }
   }
 
@@ -549,7 +549,8 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         return
       case 'event':
         if (!leader && (message.to === undefined || message.to === tab)) {
-          receive(message.name, message.data, message.id)
+          // Targeted snapshot replays carry historical state and must not move the follower's resume cursor backwards.
+          receive(message.name, message.data, message.to === undefined ? message.id : '')
         }
         return
       case 'reconnect':

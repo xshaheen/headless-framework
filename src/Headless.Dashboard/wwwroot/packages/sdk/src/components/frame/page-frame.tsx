@@ -28,6 +28,8 @@ export interface PageFrameOptions<T extends { id: string }> {
   rows: readonly T[]
   /** Whether a row still matches the list's filter; an open row that stops matching stays open with a note. */
   matches?: (row: T) => boolean
+  /** Keeps checked ids when live updates remove rows, so a filter-wide selection mode is not cancelled mid-stream. */
+  preserveChecked?: boolean
 }
 
 /** A list view's open row, row cursor, and checked rows, as `usePageFrame` returns them for `PageFrame`. */
@@ -91,7 +93,12 @@ export function registerFrameFocuser(
  * without opening it; `Esc` closes, in order, a popover or menu (which handles it first), the panel, then the checked
  * rows. Rows in the list carry `data-row-id`; `Enter` on one opens it.
  */
-export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }: PageFrameOptions<T>): PageFrameState {
+export function usePageFrame<T extends { id: string }>({
+  viewId,
+  rows,
+  matches,
+  preserveChecked = false,
+}: PageFrameOptions<T>): PageFrameState {
   const [params, setParams] = useSearchParams()
   const openId = params.get('open')
   const [cursor, setCursor] = useState<string | null>(null)
@@ -104,7 +111,8 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
   const openRow = rows.find((row) => row.id === openId)
 
   // Drop checked ids that left `rows` (deleted or replaced by a new query) so no invisible ghost id stays checked.
-  const rowIds = checked.size > 0 ? new Set(rows.map((row) => row.id)) : undefined
+  // Keep refusal tags for rows that remain on screen, and leave checked ids intact while a filter-wide selection holds.
+  const rowIds = !preserveChecked && checked.size > 0 ? new Set(rows.map((row) => row.id)) : undefined
   const activeChecked =
     rowIds === undefined || [...checked].every((id) => rowIds.has(id))
       ? checked
@@ -112,8 +120,14 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
 
   if (activeChecked !== checked) {
     setCheckedState(activeChecked.size === 0 ? none : activeChecked)
-    setRefusedState(new Map())
-    setRevealed(0)
+
+    if (refused.size > 0 && rowIds !== undefined) {
+      const keptRefused = new Map([...refused].filter(([id]) => rowIds.has(id)))
+
+      if (keptRefused.size !== refused.size) {
+        setRefusedState(keptRefused)
+      }
+    }
   }
 
   const shownRows = matches ? rows.filter((row) => row.id === openId || activeChecked.has(row.id) || matches(row)) : rows

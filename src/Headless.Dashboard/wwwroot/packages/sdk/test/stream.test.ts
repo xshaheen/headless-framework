@@ -389,6 +389,9 @@ describe('stream client', () => {
     follower.on('subscribed', (event) => seen.push(`subscribed:${event.topics.join(',')}`))
     follower.on('module.stale', (event) => seen.push(`module.stale:${event.module}:${event.stale}:${(event.unavailable ?? []).join(',')}`))
     follower.on('node.stale', (event) => seen.push(`node.stale:${event.module}:${event.node}:${event.stale}`))
+
+    // Simulate the follower receiving a newer live event before targeted snapshot replay arrives.
+    liveSource.emit('heartbeat', {}, 'e1:50')
     follower.subscribe(['messaging.received@node-b'])
 
     await vi.advanceTimersByTimeAsync(300)
@@ -400,6 +403,12 @@ describe('stream client', () => {
       'module.stale:messaging:true:outbox-2',
       'node.stale:messaging:node-b:true',
     ])
+
+    // If the leader hands off now, the follower must resume from e1:50, not the older replayed e1:1..e1:3 snapshot ids.
+    leader.close()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sources.opened).toHaveLength(2)
+    expect(sources.opened[1]!.param('lastEventId')).toBe('e1:50')
   })
 
   it('does not let a topic change or grace expiry cancel an active retry timer or bypass the 401 probe', async () => {

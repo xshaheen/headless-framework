@@ -31,6 +31,8 @@ export function EditableValue({ id, edit }: { id: string; edit: FieldEdit }) {
   const [busy, setBusy] = useState(false)
   // The text last sent or refused: Enter then blur, or a blur after a refusal, does not send it again.
   const attempted = useRef<string>(undefined)
+  // The text being committed: when the server normalizes it on save, accept the stored value instead of treating it as dirty.
+  const submitted = useRef<string>(undefined)
   const focused = useRef(false)
   const commitSeq = useRef(0)
   const latestValue = useRef(value)
@@ -38,10 +40,11 @@ export function EditableValue({ id, edit }: { id: string; edit: FieldEdit }) {
 
   // A committed value, or a live change, clears stale errors and replaces the text unless the operator has unsaved typing.
   if (seen !== value) {
-    const dirty = !options && focused.current && draft !== seen
+    const dirty = !options && focused.current && draft !== seen && draft !== submitted.current
     setSeen(value)
     setError(undefined)
     attempted.current = undefined
+    submitted.current = undefined
 
     if (!dirty) {
       setDraft(value)
@@ -65,6 +68,7 @@ export function EditableValue({ id, edit }: { id: string; edit: FieldEdit }) {
 
     const seq = ++commitSeq.current
     attempted.current = next
+    submitted.current = next
     setBusy(true)
     setError(undefined)
 
@@ -75,6 +79,7 @@ export function EditableValue({ id, edit }: { id: string; edit: FieldEdit }) {
         return
       }
 
+      submitted.current = undefined
       setError(caught instanceof Error ? caught.message : 'Could not save. Try again.')
       // A select shows what is stored, not the refused option.
       if (options) {
@@ -121,6 +126,7 @@ export function EditableValue({ id, edit }: { id: string; edit: FieldEdit }) {
           }}
           onChange={(event) => {
             attempted.current = undefined
+            submitted.current = undefined
             setDraft(event.currentTarget.value)
             onDraftChange?.(event.currentTarget.value)
           }}
