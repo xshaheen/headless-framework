@@ -124,13 +124,35 @@ public sealed class EmailConfirmationCodeProviderTests : TestBase
         result.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_throw_when_user_has_no_email()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task should_reject_code_when_user_has_no_email(string? email)
     {
         // given
         var user = new EmailTestUser();
         _userManager.CreateSecurityTokenAsync(user).Returns(Task.FromResult(new byte[] { 1, 2, 3 }));
-        _userManager.GetEmailAsync(user).Returns(Task.FromResult<string?>(null));
+        _userManager.GetEmailAsync(user).Returns(Task.FromResult(email));
+        var sut = _CreateSut();
+
+        // when
+        var result = await sut.ValidateAsync("purpose", "123456", _userManager, user);
+
+        // then
+        result.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task should_throw_when_user_has_no_email(string? email)
+    {
+        // given
+        var user = new EmailTestUser();
+        _userManager.CreateSecurityTokenAsync(user).Returns(Task.FromResult(new byte[] { 1, 2, 3 }));
+        _userManager.GetEmailAsync(user).Returns(Task.FromResult(email));
         var sut = _CreateSut();
 
         // when

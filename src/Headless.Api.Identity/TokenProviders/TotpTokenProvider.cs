@@ -73,7 +73,7 @@ public class TotpTokenProvider<TUser> : IUserTwoFactorTokenProvider<TUser>
     /// <see langword="false"/> if the code is invalid, expired, or non-numeric.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="manager"/> is <see langword="null"/>.</exception>
-    public async Task<bool> ValidateAsync(string purpose, string token, UserManager<TUser> manager, TUser user)
+    public virtual async Task<bool> ValidateAsync(string purpose, string token, UserManager<TUser> manager, TUser user)
     {
         Argument.IsNotNull(manager);
 
