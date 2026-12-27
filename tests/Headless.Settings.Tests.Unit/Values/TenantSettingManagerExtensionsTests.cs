@@ -544,6 +544,36 @@ public sealed class TenantSettingManagerExtensionsTests : TestBase
             .SetAsync(values, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
+    [Fact]
+    public async Task should_reject_null_tenant_id_on_explicit_tenant_helpers()
+    {
+        // given
+        string[] names = ["S1"];
+        Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["S1"] = "v1" };
+
+        Func<Task>[] calls =
+        [
+            async () => _ = await _settingManager.IsTrueForTenantAsync("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.IsFalseForTenantAsync("S1", null!, cancellationToken: AbortToken),
+            async () =>
+                _ = await _settingManager.GetForTenantAsync<TestSettings>("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetForTenantAsync("S1", null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetAllForTenantAsync((string)null!, cancellationToken: AbortToken),
+            async () => _ = await _settingManager.GetAllForTenantAsync(names, null!, cancellationToken: AbortToken),
+            () => _settingManager.SetForTenantAsync("S1", "v1", null!, cancellationToken: AbortToken),
+            () => _settingManager.SetForTenantAsync("S1", new TestSettings(), null!, cancellationToken: AbortToken),
+            () => _settingManager.SetAllForTenantAsync(values, null!, cancellationToken: AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName("tenantId");
+        }
+
+        _settingManager.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion
 
     private sealed class TestSettings

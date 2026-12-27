@@ -702,6 +702,11 @@ internal sealed class ConsumerBatcher
         catch (Exception exception)
 #pragma warning restore CA1031
         {
+            foreach (var message in messages)
+            {
+                _ReleaseProbe(descriptor, message);
+            }
+
             _logger.ConsumeBatchDispatchFailed(exception, messages.Length, descriptor.ResolvedConsumerIdentity);
         }
         finally
@@ -782,7 +787,10 @@ internal sealed class ConsumerBatcher
     /// <summary>Gives back the half-open probe a message carried when it leaves without reaching the executor.</summary>
     private void _ReleaseProbe(ConsumerExecutorDescriptor descriptor, MediumMessage message)
     {
-        _circuitBreaker?.ReleaseHalfOpenProbe(descriptor.CircuitBreakerKey, message.ProbeEpoch);
+        if (_circuitBreaker is not null && message.TryClaimProbeRelease(out var epoch))
+        {
+            _circuitBreaker.ReleaseHalfOpenProbe(descriptor.CircuitBreakerKey, epoch);
+        }
     }
 
     /// <summary>A batch's grouping: one consumer descriptor (consumer and message type) and one tenant.</summary>

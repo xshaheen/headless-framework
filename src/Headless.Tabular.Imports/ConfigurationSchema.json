@@ -53,13 +53,13 @@
                 },
                 "DeleteStagedBlobOnComplete": {
                   "type": "boolean",
-                  "description": "Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: false.",
+                  "description": "Whether to delete the staged blob automatically after a confirmed import completes. When enabled, ITabularImportSweeper also deletes staged blobs of completed runs whose blobs have not yet been deleted, including imports that completed before this option was turned on. Default: false.",
                   "default": false
                 },
                 "MaxPreviewTtl": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Maximum allowed preview TTL a caller may request. Default: 7 days.",
+                  "description": "Maximum allowed preview TTL a caller may request (at most 3,650 days). Default: 7 days.",
                   "default": "7.00:00:00"
                 },
                 "Retention": {
@@ -114,7 +114,7 @@
                     "null"
                   ],
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Optional background sweep cadence for the in-process hosted service. Set to null when a recurring Jobs schedule or external caller drives ITabularImportSweeper. Default: 15 minutes.",
+                  "description": "Optional background sweep cadence for the in-process hosted service (at most uint.MaxValue - 1 ms, about 49.7 days). Set to null when a recurring Jobs schedule or external caller drives ITabularImportSweeper. Default: 15 minutes.",
                   "default": "00:15:00"
                 }
               },

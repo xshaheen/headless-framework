@@ -171,7 +171,7 @@ public sealed class UnitOfWorkPermissions
     /// transaction.
     /// </summary>
     /// <param name="providerName">The grant provider name.</param>
-    /// <param name="providerKeys">The provider-specific subject keys to delete.</param>
+    /// <param name="providerKeys">The provider-specific subject keys to delete. An empty collection does nothing.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>

@@ -9,6 +9,7 @@ using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
 using Headless.Primitives;
+using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
@@ -961,7 +962,14 @@ public sealed class FeatureManagerTests : TestBase
         var tenant = Substitute.For<ICurrentTenant>();
         tenant.Id.Returns("tenant-1");
         var principal = Substitute.For<ICurrentPrincipalAccessor>();
-        principal.Principal.Returns(new ClaimsPrincipal());
+        principal.Principal.Returns(
+            new ClaimsPrincipal(
+                new ClaimsIdentity(
+                    [new Claim(UserClaimTypes.TenantId, "tenant-1"), new Claim(UserClaimTypes.EditionId, "edition-1")],
+                    authenticationType: "test"
+                )
+            )
+        );
         _valueProviderManager.ValueProviders.Returns([
             new TenantFeatureValueProvider(store, tenant),
             new EditionFeatureValueProvider(store, tenant, principal),
@@ -974,7 +982,7 @@ public sealed class FeatureManagerTests : TestBase
         string tenantKey(string name) =>
             FeatureValueCacheItem.CalculateCacheKey(name, TenantFeatureValueProvider.ProviderName, "tenant-1");
         string editionKey(string name) =>
-            FeatureValueCacheItem.CalculateCacheKey(name, EditionFeatureValueProvider.ProviderName, null);
+            FeatureValueCacheItem.CalculateCacheKey(name, EditionFeatureValueProvider.ProviderName, "edition-1");
 
         cache
             .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), AbortToken)

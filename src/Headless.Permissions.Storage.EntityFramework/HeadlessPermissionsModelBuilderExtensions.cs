@@ -16,9 +16,9 @@ public static class HeadlessPermissionsModelBuilderExtensions
         /// <summary>
         /// Applies the Headless permissions entity configurations, resolving <see cref="PermissionsStorageOptions"/>
         /// from the <paramref name="context"/>'s service provider and the naming style from its database provider
-        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps tenant IDs and provider keys with a
-        /// binary collation so values that differ in case or accent identify separate tenants, roles, or users. Call from
-        /// <c>OnModelCreating</c> with
+        /// (snake_case on PostgreSQL, PascalCase elsewhere). On SQL Server, maps permission, group, parent, and
+        /// provider names, tenant IDs, and provider keys with a binary collation so values that differ in case or accent
+        /// stay distinct. Call from <c>OnModelCreating</c> with
         /// <c>modelBuilder.ConfigureHeadlessPermissions(this)</c> to avoid injecting the options into the context.
         /// </summary>
         /// <param name="context">The <see cref="DbContext"/> whose service provider supplies <see cref="PermissionsStorageOptions"/>.</param>
@@ -39,6 +39,14 @@ public static class HeadlessPermissionsModelBuilderExtensions
                 provider
             );
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGrantRecord>().Property(x => x.Name),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGrantRecord>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<PermissionGrantRecord>().Property(x => x.ProviderKey),
                 provider
             );
@@ -47,7 +55,27 @@ public static class HeadlessPermissionsModelBuilderExtensions
                 provider
             );
             SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGrantScope>().Property(x => x.ProviderName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
                 modelBuilder.Entity<PermissionGrantScope>().Property(x => x.ProviderKey),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionDefinitionRecord>().Property(x => x.GroupName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionDefinitionRecord>().Property(x => x.Name),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionDefinitionRecord>().Property(x => x.ParentName),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGroupDefinitionRecord>().Property(x => x.Name),
                 provider
             );
 
@@ -70,9 +98,13 @@ public static class HeadlessPermissionsModelBuilderExtensions
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance for chaining.</returns>
         /// <remarks>On SQL Server, explicitly map <see cref="PermissionGrantRecord.TenantId"/>,
-        /// <see cref="PermissionGrantRecord.ProviderKey"/>, <see cref="PermissionGrantScope.TenantId"/>, and
-        /// <see cref="PermissionGrantScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using
-        /// this overload.</remarks>
+        /// <see cref="PermissionGrantRecord.Name"/>, <see cref="PermissionGrantRecord.ProviderName"/>,
+        /// <see cref="PermissionGrantRecord.ProviderKey"/>, <see cref="PermissionGrantScope.TenantId"/>,
+        /// <see cref="PermissionGrantScope.ProviderName"/>, <see cref="PermissionGrantScope.ProviderKey"/>,
+        /// <see cref="PermissionDefinitionRecord.GroupName"/>, <see cref="PermissionDefinitionRecord.Name"/>,
+        /// <see cref="PermissionDefinitionRecord.ParentName"/>, and
+        /// <see cref="PermissionGroupDefinitionRecord.Name"/> with the <c>Latin1_General_100_BIN2</c> collation when
+        /// using this overload.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
         public ModelBuilder ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)
         {

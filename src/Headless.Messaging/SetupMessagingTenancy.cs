@@ -146,11 +146,10 @@ internal sealed class MessagingTenantRequiredCrossSeamValidator : IHeadlessTenan
             yield break;
         }
 
-        var otherSeamsContributeTenant = context.Manifest.Seams.Any(seam =>
-            !string.Equals(seam.Seam, HeadlessMessagingTenancyBuilder.Seam, StringComparison.Ordinal)
-        );
-
-        if (otherSeamsContributeTenant || TenantSourceMissing.HasConsumerOverride(context.Services))
+        if (
+            TenantSourceMissing.HasManifestTenantSource(context.Manifest)
+            || TenantSourceMissing.HasConsumerOverride(context.Services)
+        )
         {
             yield break;
         }
@@ -158,17 +157,47 @@ internal sealed class MessagingTenantRequiredCrossSeamValidator : IHeadlessTenan
         yield return HeadlessTenancyDiagnostic.Warning(
             HeadlessMessagingTenancyBuilder.Seam,
             "HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED",
-            "RequireTenantOnPublish() is configured but no other Headless tenancy seam (HTTP claim "
-                + "resolution, tenant propagation, EntityFramework, or a real ICurrentTenant registration) "
-                + "contributes the ambient tenant required at publish time. Add a tenant source or register "
-                + "a real ICurrentTenant before AddHeadlessMessaging."
+            "RequireTenantOnPublish() is configured but no Headless tenancy source seam (HTTP claim or catalog "
+                + "resolution) or custom ICurrentTenant registration contributes the ambient tenant required at "
+                + "publish time. Add a tenant source via AddHeadlessTenancy(tenancy => tenancy.Http(http => "
+                + "http.ResolveFromClaims())) or ResolveFromCatalog(), or register a real ICurrentTenant before "
+                + "AddHeadlessMessaging."
         );
     }
 }
 
-/// <summary>Shared "no tenant source" predicate used by the messaging tenancy validators.</summary>
+/// <summary>Shared "no tenant source" predicates used by the messaging tenancy validators.</summary>
 internal static class TenantSourceMissing
 {
+    // Mirrors Headless.Api's SetupApiTenancy and Headless.MultiTenancy's TenantCatalogPosture literals
+    // (Messaging has no Api or MultiTenancy implementation reference). Only HTTP claim resolution and tenant
+    // catalog resolution populate ambient ICurrentTenant today; consumer seams (EntityFramework guards, Jobs,
+    // Blobs, Tus, Authorization, or catalog-accessor alone) record posture without populating ICurrentTenant, so
+    // counting them as tenant sources would fail open and hide a silent-no-op propagation setup.
+    private const string _HttpSeam = "Http";
+    private const string _ResolveFromClaimsCapability = "resolve-from-claims";
+    private const string _CatalogSeam = "Catalog";
+    private const string _CatalogResolutionCapability = "catalog-resolution";
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the posture manifest records a seam that actually populates ambient
+    /// tenant context (<c>Http</c> with <c>resolve-from-claims</c>, or <c>Catalog</c> with
+    /// <c>catalog-resolution</c>).
+    /// </summary>
+    public static bool HasManifestTenantSource(TenantPostureManifest manifest)
+    {
+        return manifest.Seams.Any(static seam =>
+            (
+                string.Equals(seam.Seam, _HttpSeam, StringComparison.Ordinal)
+                && seam.Capabilities.Contains(_ResolveFromClaimsCapability, StringComparer.Ordinal)
+            )
+            || (
+                string.Equals(seam.Seam, _CatalogSeam, StringComparison.Ordinal)
+                && seam.Capabilities.Contains(_CatalogResolutionCapability, StringComparer.Ordinal)
+            )
+        );
+    }
+
     /// <summary>
     /// Returns <see langword="true"/> when the host registered a custom <see cref="ICurrentTenant"/> implementation
     /// beyond the framework defaults (<c>CurrentTenant</c> or <c>NullCurrentTenant</c>). Used by tenancy validators
@@ -182,11 +211,10 @@ internal static class TenantSourceMissing
 }
 
 /// <summary>
-/// Emits a startup error when messaging tenant propagation was configured but no other Headless
-/// tenancy seam (HTTP claim resolution, EntityFramework, Mediator) is recorded in the posture
-/// manifest AND no consumer-supplied <see cref="ICurrentTenant"/> override is registered.
-/// Propagation under those conditions would be a silent no-op, and silent no-op propagation is hard
-/// to diagnose at runtime.
+/// Emits a startup error when messaging tenant propagation was configured but no Headless tenancy source
+/// seam (HTTP claim or catalog resolution) is recorded in the posture manifest AND no consumer-supplied
+/// <see cref="ICurrentTenant"/> override is registered. Propagation under those conditions would be a silent
+/// no-op, and silent no-op propagation is hard to diagnose at runtime.
 /// </summary>
 internal sealed class TenantPropagationStartupValidator : IHeadlessTenancyValidator
 {
@@ -206,11 +234,10 @@ internal sealed class TenantPropagationStartupValidator : IHeadlessTenancyValida
             yield break;
         }
 
-        var otherSeamsContributeTenant = context.Manifest.Seams.Any(seam =>
-            !string.Equals(seam.Seam, HeadlessMessagingTenancyBuilder.Seam, StringComparison.Ordinal)
-        );
-
-        if (otherSeamsContributeTenant || TenantSourceMissing.HasConsumerOverride(context.Services))
+        if (
+            TenantSourceMissing.HasManifestTenantSource(context.Manifest)
+            || TenantSourceMissing.HasConsumerOverride(context.Services)
+        )
         {
             yield break;
         }
@@ -218,11 +245,11 @@ internal sealed class TenantPropagationStartupValidator : IHeadlessTenancyValida
         yield return HeadlessTenancyDiagnostic.Error(
             HeadlessMessagingTenancyBuilder.Seam,
             "HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT",
-            "Headless messaging tenant propagation was configured but no other Headless tenancy seam "
-                + "(HTTP claim resolution, EntityFramework, Mediator) is recorded and no consumer-supplied "
-                + "ICurrentTenant override was registered — propagation would be a silent no-op. Register a "
-                + "real tenant source via AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims())), "
-                + "AddHeadlessDbContextServices(), or a custom ICurrentTenant implementation BEFORE calling "
+            "Headless messaging tenant propagation was configured but no Headless tenancy source seam "
+                + "(HTTP claim or catalog resolution) is recorded and no consumer-supplied ICurrentTenant override "
+                + "was registered — propagation would be a silent no-op. Register a real tenant source via "
+                + "AddHeadlessTenancy(tenancy => tenancy.Http(http => http.ResolveFromClaims())), "
+                + "ResolveFromCatalog(), or a custom ICurrentTenant implementation BEFORE calling "
                 + "AddHeadlessMessaging."
         );
     }

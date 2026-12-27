@@ -179,6 +179,106 @@ public sealed class PollyRetryConformanceTests : TestBase
     }
 
     [Fact]
+    public async Task should_propagate_shutdown_cancellation_from_should_handle_without_marking_strategy_failed()
+    {
+        using var shutdown = new CancellationTokenSource();
+        var onRetryCalled = false;
+        var onNonRetryableCalled = false;
+        var pipeline = _Pipeline(
+            new RetryStrategyOptions
+            {
+                MaxRetryAttempts = 1,
+                Delay = TimeSpan.Zero,
+                ShouldHandle = async args =>
+                {
+                    await shutdown.CancelAsync().ConfigureAwait(false);
+                    args.Context.CancellationToken.ThrowIfCancellationRequested();
+                    return true;
+                },
+            }
+        );
+
+        var act = async () =>
+            await pipeline.ExecuteAsync(
+                static (_, _) =>
+                    Task.FromResult(MessagingRetryAttempt.Retryable(OperateResult.Failed(new TimeoutException()))),
+                (_, _, _, _, _) =>
+                {
+                    onRetryCalled = true;
+                    return Task.FromResult(false);
+                },
+                (_, _, _) =>
+                {
+                    onNonRetryableCalled = true;
+                    return Task.CompletedTask;
+                },
+                Guid.NewGuid(),
+                shutdown.Token
+            );
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        onRetryCalled.Should().BeFalse("shutdown cancellation must not invoke onRetry or mark StrategyFailed");
+        onNonRetryableCalled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_propagate_shutdown_cancellation_from_delay_generator_without_marking_strategy_failed()
+    {
+        using var shutdown = new CancellationTokenSource();
+        var onRetryCalled = false;
+        var onNonRetryableCalled = false;
+        var pipeline = _Pipeline(
+            new RetryStrategyOptions
+            {
+                MaxRetryAttempts = 1,
+                ShouldHandle = static _ => ValueTask.FromResult(true),
+                DelayGenerator = async args =>
+                {
+                    await shutdown.CancelAsync().ConfigureAwait(false);
+                    args.Context.CancellationToken.ThrowIfCancellationRequested();
+                    return TimeSpan.FromSeconds(1);
+                },
+            }
+        );
+
+        var act = async () =>
+            await pipeline.ExecuteAsync(
+                static (_, _) =>
+                    Task.FromResult(MessagingRetryAttempt.Retryable(OperateResult.Failed(new TimeoutException()))),
+                (_, _, _, _, _) =>
+                {
+                    onRetryCalled = true;
+                    return Task.FromResult(false);
+                },
+                (_, _, _) =>
+                {
+                    onNonRetryableCalled = true;
+                    return Task.CompletedTask;
+                },
+                Guid.NewGuid(),
+                shutdown.Token
+            );
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        onRetryCalled.Should().BeFalse("shutdown cancellation must not invoke onRetry or mark StrategyFailed");
+        onNonRetryableCalled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_force_exhaustion_when_polly_predicate_throws_unrelated_operation_canceled_exception()
+    {
+        await _ShouldForceExhaustionAsync(
+            new RetryStrategyOptions
+            {
+                MaxRetryAttempts = 1,
+                Delay = TimeSpan.Zero,
+                ShouldHandle = static _ =>
+                    ValueTask.FromException<bool>(new OperationCanceledException("local timeout")),
+            }
+        );
+    }
+
+    [Fact]
     public async Task should_honor_jitter_and_cap_custom_delays()
     {
         var jittered = await _CaptureDelayAsync(

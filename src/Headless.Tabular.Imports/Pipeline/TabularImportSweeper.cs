@@ -10,7 +10,11 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Tabular.Pipeline;
 
-/// <summary>Marks expired staged/previewed runs as <see cref="TabularImportStatus.Expired" /> and deletes their staged blobs.</summary>
+/// <summary>
+/// Marks expired staged/previewed runs as <see cref="TabularImportStatus.Expired" /> and deletes staged blobs for
+/// expired, cancelled, and (when <see cref="TabularImportsOptions.DeleteStagedBlobOnComplete" /> is enabled) completed
+/// runs.
+/// </summary>
 internal sealed class TabularImportSweeper(
     ITabularImportStore store,
     IServiceProvider serviceProvider,
@@ -31,7 +35,9 @@ internal sealed class TabularImportSweeper(
             throw new ArgumentOutOfRangeException(nameof(batchSize), limit, "Batch size must be positive.");
         }
 
-        var candidates = await store.ClaimExpiredForSweepAsync(limit, cancellationToken).ConfigureAwait(false);
+        var candidates = await store
+            .ClaimExpiredForSweepAsync(limit, current.DeleteStagedBlobOnComplete, cancellationToken)
+            .ConfigureAwait(false);
         if (candidates.Count == 0)
         {
             return new TabularImportSweepResult

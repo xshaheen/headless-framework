@@ -11,9 +11,10 @@ namespace Headless.Permissions.Testing;
 /// <see cref="AuthorizationResult.Success()"/> for every authorization call. Registered by
 /// <c>services.AddAlwaysAllowAuthorization()</c>; do not use in production.
 /// </summary>
-public sealed class AlwaysAllowAuthorizationService(ICurrentPrincipalAccessor principalAccessor) : IAuthorizationService
+public sealed class AlwaysAllowAuthorizationService(ICurrentPrincipalAccessor? principalAccessor = null)
+    : IAuthorizationService
 {
-    public ClaimsPrincipal? CurrentPrincipal => principalAccessor.Principal;
+    public ClaimsPrincipal? CurrentPrincipal => principalAccessor?.Principal;
 
     public Task<AuthorizationResult> AuthorizeAsync(
         ClaimsPrincipal user,

@@ -168,6 +168,76 @@ public sealed class ModelBuildingConventionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_combine_existing_and_added_query_filters_with_and()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        await using var context = new CombinedFilterDbContext(
+            new DbContextOptionsBuilder<CombinedFilterDbContext>().UseSqlite(connection).Options
+        );
+        await context.Database.EnsureCreatedAsync(AbortToken);
+        object[] rows =
+        [
+            new CombinedGenericFilterRow
+            {
+                Id = 1,
+                IsVisible = true,
+                IsActive = true,
+            },
+            new CombinedGenericFilterRow
+            {
+                Id = 2,
+                IsVisible = false,
+                IsActive = true,
+            },
+            new CombinedGenericFilterRow
+            {
+                Id = 3,
+                IsVisible = true,
+                IsActive = false,
+            },
+            new CombinedGenericFilterRow
+            {
+                Id = 4,
+                IsVisible = false,
+                IsActive = false,
+            },
+            new CombinedUntypedFilterRow
+            {
+                Id = 1,
+                IsVisible = true,
+                IsActive = true,
+            },
+            new CombinedUntypedFilterRow
+            {
+                Id = 2,
+                IsVisible = false,
+                IsActive = true,
+            },
+            new CombinedUntypedFilterRow
+            {
+                Id = 3,
+                IsVisible = true,
+                IsActive = false,
+            },
+            new CombinedUntypedFilterRow
+            {
+                Id = 4,
+                IsVisible = false,
+                IsActive = false,
+            },
+        ];
+        await context.AddRangeAsync(rows, AbortToken);
+        await context.SaveChangesAsync(AbortToken);
+
+        var genericIds = await context.GenericRows.Select(static row => row.Id).ToListAsync(AbortToken);
+        var untypedIds = await context.UntypedRows.Select(static row => row.Id).ToListAsync(AbortToken);
+
+        genericIds.Should().Equal(1);
+        untypedIds.Should().Equal(1);
+    }
+
+    [Fact]
     public void should_apply_only_matching_entity_configurations_from_an_assembly()
     {
         using var services = new ServiceCollection().BuildServiceProvider();
@@ -180,6 +250,23 @@ public sealed class ModelBuildingConventionsTests : TestBase
 
         property!.GetMaxLength().Should().Be(37);
         context.Model.FindEntityType(typeof(ExcludedAssemblyRow)).Should().BeNull();
+    }
+
+    [Fact]
+    public void should_apply_entity_configurations_that_use_constructor_injection()
+    {
+        using var services = new ServiceCollection().AddSingleton(new ConfiguredNameLength(53)).BuildServiceProvider();
+        using var context = new InjectedAssemblyConfigurationDbContext(
+            services,
+            new DbContextOptionsBuilder<InjectedAssemblyConfigurationDbContext>()
+                .UseSqlite("Data Source=:memory:")
+                .Options
+        );
+
+        var entityType = context.Model.FindEntityType(typeof(InjectedAssemblyRow));
+
+        entityType.Should().NotBeNull();
+        entityType!.FindProperty(nameof(InjectedAssemblyRow.Name))!.GetMaxLength().Should().Be(53);
     }
 
     [Fact]
@@ -400,6 +487,75 @@ public sealed class ModelBuildingConventionsTests : TestBase
         public int Id { get; init; }
 
         public bool IsActive { get; init; }
+    }
+
+    private sealed class CombinedFilterDbContext(DbContextOptions<CombinedFilterDbContext> options) : DbContext(options)
+    {
+        public DbSet<CombinedGenericFilterRow> GenericRows => Set<CombinedGenericFilterRow>();
+
+        public DbSet<CombinedUntypedFilterRow> UntypedRows => Set<CombinedUntypedFilterRow>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var generic = modelBuilder.Entity<CombinedGenericFilterRow>();
+            generic.HasQueryFilter(static row => row.IsVisible);
+            generic.AndHasQueryFilter(static row => row.IsActive);
+
+            var untyped = modelBuilder.Entity<CombinedUntypedFilterRow>();
+            ((EntityTypeBuilder)untyped).AndHasQueryFilter<CombinedUntypedFilterRow>(static row => row.IsVisible);
+            ((EntityTypeBuilder)untyped).AndHasQueryFilter<CombinedUntypedFilterRow>(static row => row.IsActive);
+        }
+    }
+
+    private sealed class CombinedGenericFilterRow
+    {
+        public int Id { get; init; }
+
+        public bool IsVisible { get; init; }
+
+        public bool IsActive { get; init; }
+    }
+
+    private sealed class CombinedUntypedFilterRow
+    {
+        public int Id { get; init; }
+
+        public bool IsVisible { get; init; }
+
+        public bool IsActive { get; init; }
+    }
+
+    private sealed class InjectedAssemblyConfigurationDbContext(
+        IServiceProvider serviceProvider,
+        DbContextOptions<InjectedAssemblyConfigurationDbContext> options
+    ) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(
+                typeof(ModelBuildingConventionsTests).Assembly,
+                serviceProvider,
+                static type => type == typeof(InjectedAssemblyRowConfiguration)
+            );
+        }
+    }
+
+    public sealed record ConfiguredNameLength(int Value);
+
+    public sealed class InjectedAssemblyRowConfiguration(ConfiguredNameLength nameLength)
+        : IEntityTypeConfiguration<InjectedAssemblyRow>
+    {
+        public void Configure(EntityTypeBuilder<InjectedAssemblyRow> builder)
+        {
+            builder.Property(static row => row.Name).HasMaxLength(nameLength.Value);
+        }
+    }
+
+    public sealed class InjectedAssemblyRow
+    {
+        public int Id { get; init; }
+
+        public required string Name { get; init; }
     }
 
     private sealed class AssemblyConfigurationDbContext(

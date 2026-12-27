@@ -247,13 +247,11 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsPortableKey(providerName);
-        var tenantId = _GetTenantId();
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
+        var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
+            providerName,
+            providerKeys,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
         if (names.Count == 0 || providerKeys.Count == 0)
         {
@@ -303,8 +301,14 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var records = _Materialize(permissionGrants, cancellationToken);
-        var (connection, transaction) = _EnlistWrite(unitOfWork);
+        var (connection, transaction) = _Enlist(unitOfWork);
 
+        if (records.Count == 0)
+        {
+            return;
+        }
+
+        _PreventRetryWhenObserved(unitOfWork);
         await _HoldAsync(connection, transaction, _Scopes(records), cancellationToken).ConfigureAwait(false);
         await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
     }
@@ -357,8 +361,14 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var owned = permissionGrants.Count == 0 ? [] : _OwnedBy(_GetTenantId(), permissionGrants);
-        var (connection, transaction) = _EnlistWrite(unitOfWork);
+        var (connection, transaction) = _Enlist(unitOfWork);
 
+        if (owned.Count == 0)
+        {
+            return;
+        }
+
+        _PreventRetryWhenObserved(unitOfWork);
         await _HoldAsync(connection, transaction, _Scopes(owned), cancellationToken).ConfigureAwait(false);
         await _DeleteAsync(connection, transaction, owned, cancellationToken).ConfigureAwait(false);
     }
@@ -657,7 +667,13 @@ internal sealed class RelationalPermissionGrantRepository(
     private (DbConnection Connection, DbTransaction Transaction) _EnlistWrite(IUnitOfWork unitOfWork)
     {
         var enlisted = _Enlist(unitOfWork);
+        _PreventRetryWhenObserved(unitOfWork);
 
+        return enlisted;
+    }
+
+    private static void _PreventRetryWhenObserved(IUnitOfWork unitOfWork)
+    {
         // A raw write is not in the owner's change tracker, so an observed unit's owner (the EF save pipeline) cannot
         // restore it on replay; only an owned unit re-runs the caller's block, which writes it again. Marked after the
         // checks passed, so a refused call leaves the unit replayable.
@@ -665,40 +681,28 @@ internal sealed class RelationalPermissionGrantRepository(
         {
             unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
-
-        return enlisted;
     }
 
-    private string? _ValidateReadScope(string providerName, string providerKey)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsPortableKey(providerKey);
+    private string? _ValidateReadScope(string providerName, string providerKey) =>
+        PermissionGrantScopeValidation.ValidateReadScope(
+            providerName,
+            providerKey,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
-        return _GetTenantId();
-    }
+    private string? _ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys) =>
+        PermissionGrantScopeValidation.ValidateProviderKeysScope(
+            providerName,
+            providerKeys,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
-    private string? _ValidateProviderKeysScope(string providerName, IReadOnlyCollection<string> providerKeys)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNull(providerKeys);
-
-        foreach (var providerKey in providerKeys)
-        {
-            Argument.IsNotNullOrEmpty(providerKey, paramName: nameof(providerKeys));
-            Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
-        }
-
-        return _GetTenantId();
-    }
-
-    private string? _ValidatePrefixScope(string providerName, string providerKeyPrefix)
-    {
-        Argument.IsPortableKey(providerName);
-        Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
-        Argument.IsPortableKey(providerKeyPrefix);
-
-        return _GetTenantId();
-    }
+    private string? _ValidatePrefixScope(string providerName, string providerKeyPrefix) =>
+        PermissionGrantScopeValidation.ValidatePrefixScope(
+            providerName,
+            providerKeyPrefix,
+            services.GetService<ICurrentTenant>()?.Id
+        );
 
     private (string Sql, Action<DbCommand> Bind) _ByProviderKeys(
         string providerName,
@@ -743,7 +747,7 @@ internal sealed class RelationalPermissionGrantRepository(
     }
 
     private string? _GetTenantId() =>
-        Argument.IsPortableKey(services.GetService<ICurrentTenant>()?.Id, paramName: "tenantId");
+        PermissionGrantScopeValidation.ValidateTenantId(services.GetService<ICurrentTenant>()?.Id);
 
     private void _AddScope(DbCommand command, string providerName, string providerKey, string? tenantId)
     {
@@ -912,24 +916,7 @@ internal sealed class RelationalPermissionGrantRepository(
     private static List<PermissionGrantRecord> _Materialize(
         IEnumerable<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var records = permissionGrants.TryGetNonEnumeratedCount(out var count)
-            ? new List<PermissionGrantRecord>(count)
-            : [];
-
-        foreach (var permissionGrant in permissionGrants)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Argument.IsPortableKey(permissionGrant.ProviderName);
-            Argument.IsPortableKey(permissionGrant.ProviderKey);
-            Argument.IsPortableKey(permissionGrant.TenantId);
-            records.Add(permissionGrant);
-        }
-
-        return records;
-    }
+    ) => PermissionGrantScopeValidation.Materialize(permissionGrants, cancellationToken);
 
     private static string _ParameterName(string name, int rowIndex)
     {

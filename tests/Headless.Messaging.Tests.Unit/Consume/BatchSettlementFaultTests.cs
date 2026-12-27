@@ -607,6 +607,57 @@ public sealed class BatchSettlementFaultTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_request_client_calls_from_inside_a_transactional_batch_consumer_and_restore_scope()
+    {
+        // given: a transactional batch consumer that calls IRequestClient while holding the inbox transaction
+        await using var host = await _StartAsync(configureSetup: setup => setup.AddRequestReply());
+        var client = host.Services.GetRequiredService<IRequestClient>();
+        Exception? insideTransactionalBatch = null;
+        _probe.Behavior = async (batch, attemptNumber, cancellationToken) =>
+        {
+            _ = attemptNumber;
+            batch.UnitOfWork.Should().NotBeNull();
+            try
+            {
+                _ = await client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                    new BatchExecutionOrder("probe"),
+                    new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
+                    cancellationToken
+                );
+            }
+            catch (Exception ex)
+            {
+                insideTransactionalBatch = ex;
+            }
+        };
+
+        var rows = await _AdmitAsync(host, 2);
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the call inside the transactional batch was refused immediately, and the ambient scope was cleared
+        insideTransactionalBatch
+            .Should()
+            .BeOfType<InvalidOperationException>()
+            .Which.Message.Should()
+            .Contain("transactional inbox unit");
+
+        var afterAct = () =>
+            client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                new BatchExecutionOrder("after"),
+                new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
+                AbortToken
+            );
+        await afterAct
+            .Should()
+            .ThrowAsync<RequestFaultedException>(
+                "after the transactional batch completes, the transactional guard is cleared and the request leaves the host"
+            );
+    }
+
+    [Fact]
     public async Task should_release_every_row_uncharged_when_the_host_stops_during_the_handler()
     {
         // given: the host starts stopping while the handler runs

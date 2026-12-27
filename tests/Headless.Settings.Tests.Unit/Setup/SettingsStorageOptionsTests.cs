@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Settings;
+using Headless.Settings.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -265,6 +266,22 @@ public sealed class SettingsStorageOptionsTests
         scopeEntity.Should().NotBeNull();
         scopeEntity!.GetSchema().Should().Be("custom_settings");
         scopeEntity.GetTableName().Should().Be("custom_setting_value_scopes");
+    }
+
+    [Theory]
+    [InlineData(500, 1)]
+    [InlineData(1500, 2)]
+    [InlineData(30000, 30)]
+    public void should_round_up_relational_command_timeout_to_whole_seconds(int milliseconds, int expectedSeconds)
+    {
+        // given
+        var options = new PostgreSqlSettingsOptions { CommandTimeout = TimeSpan.FromMilliseconds(milliseconds) };
+
+        // when
+        var seconds = options.CommandTimeoutSeconds;
+
+        // then
+        seconds.Should().Be(expectedSeconds);
     }
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);

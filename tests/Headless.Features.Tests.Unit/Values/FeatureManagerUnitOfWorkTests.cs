@@ -338,6 +338,49 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_set_receives_empty_values()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () =>
+            _sut.SetAsync(
+                _unit,
+                new Dictionary<string, string?>(StringComparer.Ordinal),
+                _Writer,
+                "tenant-a",
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_provider_and_callbacks_when_enlisted_set_receives_empty_values_on_active_unit()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.SetAsync(
+            _unit,
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            _Writer,
+            "tenant-a",
+            AbortToken
+        );
+
+        // then
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
     private FeatureDefinition _Define(string name)
     {
         var definition = new FeatureDefinition(name);

@@ -88,7 +88,7 @@ internal static class CsvTabularWriter
     {
         return new CsvWriterOptions
         {
-            Separator = string.IsNullOrEmpty(options.Delimiter) ? ',' : options.Delimiter[0],
+            Separator = CsvDelimiter.Parse(options.Delimiter, nameof(options.Delimiter)),
             HasHeader = options.IncludeHeader,
             FormatProvider = options.Culture,
             WriteByteOrderMark = options.IncludeUtf8Bom,
@@ -137,13 +137,13 @@ internal static class CsvTabularWriter
                     writer.WriteField(cell.BooleanValue);
                     break;
                 case TabularCellKind.DateOnly:
-                    writer.WriteField(cell.DateOnlyValue.ToString("yyyy-MM-dd", options.Culture));
+                    writer.WriteField(cell.DateOnlyValue.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                     break;
                 case TabularCellKind.DateTime:
-                    writer.WriteField(cell.DateTimeValue, "O".AsSpan());
+                    writer.WriteField(cell.DateTimeValue, "O".AsSpan(), CultureInfo.InvariantCulture);
                     break;
                 case TabularCellKind.DateTimeOffset:
-                    writer.WriteField(cell.DateTimeOffsetValue, "O".AsSpan());
+                    writer.WriteField(cell.DateTimeOffsetValue, "O".AsSpan(), CultureInfo.InvariantCulture);
                     break;
                 case TabularCellKind.Formula:
                     writer.WriteField("=" + cell.FormulaValue);

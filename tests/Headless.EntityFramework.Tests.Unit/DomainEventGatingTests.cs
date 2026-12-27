@@ -210,6 +210,147 @@ public sealed class DomainEventGatingTests : TestBase
             .And.ContainSingle(p => p is EntityChangedEventData<Order>);
     }
 
+    [Fact]
+    public async Task should_dispatch_update_and_changed_events_when_only_a_complex_property_changes()
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddScoped<
+                IDomainEventHandler<EntityUpdatedEventData<ComplexOrder>>,
+                RecordingHandler<EntityUpdatedEventData<ComplexOrder>>
+            >();
+            services.AddScoped<
+                IDomainEventHandler<EntityChangedEventData<ComplexOrder>>,
+                RecordingHandler<EntityChangedEventData<ComplexOrder>>
+            >();
+        });
+        var db = harness.CreateContext();
+        var order = new ComplexOrder
+        {
+            Id = Guid.CreateVersion7(),
+            Shipping = new ShippingInfo
+            {
+                City = "Cairo",
+                Geo = new GeoPoint { Code = "EG" },
+            },
+            OptionalNote = null,
+        };
+        db.Add(order);
+        await db.SaveChangesAsync(AbortToken);
+        recorder.Payloads.Clear();
+
+        // when — modify only a scalar inside a top-level complex property
+        order.Shipping.City = "Alexandria";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+        recorder.SawTransaction.Should().BeTrue();
+
+        // when — modify only a scalar inside a nested complex property
+        recorder.Payloads.Clear();
+        order.Shipping.Geo.Code = "AE";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — set a nullable complex property from null to a value, then back to null
+        recorder.Payloads.Clear();
+        order.OptionalNote = new OrderNote { Text = "fragile" };
+        await db.SaveChangesAsync(AbortToken);
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        recorder.Payloads.Clear();
+        order.OptionalNote = null;
+        await db.SaveChangesAsync(AbortToken);
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+    }
+
+    [Fact]
+    public async Task should_dispatch_update_and_changed_events_when_only_a_complex_collection_changes()
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddScoped<
+                IDomainEventHandler<EntityUpdatedEventData<ComplexOrder>>,
+                RecordingHandler<EntityUpdatedEventData<ComplexOrder>>
+            >();
+            services.AddScoped<
+                IDomainEventHandler<EntityChangedEventData<ComplexOrder>>,
+                RecordingHandler<EntityChangedEventData<ComplexOrder>>
+            >();
+        });
+        var db = harness.CreateContext();
+        var order = new ComplexOrder
+        {
+            Id = Guid.CreateVersion7(),
+            Shipping = new ShippingInfo
+            {
+                City = "Cairo",
+                Geo = new GeoPoint { Code = "EG" },
+            },
+            Tags = [new OrderTag { Label = "urgent" }],
+            Manifest = new ShippingManifest { Stops = [new OrderTag { Label = "hub-1" }] },
+        };
+        db.Add(order);
+        await db.SaveChangesAsync(AbortToken);
+
+        // when — add an element to a top-level complex collection
+        recorder.Payloads.Clear();
+        order.Tags.Add(new OrderTag { Label = "priority" });
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a property on an existing complex collection element in place
+        recorder.Payloads.Clear();
+        order.Tags[0].Label = "standard";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a nested complex property inside a complex collection element
+        recorder.Payloads.Clear();
+        order.Tags[0].Geo.Code = "SA";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+
+        // when — mutate a nested complex collection inside a complex property
+        recorder.Payloads.Clear();
+        order.Manifest.Stops[0].Label = "hub-2";
+        await db.SaveChangesAsync(AbortToken);
+
+        // then
+        recorder
+            .Payloads.Should()
+            .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
+    }
+
     public sealed record OrderPlaced;
 
     public sealed class Order : AggregateRoot<Guid>
@@ -217,6 +358,46 @@ public sealed class DomainEventGatingTests : TestBase
         public string Name { get; set; } = "";
 
         public void Place() => AddDomainEvent(new OrderPlaced());
+    }
+
+    public sealed class ComplexOrder : AggregateRoot<Guid>
+    {
+        public ShippingInfo Shipping { get; set; } = new();
+
+        public OrderNote? OptionalNote { get; set; }
+
+        public List<OrderTag> Tags { get; set; } = [];
+
+        public ShippingManifest Manifest { get; set; } = new();
+    }
+
+    public sealed class ShippingInfo
+    {
+        public string City { get; set; } = "";
+
+        public GeoPoint Geo { get; set; } = new();
+    }
+
+    public sealed class GeoPoint
+    {
+        public string Code { get; set; } = "";
+    }
+
+    public sealed class OrderNote
+    {
+        public string Text { get; set; } = "";
+    }
+
+    public sealed class OrderTag
+    {
+        public string Label { get; set; } = "";
+
+        public GeoPoint Geo { get; set; } = new();
+    }
+
+    public sealed class ShippingManifest
+    {
+        public List<OrderTag> Stops { get; set; } = [];
     }
 
     private sealed class Recorder
@@ -373,6 +554,47 @@ public sealed class DomainEventGatingTests : TestBase
     {
         public DbSet<Order> Orders => Set<Order>();
 
+        public DbSet<ComplexOrder> ComplexOrders => Set<ComplexOrder>();
+
         public override string DefaultSchema => "";
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<ComplexOrder>(b =>
+            {
+                b.ComplexProperty(
+                    x => x.Shipping,
+                    s =>
+                    {
+                        s.ComplexProperty(x => x.Geo);
+                    }
+                );
+                b.ComplexProperty(x => x.OptionalNote);
+                b.ComplexCollection(
+                    x => x.Tags,
+                    t =>
+                    {
+                        t.ToJson();
+                        t.ComplexProperty(x => x.Geo);
+                    }
+                );
+                b.ComplexProperty(
+                    x => x.Manifest,
+                    m =>
+                    {
+                        m.ToJson();
+                        m.ComplexCollection(
+                            x => x.Stops,
+                            s =>
+                            {
+                                s.ComplexProperty(x => x.Geo);
+                            }
+                        );
+                    }
+                );
+            });
+        }
     }
 }

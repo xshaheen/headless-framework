@@ -16,7 +16,7 @@ public sealed class TabularWriteOptions
     /// <summary>Whether to write a UTF-8 byte order mark at the start of CSV output. Default: <see langword="false" />.</summary>
     public bool IncludeUtf8Bom { get; init; }
 
-    /// <summary>CSV field delimiter. Default: <c>","</c>.</summary>
+    /// <summary>Single-character CSV field delimiter (cannot be <c>\r</c>, <c>\n</c>, or <c>"</c>). Default: <c>","</c>.</summary>
     public string Delimiter { get; init; } = ",";
 
     /// <summary>

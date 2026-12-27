@@ -20,7 +20,10 @@ namespace Headless.Features.Internal;
 internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider services) : IHeadlessStartupValidator
     where TContext : DbContext
 {
-    /// <summary>Validates the required EF entity types and the SQL Server provider-key collation.</summary>
+    /// <summary>
+    /// Validates the required EF entity types and that SQL Server compares feature, group, and provider names
+    /// and provider keys with binary collation.
+    /// </summary>
     /// <param name="cancellationToken">Token to cancel context creation.</param>
     /// <exception cref="InvalidOperationException">
     /// The <typeparamref name="TContext"/> does not contain one of the required feature entity types
@@ -49,6 +52,36 @@ internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider 
             context,
             typeof(FeatureValueRecord),
             nameof(FeatureValueRecord.ProviderKey),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureValueRecord),
+            nameof(FeatureValueRecord.Name),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureValueRecord),
+            nameof(FeatureValueRecord.ProviderName),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureDefinitionRecord),
+            nameof(FeatureDefinitionRecord.GroupName),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureDefinitionRecord),
+            nameof(FeatureDefinitionRecord.Name),
+            nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(FeatureGroupDefinitionRecord),
+            nameof(FeatureGroupDefinitionRecord.Name),
             nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
         );
     }

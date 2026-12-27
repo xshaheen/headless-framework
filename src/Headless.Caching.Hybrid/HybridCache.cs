@@ -130,7 +130,8 @@ public sealed partial class HybridCache(
     /// </summary>
     internal async ValueTask FlushLocalAfterSubscriptionGapAsync(long generation, CancellationToken ct)
     {
-        await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: true, ct).ConfigureAwait(false);
+        await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: true, flushBarrier: null, ct)
+            .ConfigureAwait(false);
         _logger.LogFlushedLocalCacheAfterSubscriptionGap(generation);
     }
 
@@ -367,7 +368,11 @@ public sealed partial class HybridCache(
 
         if (preservePendingRecovery)
         {
-            await _FlushLocalPreservingPendingRecoveryAsync(isSubscriptionGap: false, CancellationToken.None)
+            await _FlushLocalPreservingPendingRecoveryAsync(
+                    isSubscriptionGap: false,
+                    flushBarrier: invalidatedAt,
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -376,11 +381,22 @@ public sealed partial class HybridCache(
         await _L1ForAll().FlushAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    private async ValueTask _FlushLocalPreservingPendingRecoveryAsync(bool isSubscriptionGap, CancellationToken ct)
+    private ValueTask _FlushLocalEntriesAsync(DateTimeOffset? flushBarrier, CancellationToken ct)
+    {
+        var l1 = _L1ForAll();
+
+        return l1 is IHybridTagHistory history ? history.FlushLocalEntriesAsync(flushBarrier, ct) : l1.FlushAsync(ct);
+    }
+
+    private async ValueTask _FlushLocalPreservingPendingRecoveryAsync(
+        bool isSubscriptionGap,
+        DateTimeOffset? flushBarrier,
+        CancellationToken ct
+    )
     {
         if (RecoveryQueue is null)
         {
-            await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+            await _FlushLocalEntriesAsync(flushBarrier, ct).ConfigureAwait(false);
             return;
         }
 
@@ -395,12 +411,12 @@ public sealed partial class HybridCache(
 
             if (RecoveryQueue.IsEmpty)
             {
-                await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+                await _FlushLocalEntriesAsync(flushBarrier, ct).ConfigureAwait(false);
                 return;
             }
 
             await RecoveryQueue
-                .FlushPreservingPendingAsync(token => _L1ForAll().FlushAsync(token), ct)
+                .FlushPreservingPendingAsync(token => _FlushLocalEntriesAsync(flushBarrier, token), ct)
                 .ConfigureAwait(false);
         }
         finally
@@ -412,7 +428,8 @@ public sealed partial class HybridCache(
     private async ValueTask _PublishInvalidationAsync(
         CacheInvalidationMessage message,
         CancellationToken ct,
-        bool queueOnFailure = false
+        bool queueOnFailure = false,
+        long? writeGeneration = null
     )
     {
         // Stamp the publish time so receivers can run the auto-recovery conflict check against it. Replayed
@@ -447,7 +464,7 @@ public sealed partial class HybridCache(
             // every other path keeps today's fire-and-forget behavior.
             if (queueOnFailure && RecoveryQueue is not null && message.Key is not null)
             {
-                _QueuePublishRecovery(message);
+                _QueuePublishRecovery(message, writeGeneration);
             }
 
             // Fail loud after the log + recovery queueing: self-healing still happens (the queued item replays),
@@ -562,9 +579,8 @@ public sealed partial class HybridCache(
 
         if (RecoveryQueue is not null)
         {
-            // Cancel the timer before draining so no new ProcessAsync pass starts after we await the active one.
-            RecoveryQueue.Dispose();
-            await RecoveryQueue.DrainAsync(CancellationToken.None).ConfigureAwait(false);
+            // Stop the timer and await any in-flight recovery pass before disposing the queue's token source.
+            await RecoveryQueue.DisposeAsync().ConfigureAwait(false);
         }
 
         _recoveryFlushGate?.Dispose();

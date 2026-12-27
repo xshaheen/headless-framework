@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Permissions;
+using Headless.Permissions.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -305,6 +306,22 @@ public sealed class PermissionsStorageOptionsTests
         scopeEntity.Should().NotBeNull();
         scopeEntity!.GetSchema().Should().Be("custom_permissions");
         scopeEntity.GetTableName().Should().Be("custom_permission_grant_scopes");
+    }
+
+    [Theory]
+    [InlineData(500, 1)]
+    [InlineData(1500, 2)]
+    [InlineData(30000, 30)]
+    public void should_round_up_relational_command_timeout_to_whole_seconds(int milliseconds, int expectedSeconds)
+    {
+        // given
+        var options = new PostgreSqlPermissionsOptions { CommandTimeout = TimeSpan.FromMilliseconds(milliseconds) };
+
+        // when
+        var seconds = options.CommandTimeoutSeconds;
+
+        // then
+        seconds.Should().Be(expectedSeconds);
     }
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);

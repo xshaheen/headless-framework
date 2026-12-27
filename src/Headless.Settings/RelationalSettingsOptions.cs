@@ -10,10 +10,10 @@ public abstract class RelationalSettingsOptions
     /// <summary>Gets or sets the connection string used to open connections for DDL and DML operations. Required.</summary>
     public string ConnectionString { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the timeout applied to every command this provider runs. Default: 30 seconds.</summary>
+    /// <summary>Gets or sets the timeout applied to every command this provider runs, rounded up to whole seconds. Default: 30 seconds.</summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    internal int CommandTimeoutSeconds => (int)CommandTimeout.TotalSeconds;
+    internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
 }
 
 internal abstract class RelationalSettingsOptionsValidator<TOptions> : AbstractValidator<TOptions>

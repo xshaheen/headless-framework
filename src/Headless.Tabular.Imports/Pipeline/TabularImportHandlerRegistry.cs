@@ -363,10 +363,11 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
 
             await handler.CommitChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
 
-            // If the handler did not enlist the checkpoint inside its own IUnitOfWork, persist it autonomously now.
+            // If the handler did not enlist the checkpoint inside its own IUnitOfWork, persist it autonomously now
+            // with CancellationToken.None because the chunk's domain writes have already committed.
             if (!chunk.IsCheckpointCommitted)
             {
-                await commitCheckpoint(null, chunk.Checkpoint, cancellationToken).ConfigureAwait(false);
+                await commitCheckpoint(null, chunk.Checkpoint, CancellationToken.None).ConfigureAwait(false);
             }
             else if (chunk.HasUncommittedReports)
             {

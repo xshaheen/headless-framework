@@ -172,13 +172,9 @@ internal sealed class MessageProcessingServer(
                 await Task.WhenAll(tasks).ConfigureAwait(false);
             }
         }
-        catch (AggregateException e)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
-            var inner = e.InnerExceptions[0];
-            if (inner is not OperationCanceledException)
-            {
-                _logger.ExpectedOperationCanceledException(inner, inner.Message);
-            }
+            // Shutdown cancellation from a background processor or retry task is expected.
         }
         catch (Exception e)
         {

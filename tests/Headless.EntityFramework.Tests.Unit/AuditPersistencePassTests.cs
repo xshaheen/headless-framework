@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -176,6 +177,128 @@ public sealed class AuditPersistencePassTests : TestBase
         saved.Should().Be(1);
         autoDetectStatesDuringSave.Should().Equal(initialAutoDetectChanges, false);
         db.ChangeTracker.AutoDetectChangesEnabled.Should().Be(initialAutoDetectChanges);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_propagate_options_validation_exception_even_under_continue_capture_error_strategy(
+        bool synchronous
+    )
+    {
+        // given — default CaptureErrorStrategy.Continue with global Redact (passes startup validation),
+        // but a property requests Transform without configuring SensitiveValueTransformer.
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var store = new RecordingStore(addsToSavingContext: false);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.Configure<AuditLogOptions>(options =>
+        {
+            options.IsEnabled = true;
+            options.CaptureErrorStrategy = CaptureErrorStrategy.Continue;
+            options.SensitiveDataStrategy = SensitiveDataStrategy.Redact;
+            options.SensitiveValueTransformer = null;
+        });
+        services.AddSingleton<IAuditLogStore>(store);
+        services
+            .AddHeadlessDbContext<TransformAuditDbContext>(options => options.UseSqlite(connection))
+            .AddDomainEvents();
+
+        await using var provider = services.BuildServiceProvider();
+
+        await using (var initScope = provider.CreateAsyncScope())
+        {
+            var initDb = initScope.ServiceProvider.GetRequiredService<TransformAuditDbContext>();
+            await initDb.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TransformAuditDbContext>();
+        db.Secrets.Add(new AuditedSecret { Id = Guid.CreateVersion7(), Secret = "top-secret" });
+        db.Orders.Add(new Order { Id = Guid.CreateVersion7(), Name = "sibling-order" });
+
+        // when
+        Func<Task<int>> act = synchronous
+            ? () => Task.FromResult(db.SaveChanges())
+            : () => db.SaveChangesAsync(AbortToken);
+
+        // then — configuration error aborts the save rather than silently dropping audit rows
+        await act.Should().ThrowAsync<OptionsValidationException>();
+        store.Saved.Should().BeEmpty();
+
+        await using var verifyScope = provider.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<TransformAuditDbContext>();
+        (await verifyDb.Secrets.CountAsync(AbortToken)).Should().Be(0);
+        (await verifyDb.Orders.CountAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_still_swallow_non_configuration_capture_failures_under_continue_strategy()
+    {
+        // given
+        var store = new RecordingStore(addsToSavingContext: false);
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.Configure<AuditLogOptions>(options =>
+            {
+                options.IsEnabled = true;
+                options.CaptureErrorStrategy = CaptureErrorStrategy.Continue;
+            });
+            services.AddSingleton<IAuditLogStore>(store);
+            services.AddSingleton<IAuditChangeCapture, ThrowingCapture>();
+        });
+        var db = harness.CreateContext();
+        db.Add(new Order { Id = Guid.CreateVersion7(), Name = "kept" });
+
+        // when
+        var saved = await db.SaveChangesAsync(AbortToken);
+
+        // then
+        saved.Should().Be(1);
+        store.Saved.Should().BeEmpty();
+        (await harness.CreateContext().Orders.SingleAsync(AbortToken)).Name.Should().Be("kept");
+    }
+
+    public sealed class AuditedSecret
+    {
+        public Guid Id { get; set; }
+        public string Secret { get; set; } = "";
+    }
+
+    public sealed class TransformAuditDbContext(DbContextOptions options) : HeadlessDbContext(options)
+    {
+        public DbSet<AuditedSecret> Secrets => Set<AuditedSecret>();
+        public DbSet<Order> Orders => Set<Order>();
+
+        public override string DefaultSchema => "";
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+
+            modelBuilder.Entity<AuditedSecret>(b =>
+            {
+                b.IsAudited();
+                b.Property(e => e.Id).ValueGeneratedNever();
+                b.Property(e => e.Secret).IsAuditSensitive(SensitiveDataStrategy.Transform);
+            });
+
+            modelBuilder.Entity<Order>(b =>
+            {
+                b.IsAudited();
+                b.Property(e => e.Id).ValueGeneratedNever();
+            });
+        }
+    }
+
+    private sealed class ThrowingCapture : IAuditChangeCapture
+    {
+        public IReadOnlyList<AuditLogEntryData> CaptureChanges(
+            IEnumerable<object> entries,
+            AuditCaptureContext context
+        ) => throw new InvalidOperationException("transient capture error");
     }
 
     public sealed class Order : AggregateRoot<Guid>

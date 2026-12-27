@@ -299,6 +299,8 @@ public static class SetupMessaging
                     ? namedTargets.GetOrAdd(transport.Name!, static (_, t) => PublishTarget.For(t), transport)
                     : null;
 
+            var messagingOptions = sp.GetRequiredService<IOptions<MessagingOptions>>().Value;
+
             return new MessagePublisher(
                 sp.GetRequiredService<IMessageSerializer>(),
                 ResolveTransport,
@@ -309,8 +311,8 @@ public static class SetupMessaging
                 () => sp.GetService<MessagingOutboxes>(),
                 () => sp.GetService<OutboxMessageWriter>(),
                 sp.GetService<MessagingTelemetry>(),
-                options.TransportPublishTimeout,
-                sp.GetRequiredService<IOptions<MessagingOptions>>().Value.DefaultDeliveryMode,
+                messagingOptions.TransportPublishTimeout,
+                messagingOptions.DefaultDeliveryMode,
                 sp.GetRequiredService<ConsumerRegistry>().DeclaredRoutes,
                 sp.GetService<ILogger<MessagePublisher>>(),
                 ResolveNamedTarget,

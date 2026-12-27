@@ -420,6 +420,204 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         }
     }
 
+    [Fact]
+    public async Task should_require_non_nullable_provider_name_on_find_async()
+    {
+        // given
+        var method = typeof(IFeatureValueRecordRepository).GetMethod(nameof(IFeatureValueRecordRepository.FindAsync))!;
+        var providerNameParam = method
+            .GetParameters()
+            .Single(static p => string.Equals(p.Name, "providerName", StringComparison.Ordinal));
+        var nullability = new System.Reflection.NullabilityInfoContext().Create(providerNameParam);
+
+        // when
+        var act = () => Repository.FindAsync("Reports", null!, "t1", AbortToken);
+
+        // then
+        nullability.ReadState.Should().Be(System.Reflection.NullabilityState.NotNull);
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("providerName");
+    }
+
+    [Fact]
+    public async Task should_delete_idempotently_when_rows_are_already_gone_and_report_only_stored_deletes_to_interceptor()
+    {
+        // given three stored values
+        await using var owner = await CreateOwnerAsync();
+        var first = _Value("Reports.A");
+        var second = _Value("Reports.B");
+        var third = _Value("Reports.C");
+        await Repository.SaveAsync([first, second, third], [], [], AbortToken);
+
+        // when deleting the first row twice, then deleting a batch where the first is gone
+        ClearObservedDeletedEntities();
+        await Repository.DeleteAsync([first], AbortToken);
+        await Repository.DeleteAsync([first], AbortToken);
+        await Repository.DeleteAsync([first, second], AbortToken);
+
+        // and deleting in an enlisted unit where one row is already gone and one remains
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            await Repository.SaveEnlistedAsync(unit, [], [], [second, third], AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then all rows are gone and SaveChangesInterceptor observed each real delete once
+        (await Repository.GetListAsync("Tenant", "t1", AbortToken)).Should().BeEmpty();
+        ObservedDeletedEntities
+            .OfType<FeatureValueRecord>()
+            .Select(static x => x.Id)
+            .Should()
+            .Equal(first.Id, second.Id, third.Id);
+
+        // and updating a row that is gone still throws DbUpdateConcurrencyException
+        first.Value = "updated";
+        var updateGone = () => Repository.SaveAsync([], [first], [], AbortToken);
+        await updateGone.Should().ThrowAsync<DbUpdateConcurrencyException>();
+    }
+
+    [Fact]
+    public async Task should_not_lose_insert_or_update_when_save_also_deletes_same_id()
+    {
+        // given a stored feature value
+        await using var owner = await CreateOwnerAsync();
+        var stored = _Value("Reports.Overlap");
+        await Repository.InsertAsync(stored, AbortToken);
+
+        var reinserted = new FeatureValueRecord(
+            stored.Id,
+            stored.Name,
+            "inserted",
+            stored.ProviderName,
+            stored.ProviderKey
+        );
+        var updated = new FeatureValueRecord(
+            stored.Id,
+            stored.Name,
+            "updated",
+            stored.ProviderName,
+            stored.ProviderKey
+        );
+
+        // when SaveAsync receives the same id in deleted and inserted, then in deleted and updated
+        await Repository.SaveAsync([reinserted], [], [stored], AbortToken);
+        var afterInsert = await Repository.FindAsync(stored.Name, stored.ProviderName, stored.ProviderKey, AbortToken);
+
+        await Repository.SaveAsync([], [updated], [stored], AbortToken);
+        var afterUpdate = await Repository.FindAsync(stored.Name, stored.ProviderName, stored.ProviderKey, AbortToken);
+
+        // then neither write is silently detached or turned into a delete
+        afterInsert.Should().NotBeNull();
+        afterInsert.Value.Should().Be("inserted");
+        afterUpdate.Should().NotBeNull();
+        afterUpdate.Value.Should().Be("updated");
+    }
+
+    [Fact]
+    public async Task should_refuse_non_portable_scope_keys_before_running_sql()
+    {
+        // given
+        await using var owner = await CreateOwnerAsync();
+        await using var unit = await Factory.BeginAsync(owner, AbortToken);
+        var valid = _Value("Reports.Valid");
+        var padded = new FeatureValueRecord(Guid.NewGuid(), "Reports.Bad", "true", "Tenant", "t1 ");
+
+        // when / then
+        await FluentActions
+            .Awaiting(() => Repository.FindAsync("Reports.Valid", "Tenant ", "t1", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerName");
+        await FluentActions
+            .Awaiting(() => Repository.FindAsync("Reports.Valid", "Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.FindAllAsync("Reports.Valid", "Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListAsync(["Reports.Valid"], "Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListAsync("Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListEnlistedAsync(unit, ["Reports.Valid"], "Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.GetListEnlistedAsync(unit, "Tenant", "t1 ", AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() => Repository.SaveAsync([valid, padded], [], [], AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(() => Repository.SaveEnlistedAsync(unit, [valid, padded], [], [], AbortToken))
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(() =>
+                Repository.SaveIfVersionAsync(["Reports.Valid"], "Tenant", "t1 ", "v1", [], [], [], AbortToken)
+            )
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+        await FluentActions
+            .Awaiting(() =>
+                Repository.SaveIfVersionEnlistedAsync(
+                    unit,
+                    ["Reports.Valid"],
+                    "Tenant",
+                    "t1 ",
+                    "v1",
+                    [],
+                    [],
+                    [],
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("providerKey");
+
+        await unit.CompleteAsync(AbortToken);
+        (await Repository.GetListAsync("Tenant", "t1", AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_validate_unit_and_keep_observed_unit_retryable_on_empty_enlisted_save()
+    {
+        // given a completed unit and an observed unit
+        await using var owner = await CreateOwnerAsync();
+        await using var completedUnit = await Factory.BeginAsync(owner, AbortToken);
+        await completedUnit.CompleteAsync(AbortToken);
+
+        // when / then: completed unit is refused on an empty SaveEnlistedAsync
+        await ((Func<Task>)(() => Repository.SaveEnlistedAsync(completedUnit, [], [], [], AbortToken)))
+            .Should()
+            .ThrowAsync<InvalidOperationException>();
+
+        // and an observed unit stays retryable when SaveEnlistedAsync writes nothing
+        await using var transaction = await owner.Database.BeginTransactionAsync(AbortToken);
+        await using var observedUnit = Factory.Enlist(owner, transaction);
+
+        await Repository.SaveEnlistedAsync(observedUnit, [], [], [], AbortToken);
+
+        observedUnit.IsRetryPrevented.Should().BeFalse();
+        await transaction.CommitAsync(AbortToken);
+        await observedUnit.CompleteAsync(AbortToken);
+    }
+
     private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, string? Value)[] values)
     {
         return _Store()

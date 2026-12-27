@@ -483,6 +483,32 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         }
     }
 
+    public ValueTask ReleaseConfirmLeaseAsync(
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var now = timeProvider.GetUtcNow();
+
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(key, out var entry))
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            var released = RowLeaseRules.Release(entry.Lease, leaseGeneration, now);
+            if (released.Wrote)
+            {
+                entry.Lease = released.Next;
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
     public ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork? unitOfWork,
         TabularImportCheckpoint checkpoint,
@@ -576,7 +602,6 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -604,7 +629,6 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                     Status = TabularImportStatus.Completed,
                     CompletedAt = now,
                     UpdatedAt = now,
-                    BlobDeleted = markBlobDeleted || entry.Run.BlobDeleted,
                 };
             }
 
@@ -674,6 +698,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
 
     public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
         int batchSize,
+        bool includeCompleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -689,8 +714,11 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                         && kv.Value.Run.ExpiresAt <= now
                     )
                     || (
-                        kv.Value.Run.Status is TabularImportStatus.Expired or TabularImportStatus.Cancelled
-                        && !kv.Value.Run.BlobDeleted
+                        !kv.Value.Run.BlobDeleted
+                        && (
+                            kv.Value.Run.Status is TabularImportStatus.Expired or TabularImportStatus.Cancelled
+                            || (includeCompleted && kv.Value.Run.Status == TabularImportStatus.Completed)
+                        )
                     )
                 )
                 .OrderBy(static kv => kv.Value.Run.ExpiresAt)

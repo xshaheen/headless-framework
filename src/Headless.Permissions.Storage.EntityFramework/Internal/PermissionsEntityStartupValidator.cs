@@ -41,6 +41,42 @@ internal sealed class PermissionsEntityStartupValidator<TContext>(IServiceProvid
             nameof(PermissionGrantRecord.ProviderKey),
             nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
         );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionGrantRecord),
+            nameof(PermissionGrantRecord.Name),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionGrantRecord),
+            nameof(PermissionGrantRecord.ProviderName),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionDefinitionRecord),
+            nameof(PermissionDefinitionRecord.GroupName),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionDefinitionRecord),
+            nameof(PermissionDefinitionRecord.Name),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionDefinitionRecord),
+            nameof(PermissionDefinitionRecord.ParentName),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionGroupDefinitionRecord),
+            nameof(PermissionGroupDefinitionRecord.Name),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
     }
 
     private static void _EnsureEntity(DbContext context, Type entityType, string entityName)

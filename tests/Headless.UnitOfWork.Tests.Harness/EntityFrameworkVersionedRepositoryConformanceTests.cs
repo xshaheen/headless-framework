@@ -57,6 +57,11 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
 
     protected IUnitOfWorkFactory Factory => Services.GetRequiredService<IUnitOfWorkFactory>();
 
+    /// <summary>Entities the <see cref="SaveChangesInterceptor" /> saw in <see cref="EntityState.Deleted" /> state.</summary>
+    protected IReadOnlyList<object> ObservedDeletedEntities => _saveObserver.DeletedEntities;
+
+    protected void ClearObservedDeletedEntities() => _saveObserver.DeletedEntities.Clear();
+
     private string _ConnectionString => $"Data Source={_databasePath};Pooling=False";
 
     /// <summary>Registers the feature's EF Core storage over <typeparamref name="TContext" /> and its cache double.</summary>
@@ -396,6 +401,7 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         public int FailuresRemaining { get; set; }
         public HashSet<Guid> Contexts { get; } = [];
         public List<(object? Before, object? After)> ValueChanges { get; } = [];
+        public List<object> DeletedEntities { get; } = [];
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
@@ -412,6 +418,12 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
                         .ChangeTracker.Entries()
                         .Where(x => x.State is EntityState.Modified && x.Metadata.FindProperty("Value") is not null)
                         .Select(x => (x.OriginalValues["Value"], x.CurrentValues["Value"]))
+                );
+                DeletedEntities.AddRange(
+                    context
+                        .ChangeTracker.Entries()
+                        .Where(static entry => entry.State == EntityState.Deleted)
+                        .Select(static entry => entry.Entity)
                 );
             }
 

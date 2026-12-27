@@ -3,8 +3,10 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -117,5 +119,39 @@ public sealed class MessageProcessingServerTests : TestBase
         {
             throw new InvalidOperationException($"Retry pickup unexpectedly resolved {serviceType} after quiesce.");
         }
+    }
+
+    [Fact]
+    public async Task should_not_log_disposing_warning_when_shutdown_cancels_in_flight_task()
+    {
+        using var logs = new RecordingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(builder => builder.AddProvider(logs));
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.Options.ShutdownTimeout = TimeSpan.FromSeconds(2);
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var server = provider.GetServices<IProcessingServer>().OfType<MessageProcessingServer>().Single();
+        var retryProcessor = provider.GetRequiredService<MessageNeedToRetryProcessor>();
+
+        using var cancelledCts = new CancellationTokenSource();
+        await cancelledCts.CancelAsync();
+        retryProcessor.SetQuadrantActiveTaskForTest(
+            MessageType.Subscribe,
+            MessageLane.Bus,
+            Task.FromCanceled(cancelledCts.Token)
+        );
+
+        await server.DisposeAsync().AsTask().Bounded();
+
+        logs.Entries.Should()
+            .NotContain(
+                e => e.Level >= LogLevel.Warning && e.EventId.Name == "DisposingWarning",
+                "shutdown cancellation from a background task is expected and must not log a disposing warning"
+            );
     }
 }

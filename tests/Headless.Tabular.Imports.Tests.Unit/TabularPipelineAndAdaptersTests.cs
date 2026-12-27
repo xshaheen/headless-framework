@@ -4,13 +4,19 @@ using System.Globalization;
 using System.Text;
 using AwesomeAssertions;
 using Headless.Blobs;
+using Headless.Context;
+using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
+using Headless.MultiTenancy;
 using Headless.Tabular;
+using Headless.Tabular.Storage;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 using Xunit;
 
 namespace Tests;
@@ -285,6 +291,1310 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         using var sp = invalidOptions.BuildServiceProvider();
         var actOpt = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
         actOpt.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_reject_sweep_interval_and_preview_ttl_above_upper_bounds()
+    {
+        var maxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+        var validBoundary = new ServiceCollection();
+        validBoundary.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o =>
+            {
+                o.SweepInterval = maxTimerInterval;
+                o.MaxPreviewTtl = TimeSpan.FromDays(3650);
+                o.DefaultPreviewTtl = TimeSpan.FromDays(3650);
+            });
+        });
+        using (var sp = validBoundary.BuildServiceProvider())
+        {
+            var options = sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            options.SweepInterval.Should().Be(maxTimerInterval);
+            options.MaxPreviewTtl.Should().Be(TimeSpan.FromDays(3650));
+        }
+
+        var sweepTooLong = new ServiceCollection();
+        sweepTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.SweepInterval = TimeSpan.FromMilliseconds(uint.MaxValue));
+        });
+        using (var sp = sweepTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        var maxPreviewTooLong = new ServiceCollection();
+        maxPreviewTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.MaxPreviewTtl = TimeSpan.FromDays(3651));
+        });
+        using (var sp = maxPreviewTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        var defaultPreviewTooLong = new ServiceCollection();
+        defaultPreviewTooLong.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o =>
+            {
+                o.DefaultPreviewTtl = TimeSpan.FromDays(3651);
+                o.MaxPreviewTtl = TimeSpan.FromDays(3651);
+            });
+        });
+        using (var sp = defaultPreviewTooLong.BuildServiceProvider())
+        {
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_switch_current_tenant_when_sweeping_expired_staged_blobs()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var innerBlobs = new InMemoryTestBlobStorage();
+        var deletesByPath = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IBlobStorage>(sp => new TenantRecordingBlobStorage(
+            innerBlobs,
+            sp.GetRequiredService<ICurrentTenant>(),
+            deletesByPath
+        ));
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.DefaultPreviewTtl = TimeSpan.FromHours(1);
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+
+        TabularImportRun runA;
+        using (currentTenant.Change("tenant-a"))
+        {
+            await using var msA = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+            runA = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "a.csv",
+                    Content = msA,
+                },
+                AbortToken
+            );
+        }
+
+        TabularImportRun runB;
+        using (currentTenant.Change("tenant-b"))
+        {
+            await using var msB = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nB-1,2\n"));
+            runB = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "b.csv",
+                    Content = msB,
+                },
+                AbortToken
+            );
+        }
+
+        clock.Advance(TimeSpan.FromHours(2));
+
+        using (currentTenant.Change("ambient-tenant"))
+        {
+            var result = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+            result.ExpiredRuns.Should().Be(2);
+            result.DeletedBlobs.Should().Be(2);
+            result.FailedBlobDeletes.Should().Be(0);
+            currentTenant.Id.Should().Be("ambient-tenant");
+        }
+
+        deletesByPath.Should().ContainKey(runA.StagedBlob.Path).WhoseValue.Should().Be("tenant-a");
+        deletesByPath.Should().ContainKey(runB.StagedBlob.Path).WhoseValue.Should().Be("tenant-b");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("||")]
+    [InlineData("\r")]
+    [InlineData("\n")]
+    [InlineData("\"")]
+    public async Task should_reject_invalid_csv_delimiter_before_uploading_in_stage(string delimiter)
+    {
+        var uploaded = false;
+        var blobs = Substitute.For<IBlobStorage>();
+        blobs
+            .UploadAsync(
+                Arg.Any<BlobLocation>(),
+                Arg.Any<Stream>(),
+                Arg.Any<string?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                uploaded = true;
+                return ValueTask.CompletedTask;
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        var act = () =>
+            pipeline
+                .StageAsync(
+                    new TabularImportStageRequest
+                    {
+                        ImportType = "items",
+                        Format = TabularFormat.Csv,
+                        FileName = "bad-delim.csv",
+                        Delimiter = delimiter,
+                        Content = ms,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        uploaded.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_store_only_sha256_in_staged_blob_metadata()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportId = "batch-عربي",
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "items.csv",
+                OwnerId = "مستخدم-1",
+                Content = ms,
+            },
+            AbortToken
+        );
+
+        var info = await blobs.GetBlobInfoAsync(staged.StagedBlob, AbortToken);
+        info.Should().NotBeNull();
+        info!.Metadata.Should().NotBeNull();
+        info.Metadata!.Keys.Should().Equal("sha256");
+        info.Metadata["sha256"].Should().Be(staged.ContentSha256);
+    }
+
+    [Fact]
+    public async Task should_leave_run_previewed_when_confirm_mode_is_invalid_or_dispatcher_service_is_missing()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "items.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        var actInvalidMode = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = (TabularConfirmMode)99,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actInvalidMode.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Previewed);
+
+        var actMissingJob = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Job,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actMissingJob.Should().ThrowAsync<InvalidOperationException>();
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Previewed);
+
+        var actMissingOutbox = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Outbox,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actMissingOutbox.Should().ThrowAsync<InvalidOperationException>();
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Previewed);
+    }
+
+    [Fact]
+    public async Task should_redispatch_job_and_outbox_confirm_after_transient_dispatch_failure()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var expectedJobId = Guid.NewGuid();
+        var jobKeys = new List<string?>();
+        var jobAttempts = 0;
+        var scheduler = Substitute.For<IJobScheduler>();
+        scheduler
+            .EnqueueAsync(Arg.Any<TabularImportConfirmArgs>(), Arg.Any<JobOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                jobKeys.Add(callInfo.ArgAt<JobOptions?>(1)?.IdempotencyKey);
+                if (Interlocked.Increment(ref jobAttempts) == 1)
+                {
+                    return Task.FromException<Guid>(new IOException("Transient job store failure."));
+                }
+
+                return Task.FromResult(expectedJobId);
+            });
+
+        var messageIds = new List<string?>();
+        var queueAttempts = 0;
+        var queue = Substitute.For<IQueue>();
+        queue
+            .EnqueueAsync(Arg.Any<TabularImportConfirmArgs>(), Arg.Any<QueueOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                var options = callInfo.ArgAt<QueueOptions?>(1);
+                messageIds.Add(options?.MessageId);
+                if (Interlocked.Increment(ref queueAttempts) == 1)
+                {
+                    return Task.FromException<PublishReceipt>(new IOException("Transient queue failure."));
+                }
+
+                return Task.FromResult(new PublishReceipt(options!.MessageId!, StorageId: null));
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddSingleton(scheduler);
+        services.AddSingleton(queue);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        // Job mode: first dispatch throws, second ConfirmAsync re-dispatches with the same IdempotencyKey.
+        await using var msJob = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nJ-1,1\n"));
+        var jobRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "job.csv",
+                Content = msJob,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(jobRun.ImportId, cancellationToken: AbortToken);
+
+        var actFirstJob = () =>
+            pipeline
+                .ConfirmAsync(
+                    jobRun.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = jobRun.ContentSha256,
+                        Mode = TabularConfirmMode.Job,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirstJob.Should().ThrowAsync<IOException>();
+
+        var retryJob = await pipeline.ConfirmAsync(
+            jobRun.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = jobRun.ContentSha256,
+                Mode = TabularConfirmMode.Job,
+            },
+            AbortToken
+        );
+        retryJob.NewlyConfirmed.Should().BeFalse();
+        retryJob.JobId.Should().Be(expectedJobId);
+        retryJob.Run.Status.Should().Be(TabularImportStatus.Confirming);
+        jobKeys.Should().HaveCount(2);
+        jobKeys[0].Should().NotBeNullOrEmpty().And.Be(jobKeys[1]);
+
+        // Outbox mode: first dispatch throws, second ConfirmAsync re-dispatches with the same MessageId.
+        await using var msOutbox = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nO-1,2\n"));
+        var outboxRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "outbox.csv",
+                Content = msOutbox,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(outboxRun.ImportId, cancellationToken: AbortToken);
+
+        var actFirstOutbox = () =>
+            pipeline
+                .ConfirmAsync(
+                    outboxRun.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = outboxRun.ContentSha256,
+                        Mode = TabularConfirmMode.Outbox,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirstOutbox.Should().ThrowAsync<IOException>();
+
+        var retryOutbox = await pipeline.ConfirmAsync(
+            outboxRun.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = outboxRun.ContentSha256,
+                Mode = TabularConfirmMode.Outbox,
+            },
+            AbortToken
+        );
+        retryOutbox.NewlyConfirmed.Should().BeFalse();
+        retryOutbox.MessageId.Should().Be(messageIds[0]);
+        retryOutbox.Run.Status.Should().Be(TabularImportStatus.Confirming);
+        messageIds.Should().HaveCount(2);
+        messageIds[0].Should().NotBeNullOrEmpty().And.Be(messageIds[1]);
+    }
+
+    [Fact]
+    public async Task should_resume_inline_confirm_or_return_idempotently_when_lease_is_held()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var hostIdentity = new MutableHostIdentityAccessor("host-a");
+        var gate = new InlineConfirmGate();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IHostIdentityAccessor>(hostIdentity);
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddSingleton(gate);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.ConfirmLeaseDuration = TimeSpan.FromMinutes(2);
+            });
+            tabular.AddImportHandler<GatedItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        // 1. A repeated inline confirm on a run whose first inline execution failed continues and completes it.
+        await using var msRetry = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nR-1,5\n"));
+        var retryRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "retry.csv",
+                Content = msRetry,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(retryRun.ImportId, cancellationToken: AbortToken);
+
+        gate.ThrowOnce = true;
+        var actFirstFail = () =>
+            pipeline
+                .ConfirmAsync(
+                    retryRun.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = retryRun.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirstFail.Should().ThrowAsync<InvalidOperationException>();
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        var resumed = await pipeline.ConfirmAsync(
+            retryRun.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = retryRun.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+            },
+            AbortToken
+        );
+        resumed.NewlyConfirmed.Should().BeFalse();
+        resumed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        resumed.Run.Progress.CommittedNewCount.Should().Be(1);
+
+        // 2. While another execution holds the lease, a repeated inline confirm returns without throwing.
+        await using var msHeld = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nH-1,5\n"));
+        var heldRun = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "held.csv",
+                Content = msHeld,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(heldRun.ImportId, cancellationToken: AbortToken);
+
+        gate.PauseOnCommit = true;
+        var firstTask = pipeline
+            .ConfirmAsync(
+                heldRun.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = heldRun.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            )
+            .AsTask();
+
+        await gate.Entered.Task.WaitAsync(AbortToken);
+
+        hostIdentity.HostName = "host-b";
+        var secondResult = await pipeline.ConfirmAsync(
+            heldRun.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = heldRun.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+            },
+            AbortToken
+        );
+        secondResult.NewlyConfirmed.Should().BeFalse();
+        secondResult.Run.Status.Should().Be(TabularImportStatus.Confirming);
+
+        gate.Release.TrySetResult();
+        var firstResult = await firstTask;
+        firstResult.NewlyConfirmed.Should().BeTrue();
+        firstResult.Run.Status.Should().Be(TabularImportStatus.Completed);
+    }
+
+    [Fact]
+    public async Task should_release_lease_and_keep_run_confirming_when_handler_is_missing_on_executing_host()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var scheduler = Substitute.For<IJobScheduler>();
+        scheduler
+            .EnqueueAsync(Arg.Any<TabularImportConfirmArgs>(), Arg.Any<JobOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Guid.NewGuid()));
+
+        var servicesA = new ServiceCollection();
+        servicesA.AddLogging();
+        servicesA.AddSingleton<TimeProvider>(clock);
+        servicesA.AddSingleton<IHostIdentityAccessor>(new MutableHostIdentityAccessor("host-a"));
+        servicesA.AddSingleton<IBlobStorage>(blobs);
+        servicesA.AddSingleton(scheduler);
+        servicesA.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.ConfirmLeaseDuration = TimeSpan.FromMinutes(5);
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var spA = servicesA.BuildServiceProvider();
+        var sharedStore = spA.GetRequiredService<ITabularImportStore>();
+
+        // Host B shares the ledger and blob storage but does not register the "items" handler.
+        var servicesB = new ServiceCollection();
+        servicesB.AddLogging();
+        servicesB.AddSingleton<TimeProvider>(clock);
+        servicesB.AddSingleton<IHostIdentityAccessor>(new MutableHostIdentityAccessor("host-b"));
+        servicesB.AddSingleton<IBlobStorage>(blobs);
+        servicesB.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.ConfirmLeaseDuration = TimeSpan.FromMinutes(5);
+            });
+        });
+        servicesB.AddSingleton(sharedStore);
+
+        await using var spB = servicesB.BuildServiceProvider();
+
+        var pipelineA = spA.GetRequiredService<ITabularImportPipeline>();
+        var pipelineB = spB.GetRequiredService<ITabularImportPipeline>();
+        var inspector = spA.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nX-1,3\n"));
+        var staged = await pipelineA.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "items.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipelineA.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        await pipelineA.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Job,
+            },
+            AbortToken
+        );
+
+        var actHostB = () => pipelineB.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
+        var missingEx = await actHostB.Should().ThrowAsync<TabularException>();
+        missingEx.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportHandlerNotFound);
+
+        // The run must stay Confirming (not Failed) and its lease must be released so Host A can execute at once.
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Confirming);
+
+        var completed = await pipelineA.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        completed.Status.Should().Be(TabularImportStatus.Completed);
+        completed.Progress.CommittedNewCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_bound_and_make_unique_confirm_lease_holder_per_execution()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var longHostName = new string('h', 250);
+
+        var innerServices = new ServiceCollection();
+        innerServices.AddHeadlessTabularImports(t => t.UseInMemory());
+        await using var innerSp = innerServices.BuildServiceProvider();
+        var capturingStore = new HolderCapturingTabularImportStore(innerSp.GetRequiredService<ITabularImportStore>());
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IHostIdentityAccessor>(new MutableHostIdentityAccessor(longHostName));
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+        services.AddSingleton<ITabularImportStore>(capturingStore);
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        for (var i = 0; i < 2; i++)
+        {
+            await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,1\n"));
+            var staged = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = $"long-{i}.csv",
+                    Content = ms,
+                },
+                AbortToken
+            );
+            await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+            await pipeline.ConfirmAsync(
+                staged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+        }
+
+        capturingStore.Holders.Should().HaveCount(2);
+        capturingStore.Holders[0].Should().NotBe(capturingStore.Holders[1]);
+        capturingStore.Holders.Should().OnlyContain(static h => h.Length <= FencingFieldLimits.HolderMaxLength);
+    }
+
+    [Fact]
+    public async Task should_not_delete_staged_blob_before_complete_confirm_succeeds()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+
+        var innerServices = new ServiceCollection();
+        innerServices.AddHeadlessTabularImports(t => t.UseInMemory());
+        await using var innerSp = innerServices.BuildServiceProvider();
+        var interceptingStore = new HolderCapturingTabularImportStore(innerSp.GetRequiredService<ITabularImportStore>())
+        {
+            FailCompleteOnce = true,
+        };
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.DeleteStagedBlobOnComplete = true;
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+        services.AddSingleton<ITabularImportStore>(interceptingStore);
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "complete-fail.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        var actFirst = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirst.Should().ThrowAsync<IOException>();
+
+        // CompleteConfirmAsync failed, so the staged blob must still exist and a retry must complete cleanly.
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+
+        var retried = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        retried.Status.Should().Be(TabularImportStatus.Completed);
+        retried.BlobDeleted.Should().BeTrue();
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_throw_the_store_error_until_the_failed_run_is_recorded()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+
+        var innerServices = new ServiceCollection();
+        innerServices.AddHeadlessTabularImports(t => t.UseInMemory());
+        await using var innerSp = innerServices.BuildServiceProvider();
+        var interceptingStore = new HolderCapturingTabularImportStore(innerSp.GetRequiredService<ITabularImportStore>())
+        {
+            FailRecordingFailureOnce = true,
+        };
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+        services.AddSingleton<ITabularImportStore>(interceptingStore);
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nOK-1,5\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "fail-unrecorded.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        await blobs.DeleteAsync(staged.StagedBlob, AbortToken);
+
+        // The missing file settles the run as Failed, but the store refuses to record that the first time.
+        var actFirst = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actFirst.Should().ThrowAsync<IOException>();
+        (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Confirming);
+
+        // The lease is free again, so a retry runs at once, records the failure, and reports it by its code.
+        var actRetry = () => pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
+        var recordedFailure = await actRetry.Should().ThrowAsync<TabularException>();
+        recordedFailure.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportBlobMissing);
+        var recorded = await inspector.GetAsync(staged.ImportId, AbortToken);
+        recorded!.Status.Should().Be(TabularImportStatus.Failed);
+        recorded.FailureCode.Should().Be(TabularImportsErrors.Codes.TabularImportBlobMissing);
+    }
+
+    [Fact]
+    public async Task should_confirm_with_job_and_outbox_for_max_length_ids_and_out_of_range_preview_ttl()
+    {
+        var maxTenantId = new string('t', TabularImportFieldLimits.TenantIdMaxLength);
+        var maxImportId = new string('i', TabularImportFieldLimits.ImportIdMaxLength);
+
+        // 1. Job mode with 128-char tenant & import IDs and MaxPreviewTtl > 30 days.
+        var jobBlobs = new InMemoryTestBlobStorage();
+        var jobServices = new ServiceCollection();
+        jobServices.AddLogging();
+        jobServices.AddSingleton<IBlobStorage>(jobBlobs);
+        jobServices.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+        });
+        jobServices.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.UseJobsConfirm();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.MaxPreviewTtl = TimeSpan.FromDays(60);
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using (var sp = jobServices.BuildServiceProvider())
+        {
+            var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+            var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+            using (currentTenant.Change(maxTenantId))
+            {
+                await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nJ-1,1\n"));
+                var staged = await pipeline.StageAsync(
+                    new TabularImportStageRequest
+                    {
+                        ImportId = maxImportId,
+                        ImportType = "items",
+                        Format = TabularFormat.Csv,
+                        FileName = "max-job.csv",
+                        Content = ms,
+                    },
+                    AbortToken
+                );
+                await pipeline.PreviewAsync(maxImportId, cancellationToken: AbortToken);
+
+                var confirm = await pipeline.ConfirmAsync(
+                    maxImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Job,
+                    },
+                    AbortToken
+                );
+
+                confirm.NewlyConfirmed.Should().BeTrue();
+                confirm.JobId.Should().NotBeNull();
+            }
+        }
+
+        // 2. Job mode with MaxPreviewTtl < 1 second (clamped up to 1 second).
+        var shortTtlClock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var shortTtlServices = new ServiceCollection();
+        shortTtlServices.AddLogging();
+        shortTtlServices.AddSingleton<TimeProvider>(shortTtlClock);
+        shortTtlServices.AddSingleton<IBlobStorage>(new InMemoryTestBlobStorage());
+        shortTtlServices.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+        });
+        shortTtlServices.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.UseJobsConfirm();
+            tabular.ConfigureOptions(o =>
+            {
+                o.SweepInterval = null;
+                o.DefaultPreviewTtl = TimeSpan.FromMilliseconds(500);
+                o.MaxPreviewTtl = TimeSpan.FromMilliseconds(500);
+            });
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using (var sp = shortTtlServices.BuildServiceProvider())
+        {
+            var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+            await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nJ-2,1\n"));
+            var staged = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "short-ttl.csv",
+                    Content = ms,
+                },
+                AbortToken
+            );
+            await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+            var confirm = await pipeline.ConfirmAsync(
+                staged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Job,
+                },
+                AbortToken
+            );
+            confirm.JobId.Should().NotBeNull();
+        }
+
+        // 3. Outbox mode with 128-char tenant & import IDs produces an 80-character MessageId.
+        var outboxBlobs = new InMemoryTestBlobStorage();
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddLogging();
+                services.AddSingleton<IBlobStorage>(outboxBlobs);
+                services.AddHeadlessMessaging(messaging =>
+                {
+                    messaging.UseInMemory();
+                    messaging.UseInMemoryStorage();
+                    messaging.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                });
+                services.AddHeadlessTabularImports(tabular =>
+                {
+                    tabular.UseInMemory();
+                    tabular.UseOutboxConfirm();
+                    tabular.ConfigureOptions(o => o.SweepInterval = null);
+                    tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+                });
+            },
+            AbortToken
+        );
+
+        var outboxTenant = harness.GetRequiredService<ICurrentTenant>();
+        var outboxPipeline = harness.GetRequiredService<ITabularImportPipeline>();
+
+        using (outboxTenant.Change(maxTenantId))
+        {
+            await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nO-1,1\n"));
+            var staged = await outboxPipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportId = maxImportId,
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "max-outbox.csv",
+                    Content = ms,
+                },
+                AbortToken
+            );
+            await outboxPipeline.PreviewAsync(maxImportId, cancellationToken: AbortToken);
+
+            var confirm = await outboxPipeline.ConfirmAsync(
+                maxImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Outbox,
+                },
+                AbortToken
+            );
+
+            confirm.NewlyConfirmed.Should().BeTrue();
+            confirm.MessageId.Should().NotBeNull();
+            confirm.MessageId!.Should().StartWith("tabular-confirm:").And.HaveLength(80);
+        }
+    }
+
+    private sealed class TenantRecordingBlobStorage(
+        InMemoryTestBlobStorage inner,
+        ICurrentTenant currentTenant,
+        Dictionary<string, string?> deletesByPath
+    ) : IBlobStorage
+    {
+        public bool RequiresContainerProvisioning => inner.RequiresContainerProvisioning;
+
+        public ValueTask UploadAsync(
+            BlobLocation location,
+            Stream content,
+            string? contentType = null,
+            IReadOnlyDictionary<string, string>? metadata = null,
+            CancellationToken cancellationToken = default
+        ) => inner.UploadAsync(location, content, contentType, metadata, cancellationToken);
+
+        public ValueTask<IReadOnlyList<BlobBulkResult>> BulkUploadAsync(
+            string container,
+            IReadOnlyCollection<BlobUploadRequest> blobs,
+            CancellationToken cancellationToken = default
+        ) => inner.BulkUploadAsync(container, blobs, cancellationToken);
+
+        public ValueTask<bool> DeleteAsync(BlobLocation location, CancellationToken cancellationToken = default)
+        {
+            deletesByPath[location.Path] = currentTenant.Id;
+            return inner.DeleteAsync(location, cancellationToken);
+        }
+
+        public ValueTask<IReadOnlyList<BlobBulkResult>> BulkDeleteAsync(
+            string container,
+            IReadOnlyCollection<string> paths,
+            CancellationToken cancellationToken = default
+        ) => inner.BulkDeleteAsync(container, paths, cancellationToken);
+
+        public ValueTask<int> DeleteAllAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+            inner.DeleteAllAsync(query, cancellationToken);
+
+        public ValueTask<bool> MoveAsync(
+            BlobLocation source,
+            BlobLocation destination,
+            CancellationToken cancellationToken = default
+        ) => inner.MoveAsync(source, destination, cancellationToken);
+
+        public ValueTask<bool> CopyAsync(
+            BlobLocation source,
+            BlobLocation destination,
+            CancellationToken cancellationToken = default
+        ) => inner.CopyAsync(source, destination, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(BlobLocation location, CancellationToken cancellationToken = default) =>
+            inner.ExistsAsync(location, cancellationToken);
+
+        public ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
+            BlobLocation location,
+            CancellationToken cancellationToken = default
+        ) => inner.OpenReadStreamAsync(location, cancellationToken);
+
+        public ValueTask<BlobInfo?> GetBlobInfoAsync(
+            BlobLocation location,
+            CancellationToken cancellationToken = default
+        ) => inner.GetBlobInfoAsync(location, cancellationToken);
+
+        public ValueTask<BlobPage> ListAsync(BlobQuery query, CancellationToken cancellationToken = default) =>
+            inner.ListAsync(query, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    private sealed class HolderCapturingTabularImportStore(ITabularImportStore inner) : ITabularImportStore
+    {
+        public List<string> Holders { get; } = [];
+        public bool FailCompleteOnce { get; set; }
+        public bool FailRecordingFailureOnce { get; set; }
+
+        public void ValidateEnlistment(Headless.UnitOfWork.IUnitOfWork unitOfWork) =>
+            inner.ValidateEnlistment(unitOfWork);
+
+        public ValueTask<TabularImportRun> InsertStagedAsync(
+            TabularImportStageInsert insert,
+            CancellationToken cancellationToken = default
+        ) => inner.InsertStagedAsync(insert, cancellationToken);
+
+        public ValueTask<TabularImportStoredRun?> GetWithOptionsAsync(
+            TabularImportRunKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.GetWithOptionsAsync(key, cancellationToken);
+
+        public ValueTask<TabularImportRun?> GetAsync(
+            TabularImportRunKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAsync(key, cancellationToken);
+
+        public ValueTask<TabularImportPage> ListAsync(
+            string tenantId,
+            TabularImportQuery query,
+            CancellationToken cancellationToken = default
+        ) => inner.ListAsync(tenantId, query, cancellationToken);
+
+        public ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+            TabularImportRunKey key,
+            TabularImportRowResultQuery query,
+            CancellationToken cancellationToken = default
+        ) => inner.ListRowResultsAsync(key, query, cancellationToken);
+
+        public ValueTask<TabularImportStatusCounts> GetCountsAsync(
+            string tenantId,
+            string? importType,
+            CancellationToken cancellationToken = default
+        ) => inner.GetCountsAsync(tenantId, importType, cancellationToken);
+
+        public ValueTask<TabularImportRun> RecordPreviewAsync(
+            TabularImportRunKey key,
+            TabularImportPreviewUpdate update,
+            CancellationToken cancellationToken = default
+        ) => inner.RecordPreviewAsync(key, update, cancellationToken);
+
+        public ValueTask<TabularConfirmTransitionResult> TryBeginConfirmAsync(
+            Headless.UnitOfWork.IUnitOfWork? unitOfWork,
+            TabularImportRunKey key,
+            string expectedContentSha256,
+            TabularConfirmMode mode,
+            bool allowInvalidRows,
+            CancellationToken cancellationToken = default
+        ) =>
+            inner.TryBeginConfirmAsync(
+                unitOfWork,
+                key,
+                expectedContentSha256,
+                mode,
+                allowInvalidRows,
+                cancellationToken
+            );
+
+        public ValueTask<TabularConfirmLeaseAcquisition> AcquireConfirmLeaseAsync(
+            TabularImportRunKey key,
+            string holder,
+            TimeSpan leaseDuration,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Holders.Add(holder);
+            return inner.AcquireConfirmLeaseAsync(key, holder, leaseDuration, cancellationToken);
+        }
+
+        public ValueTask ReleaseConfirmLeaseAsync(
+            TabularImportRunKey key,
+            long leaseGeneration,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseConfirmLeaseAsync(key, leaseGeneration, cancellationToken);
+
+        public ValueTask RecordChunkCheckpointAsync(
+            Headless.UnitOfWork.IUnitOfWork? unitOfWork,
+            TabularImportCheckpoint checkpoint,
+            TimeSpan leaseDuration,
+            CancellationToken cancellationToken = default
+        ) => inner.RecordChunkCheckpointAsync(unitOfWork, checkpoint, leaseDuration, cancellationToken);
+
+        public ValueTask<TabularImportRun> CompleteConfirmAsync(
+            TabularImportRunKey key,
+            long leaseGeneration,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (FailCompleteOnce)
+            {
+                FailCompleteOnce = false;
+                return ValueTask.FromException<TabularImportRun>(new IOException("Simulated complete failure."));
+            }
+
+            return inner.CompleteConfirmAsync(key, leaseGeneration, cancellationToken);
+        }
+
+        public ValueTask<TabularImportRun> FailConfirmAsync(
+            TabularImportRunKey key,
+            long leaseGeneration,
+            string failureCode,
+            string failureMessage,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (FailRecordingFailureOnce)
+            {
+                FailRecordingFailureOnce = false;
+                return ValueTask.FromException<TabularImportRun>(new IOException("Simulated record failure."));
+            }
+
+            return inner.FailConfirmAsync(key, leaseGeneration, failureCode, failureMessage, cancellationToken);
+        }
+
+        public ValueTask<bool> CancelAsync(TabularImportRunKey key, CancellationToken cancellationToken = default) =>
+            inner.CancelAsync(key, cancellationToken);
+
+        public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
+            int batchSize,
+            bool includeCompleted,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimExpiredForSweepAsync(batchSize, includeCompleted, cancellationToken);
+
+        public ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default) =>
+            inner.MarkBlobDeletedAsync(key, cancellationToken);
+
+        public ValueTask MarkBlobsDeletedAsync(
+            IReadOnlyCollection<TabularImportRunKey> keys,
+            CancellationToken cancellationToken = default
+        ) => inner.MarkBlobsDeletedAsync(keys, cancellationToken);
+
+        public ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
+            TimeSpan retentionWindow,
+            TabularRetentionCursor? afterCursor,
+            int batchSize,
+            CancellationToken cancellationToken = default
+        ) => inner.FindRetentionCandidatesAsync(retentionWindow, afterCursor, batchSize, cancellationToken);
+
+        public ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
+            IReadOnlyCollection<TabularImportRunKey> keys,
+            TimeSpan retentionWindow,
+            CancellationToken cancellationToken = default
+        ) => inner.DeletePurgeableRunsAsync(keys, retentionWindow, cancellationToken);
+    }
+
+    private sealed class MutableHostIdentityAccessor(string hostName) : IHostIdentityAccessor
+    {
+        public string ApplicationName => "tests";
+
+        public string HostName { get; set; } = hostName;
+    }
+
+    private sealed class InlineConfirmGate
+    {
+        public bool ThrowOnce { get; set; }
+        public bool PauseOnCommit { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class GatedItemHandler(InlineConfirmGate gate) : ITabularImportHandler<SimpleItem>
+    {
+        public string ImportType => "items";
+
+        public ValueTask<TabularImportValidationResult<SimpleItem>> ParseAndValidateAsync(
+            TabularRow row,
+            CultureInfo culture,
+            CancellationToken cancellationToken
+        )
+        {
+            var code = row.GetString("code")!;
+            var qty = int.Parse(row.GetString("qty")!, NumberStyles.Integer, culture);
+            return ValueTask.FromResult(
+                TabularImportValidationResult<SimpleItem>.Valid(new SimpleItem(code, qty), code)
+            );
+        }
+
+        public ValueTask<IReadOnlyDictionary<string, TabularRowOutcome>> ClassifyBatchAsync(
+            IReadOnlyList<TabularImportRowMatch<SimpleItem>> rows,
+            CancellationToken cancellationToken
+        ) =>
+            ValueTask.FromResult<IReadOnlyDictionary<string, TabularRowOutcome>>(
+                rows.ToDictionary(static r => r.MatchKey, static _ => TabularRowOutcome.New, StringComparer.Ordinal)
+            );
+
+        public async ValueTask CommitChunkAsync(
+            TabularImportChunk<SimpleItem> chunk,
+            CancellationToken cancellationToken
+        )
+        {
+            if (gate.ThrowOnce)
+            {
+                gate.ThrowOnce = false;
+                throw new InvalidOperationException("Simulated inline failure.");
+            }
+
+            if (gate.PauseOnCommit)
+            {
+                gate.Entered.TrySetResult();
+                await gate.Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private sealed record SimpleItem(string Code, int Quantity);

@@ -24,12 +24,27 @@ public sealed class SqlServerPermissionsEntityFrameworkModelTests : TestBase
 
         var script = context.Database.GenerateCreateScript();
 
-        script.Should().Contain("[TenantId] nvarchar(41) COLLATE Latin1_General_100_BIN2 NULL");
-        script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
-        script.Should().Contain("[TenantId] nvarchar(41) COLLATE Latin1_General_100_BIN2 NOT NULL");
-        script
+        var grants = _ExtractCreateTable(script, "PermissionGrants");
+        grants.Should().Contain("[Name] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        grants.Should().Contain("[ProviderName] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        grants.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        grants.Should().Contain("[TenantId] nvarchar(41) COLLATE Latin1_General_100_BIN2 NULL");
+
+        var scopes = _ExtractCreateTable(script, "PermissionGrantScopes");
+        scopes.Should().Contain("[TenantId] nvarchar(41) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        scopes.Should().Contain("[ProviderName] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        scopes.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        scopes
             .Should()
             .Contain("[PK_PermissionGrantScopes] PRIMARY KEY NONCLUSTERED ([TenantId], [ProviderName], [ProviderKey])");
+
+        var definitions = _ExtractCreateTable(script, "PermissionDefinitions");
+        definitions.Should().Contain("[GroupName] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        definitions.Should().Contain("[Name] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        definitions.Should().Contain("[ParentName] nvarchar(128) COLLATE Latin1_General_100_BIN2 NULL");
+
+        var groups = _ExtractCreateTable(script, "PermissionGroupDefinitions");
+        groups.Should().Contain("[Name] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL");
     }
 
     [Fact]
@@ -56,11 +71,45 @@ public sealed class SqlServerPermissionsEntityFrameworkModelTests : TestBase
     }
 
     [Fact]
+    public async Task should_reject_manual_mapping_without_binary_collation_on_names_at_startup()
+    {
+        using var host = _CreateHost<TenantAndProviderKeyOnlyPermissionsDbContext>();
+
+        var start = () => host.StartAsync(AbortToken);
+
+        await start
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Latin1_General_100_BIN2*PermissionGrantRecord.Name*ConfigureHeadlessPermissions(this)*");
+    }
+
+    [Fact]
     public async Task should_accept_manual_mapping_that_inherits_the_required_model_collation()
     {
         using var host = _CreateHost<BinaryDefaultPermissionsDbContext>();
 
         await host.StartAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_accept_a_scope_entity_without_binary_collation()
+    {
+        using var host = _CreateHost<BinaryGrantsAndDefinitionsOnlyPermissionsDbContext>();
+
+        await host.StartAsync(AbortToken);
+    }
+
+    private static string _ExtractCreateTable(string script, string tableName)
+    {
+        var normalized = script.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var marker = $"CREATE TABLE [headless].[{tableName}] (";
+        var start = normalized.IndexOf(marker, StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0, $"script should define {tableName}");
+
+        var end = normalized.IndexOf("\n);", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start, $"{tableName} CREATE TABLE statement should terminate");
+
+        return normalized[start..(end + 3)];
     }
 
     private static IHost _CreateHost<TContext>()
@@ -87,6 +136,63 @@ public sealed class SqlServerPermissionsEntityFrameworkModelTests : TestBase
             modelBuilder
                 .Entity<PermissionGrantRecord>()
                 .Property(x => x.TenantId)
+                .UseCollation("Latin1_General_100_BIN2");
+        }
+    }
+
+    private sealed class TenantAndProviderKeyOnlyPermissionsDbContext(
+        DbContextOptions<TenantAndProviderKeyOnlyPermissionsDbContext> options
+    ) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessPermissions(new PermissionsStorageOptions(), StorageNamingStyle.PascalCase);
+            modelBuilder
+                .Entity<PermissionGrantRecord>()
+                .Property(x => x.TenantId)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionGrantRecord>()
+                .Property(x => x.ProviderKey)
+                .UseCollation("Latin1_General_100_BIN2");
+        }
+    }
+
+    private sealed class BinaryGrantsAndDefinitionsOnlyPermissionsDbContext(
+        DbContextOptions<BinaryGrantsAndDefinitionsOnlyPermissionsDbContext> options
+    ) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessPermissions(new PermissionsStorageOptions(), StorageNamingStyle.PascalCase);
+            modelBuilder
+                .Entity<PermissionGrantRecord>()
+                .Property(x => x.TenantId)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionGrantRecord>()
+                .Property(x => x.ProviderKey)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder.Entity<PermissionGrantRecord>().Property(x => x.Name).UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionGrantRecord>()
+                .Property(x => x.ProviderName)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionDefinitionRecord>()
+                .Property(x => x.GroupName)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionDefinitionRecord>()
+                .Property(x => x.Name)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionDefinitionRecord>()
+                .Property(x => x.ParentName)
+                .UseCollation("Latin1_General_100_BIN2");
+            modelBuilder
+                .Entity<PermissionGroupDefinitionRecord>()
+                .Property(x => x.Name)
                 .UseCollation("Latin1_General_100_BIN2");
         }
     }

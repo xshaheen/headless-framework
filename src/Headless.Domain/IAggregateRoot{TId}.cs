@@ -40,7 +40,7 @@ public abstract class AggregateRoot<TId> : AggregateRoot, IAggregateRoot<TId>
     /// <inheritdoc/>
     protected override bool EqualityComponentsEqual(Entity other)
     {
-        return Id.Equals(((AggregateRoot<TId>)other).Id);
+        return EqualityComparer<TId>.Default.Equals(Id, ((AggregateRoot<TId>)other).Id);
     }
 
     /// <inheritdoc/>

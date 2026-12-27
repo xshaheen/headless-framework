@@ -1129,4 +1129,26 @@ public sealed class ConsumerBatcherTests : TestBase
             CancellationToken cancellationToken
         ) => throw new NotSupportedException("The batcher never hands a retried row to the executor.");
     }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_batch_executor_throws()
+    {
+        // given
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var consumer = _Descriptor(maxSize: 5);
+        circuitBreaker.HoldsHalfOpenProbe(consumer.CircuitBreakerKey, 42).Returns(true);
+        _circuitBreaker = circuitBreaker;
+        _executor.Behavior = (_, _) => ValueTask.FromException(new InvalidOperationException("batch store failure"));
+
+        var sut = _CreateSut();
+        var probe = _Message("probe-1", probeEpoch: 42);
+
+        // when
+        (await sut.EnqueueAsync(probe, consumer, AbortToken)).Should().BeTrue();
+        _ = await _executor.NextAsync();
+        await _StopAsync(sut);
+
+        // then
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(consumer.CircuitBreakerKey, 42);
+    }
 }

@@ -61,6 +61,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
@@ -84,6 +86,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
@@ -115,6 +119,13 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
@@ -136,6 +147,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return await dbFactory
             .RunAutonomousStatementAsync(
                 (db, ct) =>
@@ -177,6 +190,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
+
         if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
         {
             return;
@@ -205,6 +220,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     {
         Argument.IsNotNullOrEmpty(names);
         Argument.IsNotNull(expectedVersion);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
 
         await using var strategyContext = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = strategyContext.Database.CreateExecutionStrategy();
@@ -288,18 +305,22 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
             _Owner,
             _Operation,
             (db, ct) =>
-                db.Set<SettingValueRecord>()
-                    .AsNoTracking()
-                    .Where(s =>
-                        names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
-                    )
-                    .ToListAsync(ct),
+                names.Count == 0
+                    ? Task.FromResult(new List<SettingValueRecord>())
+                    : db.Set<SettingValueRecord>()
+                        .AsNoTracking()
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
             cancellationToken
         );
     }
@@ -311,6 +332,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+
         return EntityFrameworkEnlistment.RunAsync(
             dbFactory,
             unitOfWork,
@@ -333,10 +356,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
-        if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
-        {
-            return;
-        }
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
+        var isEmpty = inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0;
 
         await EntityFrameworkEnlistment
             .RunAsync(
@@ -346,6 +367,11 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                 _Operation,
                 (db, ct) =>
                 {
+                    if (isEmpty)
+                    {
+                        return Task.FromResult(0);
+                    }
+
                     // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline)
                     // cannot restore this write on replay; only an owned unit re-runs the caller's block.
                     if (unitOfWork.Resource is { IsOwned: false })
@@ -359,7 +385,10 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             )
             .ConfigureAwait(false);
 
-        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+        if (!isEmpty)
+        {
+            _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+        }
     }
 
     public async Task<string> SaveIfVersionEnlistedAsync(
@@ -376,6 +405,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     {
         Argument.IsNotNullOrEmpty(names);
         Argument.IsNotNull(expectedVersion);
+        SettingValueScopeValidation.ValidateScope(providerName, providerKey);
+        SettingValueScopeValidation.ValidateInsertedScopes(inserted);
 
         var version = await EntityFrameworkEnlistment
             .RunAsync(
@@ -430,9 +461,18 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         await EfScopeHold.TakeAsync<SettingValueScope>(db, scopes, cancellationToken).ConfigureAwait(false);
 
         var set = db.Set<SettingValueRecord>();
+
+        // Stage deletes first so EF query identity resolution does not detach an insert or flip an update to deleted.
+        await EfStoreDelete
+            .RemoveStoredAsync(
+                db,
+                deleted.Select(static x => x.Id),
+                chunk => set.Where(x => chunk.Contains(x.Id)),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         set.AddRange(inserted);
         await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
-        set.RemoveRange(deleted);
 
         return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

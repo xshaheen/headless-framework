@@ -314,4 +314,31 @@ public sealed class PermissionDefinitionSerializerTests : TestBase
             .HaveLength(PermissionDefinitionRecordConstants.ProvidersMaxLength);
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Custom,A")]
+    public void should_refuse_blank_or_separator_provider_name_and_name_the_permission(string? badProvider)
+    {
+        // given
+        var group = new PermissionGroupDefinition("Orders");
+        var permission = group.AddChild("Orders.Refund");
+        permission.Providers.Add("Role");
+        permission.Providers.Add(badProvider!);
+
+        // when
+        var act = () => _sut.Serialize(permission, group);
+
+        // then
+        if (badProvider is null)
+        {
+            act.Should().Throw<ArgumentNullException>().WithMessage("*Orders.Refund*");
+        }
+        else
+        {
+            act.Should().Throw<ArgumentException>().WithMessage("*Orders.Refund*");
+        }
+    }
 }

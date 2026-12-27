@@ -96,6 +96,29 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessSettings*");
     }
 
+    [Fact]
+    public async Task should_reject_null_explicit_scope_keys_without_calling_unit_feature()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkSettings>().Returns(_feature);
+        var settings = _unit.Settings;
+
+        (Func<Task> Call, string ParamName)[] cases =
+        [
+            (() => settings.SetForTenantAsync("App.Theme", "light", null!, AbortToken), "tenantId"),
+            (() => settings.SetForUserAsync("App.Theme", "blue", null!, AbortToken), "userId"),
+            (() => settings.DeleteAsync("User", null!, AbortToken), "providerKey"),
+        ];
+
+        // when / then
+        foreach (var (call, paramName) in cases)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName(paramName);
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
     private static IReadOnlyDictionary<string, string?> _One(string name, string value)
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>

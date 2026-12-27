@@ -158,6 +158,7 @@ public static class SetupHybridCache
 
     internal static IServiceCollection AddNamedCacheCore(IServiceCollection services, string name)
     {
+        services.TryAddSingleton(TimeProvider.System);
         services.AddCacheProvider();
 
         _AddBackplaneSeam(services);
@@ -292,8 +293,8 @@ public static class SetupHybridCacheNamed
     {
         /// <summary>
         /// Uses the hybrid cache for this named instance, binding <see cref="HybridCacheOptions"/> from the
-        /// <c>Headless:Caching:Hybrid:{name}</c> configuration section. Named instances read only their own
-        /// sub-section and never inherit values from the default section.
+        /// <c>Headless:Caching:Hybrid:{name}</c> configuration section when <see cref="IConfiguration"/> is registered
+        /// in DI. Named instances read only their own sub-section and never inherit values from the default section.
         /// </summary>
         /// <returns>The instance builder for chaining.</returns>
         public HeadlessCacheInstanceBuilder UseHybrid()
@@ -303,7 +304,7 @@ public static class SetupHybridCacheNamed
 
             instance.RegisterProvider(services =>
             {
-                services.Configure<HybridCacheOptions, HybridCacheOptionsValidator>(sectionPath, name);
+                services.ConfigureOptionalSection<HybridCacheOptions, HybridCacheOptionsValidator>(sectionPath, name);
                 services.Configure<HybridCacheOptions>(name, options =>
                 {
                     options.CacheName = name;

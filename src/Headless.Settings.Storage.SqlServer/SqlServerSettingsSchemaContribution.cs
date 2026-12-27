@@ -15,6 +15,7 @@ internal static class SqlServerSettingsSchemaContribution
     public const string IndexesStepVersion = "2";
     private const string _OrdinalScopeStepVersion = "3";
     private const string _ScopesStepVersion = "4";
+    private const string _OrdinalNamesStepVersion = "5";
 
     private static readonly RelationalSettingsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -111,6 +112,31 @@ internal static class SqlServerSettingsSchemaContribution
             """
         );
 
+        // Setting and provider names are compared ordinally in memory, in cache keys, and on PostgreSQL.
+        // Apply the same binary collation on SQL Server and rebuild the indexes and scope key around each column change.
+        var ordinalNamesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            DROP INDEX IF EXISTS [IX_{definitionsName}_Name] ON {definitionsTable};
+            ALTER TABLE {definitionsTable} ALTER COLUMN [Name] nvarchar({lengths.SettingDefinitionsNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{definitionsName}_Name] ON {definitionsTable} ([Name] ASC);
+
+            DROP INDEX IF EXISTS [IX_{valuesName}_ProviderName_ProviderKey] ON {valuesTable};
+            DROP INDEX IF EXISTS [IX_{valuesName}_Name_ProviderName_ProviderKey] ON {valuesTable};
+            DROP INDEX IF EXISTS [IX_{valuesName}_Name_ProviderName_NullProviderKey] ON {valuesTable};
+            ALTER TABLE {valuesTable} ALTER COLUMN [Name] nvarchar({lengths.SettingValuesNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {valuesTable} ALTER COLUMN [ProviderName] nvarchar({lengths.SettingValuesProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            CREATE NONCLUSTERED INDEX [IX_{valuesName}_ProviderName_ProviderKey] ON {valuesTable} ([ProviderName] ASC, [ProviderKey] ASC);
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{valuesName}_Name_ProviderName_ProviderKey] ON {valuesTable} ([Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [ProviderKey] IS NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{valuesName}_Name_ProviderName_NullProviderKey] ON {valuesTable} ([Name] ASC, [ProviderName] ASC) WHERE [ProviderKey] IS NULL;
+
+            IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = N'PK_{tables.ScopesName}' AND parent_object_id = OBJECT_ID(N'{schema}.{tables.ScopesName}'))
+                ALTER TABLE {tables.Scopes} DROP CONSTRAINT [PK_{tables.ScopesName}];
+            ALTER TABLE {tables.Scopes} ALTER COLUMN [ProviderName] nvarchar({lengths.SettingValuesProviderNameMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            ALTER TABLE {tables.Scopes} ADD CONSTRAINT [PK_{tables.ScopesName}] PRIMARY KEY NONCLUSTERED ([ProviderName] ASC, [ProviderKey] ASC);
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Settings",
@@ -135,6 +161,11 @@ internal static class SqlServerSettingsSchemaContribution
                     ordinalScopeSql
                 ),
                 new SchemaStep(_ScopesStepVersion, "Create the setting value scope lock table.", scopesSql),
+                new SchemaStep(
+                    _OrdinalNamesStepVersion,
+                    "Compare setting and provider names ordinally.",
+                    ordinalNamesSql
+                ),
             ],
             hostStateTables: [definitionsName],
             objects:

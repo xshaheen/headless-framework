@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.AuditLog;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
@@ -141,6 +142,57 @@ public sealed class EfStoreUpdateTests : TestBase
         stored.UpdatedAt.Should().Be(t2);
     }
 
+    [Fact]
+    public async Task should_capture_stored_old_values_for_audit_log_on_update_from_stored()
+    {
+        // given an audited entity saved in an earlier context
+        var store = new RecordingAuditLogStore();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.Configure<AuditLogOptions>(static options => options.IsEnabled = true);
+        services.AddSingleton<IAuditLogStore>(store);
+        services.AddHeadlessDomainEventDispatcher();
+        services.AddHeadlessDbContextPool<ManagedAuditedDbContext>(options => options.UseSqlite(connection));
+        await using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IDbContextFactory<ManagedAuditedDbContext>>();
+
+        var id = Guid.NewGuid();
+        await using (var init = await factory.CreateDbContextAsync(AbortToken))
+        {
+            await init.Database.EnsureCreatedAsync(AbortToken);
+            init.Add(new AuditedRecord { Id = id, Value = "v1" });
+            await init.SaveChangesAsync(AbortToken);
+        }
+
+        store.Saved.Clear();
+
+        // when a detached copy is updated through UpdateFromStoredAsync
+        await using (var writer = await factory.CreateDbContextAsync(AbortToken))
+        {
+            var detached = new AuditedRecord { Id = id, Value = "v2" };
+            await writer.UpdateFromStoredAsync([detached], AbortToken);
+            await writer.SaveChangesAsync(AbortToken);
+        }
+
+        // then audit capture diffs against the stored row instead of treating originals as unknown
+        var entry = store.Saved.Should().ContainSingle().Subject;
+        entry.Action.Should().Be(AuditActionNames.Updated);
+        entry.ChangeType.Should().Be(AuditChangeType.Updated);
+        entry.ChangedFields.Should().Equal(nameof(AuditedRecord.Value));
+        entry
+            .OldValues.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new KeyValuePair<string, object?>(nameof(AuditedRecord.Value), "v1"));
+        entry
+            .NewValues.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new KeyValuePair<string, object?>(nameof(AuditedRecord.Value), "v2"));
+    }
+
     private sealed class AuditedRecord : AggregateRoot<Guid>, ICreateAudit, IUpdateAudit
     {
         public string Value { get; set; } = "";
@@ -155,8 +207,36 @@ public sealed class EfStoreUpdateTests : TestBase
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.Entity<AuditedRecord>();
+            modelBuilder.Entity<AuditedRecord>().IsAudited();
             base.OnModelCreating(modelBuilder);
+        }
+    }
+
+    private sealed class RecordingAuditLogStore : IAuditLogStore
+    {
+        public List<AuditLogEntryData> Saved { get; } = [];
+
+        public bool AddsToSavingContext => false;
+
+        public IReadOnlyList<IAuditLogStoreEntry> Save(IReadOnlyList<AuditLogEntryData> entries, object savingContext)
+        {
+            Saved.AddRange(entries);
+            return [.. entries.Select(static _ => NoopEntry.Instance)];
+        }
+
+        public Task<IReadOnlyList<IAuditLogStoreEntry>> SaveAsync(
+            IReadOnlyList<AuditLogEntryData> entries,
+            object savingContext,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(Save(entries, savingContext));
+
+        private sealed class NoopEntry : IAuditLogStoreEntry
+        {
+            public static readonly NoopEntry Instance = new();
+
+            public void DiscardPendingChanges() { }
+
+            public void ReleaseAfterCommit() { }
         }
     }
 

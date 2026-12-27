@@ -31,6 +31,7 @@ internal sealed class HeadlessOutputCacheStoreOptionsValidator : AbstractValidat
     public HeadlessOutputCacheStoreOptionsValidator()
     {
         RuleFor(x => x.CacheName)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(static name => !CacheConstants.IsReservedProviderKey(name))
             .WithMessage("The output-cache store cache name must not be a reserved cache provider key.");

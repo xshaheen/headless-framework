@@ -44,6 +44,17 @@ public sealed class BrokerAddressDisplayTests
             .Be("nats://broker:4222/orders");
     }
 
+    [Theory]
+    [InlineData("nats://broker:4222/orders?token=secret#jwt=secret", "nats://broker:4222/orders")]
+    [InlineData("nats://broker:4222?token=secret", "nats://broker:4222")]
+    [InlineData("amqp://broker:5672/vhost?auth=secret", "amqp://broker:5672/vhost")]
+    [InlineData("ws://gateway:8080/nats?token=secret", "ws://gateway:8080/nats")]
+    [InlineData("broker:9092?token=secret#frag", "broker:9092")]
+    public void should_strip_query_string_and_fragment_secrets_without_user_info(string endpoint, string expected)
+    {
+        BrokerAddressDisplay.Format(endpoint).Should().Be(expected);
+    }
+
     [Fact]
     public void should_format_dns_endpoints_when_format()
     {

@@ -356,6 +356,175 @@ public sealed class HybridCacheBackgroundDistributedOperationsTests : HybridCach
             .PublishAsync(Arg.Is<CacheInvalidationMessage>(m => m.Key == key), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_preserve_newer_queued_remove_when_earlier_background_write_succeeds_late()
+    {
+        // given — background ops and auto-recovery on; Caller 1's background upsert parks on the gate
+        var publishCount = 0;
+        var bothPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var publisher = CreateNoopBackplane();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref publishCount) == 2)
+                {
+                    bothPublished.TrySetResult();
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        var (cache, l1, l2, _) = CreateGatedCache(
+            new HybridCacheOptions { AllowBackgroundDistributedCacheOperations = true, EnableAutoRecovery = true },
+            backplane: publisher
+        );
+        const string key = "stale-after-remove";
+        var earlierGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        l2.UpsertGate = earlierGate;
+
+        await cache.UpsertAsync(key, "v1", TimeSpan.FromMinutes(5), AbortToken);
+        await l2.UpsertStarted.Task.Bounded();
+
+        // when — Caller 2 removes the key while L2 is failing, queueing a Remove in RecoveryQueue
+        l2.RemoveFault = new InvalidOperationException("L2 unavailable");
+        await cache.RemoveAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Remove);
+        (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+
+        // and — Caller 1's earlier background L2 upsert completes successfully after the Remove was queued
+        l2.RemoveFault = null;
+        earlierGate.SetResult();
+        await l2.UpsertCompleted.Task.Bounded();
+        await bothPublished.Task.Bounded();
+
+        // then — Caller 2's newer queued Remove must survive so replay removes v1 from L2
+        cache
+            .RecoveryQueue.GetKind(key)
+            .Should()
+            .Be(
+                HybridCacheRecoveryKind.Remove,
+                "an older background write succeeding must not drop a newer queued remove"
+            );
+
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+        (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_preserve_newer_queued_remove_when_earlier_background_entry_write_fails_late()
+    {
+        // given — background ops and auto-recovery on; L2 already holds v0; Caller 1's entry write parks on WriteGate
+        var publishCount = 0;
+        var bothPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var publisher = CreateNoopBackplane();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref publishCount) == 2)
+                {
+                    bothPublished.TrySetResult();
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        var (cache, _, l2, _) = CreateGatedCache(
+            new HybridCacheOptions { AllowBackgroundDistributedCacheOperations = true, EnableAutoRecovery = true },
+            backplane: publisher
+        );
+        const string key = "entry-overwrite-remove";
+        await l2.UpsertAsync(key, "v0", TimeSpan.FromMinutes(5), AbortToken);
+
+        var earlierWriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        l2.WriteGate = earlierWriteGate;
+        await cache.UpsertEntryAsync(
+            key,
+            "v1",
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+            AbortToken
+        );
+        await l2.WriteStarted.Task.Bounded();
+
+        // when — Caller 2 removes the key while L2 is failing, queueing Remove
+        l2.RemoveFault = new InvalidOperationException("L2 unavailable");
+        await cache.RemoveAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Remove);
+
+        // and — Caller 1's earlier detached entry write fails late and completes its recovery + publish tail
+        l2.RemoveFault = null;
+        earlierWriteGate.SetException(new InvalidOperationException("Earlier L2 write failed"));
+        await bothPublished.Task.Bounded();
+
+        // then — Caller 2's newer queued Remove must not be overwritten by Caller 1's older SetEntry
+        cache
+            .RecoveryQueue.GetKind(key)
+            .Should()
+            .Be(HybridCacheRecoveryKind.Remove, "an older detached SetEntry failure must not displace a newer Remove");
+
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+        (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_preserve_newer_queued_expire_when_earlier_background_entry_write_fails_late()
+    {
+        // given — background ops and auto-recovery on; L2 holds a fail-safe entry; Caller 1's entry write parks
+        var publishCount = 0;
+        var allPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var publisher = CreateNoopBackplane();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Publish 1 = initial UpsertEntryAsync("v0"), Publish 2 = ExpireAsync, Publish 3 = detached UpsertEntryAsync("v1") tail
+                if (Interlocked.Increment(ref publishCount) == 3)
+                {
+                    allPublished.TrySetResult();
+                }
+
+                return ValueTask.CompletedTask;
+            });
+
+        var (cache, _, l2, _) = CreateGatedCache(
+            new HybridCacheOptions { AllowBackgroundDistributedCacheOperations = true, EnableAutoRecovery = true },
+            backplane: publisher
+        );
+        const string key = "entry-overwrite-expire";
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(5),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(30),
+        };
+        await cache.UpsertEntryAsync(key, "v0", options, AbortToken);
+
+        var earlierWriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        l2.WriteGate = earlierWriteGate;
+        await cache.UpsertEntryAsync(key, "v1", options, AbortToken);
+        await l2.WriteStarted.Task.Bounded();
+
+        // when — Caller 2 expires the key while L2 fails, queueing Expire
+        l2.ExpireFault = new InvalidOperationException("L2 unavailable");
+        await cache.ExpireAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Expire);
+
+        // and — Caller 1's earlier detached entry write fails late and completes its recovery + publish tail
+        l2.ExpireFault = null;
+        earlierWriteGate.SetException(new InvalidOperationException("Earlier L2 write failed"));
+        await allPublished.Task.Bounded();
+
+        // then — Caller 2's newer queued Expire must survive and replay against L2
+        cache
+            .RecoveryQueue.GetKind(key)
+            .Should()
+            .Be(HybridCacheRecoveryKind.Expire, "an older detached SetEntry failure must not displace a newer Expire");
+
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+        (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
     private static async ValueTask _WaitAtGateAsync(TaskCompletionSource started, TaskCompletionSource gate)
     {
         started.TrySetResult();

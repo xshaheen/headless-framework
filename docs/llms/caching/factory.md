@@ -135,10 +135,10 @@ The cache picks one timeout per call:
 
 ## Sliding expiration
 
-`SlidingExpiration` is an idle window for factory-backed entries. `Duration` stays the absolute cap from entry creation. Each value read re-arms the logical deadline to `min(now + SlidingExpiration, createdAt + Duration)`.
+`SlidingExpiration` is an idle window for factory-backed entries. `Duration` stays the absolute cap from entry creation. Each single-key value read (`GetAsync`, `GetOrAddAsync`) re-arms the logical deadline to `min(now + SlidingExpiration, createdAt + Duration)`.
 
-- The re-arm is throttled: a store writes it only when it moves the deadline out by more than `min(1 s, SlidingExpiration / 10)`. After its last value read, an entry stays readable for at least 90% of the idle window, and never more than one second short of it.
-- Metadata reads, such as `GetExpirationAsync`, `ExistsAsync`, key listing, and counts, do not re-arm.
+- The re-arm is throttled: a store writes it only when it moves the deadline out by more than `min(1 s, SlidingExpiration / 10)`. After its last single-key value read, an entry stays readable for at least 90% of the idle window, and never more than one second short of it.
+- Bulk reads (`GetAllAsync`, `GetByPrefixAsync`) and metadata reads (`GetExpirationAsync`, `ExistsAsync`, key listing, and counts) do not re-arm, keeping bulk reads O(1) read-only.
 - Call `ICache.RefreshAsync(key)` to re-arm a sliding entry without reading its value. It does nothing for a miss or a non-sliding entry. On Redis an untagged entry re-arms without transferring the value; a tagged entry falls back to a full read.
 - On Redis the key TTL follows the idle deadline.
 
