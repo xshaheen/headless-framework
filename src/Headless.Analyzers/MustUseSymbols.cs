@@ -124,9 +124,10 @@ internal sealed class MustUseSymbols
 
     /// <summary>
     /// Resolves whether <paramref name="method"/> is marked with <c>[MustUse]</c>, directly or through an overridden
-    /// base method or implemented interface method.
+    /// base method or implemented interface method (including when <paramref name="receiverType"/> satisfies an
+    /// interface using an inherited method from a base class).
     /// </summary>
-    public MustUseMark GetMethodMark(IMethodSymbol method)
+    public MustUseMark GetMethodMark(IMethodSymbol method, ITypeSymbol? receiverType = null)
     {
         if (method.ReturnsVoid)
         {
@@ -135,15 +136,25 @@ internal sealed class MustUseSymbols
 
         var canonical = (method.ReducedFrom ?? method).OriginalDefinition;
 
-        if (_methodMarks.TryGetValue(canonical, out var cached))
+        if (!_methodMarks.TryGetValue(canonical, out var mark))
         {
-            return cached;
+            mark = _ResolveMethodMark(canonical);
+            _methodMarks.TryAdd(canonical, mark);
         }
 
-        var computed = _ResolveMethodMark(canonical);
-        _methodMarks.TryAdd(canonical, computed);
+        if (
+            !mark.IsRequired
+            && !canonical.IsStatic
+            && canonical.DeclaredAccessibility == Accessibility.Public
+            && receiverType is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } namedReceiver
+            && !SymbolEqualityComparer.Default.Equals(namedReceiver.OriginalDefinition, canonical.ContainingType)
+            && !namedReceiver.OriginalDefinition.AllInterfaces.IsEmpty
+        )
+        {
+            return _FindImplicitInterfaceMark(namedReceiver.OriginalDefinition, canonical);
+        }
 
-        return computed;
+        return mark;
     }
 
     /// <summary>Whether <paramref name="type"/> is the <c>Task</c> that carries no value.</summary>
@@ -286,58 +297,66 @@ internal sealed class MustUseSymbols
         }
 
         if (
-            !canonical.IsStatic
-            && canonical.DeclaredAccessibility == Accessibility.Public
+            canonical.DeclaredAccessibility == Accessibility.Public
             && canonical.ContainingType is { TypeKind: TypeKind.Class or TypeKind.Struct } containingType
             && !containingType.AllInterfaces.IsEmpty
         )
         {
-            var interfaces = containingType.AllInterfaces;
+            return _FindImplicitInterfaceMark(containingType, canonical);
+        }
 
-            for (var i = 0; i < interfaces.Length; i++)
+        return fallback;
+    }
+
+    private MustUseMark _FindImplicitInterfaceMark(INamedTypeSymbol implementingType, IMethodSymbol canonical)
+    {
+        var interfaces = implementingType.AllInterfaces;
+        MustUseMark fallback = default;
+
+        for (var i = 0; i < interfaces.Length; i++)
+        {
+            var iface = interfaces[i];
+            var markedMethods = _GetInterfaceMarkedMethods(iface.OriginalDefinition);
+
+            if (markedMethods.IsEmpty)
             {
-                var iface = interfaces[i];
-                var markedMethods = _GetInterfaceMarkedMethods(iface.OriginalDefinition);
+                continue;
+            }
 
-                if (markedMethods.IsEmpty)
+            for (var j = 0; j < markedMethods.Length; j++)
+            {
+                var markedMethod = markedMethods[j];
+
+                if (
+                    markedMethod.IsStatic != canonical.IsStatic
+                    || markedMethod.Arity != canonical.Arity
+                    || !string.Equals(markedMethod.Name, canonical.Name, StringComparison.Ordinal)
+                )
                 {
                     continue;
                 }
 
-                for (var j = 0; j < markedMethods.Length; j++)
+                var ifaceMember = _FindInterfaceMember(iface, markedMethod);
+
+                if (ifaceMember is null)
                 {
-                    var markedMethod = markedMethods[j];
+                    continue;
+                }
 
-                    if (
-                        markedMethod.Arity != canonical.Arity
-                        || !string.Equals(markedMethod.Name, canonical.Name, StringComparison.Ordinal)
-                    )
+                var implementation = implementingType.FindImplementationForInterfaceMember(ifaceMember);
+
+                if (
+                    implementation is not null
+                    && SymbolEqualityComparer.Default.Equals(implementation.OriginalDefinition, canonical)
+                    && _TryGetDirectMark(markedMethod, out var interfaceMark)
+                )
+                {
+                    if (interfaceMark.Guidance is not null)
                     {
-                        continue;
+                        return interfaceMark;
                     }
 
-                    var ifaceMember = _FindInterfaceMember(iface, markedMethod);
-
-                    if (ifaceMember is null)
-                    {
-                        continue;
-                    }
-
-                    var implementation = containingType.FindImplementationForInterfaceMember(ifaceMember);
-
-                    if (
-                        implementation is not null
-                        && SymbolEqualityComparer.Default.Equals(implementation.OriginalDefinition, canonical)
-                        && _TryGetDirectMark(markedMethod, out var interfaceMark)
-                    )
-                    {
-                        if (interfaceMark.Guidance is not null)
-                        {
-                            return interfaceMark;
-                        }
-
-                        fallback = interfaceMark;
-                    }
+                    fallback = interfaceMark;
                 }
             }
         }

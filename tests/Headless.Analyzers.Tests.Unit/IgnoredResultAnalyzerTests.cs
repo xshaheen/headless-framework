@@ -701,4 +701,142 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
             .Contain("passing it on as a plain Task drops it");
         diagnostics[3].GetMessage(CultureInfo.InvariantCulture).Should().Contain("this statement drops it");
     }
+
+    [Fact]
+    public async Task should_honor_must_use_on_static_interface_methods_called_on_implementing_type()
+    {
+        const string source = """
+            public interface IParser<TSelf>
+                where TSelf : IParser<TSelf>
+            {
+                [MustUse("use the parsed token")]
+                static abstract TSelf Parse(string input);
+
+                [MustUse("use the default token")]
+                static virtual TSelf Default() => TSelf.Parse("");
+            }
+
+            public sealed class Token : IParser<Token>
+            {
+                public static Token Parse(string input) => new();
+                public static Token Default() => new();
+                public static int Unmarked() => 1;
+            }
+
+            public static class Caller
+            {
+                public static void CallConcrete()
+                {
+                    Token.Parse("x");
+                    Token.Default();
+                    Token.Unmarked();
+                }
+
+                public static void CallConstrained<T>()
+                    where T : IParser<T>
+                {
+                    T.Parse("x");
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+
+        diagnostics.Should().HaveCount(3);
+        diagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Parse' returns 'Token'")
+            .And.Contain("use the parsed token");
+        diagnostics[1]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Default' returns 'Token'")
+            .And.Contain("use the default token");
+        diagnostics[2]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Parse' returns 'T'")
+            .And.Contain("use the parsed token");
+    }
+
+    [Fact]
+    public async Task should_honor_must_use_when_derived_class_satisfies_interface_via_inherited_base_method()
+    {
+        const string source = """
+            public interface IWork
+            {
+                [MustUse("check the work output")]
+                string Run();
+
+                [MustUse("await and check the async work output")]
+                Task<string> RunAsync();
+            }
+
+            public interface IGenericWork<T>
+            {
+                [MustUse("check the generic output")]
+                T Execute(T value);
+            }
+
+            public class BaseWork
+            {
+                public string Run() => "";
+                public Task<string> RunAsync() => Task.FromResult("");
+            }
+
+            public sealed class DerivedWork : BaseWork, IWork;
+
+            public class BaseGenericWork<T>
+            {
+                public T Execute(T value) => value;
+            }
+
+            public sealed class DerivedGenericWork<T> : BaseGenericWork<T>, IGenericWork<T>;
+
+            public static class Caller
+            {
+                static Task ForwardAsync(Func<Task> op) => op();
+
+                public static Task Call(
+                    DerivedWork derived,
+                    DerivedWork? maybeDerived,
+                    BaseWork baseOnly,
+                    DerivedGenericWork<int> genericDerived
+                )
+                {
+                    derived.Run();
+                    maybeDerived?.Run();
+                    genericDerived.Execute(1);
+                    baseOnly.Run();
+
+                    return ForwardAsync(derived.RunAsync);
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+
+        diagnostics.Should().HaveCount(4);
+        diagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Run' returns 'string'")
+            .And.Contain("check the work output");
+        diagnostics[1]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Run' returns 'string'")
+            .And.Contain("check the work output");
+        diagnostics[2]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Execute' returns 'int'")
+            .And.Contain("check the generic output");
+        diagnostics[3]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'RunAsync' returns 'string'")
+            .And.Contain("await and check the async work output");
+    }
 }

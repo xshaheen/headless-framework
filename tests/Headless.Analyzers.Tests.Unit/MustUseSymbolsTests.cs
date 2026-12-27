@@ -36,10 +36,23 @@ public sealed class MustUseSymbolsTests : TestBase
                 public abstract List<Result> Results();
                 public abstract Task<T> Generic<T>();
             }
+
+            public sealed class DerivedSample : Sample, IDisposable
+            {
+                public override void Nothing() { }
+                public override int Number() => 0;
+                public override Task Plain() => Task.CompletedTask;
+                public override Task<int> Count() => Task.FromResult(0);
+                public override ValueTask<List<string>> Names() => ValueTask.FromResult(new List<string>());
+                public override List<Result> Results() => [];
+                public override Task<T> Generic<T>() => Task.FromResult(default(T)!);
+                public void Dispose() { }
+            }
             """,
             AbortToken
         );
         var symbols = MustUseSymbols.Find(compilation)!;
+        var derived = compilation.GetTypeByMetadataName("DerivedSample")!;
         IMethodSymbol[] methods =
         [
             .. compilation
@@ -52,24 +65,24 @@ public sealed class MustUseSymbolsTests : TestBase
 
         // The compiler builds its symbol wrappers and our symbol cache fills on first use, so the first pass is not
         // the steady-state cost on subsequent edits and calls.
-        _CountRequired(symbols, methods).Should().Be(0);
+        _CountRequired(symbols, methods, derived).Should().Be(0);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var required = _CountRequired(symbols, methods);
+        var required = _CountRequired(symbols, methods, derived);
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         required.Should().Be(0);
         allocated.Should().Be(0);
     }
 
-    private static int _CountRequired(MustUseSymbols symbols, IMethodSymbol[] methods)
+    private static int _CountRequired(MustUseSymbols symbols, IMethodSymbol[] methods, ITypeSymbol receiverType)
     {
         var count = 0;
 
         foreach (var method in methods)
         {
             if (
-                symbols.GetMethodMark(method).IsRequired
+                symbols.GetMethodMark(method, receiverType).IsRequired
                 || symbols.TryGetTypeMustUse(method.ReturnType, out _, out _)
                 || (symbols.IsPlainTask(method.ReturnType) && method.ReturnType is INamedTypeSymbol { Arity: 1 })
             )

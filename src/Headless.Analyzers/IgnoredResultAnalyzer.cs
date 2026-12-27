@@ -146,7 +146,7 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
 
         if (value is IInvocationOperation invocation)
         {
-            var methodMark = symbols.GetMethodMark(invocation.TargetMethod);
+            var methodMark = symbols.GetMethodMark(invocation.TargetMethod, invocation.Instance?.Type);
 
             if (
                 methodMark.IsRequired && symbols.UnwrapValueType(invocation.TargetMethod.ReturnType) is { } returnedType
@@ -221,7 +221,7 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         }
 
         var method = reference.Method;
-        var methodMark = symbols.GetMethodMark(method);
+        var methodMark = symbols.GetMethodMark(method, reference.Instance?.Type);
         var hasTypeMark = symbols.TryGetTypeMustUse(method.ReturnType, out var typeOutcome, out var typeMark);
 
         if (methodMark.IsRequired && symbols.UnwrapValueType(method.ReturnType) is { } returnedType)
