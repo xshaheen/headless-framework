@@ -304,6 +304,52 @@ public sealed class ForwardingNodeTests : TestBase
     }
 
     [Fact]
+    public async Task should_scope_consumer_target_id_to_its_node_on_local_and_forwarded_needs_you_items()
+    {
+        // given
+        await using var nodeB = await _StartBAsync();
+        await using var nodeA = await _StartAAsync();
+        await MessagingCommandHost.InboxFailureAsync(
+            nodeA.Services.GetRequiredService<IDataStorage>(),
+            "order-a",
+            AbortToken
+        );
+        await MessagingCommandHost.InboxFailureAsync(
+            nodeB.Services.GetRequiredService<IDataStorage>(),
+            "order-b",
+            AbortToken
+        );
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        var module = await _NeedsYouModuleAsync(client, cookie);
+        var items = module.GetProperty("items").EnumerateArray().ToArray();
+
+        // then
+        items
+            .Should()
+            .ContainSingle(item =>
+                item.GetProperty("title").GetString()!.EndsWith(" (node node-a)", StringComparison.Ordinal)
+            )
+            .Which.GetProperty("target")
+            .GetProperty("id")
+            .GetString()
+            .Should()
+            .Be($"node-a~{MessagingRows.Consumer}");
+        items
+            .Should()
+            .ContainSingle(item =>
+                item.GetProperty("title").GetString()!.EndsWith(" (node node-b)", StringComparison.Ordinal)
+            )
+            .Which.GetProperty("target")
+            .GetProperty("id")
+            .GetString()
+            .Should()
+            .Be($"node-b~{MessagingRows.Consumer}");
+    }
+
+    [Fact]
     public async Task should_forward_peer_unavailable_sources_and_not_cache_incomplete_attention_answers()
     {
         // given: node B answers 200 OK with an unavailable store
@@ -885,6 +931,250 @@ public sealed class ForwardingNodeTests : TestBase
             .And.OnlyContain(id => id.StartsWith("node-b~", StringComparison.Ordinal));
         (await _ReceivedCountAsync(storageB)).Should().Be(2 * rowCount);
         (await _ReceivedCountAsync(storageA)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("down", HttpStatusCode.BadGateway, "not-answering", "Node node-b is not answering")]
+    [InlineData(
+        "policy-denied",
+        HttpStatusCode.BadGateway,
+        "policy-denied",
+        "Node node-b denied this node by its forwarding policy"
+    )]
+    [InlineData("500", HttpStatusCode.BadGateway, null, "Node node-b failed to run the command (500).")]
+    [InlineData("500-detail", HttpStatusCode.BadGateway, null, "Disk full on node-b")]
+    [InlineData("unreadable", HttpStatusCode.BadGateway, null, "Node node-b sent an answer this node cannot read.")]
+    public async Task should_map_peer_failure_to_502_problem_without_logging_on_forwarded_operation_confirm(
+        string failure,
+        HttpStatusCode expectedStatus,
+        string? expectedState,
+        string expectedDetail
+    )
+    {
+        // given
+        await using var nodeA = await _StartAAsync();
+        _ConfigurePeerFailure(failure);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/confirm",
+            new { filter = new { node = "node-b", status = "Failed" }, reason = "card processor recovered" },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        confirm.StatusCode.Should().Be(expectedStatus);
+        (await _DetailAsync(confirm)).Should().Be(expectedDetail);
+        _AssertNodeStateHeader(confirm, expectedState);
+        _logA.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("down", HttpStatusCode.BadGateway, "not-answering", "Node node-b is not answering", true)]
+    [InlineData(
+        "policy-denied",
+        HttpStatusCode.Conflict,
+        null,
+        "Node node-b denied this node by its forwarding policy",
+        false
+    )]
+    [InlineData("500", HttpStatusCode.BadGateway, null, "Node node-b failed to run the command (500).", true)]
+    [InlineData(
+        "unreadable",
+        HttpStatusCode.BadGateway,
+        null,
+        "Node node-b sent an answer this node cannot read.",
+        true
+    )]
+    public async Task should_map_peer_failure_on_forwarded_operation_chunk_and_log_only_when_rows_may_have_changed(
+        string failure,
+        HttpStatusCode expectedStatus,
+        string? expectedState,
+        string expectedDetail,
+        bool logsFailedChunk
+    )
+    {
+        // given: confirm succeeds while node B is reachable, then node B fails before the first chunk runs
+        await using var nodeB = await _StartBAsync(options =>
+            options.ForwardedAccess = DashboardForwardedAccess.Operate
+        );
+        await using var nodeA = await _StartAAsync();
+        await MessagingCommandHost.InboxFailureAsync(
+            nodeB.Services.GetRequiredService<IDataStorage>(),
+            "order-1",
+            AbortToken
+        );
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/confirm",
+            new { filter = new { node = "node-b", status = "Failed" }, reason = "card processor recovered" },
+            cookie,
+            AbortToken
+        );
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = (await MessagingCommandHost.ReadAsync(confirm, AbortToken)).GetProperty("token").GetString()!;
+
+        _ConfigurePeerFailure(failure);
+
+        // when
+        using var chunk = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/chunks",
+            new
+            {
+                token,
+                cursor = (string?)null,
+                confirmed = true,
+                typedCount = 1,
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        chunk.StatusCode.Should().Be(expectedStatus);
+        (await _DetailAsync(chunk)).Should().Be(expectedDetail);
+        _AssertNodeStateHeader(chunk, expectedState);
+
+        if (logsFailedChunk)
+        {
+            _logA.Entries.Should().HaveCount(2);
+            var chunkLog = _logA.Entries[^1];
+            chunkLog.Action.Should().Be(OperatorLogAction.OperationChunk);
+            chunkLog.Failed.Should().Be(CommandRules.ChunkSize);
+        }
+        else
+        {
+            _logA.Entries.Should().ContainSingle().Which.Action.Should().Be(OperatorLogAction.OperationConfirmed);
+        }
+    }
+
+    [Theory]
+    [InlineData("down", HttpStatusCode.BadGateway, "not-answering", "Node node-b is not answering")]
+    [InlineData(
+        "policy-denied",
+        HttpStatusCode.BadGateway,
+        "policy-denied",
+        "Node node-b denied this node by its forwarding policy"
+    )]
+    [InlineData("500", HttpStatusCode.BadGateway, null, "Node node-b answered 500.")]
+    [InlineData("500-detail", HttpStatusCode.BadGateway, null, "Disk full on node-b")]
+    [InlineData("unreadable", HttpStatusCode.BadGateway, null, "Node node-b sent an answer this node cannot read.")]
+    [InlineData("400", HttpStatusCode.BadRequest, null, "Unknown message kind.")]
+    [InlineData("400-blank-detail", HttpStatusCode.BadRequest, null, "Node node-b refused the request as invalid.")]
+    public async Task should_map_peer_failure_and_400_on_forwarded_payload_read(
+        string failure,
+        HttpStatusCode expectedStatus,
+        string? expectedState,
+        string expectedDetail
+    )
+    {
+        // given
+        await using var nodeA = await _StartAAsync();
+        _ConfigurePeerFailure(failure);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+        var id = Uri.EscapeDataString($"node-b~primary~{Guid.NewGuid():D}");
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"/headless/api/payload?module=messaging&kind=received&id={id}",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(expectedStatus);
+        (await _DetailAsync(response)).Should().Be(expectedDetail);
+        _AssertNodeStateHeader(response, expectedState);
+        _logA.Entries.Should().BeEmpty();
+    }
+
+    private void _ConfigurePeerFailure(string failure)
+    {
+        switch (failure)
+        {
+            case "down":
+                _network.Remove("node-b");
+                break;
+            case "policy-denied":
+                _network.Answer("node-b", _ =>
+                {
+                    var response = new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    response.Headers.TryAddWithoutValidation(
+                        ForwardingProtocol.RefusalHeader,
+                        ForwardingProtocol.RefusalPolicy
+                    );
+
+                    return response;
+                });
+                break;
+            case "500":
+                _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+                break;
+            case "500-detail":
+                _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                {
+                    Content = new StringContent(
+                        """{"detail":"Disk full on node-b"}""",
+                        System.Text.Encoding.UTF8,
+                        "application/problem+json"
+                    ),
+                });
+                break;
+            case "unreadable":
+                _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "<html><body>Proxy maintenance page</body></html>",
+                        System.Text.Encoding.UTF8,
+                        "text/html"
+                    ),
+                });
+                break;
+            case "400":
+                _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent(
+                        """{"detail":"Unknown message kind."}""",
+                        System.Text.Encoding.UTF8,
+                        "application/problem+json"
+                    ),
+                });
+                break;
+            case "400-blank-detail":
+                _network.Answer("node-b", _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent(
+                        """{"detail":" "}""",
+                        System.Text.Encoding.UTF8,
+                        "application/problem+json"
+                    ),
+                });
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown failure mode '{failure}'.");
+        }
+    }
+
+    private static void _AssertNodeStateHeader(HttpResponseMessage response, string? expectedState)
+    {
+        if (expectedState is null)
+        {
+            response.Headers.Contains(ForwardingProtocol.NodeStateHeader).Should().BeFalse();
+        }
+        else
+        {
+            response.Headers.GetValues(ForwardingProtocol.NodeStateHeader).Should().Equal(expectedState);
+        }
     }
 
     private async Task<WebApplication> _StartBAsync(Action<DashboardForwardingOptions>? options = null)

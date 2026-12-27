@@ -40,7 +40,7 @@ internal static class PeerResponseReader
 
     /// <summary>
     /// Returns the <c>detail</c> string from a JSON problem response, or <see langword="null"/> when the body is
-    /// empty, not JSON, or carries no string <c>detail</c> member.
+    /// empty, not JSON, carries no string <c>detail</c> member, or its value is blank.
     /// </summary>
     public static string? Detail(ForwardResponse response)
     {
@@ -57,7 +57,9 @@ internal static class PeerResponseReader
                 document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("detail", out var detail)
                 && detail.ValueKind == JsonValueKind.String
-                ? detail.GetString()
+                && detail.GetString() is { } text
+                && !string.IsNullOrWhiteSpace(text)
+                ? text
                 : null;
         }
         catch (JsonException)

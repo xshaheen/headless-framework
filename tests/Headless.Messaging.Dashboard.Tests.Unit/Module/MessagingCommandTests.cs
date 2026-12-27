@@ -2,10 +2,12 @@
 
 using System.Net;
 using System.Security.Claims;
+using System.Text;
 using Headless.Dashboard;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
@@ -128,6 +130,80 @@ public sealed class MessagingCommandTests : TestBase
                 && entry.Actor == "ops"
                 && entry.Done == 1
             );
+    }
+
+    [Fact]
+    public async Task should_publish_a_failed_row_with_its_reason_after_hold_and_release()
+    {
+        // given: a failed inbox row with a stored exception and a stream observer watching live publishes
+        var holdPublished = new TaskCompletionSource<DashboardChange>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releasePublished = new TaskCompletionSource<DashboardChange>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var events = Substitute.For<IDashboardEventPublisher>();
+        events
+            .When(publisher => publisher.Publish(Arg.Any<DashboardChange>()))
+            .Do(call =>
+            {
+                var change = call.Arg<DashboardChange>();
+
+                if (change.Projection is not { } projection)
+                {
+                    return;
+                }
+
+                if (projection.TryGetProperty("isHeld", out var held) && held.GetBoolean())
+                {
+                    holdPublished.TrySetResult(change);
+                }
+                else if (holdPublished.Task.IsCompleted)
+                {
+                    releasePublished.TrySetResult(change);
+                }
+            });
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(events)
+        );
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(
+            storage,
+            "order-hold-reason",
+            content: null,
+            AbortToken,
+            exceptionInfo: "TimeoutException: Gateway timed out\n   at Payments.Send()"
+        );
+        var id = _ReceivedId(row);
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when: hold, then release
+        using var hold = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.HoldId}",
+            new { ids = new[] { id } },
+            cookie,
+            AbortToken
+        );
+        hold.StatusCode.Should().Be(HttpStatusCode.OK);
+        var afterHold = await holdPublished.Task.Bounded();
+
+        using var release = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReleaseId}",
+            new { ids = new[] { id } },
+            cookie,
+            AbortToken
+        );
+        release.StatusCode.Should().Be(HttpStatusCode.OK);
+        var afterRelease = await releasePublished.Task.Bounded();
+
+        // then: both live projections carry the row's failure reason
+        afterHold.Projection!.Value.TryGetProperty("reason", out var heldReason).Should().BeTrue();
+        heldReason.GetString().Should().Be("TimeoutException: Gateway timed out");
+        afterRelease.Projection!.Value.TryGetProperty("reason", out var releasedReason).Should().BeTrue();
+        releasedReason.GetString().Should().Be("TimeoutException: Gateway timed out");
     }
 
     [Fact]
@@ -287,6 +363,80 @@ public sealed class MessagingCommandTests : TestBase
             .Should()
             .Be("The filter does not take these fields: 'messageName'.");
         _log.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        """{"filter":{"status":"Failed","status":"Succeeded"},"reason":"card processor recovered"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData(
+        """{"filter":{"status":"Failed"},"filter":{"status":"Succeeded"},"reason":"card processor recovered"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData("""{"filter":null,"reason":"card processor recovered"}""", "filter", "required", null)]
+    [InlineData("""{"filter":"Failed","reason":"card processor recovered"}""", "filter", "invalid", null)]
+    public async Task should_refuse_an_operation_confirm_with_repeated_null_or_non_object_filter_before_counting(
+        string json,
+        string field,
+        string rule,
+        string? expectedMessage
+    )
+    {
+        // given: a store whose scope count is observed so a refused filter never reaches it
+        var inbox = Substitute.For<IInboxOperationsApi>();
+        inbox
+            .CountOperationScopeAsync(Arg.Any<MessageOperationScope>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<MessageCount>(new MessageCount(0, Capped: false)));
+        inbox
+            .ReadOperationScopeAsync(
+                Arg.Any<MessageOperationScope>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new ValueTask<MessageOperationChunk>(new MessageOperationChunk { Targets = [] }));
+        var primary = Substitute.For<IDataStorage>();
+        primary.GetInboxOperationsApi().Returns(inbox);
+        primary.GetMonitoringApi().Returns(Substitute.For<IMonitoringApi>());
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton(
+                new MessagingStores(
+                    "node-a",
+                    [new("primary", primary, HoldsReceived: true)],
+                    TimeSpan.FromMilliseconds(200)
+                )
+            )
+        );
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var refused = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.PurgeId}/confirm",
+            content,
+            cookie,
+            AbortToken
+        );
+
+        // then
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await MessagingCommandHost.ReadAsync(refused, AbortToken);
+        problem.GetProperty("rules").GetProperty(field).GetString().Should().Be(rule);
+
+        if (expectedMessage is not null)
+        {
+            problem.GetProperty("errors").GetProperty(field)[0].GetString().Should().Be(expectedMessage);
+        }
+
+        _log.Entries.Should().BeEmpty();
+        await inbox.DidNotReceiveWithAnyArgs().CountOperationScopeAsync(default!, default, CancellationToken.None);
     }
 
     [Theory]

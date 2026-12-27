@@ -119,6 +119,10 @@ internal static class OperationEndpoints
             // The runner refuses a filter it does not accept, such as an unknown store, before it reads anything.
             return CommandEndpoints.Invalid(FilterRefused(exception));
         }
+        catch (PeerUnavailableException exception)
+        {
+            return PeerUnavailableResults.ToProblem(exception, context);
+        }
 
         if (scope.Count > CommandRules.MaxRows)
         {
@@ -265,6 +269,19 @@ internal static class OperationEndpoints
             // The runner checks the scope and the cursor before it changes a row, so a refused one changed nothing and,
             // like every other refused call, writes no log entry.
             return CommandEndpoints.Invalid(ChunkRefused(exception, body.Cursor));
+        }
+        catch (PeerUnavailableException exception)
+        {
+            if (exception.IsPreMutationRefusal)
+            {
+                return TypedResults.Problem(detail: exception.Message, statusCode: StatusCodes.Status409Conflict);
+            }
+
+            await CommandEndpoints
+                .WriteLogAsync(context, entry with { Failed = CommandRules.ChunkSize })
+                .ConfigureAwait(false);
+
+            return PeerUnavailableResults.ToProblem(exception, context);
         }
         catch
         {

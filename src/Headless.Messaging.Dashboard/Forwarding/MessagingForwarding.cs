@@ -557,8 +557,11 @@ internal sealed class MessagingForwarding(
             return null;
         }
 
-        return _Read<DashboardPayload>(peer, response, static payload =>
-            payload.Headers.Values.All(static value => value is not null)
+        return _Read<DashboardPayload>(
+            peer,
+            response,
+            static payload => payload.Headers.Values.All(static value => value is not null),
+            isCommand: false
         );
     }
 
@@ -1129,7 +1132,12 @@ internal sealed class MessagingForwarding(
         return answers;
     }
 
-    private static T _Read<T>(DiscoveredPeer peer, ForwardResponse response, Func<T, bool>? isValid = null)
+    private static T _Read<T>(
+        DiscoveredPeer peer,
+        ForwardResponse response,
+        Func<T, bool>? isValid = null,
+        bool isCommand = true
+    )
         where T : class
     {
         if (response.IsSuccess)
@@ -1139,7 +1147,11 @@ internal sealed class MessagingForwarding(
                 return value;
             }
 
-            throw new PeerUnavailableException($"Node {peer.Name} sent an answer this node cannot read.");
+            throw new PeerUnavailableException(
+                $"Node {peer.Name} sent an answer this node cannot read.",
+                response.State,
+                isPreMutationRefusal: false
+            );
         }
 
         if (response.Answered && response.Status == (int)HttpStatusCode.BadRequest)
@@ -1152,11 +1164,13 @@ internal sealed class MessagingForwarding(
 #pragma warning restore MA0015
         }
 
-        throw new PeerUnavailableException(
-            response.Answered
-                ? $"Node {peer.Name} answered {response.Status.ToString(CultureInfo.InvariantCulture)}."
-                : response.State.Describe(peer.Name)
-        );
+        var reason =
+            isCommand ? PeerResponseReader.CommandFailureReason(peer.Name, response)
+            : !response.Answered ? response.State.Describe(peer.Name)
+            : PeerResponseReader.Detail(response)
+                ?? $"Node {peer.Name} answered {response.Status.ToString(CultureInfo.InvariantCulture)}.";
+
+        throw new PeerUnavailableException(reason, response.State, PeerResponseReader.IsPreMutationRefusal(response));
     }
 
     // The rule a peer's validation problem names for field, or null when the answer is not one.
@@ -1218,6 +1232,3 @@ internal sealed record PeerChunkBody(
     IReadOnlyDictionary<string, JsonElement>? Arguments,
     string? Reason
 );
-
-/// <summary>A peer did not answer a forwarded call, or refused this node.</summary>
-internal sealed class PeerUnavailableException(string message) : InvalidOperationException(message);

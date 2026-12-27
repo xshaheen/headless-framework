@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Text;
 using Headless.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -90,6 +91,54 @@ public sealed class OperationInputTests : TestBase
             .Should()
             .Be("'bogus' is not an Operation cursor.");
         _log.Entries.Should().NotContain(static e => e.Action == OperatorLogAction.OperationChunk);
+    }
+
+    [Theory]
+    [InlineData(
+        """{"filter":{"status":"Failed","status":"Succeeded"},"reason":"incident 42"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData(
+        """{"filter":{"status":"Failed"},"filter":{"status":"Succeeded"},"reason":"incident 42"}""",
+        "body",
+        "json",
+        "The request body must be a JSON object that names each field once."
+    )]
+    [InlineData("""{"filter":null,"reason":"incident 42"}""", "filter", "required", null)]
+    public async Task should_refuse_a_confirm_with_repeated_or_null_filter_fields_without_calling_the_runner(
+        string json,
+        string field,
+        string rule,
+        string? expectedMessage
+    )
+    {
+        _store.SeedFailed(3);
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+        Module(app).PrepareFailure = new InvalidOperationException("The runner must not be asked for a scope.");
+
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var response = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.Requeue}/confirm",
+            content,
+            cookie,
+            AbortToken
+        );
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await ReadAsync(response, AbortToken);
+        problem.GetProperty("rules").GetProperty(field).GetString().Should().Be(rule);
+
+        if (expectedMessage is not null)
+        {
+            problem.GetProperty("errors").GetProperty(field)[0].GetString().Should().Be(expectedMessage);
+        }
+
+        _log.Entries.Should().BeEmpty();
     }
 
     private Task<WebApplication> _StartAsync()

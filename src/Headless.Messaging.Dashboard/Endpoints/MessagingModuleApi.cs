@@ -531,10 +531,7 @@ internal sealed class MessagingModuleApi(
         var detail = new MessagingMessageDetail(
             view is null
                 ? MessagingRowView.From(found.Id, type, found.Message)
-                : MessagingRowView.From(found.Id, view) with
-                {
-                    Reason = MessagingViews.ReasonOf(view.StatusName, found.Message.ExceptionInfo),
-                },
+                : MessagingRowView.From(found.Id, view, found.Message.ExceptionInfo),
             new Dictionary<string, string?>(found.Message.Origin.Headers, StringComparer.Ordinal),
             found.Message.Content,
             found.Message.ExceptionInfo

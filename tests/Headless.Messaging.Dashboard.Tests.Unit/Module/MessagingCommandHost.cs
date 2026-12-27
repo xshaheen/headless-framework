@@ -132,17 +132,25 @@ internal static class MessagingCommandHost
         return cookie[..cookie.IndexOf(';', StringComparison.Ordinal)];
     }
 
-    public static async Task<HttpResponseMessage> PostAsync(
+    public static Task<HttpResponseMessage> PostAsync(
         HttpClient client,
         string path,
         object body,
+        string cookie,
+        CancellationToken cancellationToken
+    ) => PostAsync(client, path, JsonContent.Create(body), cookie, cancellationToken);
+
+    public static async Task<HttpResponseMessage> PostAsync(
+        HttpClient client,
+        string path,
+        HttpContent content,
         string cookie,
         CancellationToken cancellationToken
     )
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(path, UriKind.Relative))
         {
-            Content = JsonContent.Create(body),
+            Content = content,
         };
         request.Headers.TryAddWithoutValidation("Cookie", cookie);
         request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
@@ -222,8 +230,9 @@ internal static class MessagingCommandHost
         IDataStorage storage,
         string messageId,
         string? content,
-        CancellationToken cancellationToken
-    ) => _InboxFailureAsync(storage, messageId, content, retryDelay: null, cancellationToken);
+        CancellationToken cancellationToken,
+        string? exceptionInfo = null
+    ) => _InboxFailureAsync(storage, messageId, content, retryDelay: null, exceptionInfo, cancellationToken);
 
     /// <summary>
     /// A received row that failed and waits for its consumer's next delayed retry: still <c>Failed</c>, but with a
@@ -239,6 +248,7 @@ internal static class MessagingCommandHost
             messageId,
             content: null,
             RetryDelay.Exactly(TimeSpan.FromMinutes(5)),
+            exceptionInfo: null,
             cancellationToken
         );
 
@@ -247,6 +257,7 @@ internal static class MessagingCommandHost
         string messageId,
         string? content,
         RetryDelay? retryDelay,
+        string? exceptionInfo,
         CancellationToken cancellationToken
     )
     {
@@ -263,6 +274,7 @@ internal static class MessagingCommandHost
             .Should()
             .BeTrue();
         message.FailureFingerprint = "v1:card-declined";
+        message.ExceptionInfo = exceptionInfo;
         (
             await storage.ChangeReceiveRetryStateAsync(
                 message,

@@ -44,7 +44,11 @@ internal sealed record CommandCallBody
         try
         {
             document = await JsonDocument
-                .ParseAsync(request.Body, cancellationToken: cancellationToken)
+                .ParseAsync(
+                    request.Body,
+                    new JsonDocumentOptions { AllowDuplicateProperties = false },
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         catch (JsonException)
@@ -55,7 +59,7 @@ internal sealed record CommandCallBody
                     new CommandFieldError(
                         DashboardValidation.BodyField,
                         DashboardValidation.JsonRule,
-                        "The request body must be a JSON object."
+                        "The request body must be a JSON object that names each field once."
                     ),
                 ]
             );
@@ -73,7 +77,7 @@ internal sealed record CommandCallBody
                         new CommandFieldError(
                             DashboardValidation.BodyField,
                             DashboardValidation.JsonRule,
-                            "The request body must be a JSON object."
+                            "The request body must be a JSON object that names each field once."
                         ),
                     ]
                 );
