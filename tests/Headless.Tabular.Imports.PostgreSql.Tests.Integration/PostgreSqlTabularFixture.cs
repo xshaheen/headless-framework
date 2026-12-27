@@ -54,6 +54,28 @@ public sealed class PostgreSqlTabularFixture
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        foreach (var (tenantId, importId) in runs)
+        {
+            await using var command = new NpgsqlCommand(
+                $"UPDATE {_Table} SET updated_at = updated_at - @age WHERE tenant_id = @tenant AND import_id = @importId;",
+                connection
+            );
+            command.Parameters.AddWithValue("tenant", tenantId);
+            command.Parameters.AddWithValue("importId", importId);
+            command.Parameters.Add(new NpgsqlParameter<TimeSpan>("age", NpgsqlDbType.Interval) { TypedValue = by });
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

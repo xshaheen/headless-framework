@@ -16,6 +16,13 @@ public interface ITabularImportFixture
     /// <summary>Advances the store's notion of time so expiry and lease deadlines elapse without real waits.</summary>
     Task AdvanceStoreClockAsync(string tenantId, string importId, TimeSpan by, CancellationToken cancellationToken);
 
+    /// <summary>Ages <c>UpdatedAt</c> for the specified runs so retention windows elapse without real waits.</summary>
+    Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Opens a relational connection matching the store's database when <see cref="IsRelational" /> is true.</summary>
     DbConnection? CreateConnection();
 

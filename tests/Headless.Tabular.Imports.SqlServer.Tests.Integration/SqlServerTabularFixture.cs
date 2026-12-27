@@ -83,6 +83,28 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task AgeRunsUpdatedAtAsync(
+        IReadOnlyCollection<(string TenantId, string ImportId)> runs,
+        TimeSpan by,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        foreach (var (tenantId, importId) in runs)
+        {
+            await using var command = new SqlCommand(
+                $"UPDATE {_Table} SET [UpdatedAt] = {_Shifted("[UpdatedAt]")} WHERE [TenantId] = @tenant AND [ImportId] = @importId;",
+                connection
+            );
+            command.Parameters.Add(new SqlParameter("tenant", SqlDbType.NVarChar, 128) { Value = tenantId });
+            command.Parameters.Add(new SqlParameter("importId", SqlDbType.NVarChar, 128) { Value = importId });
+            _AddShift(command, by);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
 
     public ValueTask<IUnitOfWork> BeginOwnedAsync(

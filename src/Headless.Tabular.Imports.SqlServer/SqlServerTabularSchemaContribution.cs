@@ -15,6 +15,7 @@ internal static class SqlServerTabularSchemaContribution
 {
     public const string StepVersion = "1";
     public const string RowResultsStepVersion = "2";
+    public const string RetentionIndexStepVersion = "3";
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
@@ -26,6 +27,9 @@ internal static class SqlServerTabularSchemaContribution
         var active = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Active);
         var revoked = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
+        var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
+        var failed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Failed);
+        var expired = TabularImportRunTable.StatusLiteral(TabularImportStatus.Expired);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
         var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
         var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
@@ -33,6 +37,7 @@ internal static class SqlServerTabularSchemaContribution
         var sequenceName = $"{schema}.{t.SequenceName}";
         var ixCreated = $"IX_{t.TableName}_Tenant_CreatedAt";
         var ixSweep = $"IX_{t.TableName}_Sweep";
+        var ixRetention = $"IX_{t.TableName}_Retention";
         const string collation = _KeyCollation;
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
@@ -133,6 +138,15 @@ internal static class SqlServerTabularSchemaContribution
                 );
             """;
 
+        var retentionIndexSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixRetention}')
+                CREATE INDEX {dialect.Quote(
+                ixRetention
+            )} ON {t.Table} ({t.UpdatedAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC)
+                INCLUDE ({t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted})
+                WHERE {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) AND {t.LeaseState} <> {active};
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: SqlServerSchemaDialect.Instance,
@@ -149,6 +163,11 @@ internal static class SqlServerTabularSchemaContribution
                     RowResultsStepVersion,
                     "Create the table of skipped and refused import rows.",
                     rowResultsSql
+                ),
+                new SchemaStep(
+                    RetentionIndexStepVersion,
+                    "Create the filtered retention index on terminal tabular import runs.",
+                    retentionIndexSql
                 ),
             ],
             objects:

@@ -723,12 +723,107 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (_entries.TryGetValue(key, out var entry))
             {
-                entry.Run = entry.Run with { BlobDeleted = true, UpdatedAt = now };
+                var updatedAt = _IsTerminal(entry.Run.Status) ? entry.Run.UpdatedAt : now;
+                entry.Run = entry.Run with { BlobDeleted = true, UpdatedAt = updatedAt };
             }
         }
 
         return ValueTask.CompletedTask;
     }
+
+    public ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
+        TimeSpan retentionWindow,
+        TabularRetentionCursor? afterCursor,
+        int batchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var cutoff = timeProvider.GetUtcNow() - retentionWindow;
+
+        lock (_gate)
+        {
+            var matched = _entries
+                .Values.Where(e =>
+                    _IsTerminal(e.Run.Status)
+                    && e.Lease.State != RowLeaseState.Active
+                    && e.Run.UpdatedAt <= cutoff
+                    && (
+                        afterCursor is not { } c
+                        || e.Run.UpdatedAt > c.UpdatedAt
+                        || (
+                            e.Run.UpdatedAt == c.UpdatedAt
+                            && (
+                                string.CompareOrdinal(e.Run.TenantId, c.TenantId) > 0
+                                || (
+                                    string.Equals(e.Run.TenantId, c.TenantId, StringComparison.Ordinal)
+                                    && string.CompareOrdinal(e.Run.ImportId, c.ImportId) > 0
+                                )
+                            )
+                        )
+                    )
+                )
+                .OrderBy(static e => e.Run.UpdatedAt)
+                .ThenBy(static e => e.Run.TenantId, StringComparer.Ordinal)
+                .ThenBy(static e => e.Run.ImportId, StringComparer.Ordinal)
+                .Take(batchSize)
+                .Select(static e => new TabularRetentionCandidate(
+                    new TabularImportRunKey(e.Run.TenantId, e.Run.ImportId),
+                    e.Run.StagedBlob,
+                    e.Run.BlobDeleted,
+                    e.Run.UpdatedAt
+                ))
+                .ToList();
+
+            return ValueTask.FromResult<IReadOnlyList<TabularRetentionCandidate>>(matched);
+        }
+    }
+
+    public ValueTask<TabularRetentionDeleteResult> DeletePurgeableRunsAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        TimeSpan retentionWindow,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (keys.Count == 0)
+        {
+            return ValueTask.FromResult(new TabularRetentionDeleteResult(0, 0));
+        }
+
+        var cutoff = timeProvider.GetUtcNow() - retentionWindow;
+
+        lock (_gate)
+        {
+            var deletedRuns = 0;
+            var deletedRowResults = 0;
+
+            foreach (var key in keys)
+            {
+                if (
+                    _entries.TryGetValue(key, out var entry)
+                    && _IsTerminal(entry.Run.Status)
+                    && entry.Lease.State != RowLeaseState.Active
+                    && entry.Run.BlobDeleted
+                    && entry.Run.UpdatedAt <= cutoff
+                )
+                {
+                    deletedRowResults += entry.RowResults.Count;
+                    _entries.Remove(key);
+                    deletedRuns++;
+                }
+            }
+
+            return ValueTask.FromResult(new TabularRetentionDeleteResult(deletedRuns, deletedRowResults));
+        }
+    }
+
+    private static bool _IsTerminal(TabularImportStatus status) =>
+        status
+            is TabularImportStatus.Completed
+                or TabularImportStatus.Failed
+                or TabularImportStatus.Expired
+                or TabularImportStatus.Cancelled;
 
     private sealed class StoredEntry(
         TabularImportRun run,

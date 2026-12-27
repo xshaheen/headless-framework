@@ -18,7 +18,7 @@ namespace Tests;
 /// <summary>
 /// Shared provider conformance suite for <c>Headless.Tabular</c> ledger stores (InMemory, PostgreSQL, SQL Server).
 /// </summary>
-public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) : TestBase
+public abstract partial class TabularImportConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, ITabularImportFixture
 {
     protected TFixture Fixture { get; } = fixture;
@@ -588,7 +588,9 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         int chunkSize = 100,
         TimeSpan? previewTtl = null,
         TimeSpan? leaseDuration = null,
-        bool enlistInUnitOfWork = false
+        bool enlistInUnitOfWork = false,
+        Action<TabularImportsOptions>? configureOptions = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var services = new ServiceCollection();
@@ -620,9 +622,13 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                 {
                     options.ConfirmLeaseDuration = lease;
                 }
+
+                configureOptions?.Invoke(options);
             });
             tabular.AddImportHandler<TestProductImportHandler, TestProductRow>("catalog.products");
         });
+
+        configureServices?.Invoke(services);
 
         var sp = services.BuildServiceProvider();
 

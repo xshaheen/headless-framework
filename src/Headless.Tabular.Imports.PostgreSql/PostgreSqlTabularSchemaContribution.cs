@@ -15,6 +15,7 @@ internal static class PostgreSqlTabularSchemaContribution
 {
     public const string StepVersion = "1";
     public const string RowResultsStepVersion = "2";
+    public const string RetentionIndexStepVersion = "3";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
     {
@@ -24,6 +25,9 @@ internal static class PostgreSqlTabularSchemaContribution
         var active = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Active);
         var revoked = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
+        var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
+        var failed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Failed);
+        var expired = TabularImportRunTable.StatusLiteral(TabularImportStatus.Expired);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
         var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
         var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
@@ -113,6 +117,13 @@ internal static class PostgreSqlTabularSchemaContribution
             );
             """;
 
+        var retentionIndexSql = $"""
+            CREATE INDEX IF NOT EXISTS {name("IX_TabularImportRuns_Retention")}
+                ON {t.Table} ({t.UpdatedAt}, {t.TenantId}, {t.ImportId})
+                INCLUDE ({t.BlobContainer}, {t.BlobPath}, {t.BlobDeleted})
+                WHERE {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) AND {t.LeaseState} <> {active};
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -129,6 +140,11 @@ internal static class PostgreSqlTabularSchemaContribution
                     RowResultsStepVersion,
                     "Create the table of skipped and refused import rows.",
                     rowResultsSql
+                ),
+                new SchemaStep(
+                    RetentionIndexStepVersion,
+                    "Create the filtered retention index on terminal tabular import runs.",
+                    retentionIndexSql
                 ),
             ],
             objects:
