@@ -90,4 +90,82 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
 
         diagnostics.Should().ContainSingle(d => d.Id == "HRESX010");
     }
+
+    [Fact]
+    public async Task should_report_HRESX100_on_concatenated_string_literals_and_allow_constant_expressions()
+    {
+        const string source = """
+            using Headless.Primitives;
+
+            namespace Demo;
+
+            public static class SampleErrorCodes
+            {
+                public const string Prefix = "sample:";
+                public const string Suffix = "dup";
+            }
+
+            public static class Usage
+            {
+                public static void Examples(string dynamicSuffix)
+                {
+                    _ = new ErrorDescriptor("order:" + "cancelled", "Concatenated literals");
+                    _ = Error.Conflict("order:" + "payment:" + "dup", "Multi-part concatenation");
+                    _ = Error.Conflict("order:" + dynamicSuffix, "Literal plus variable");
+                    _ = Error.Conflict(SampleErrorCodes.Prefix + "raw", "Constant plus literal");
+
+                    // Valid: pure constant concatenation contains no raw literal.
+                    _ = new ErrorDescriptor(SampleErrorCodes.Prefix + SampleErrorCodes.Suffix, "Ok");
+                }
+            }
+            """;
+
+        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+            [("/proj/Usage.cs", source)],
+            cancellationToken: AbortToken
+        );
+
+        var hresx100 = diagnostics.Where(d => string.Equals(d.Id, "HRESX100", StringComparison.Ordinal)).ToList();
+        hresx100.Should().HaveCount(4);
+        hresx100
+            .Select(d => d.GetMessage())
+            .Should()
+            .Contain(m => m.Contains("order:cancelled", StringComparison.Ordinal));
+        hresx100
+            .Select(d => d.GetMessage())
+            .Should()
+            .Contain(m => m.Contains("order:payment:dup", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_ignore_Headless_SqlErrorCodes_when_checking_HRESX010()
+    {
+        const string sqlCodes = """
+            namespace Headless;
+
+            public static class SqlErrorCodes
+            {
+                public static class PostgreSql
+                {
+                    public const string UniqueViolation = "23505";
+                }
+            }
+            """;
+
+        const string wireCodes = """
+            namespace Demo;
+
+            public static class CustomErrorCodes
+            {
+                public const string Duplicate = "23505";
+            }
+            """;
+
+        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+            csharpSources: [("/proj/SqlErrorCodes.cs", sqlCodes), ("/proj/CustomErrorCodes.cs", wireCodes)],
+            cancellationToken: AbortToken
+        );
+
+        diagnostics.Should().NotContain(d => d.Id == "HRESX010");
+    }
 }

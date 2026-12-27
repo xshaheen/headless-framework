@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>TypeConverter for <see cref = "TimeOnlyPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Headless.Primitives.TimeOnlyPrimitive"/></summary>
 public sealed class TimeOnlyPrimitiveTypeConverter : TimeOnlyConverter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class TimeOnlyPrimitiveTypeConverter : TimeOnlyConverter
             return null;
         }
 
+        if (result is global::Headless.Primitives.TimeOnlyPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new TimeOnlyPrimitive((TimeOnly)result);
+            return new global::Headless.Primitives.TimeOnlyPrimitive((TimeOnly)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse TimeOnlyPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse TimeOnlyPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Headless.Primitives.TimeOnlyPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (TimeOnly)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

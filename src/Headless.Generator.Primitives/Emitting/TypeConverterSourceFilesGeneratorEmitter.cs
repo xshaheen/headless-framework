@@ -20,18 +20,20 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
         builder.AppendSourceHeader("Primitives Generator");
 
         builder.AppendUsings([
-            data.Namespace,
             "System",
             "System.ComponentModel",
             "System.Globalization",
             AbstractionConstants.Namespace,
         ]);
+
+        var primitiveName = $"global::{data.FullyQualifiedName}";
+
         builder.AppendNamespace(data.ConvertersNamespace);
-        builder.AppendSummary($"TypeConverter for <see cref = \"{data.ClassName}\"/>");
+        builder.AppendSummary($"TypeConverter for <see cref = \"{primitiveName}\"/>");
 
         builder.AppendClass(
             isRecord: false,
-            "public sealed",
+            $"{data.ConverterAccessibility} sealed",
             CreateClassName(data.UnescapedClassName),
             $"{friendlyName}Converter"
         );
@@ -39,7 +41,7 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
         builder
             .AppendInheritDoc()
             .AppendLine(
-                "public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)"
+                $"public override object? ConvertFrom(ITypeDescriptorContext? context, {TypeNames.CultureInfo}? culture, object value)"
             )
             .OpenBracket();
 
@@ -51,38 +53,71 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
                 .AppendLine("try")
                 .OpenBracket()
                 .Append("return ")
-                .Append(data.ClassName)
+                .Append(primitiveName)
                 .AppendLine(".Parse(s, culture);")
                 .CloseBracket()
                 .AppendLine("catch (InvalidPrimitiveValueException ex)")
                 .OpenBracket()
-                .AppendLine($"throw new FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);")
+                .AppendLine(
+                    $"throw new global::System.FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);"
+                )
                 .CloseBracket()
                 .CloseBracket()
-                .NewLine()
-                .AppendLine("return base.ConvertFrom(context, culture, value);");
-        }
-        else
-        {
-            builder
-                .AppendLine("var result = base.ConvertFrom(context, culture, value);")
-                .NewLine()
-                .AppendLine("if (result is null)")
-                .OpenBracket()
-                .AppendLine("return null;")
-                .CloseBracket()
-                .NewLine()
-                .AppendLine("try")
-                .OpenBracket()
-                .AppendLine($"return new {data.ClassName}(({data.PrimitiveTypeFriendlyName})result);")
-                .CloseBracket()
-                .AppendLine("catch (InvalidPrimitiveValueException ex)")
-                .OpenBracket()
-                .AppendLine($"throw new FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);")
-                .CloseBracket();
+                .NewLine();
         }
 
-        builder.CloseBracket().CloseBracket();
+        builder
+            .AppendLine("var result = base.ConvertFrom(context, culture, value);")
+            .NewLine()
+            .AppendLine("if (result is null)")
+            .OpenBracket()
+            .AppendLine("return null;")
+            .CloseBracket()
+            .NewLine()
+            .AppendLine($"if (result is {primitiveName})")
+            .OpenBracket()
+            .AppendLine("return result;")
+            .CloseBracket()
+            .NewLine()
+            .AppendLine("try")
+            .OpenBracket()
+            .AppendLine($"return new {primitiveName}(({data.PrimitiveTypeFriendlyName})result);")
+            .CloseBracket()
+            .AppendLine("catch (InvalidPrimitiveValueException ex)")
+            .OpenBracket()
+            .AppendLine($"throw new global::System.FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);")
+            .CloseBracket()
+            .CloseBracket()
+            .NewLine();
+
+        builder
+            .AppendInheritDoc()
+            .AppendLine(
+                $"public override object? ConvertTo(ITypeDescriptorContext? context, {TypeNames.CultureInfo}? culture, object? value, global::System.Type destinationType)"
+            )
+            .OpenBracket()
+            .AppendLine($"if (value is {primitiveName} primitive)")
+            .OpenBracket();
+
+        if (data.SerializationFormat is not null)
+        {
+            builder
+                .AppendLine("if (destinationType == typeof(string))")
+                .OpenBracket()
+                .AppendLine($"return primitive.ToString({data.SerializationFormatLiteral}, culture);")
+                .CloseBracket()
+                .NewLine();
+        }
+
+        builder
+            .AppendLine(
+                $"return base.ConvertTo(context, culture, ({data.PrimitiveTypeFriendlyName})primitive, destinationType);"
+            )
+            .CloseBracket()
+            .NewLine()
+            .AppendLine("return base.ConvertTo(context, culture, value, destinationType);")
+            .CloseBracket()
+            .CloseBracket();
 
         context.AddSource(
             GeneratorData.HintName($"{data.ConvertersNamespace}.{CreateClassName(data.UnescapedClassName)}"),

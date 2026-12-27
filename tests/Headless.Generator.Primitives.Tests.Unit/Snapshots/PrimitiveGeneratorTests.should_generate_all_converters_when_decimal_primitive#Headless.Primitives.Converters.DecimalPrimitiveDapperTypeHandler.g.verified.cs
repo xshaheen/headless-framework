@@ -10,24 +10,34 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "DecimalPrimitive"/></summary>
-public sealed class DecimalPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<DecimalPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.DecimalPrimitive"/></summary>
+public sealed class DecimalPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.DecimalPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, DecimalPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.DecimalPrimitive value)
     {
         parameter.Value = (decimal)value;
     }
 
-    public override DecimalPrimitive Parse(object value)
+    public override global::Headless.Primitives.DecimalPrimitive Parse(object value)
     {
         return value switch
         {
-            decimal primitiveValue => new DecimalPrimitive(primitiveValue),
+            decimal decimalValue => new global::Headless.Primitives.DecimalPrimitive(decimalValue),
+            byte byteValue => new global::Headless.Primitives.DecimalPrimitive(byteValue),
+            sbyte sbyteValue => new global::Headless.Primitives.DecimalPrimitive(sbyteValue),
+            short shortValue => new global::Headless.Primitives.DecimalPrimitive(shortValue),
+            ushort ushortValue => new global::Headless.Primitives.DecimalPrimitive(ushortValue),
+            int intValue => new global::Headless.Primitives.DecimalPrimitive(intValue),
+            uint uintValue => new global::Headless.Primitives.DecimalPrimitive(uintValue),
+            long longValue => new global::Headless.Primitives.DecimalPrimitive(longValue),
+            ulong ulongValue => new global::Headless.Primitives.DecimalPrimitive(ulongValue),
+            float floatValue and > (float)decimal.MinValue and < (float)decimal.MaxValue => new global::Headless.Primitives.DecimalPrimitive((decimal)floatValue),
+            double doubleValue and > (double)decimal.MinValue and < (double)decimal.MaxValue => new global::Headless.Primitives.DecimalPrimitive((decimal)doubleValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && decimal.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.DecimalPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to DecimalPrimitive"),
         };
     }

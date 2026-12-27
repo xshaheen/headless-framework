@@ -10,24 +10,31 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "LongValue"/></summary>
-public sealed class LongValueDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<LongValue>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.LongValue"/></summary>
+public sealed class LongValueDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.LongValue>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, LongValue value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.LongValue value)
     {
         parameter.Value = (ulong)value;
     }
 
-    public override LongValue Parse(object value)
+    public override global::Headless.Primitives.LongValue Parse(object value)
     {
         return value switch
         {
-            ulong primitiveValue => new LongValue(primitiveValue),
+            ulong ulongValue => new global::Headless.Primitives.LongValue(ulongValue),
+            byte byteValue => new global::Headless.Primitives.LongValue(byteValue),
+            ushort ushortValue => new global::Headless.Primitives.LongValue(ushortValue),
+            uint uintValue => new global::Headless.Primitives.LongValue(uintValue),
+            short shortValue and >= 0 => new global::Headless.Primitives.LongValue((ulong)shortValue),
+            int intValue and >= 0 => new global::Headless.Primitives.LongValue((ulong)intValue),
+            long longValue and >= 0 => new global::Headless.Primitives.LongValue((ulong)longValue),
+            decimal decimalValue and <= ulong.MaxValue and >= ulong.MinValue when decimal.Truncate(decimalValue) == decimalValue => new global::Headless.Primitives.LongValue((ulong)decimalValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && ulong.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.LongValue(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to LongValue"),
         };
     }

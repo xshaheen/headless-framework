@@ -10,30 +10,29 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "DoublePrimitive"/></summary>
-public sealed class DoublePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<DoublePrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.DoublePrimitive"/></summary>
+public sealed class DoublePrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.DoublePrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, DoublePrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.DoublePrimitive value)
     {
         parameter.Value = (double)value;
     }
 
-    public override DoublePrimitive Parse(object value)
+    public override global::Headless.Primitives.DoublePrimitive Parse(object value)
     {
         return value switch
         {
-            double doubleValue => new DoublePrimitive(doubleValue),
-            float floatValue => new DoublePrimitive(floatValue),
-            byte byteValue => new DoublePrimitive(byteValue),
-            short shortValue => new DoublePrimitive(shortValue),
-            long longValue => new DoublePrimitive(longValue),
-            int intValue => new DoublePrimitive(intValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && double.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new DoublePrimitive(result),
+            double doubleValue => new global::Headless.Primitives.DoublePrimitive(doubleValue),
+            float floatValue => new global::Headless.Primitives.DoublePrimitive(floatValue),
+            byte byteValue => new global::Headless.Primitives.DoublePrimitive(byteValue),
+            short shortValue => new global::Headless.Primitives.DoublePrimitive(shortValue),
+            long longValue => new global::Headless.Primitives.DoublePrimitive(longValue),
+            int intValue => new global::Headless.Primitives.DoublePrimitive(intValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && double.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.DoublePrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to DoublePrimitive"),
         };
     }

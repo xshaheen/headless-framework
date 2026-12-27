@@ -43,7 +43,7 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(decimal);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(decimal);
 
     /// <inheritdoc/>
     public decimal GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -151,7 +151,7 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
         {
             null => 1,
             Amount c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a Amount", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a Amount", nameof(obj)),
         };
     }
 
@@ -263,7 +263,7 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToUInt16(provider);
@@ -279,19 +279,24 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAs<decimal>();
         ValidateOrThrow(value);
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteValue(((decimal)_valueOrThrow).ToXmlString());
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue(((decimal)_valueOrThrow).ToXmlString());
 
     #endregion
 

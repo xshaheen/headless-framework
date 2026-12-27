@@ -278,6 +278,174 @@ public sealed class DiagnosticReportingTests : TestBase
         compilationErrors.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_report_hf1001_without_hanging_on_cyclic_primitives()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            public sealed partial class Alpha : IPrimitive<Beta>
+            {
+                public static PrimitiveValidationResult Validate(Beta value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class Beta : IPrimitive<Alpha>
+            {
+                public static PrimitiveValidationResult Validate(Alpha value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class Self : IPrimitive<Self>
+            {
+                public static PrimitiveValidationResult Validate(Self value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, generated, _) = _Run(source);
+
+        diagnostics.Where(d => string.Equals(d.Id, "HF1001", StringComparison.Ordinal)).Should().HaveCount(3);
+        generated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_hf1001_without_crashing_when_nested_parent_wraps_non_named_type()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            public sealed partial class Bad : IPrimitive<int[]>
+            {
+                public static PrimitiveValidationResult Validate(int[] value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class Wrapper : IPrimitive<Bad>
+            {
+                public static PrimitiveValidationResult Validate(Bad value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, generated, _) = _Run(source);
+
+        diagnostics.Should().NotContain(d => string.Equals(d.Id, "HF1000", StringComparison.Ordinal));
+        diagnostics.Where(d => string.Equals(d.Id, "HF1001", StringComparison.Ordinal)).Should().HaveCount(2);
+        generated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_support_primitives_implementing_iprimitive_through_an_intermediate_interface()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            public interface IMyInt : IPrimitive<int>;
+
+            public readonly partial struct Parent : IMyInt
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+
+            public readonly partial struct Child : IPrimitive<Parent>
+            {
+                public static PrimitiveValidationResult Validate(Parent value) => PrimitiveValidationResult.Ok;
+            }
+
+            public interface IMyChild : IPrimitive<Parent>;
+
+            public readonly partial struct IndirectChild : IMyChild
+            {
+                public static PrimitiveValidationResult Validate(Parent value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, generated, compilationErrors) = _Run(source);
+
+        diagnostics.Should().BeEmpty();
+        generated.Should().NotBeEmpty();
+        compilationErrors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_isolate_emitter_failure_so_remaining_primitives_and_helpers_still_generate()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            public sealed partial class OrderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class orderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class CustomerId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var compilation = GeneratorCompilation.Create(
+            "Diagnostics.Primitives",
+            [("primitives.cs", source)],
+            TestHelpers.References.Value
+        );
+
+        var options = new Headless.Generator.Primitives.Models.PrimitiveGlobalOptions
+        {
+            GenerateJsonConverters = true,
+            GenerateEntityFrameworkValueConverters = true,
+            GenerateDapperConverters = true,
+        };
+
+        CSharpGeneratorDriver
+            .Create(new PrimitiveGenerator())
+            .WithUpdatedParseOptions(GeneratorCompilation.ParseOptions)
+            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(options))
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics, AbortToken);
+
+        var hintNames = output.SyntaxTrees.Skip(1).Select(t => Path.GetFileName(t.FilePath)).ToArray();
+
+        diagnostics.Should().ContainSingle(d => string.Equals(d.Id, "HF1000", StringComparison.Ordinal));
+        hintNames.Should().Contain("Demo.OrderId.g.cs");
+        hintNames.Should().Contain("Demo.CustomerId.g.cs");
+        hintNames.Should().Contain("AddPrimitivesValueConvertersExtensions.g.cs");
+        hintNames.Should().Contain("AddPrimitivesDapperTypeHandlersHelper.g.cs");
+    }
+
+    [Fact]
+    public void should_not_emit_duplicate_diagnostics_for_partial_primitives_with_multiple_base_lists()
+    {
+        const string source = """
+            using System;
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            [SerializationFormat("N2")]
+            public sealed partial class Count : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed partial class Count : IEquatable<Count>;
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        diagnostics.Where(d => string.Equals(d.Id, "HF1012", StringComparison.Ordinal)).Should().ContainSingle();
+        diagnostics.Where(d => string.Equals(d.Id, "HF1015", StringComparison.Ordinal)).Should().ContainSingle();
+        compilationErrors.Should().BeEmpty();
+    }
+
     private static (ImmutableArray<Diagnostic> Diagnostics, string[] Generated, Diagnostic[] CompilationErrors) _Run(
         string source
     )

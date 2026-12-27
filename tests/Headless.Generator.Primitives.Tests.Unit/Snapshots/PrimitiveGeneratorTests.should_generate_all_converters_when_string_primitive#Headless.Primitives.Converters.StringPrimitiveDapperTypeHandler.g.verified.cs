@@ -10,24 +10,23 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "StringPrimitive"/></summary>
-public sealed class StringPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<StringPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.StringPrimitive"/></summary>
+public sealed class StringPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.StringPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, StringPrimitive? value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.StringPrimitive? value)
     {
         parameter.Value = value is null ? null : (string)value;
     }
 
-    public override StringPrimitive? Parse(object value)
+    public override global::Headless.Primitives.StringPrimitive? Parse(object value)
     {
         return value switch
         {
-            string stringValue => new StringPrimitive(stringValue),
+            string stringValue => new global::Headless.Primitives.StringPrimitive(stringValue),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to StringPrimitive"),
         };
     }

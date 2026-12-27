@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "LongPrimitive"/></summary>
-public sealed class LongPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<LongPrimitive, long>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.LongPrimitive"/></summary>
+public sealed class LongPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.LongPrimitive, long>
 {
-    public LongPrimitiveValueConverter() : base(v => (long)v, v => (LongPrimitive)v) { }
+    public LongPrimitiveValueConverter() : base(v => (long)v, v => (global::Headless.Primitives.LongPrimitive)v) { }
 
-    public LongPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (long)v, v => (LongPrimitive)v, mappingHints) { }
+    public LongPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (long)v, v => (global::Headless.Primitives.LongPrimitive)v, mappingHints) { }
 }

@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>ValueConverter for <see cref = "TimeOnlyPrimitive"/></summary>
-public sealed class TimeOnlyPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<TimeOnlyPrimitive, TimeOnly>
+/// <summary>ValueConverter for <see cref = "global::Headless.Primitives.TimeOnlyPrimitive"/></summary>
+public sealed class TimeOnlyPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Headless.Primitives.TimeOnlyPrimitive, TimeOnly>
 {
-    public TimeOnlyPrimitiveValueConverter() : base(v => (TimeOnly)v, v => (TimeOnlyPrimitive)v) { }
+    public TimeOnlyPrimitiveValueConverter() : base(v => (TimeOnly)v, v => (global::Headless.Primitives.TimeOnlyPrimitive)v) { }
 
-    public TimeOnlyPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (TimeOnly)v, v => (TimeOnlyPrimitive)v, mappingHints) { }
+    public TimeOnlyPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (TimeOnly)v, v => (global::Headless.Primitives.TimeOnlyPrimitive)v, mappingHints) { }
 }
