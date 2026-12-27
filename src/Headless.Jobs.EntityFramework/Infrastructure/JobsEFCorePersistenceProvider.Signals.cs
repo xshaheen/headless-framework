@@ -3723,6 +3723,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
+        var skipLocked = JobsSqlDialects.SqlServerSkipLockedHint();
         var expiredUnmatched = new List<ExpiredUnmatchedSignalReply>();
 
         await using (var cmd = connection.CreateCommand())
@@ -3732,7 +3733,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             cmd.CommandText = $"""
                 WITH target AS (
                     SELECT TOP (@batchSize) *
-                    FROM {m.Table} WITH (ROWLOCK, READPAST)
+                    FROM {m.Table} {skipLocked}
                     WHERE {m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
                       AND {m.OwnerJobId} IS NULL
                       AND {m.EarlyReplyExpiresAt} IS NOT NULL
@@ -3776,7 +3777,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             cmd.CommandText = $"""
                 WITH target AS (
                     SELECT TOP (@batchSize) *
-                    FROM {m.Table} WITH (ROWLOCK, READPAST)
+                    FROM {m.Table} {skipLocked}
                     WHERE {m.OwnerJobId} IS NULL
                       AND {m.State} IN ('{nameof(JobSignalKeyState.Consumed)}', '{nameof(JobSignalKeyState.Closed)}')
                       AND {m.TombstoneExpiresAt} IS NOT NULL
