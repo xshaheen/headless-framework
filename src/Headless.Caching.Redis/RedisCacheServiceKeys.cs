@@ -21,4 +21,13 @@ internal static class RedisCacheServiceKeys
     {
         return $"{ScriptsLoader}:{name}";
     }
+
+    /// <summary>
+    /// Per-instance serializer key for named Redis caches, namespaced so it never collides with application
+    /// keyed <see cref="Headless.Serializer.ISerializer"/> registrations that share the cache's name.
+    /// </summary>
+    internal static string NamedSerializer(string name)
+    {
+        return $"Headless.Caching.Redis:Serializer:{name}";
+    }
 }

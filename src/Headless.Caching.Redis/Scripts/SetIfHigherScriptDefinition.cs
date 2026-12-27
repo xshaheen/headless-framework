@@ -22,13 +22,21 @@ internal sealed class SetIfHigherScriptDefinition : RedisScriptDefinition
     private SetIfHigherScriptDefinition()
         : base(
             // One script serves both the long and double overloads, so the difference is returned as a string:
-            // integer-valued differences use %d (avoids %.14g scientific notation that long.Parse would reject for
-            // large values), and fractional differences use tostring so the double overload keeps its precision.
+            // integer-valued differences below 2^53 use %d (avoids %.14g scientific notation that long.Parse would
+            // reject for large values while avoiding 64-bit integer truncation in C %d for huge doubles), and all
+            // other differences use tostring so the double overload keeps its magnitude and precision.
             // A Lua-number reply is never returned directly because Redis would truncate it to an integer.
             NativeGenerationScript.Mutating
                 + """
                 local generation = prepareNativeMutation(@key, @generationKey, @flushGeneration)
-                local c = tonumber(redis.call('get', @key))
+                local current = redis.call('get', @key)
+                local c = nil
+                if current ~= false then
+                  c = tonumber(current)
+                  if not c then
+                    return redis.error_reply('ERR value is not a number')
+                  end
+                end
                 local v = tonumber(@value)
                 if c then
                   if v > c then
@@ -38,7 +46,10 @@ internal sealed class SetIfHigherScriptDefinition : RedisScriptDefinition
                     end
                     recordNativeGeneration(@key, @generationKey, generation)
                     local d = v - c
-                    if d == math.floor(d) then
+                    if d == math.huge then
+                      return 'Infinity'
+                    end
+                    if d == math.floor(d) and math.abs(d) < 9007199254740992 then
                       return string.format('%d', d)
                     end
                     return tostring(d)

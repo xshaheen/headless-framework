@@ -206,6 +206,9 @@ public readonly record struct CacheEntryStamps(
         return rearmedLogicalExpiresAt - currentLogicalExpiresAt > GetSlidingRearmTolerance(slidingExpiration);
     }
 
+    // TimeProvider.CreateTimer, Task.Delay, and Task.WaitAsync reject finite durations above uint.MaxValue - 1 ms.
+    private static readonly TimeSpan _MaxTimerTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private static void _ValidateOptionalTimeout(TimeSpan timeout, string paramName)
     {
         if (timeout == Timeout.InfiniteTimeSpan)
@@ -214,6 +217,7 @@ public readonly record struct CacheEntryStamps(
         }
 
         Argument.IsPositive(timeout, paramName: paramName);
+        Argument.IsLessThanOrEqualTo(timeout, _MaxTimerTimeout, paramName: paramName);
     }
 
     // Both operands are non-negative here (a positive Duration and a non-negative jitter).
