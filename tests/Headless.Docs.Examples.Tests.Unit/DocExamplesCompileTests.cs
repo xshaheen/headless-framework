@@ -19,6 +19,10 @@ public sealed class DocExamplesCompileTests : TestBase
         ["docs/llms/jobs.md"] = ["Common.cs", "Jobs.cs"],
         ["docs/llms/dashboards.md"] = ["Common.cs", "Dashboards.cs"],
         ["docs/llms/encryption.md"] = ["Common.cs", "Encryption.cs"],
+        ["docs/llms/unit-of-work.md"] = ["Common.cs", "UnitOfWork.cs"],
+        ["docs/llms/mediator.md"] = ["Common.cs", "Mediator.cs"],
+        // One topic of a guide whose other files are not compiled yet.
+        ["docs/llms/api/errors-and-localization.md"] = ["Common.cs", "Errors.cs"],
     };
 
     // Every compiled document: each entry guide plus the topic files under docs/llms/<domain>/, which share its preludes.
@@ -62,18 +66,66 @@ public sealed class DocExamplesCompileTests : TestBase
     public async Task example_should_compile(string example)
     {
         var block = _Examples.Value[example];
-        var preludes = new List<(string Path, string Source)>();
 
-        foreach (var file in _Documents.Value[block.Document])
-        {
-            var path = Path.Combine(AppContext.BaseDirectory, "Preludes", file);
-            preludes.Add((path, await File.ReadAllTextAsync(path, AbortToken)));
-        }
-
-        var failures = ExampleCompiler.Compile(block, preludes, AbortToken);
+        var failures = ExampleCompiler.Compile(block, await _ReadPreludesAsync(block.Document), AbortToken);
 
         // One diagnostic per line, each already pointing at the guide's file and line.
         string.Join(Environment.NewLine, failures).Should().BeEmpty($"the example at {block.Id} must compile");
+    }
+
+    [Fact]
+    public async Task should_report_a_wrong_member_name_at_the_guides_file_and_line()
+    {
+        // given - the misspelled call is the block's second line, two below the opening fence
+        const string document = "docs/llms/unit-of-work.md";
+        var block = new DocExample(
+            document,
+            40,
+            "services.AddUnitOfWork();\nservices.AddUnitOfWrok();",
+            Compiles: true
+        );
+
+        // when
+        var failures = ExampleCompiler.Compile(block, await _ReadPreludesAsync(document), AbortToken);
+
+        // then
+        failures.Should().ContainSingle().Which.Should().StartWith($"{document}:42: CS1061:");
+    }
+
+    [Fact]
+    public async Task should_compile_using_declarations_beside_directives_types_members_and_statements()
+    {
+        // given - script syntax alone rejects both declarations
+        const string document = "docs/llms/unit-of-work.md";
+        const string code = """
+            using Sink = System.IO.TextWriter;
+            using var scope = services.BuildServiceProvider().CreateScope();
+            await using var unit = await factory.BeginAsync(); scope.ToString();
+            public sealed class Declared;
+            public Sink Loose() => TextWriter.Null;
+            await unit.CompleteAsync();
+            """;
+        var block = new DocExample(document, 40, code, Compiles: true);
+
+        // when
+        var failures = ExampleCompiler.Compile(block, await _ReadPreludesAsync(document), AbortToken);
+
+        // then
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_still_check_that_the_value_of_a_using_declaration_can_be_disposed()
+    {
+        // given
+        const string document = "docs/llms/unit-of-work.md";
+        var block = new DocExample(document, 40, "await using var number = 1;", Compiles: true);
+
+        // when
+        var failures = ExampleCompiler.Compile(block, await _ReadPreludesAsync(document), AbortToken);
+
+        // then
+        failures.Should().ContainSingle().Which.Should().StartWith($"{document}:41: CS8410:");
     }
 
     [Fact]
@@ -95,6 +147,19 @@ public sealed class DocExamplesCompileTests : TestBase
                     guide
                 );
         }
+    }
+
+    private static async Task<List<(string Path, string Source)>> _ReadPreludesAsync(string document)
+    {
+        var preludes = new List<(string Path, string Source)>();
+
+        foreach (var file in _Documents.Value[document])
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Preludes", file);
+            preludes.Add((path, await File.ReadAllTextAsync(path, AbortToken)));
+        }
+
+        return preludes;
     }
 
     // A document id is its path under the repository root; the build copies docs/llms/** to Docs/**.

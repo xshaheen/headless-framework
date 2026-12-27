@@ -9,6 +9,7 @@ using Headless.Messaging.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Tests;
 
@@ -67,10 +68,12 @@ public static partial class ExampleCompiler
         Argument.IsNotNull(example);
         Argument.IsNotNull(preludes);
 
+        var (code, usingKeywords) = _StripUsingKeywords(example);
+
         // The #line directive makes every location in the example's own tree, and every node copied from it, report
         // the guide's file and line.
         var exampleTree = CSharpSyntaxTree.ParseText(
-            $"#line {example.Line + 1} \"{example.Document}\"\n{example.Code}",
+            $"#line {example.Line + 1} \"{example.Document}\"\n{code}",
             _ExampleParseOptions,
             "Example.csx",
             Encoding.UTF8,
@@ -104,7 +107,7 @@ public static partial class ExampleCompiler
             )
             .Append(
                 CSharpSyntaxTree.ParseText(
-                    _Translate((CompilationUnitSyntax)exampleTree.GetRoot(cancellationToken)),
+                    _Translate((CompilationUnitSyntax)exampleTree.GetRoot(cancellationToken), usingKeywords),
                     _ParseOptions,
                     "Example.cs",
                     Encoding.UTF8,
@@ -169,6 +172,41 @@ public static partial class ExampleCompiler
         ];
     }
 
+    // Script syntax, the only kind that takes statements and class members in any order, rejects a top-level `using`
+    // declaration, which a Program.cs accepts. The parser therefore sees those declarations without their keywords,
+    // and the translation writes them back, so the compiler still checks that each value can be disposed.
+    private static (string Code, Dictionary<int, string> Keywords) _StripUsingKeywords(DocExample example)
+    {
+        var lines = example.Code.Split('\n');
+        var stripped = new Dictionary<int, string>();
+
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var match = _UsingDeclaration.Match(lines[index]);
+
+            if (match.Success)
+            {
+                lines[index] = lines[index][match.Length..];
+                stripped.Add(example.Line + 1 + index, match.Value);
+            }
+        }
+
+        return (string.Join('\n', lines), stripped);
+    }
+
+    private static string _RestoreUsingKeywords(string code, LinePosition start, Dictionary<int, string> keywords)
+    {
+        var lines = code.Split('\n');
+
+        // A node that starts mid-line follows the declaration on that line, which already takes the keywords.
+        for (var index = start.Character == 0 ? 0 : 1; index < lines.Length; index++)
+        {
+            lines[index] = keywords.GetValueOrDefault(start.Line + 1 + index) + lines[index];
+        }
+
+        return string.Join('\n', lines);
+    }
+
     private static bool _IsObsolete(Diagnostic diagnostic) => diagnostic.Id is "CS0612" or "CS0618";
 
     private static string _Format(Diagnostic diagnostic)
@@ -179,7 +217,7 @@ public static partial class ExampleCompiler
         return $"{where}: {diagnostic.Id}: {diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}";
     }
 
-    private static string _Translate(CompilationUnitSyntax root)
+    private static string _Translate(CompilationUnitSyntax root, Dictionary<int, string> usingKeywords)
     {
         var fileLevel = new StringBuilder();
         var members = new StringBuilder();
@@ -187,7 +225,7 @@ public static partial class ExampleCompiler
 
         foreach (var node in root.Externs.Cast<SyntaxNode>().Concat(root.Usings).Concat(root.AttributeLists))
         {
-            _Append(fileLevel, node);
+            _Append(fileLevel, node, usingKeywords);
         }
 
         foreach (var member in root.Members)
@@ -201,7 +239,7 @@ public static partial class ExampleCompiler
                 _ => members,
             };
 
-            _Append(target, member);
+            _Append(target, member, usingKeywords);
         }
 
         return $$"""
@@ -218,7 +256,7 @@ public static partial class ExampleCompiler
             """;
     }
 
-    private static void _Append(StringBuilder builder, SyntaxNode node)
+    private static void _Append(StringBuilder builder, SyntaxNode node, Dictionary<int, string> usingKeywords)
     {
         var mapped = node.GetLocation().GetMappedLineSpan();
 
@@ -228,7 +266,7 @@ public static partial class ExampleCompiler
             .Append(" \"")
             .Append(mapped.Path)
             .AppendLine("\"")
-            .AppendLine(node.ToString())
+            .AppendLine(_RestoreUsingKeywords(node.ToString(), mapped.StartLinePosition, usingKeywords))
             .AppendLine("#line default");
     }
 
@@ -259,6 +297,15 @@ public static partial class ExampleCompiler
             }
             """;
     }
+
+    // The keywords of a declaration at the block's own indentation: a type, a name, and `=` follow. A directive, an
+    // alias (one name before `=`), and the `using (...)` statement do not match.
+    [GeneratedRegex(
+        @"^(await )?using (?=(?!static |unsafe )[\w.]+(<[^=;()]*>)?\??(\[\])? \w+ *=)",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _UsingDeclaration { get; }
 
     [GeneratedRegex(
         @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule)\b",
