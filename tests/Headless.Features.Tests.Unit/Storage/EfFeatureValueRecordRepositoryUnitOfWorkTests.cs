@@ -199,6 +199,56 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
     }
 
     [Fact]
+    public async Task should_keep_the_stored_value_as_the_original_value_of_every_update()
+    {
+        // given
+        await using var owner = await CreateOwnerAsync();
+        var value = _Value("Reports");
+        await Repository.InsertAsync(value, AbortToken);
+        HashSet<string> names = ["Reports"];
+
+        // when each update path writes the record the caller already changed
+        value.Value = "light";
+        await Repository.UpdateAsync(value, AbortToken);
+
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            value.Value = "blue";
+            await Repository.SaveEnlistedAsync(unit, [], [value], [], AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        var version = ComputeVersion(names, await GetListAsync(names));
+        value.Value = "red";
+        version = await Repository.SaveIfVersionAsync(names, "Tenant", "t1", version, [], [value], [], AbortToken);
+
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            value.Value = "green";
+            await Repository.SaveIfVersionEnlistedAsync(
+                unit,
+                names,
+                "Tenant",
+                "t1",
+                version,
+                [],
+                [value],
+                [],
+                AbortToken
+            );
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then
+        SavedValueChanges.Should().Equal(("dark", "light"), ("light", "blue"), ("blue", "red"), ("red", "green"));
+
+        // and an update of a row that is gone still fails
+        await Repository.DeleteAsync([value], AbortToken);
+        var update = () => Repository.UpdateAsync(value, AbortToken);
+        await update.Should().ThrowAsync<DbUpdateConcurrencyException>();
+    }
+
+    [Fact]
     public async Task should_save_a_versioned_group_only_while_it_keeps_its_version()
     {
         // given a stored value and the version of its group

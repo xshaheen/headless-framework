@@ -427,7 +427,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
 
         var set = db.Set<SettingValueRecord>();
         set.AddRange(inserted);
-        set.UpdateRange(updated);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
         set.RemoveRange(deleted);
 
         return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -490,7 +490,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         }
 
         set.AddRange(inserted);
-        set.UpdateRange(updated);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
         set.RemoveRange(deleted);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
