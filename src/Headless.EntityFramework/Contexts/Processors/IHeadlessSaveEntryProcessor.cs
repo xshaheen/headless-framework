@@ -9,9 +9,12 @@ namespace Headless.EntityFramework;
 /// tracked entry before <c>SaveChanges</c> dispatches to the database.
 /// </summary>
 /// <remarks>
-/// Processors execute in registration order, once per tracked entity per <c>SaveChanges</c> call. Stamp
-/// audit fields, generate IDs, or enqueue messages on the <see cref="HeadlessSaveEntryContext"/> — do
-/// not call <c>context.DbContext.SaveChanges</c> from within a processor.
+/// Processors execute in registration order during the initial pass and again during domain-event
+/// recollection whenever a tracked entity enters a mutating state (<c>Added</c>, <c>Modified</c>, or
+/// <c>Deleted</c>) not yet processed in that <c>SaveChanges</c> call (never again when an already-processed
+/// <c>Modified</c> entity stays <c>Modified</c>). Stamp audit fields, generate IDs, or enqueue messages on
+/// the <see cref="HeadlessSaveEntryContext"/> — do not call <c>context.DbContext.SaveChanges</c> from within
+/// a processor.
 /// </remarks>
 public interface IHeadlessSaveEntryProcessor
 {

@@ -3,6 +3,7 @@
 using System.Data;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using Headless.AuditLog;
 using Headless.Domain;
 using Headless.UnitOfWork;
@@ -118,7 +119,18 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         var hasCurrentTransaction = context.Database.CurrentTransaction is not null;
         var hasHandledDomainEvent = _HasHandledDomainEvent(saveContext);
-        var auditEntries = _CapturesAgainAfterDrain(saveContext, hasCurrentTransaction, hasHandledDomainEvent)
+        var capturesAgainAfterDrain = _CapturesAgainAfterDrain(
+            saveContext,
+            hasCurrentTransaction,
+            hasHandledDomainEvent
+        );
+
+        if (!_hasOnlyBuiltInProcessors && !capturesAgainAfterDrain)
+        {
+            trackedEntries = _FinalizePostProcessorEntries(context, saveContext);
+        }
+
+        var auditEntries = capturesAgainAfterDrain
             ? null
             : auditPersistence.CaptureEntries(trackedEntries, saveContext);
 
@@ -126,6 +138,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             context,
             saveContext,
             new StrongBox<IReadOnlyList<AuditLogEntryData>?>(auditEntries),
+            capturesAgainAfterDrain,
             acceptAllChangesOnSuccess,
             baseSaveChangesAsync,
             new StrongBox<bool>(),
@@ -141,7 +154,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
-            _ValidateFinalTenantWrites(saveContext);
             saveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(context, trackedEntries);
             var result = await baseSaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken).ConfigureAwait(false);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
@@ -167,7 +179,18 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         var hasCurrentTransaction = context.Database.CurrentTransaction is not null;
         var hasHandledDomainEvent = _HasHandledDomainEvent(saveContext);
-        var auditEntries = _CapturesAgainAfterDrain(saveContext, hasCurrentTransaction, hasHandledDomainEvent)
+        var capturesAgainAfterDrain = _CapturesAgainAfterDrain(
+            saveContext,
+            hasCurrentTransaction,
+            hasHandledDomainEvent
+        );
+
+        if (!_hasOnlyBuiltInProcessors && !capturesAgainAfterDrain)
+        {
+            trackedEntries = _FinalizePostProcessorEntries(context, saveContext);
+        }
+
+        var auditEntries = capturesAgainAfterDrain
             ? null
             : auditPersistence.CaptureEntries(trackedEntries, saveContext);
 
@@ -175,6 +198,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             context,
             saveContext,
             new StrongBox<IReadOnlyList<AuditLogEntryData>?>(auditEntries),
+            capturesAgainAfterDrain,
             acceptAllChangesOnSuccess,
             baseSaveChanges,
             new StrongBox<bool>()
@@ -189,7 +213,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 
         if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
-            _ValidateFinalTenantWrites(saveContext);
             saveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(context, trackedEntries);
             var result = baseSaveChanges(acceptAllChangesOnSuccess);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
@@ -276,7 +299,9 @@ internal sealed class HeadlessSaveChangesPipeline(
 
     private HeadlessSaveEntryContext _ProcessEntries(DbContext context, IReadOnlyList<EntityEntry> entries)
     {
-        var tenantId = context is IHeadlessDbContext headlessContext ? headlessContext.TenantId : null;
+        var tenantId = context is IHeadlessDbContext headlessContext
+            ? HeadlessTenantKey.NormalizeTenantId(headlessContext.TenantId)
+            : null;
         var saveContext = new HeadlessSaveEntryContext(context, tenantId)
         {
             TrackedEntries = entries,
@@ -457,7 +482,12 @@ internal sealed class HeadlessSaveChangesPipeline(
                     state.SaveContext.DomainEventCursor++;
                 }
 
-                _RecaptureAuditEntries(state.Context, state.SaveContext, state.AuditEntries);
+                _RecaptureAuditEntries(
+                    state.Context,
+                    state.SaveContext,
+                    state.AuditEntries,
+                    state.CapturesAgainAfterDrain
+                );
                 state.DomainEventsPublished.Value = true;
             }
 
@@ -639,7 +669,12 @@ internal sealed class HeadlessSaveChangesPipeline(
                     state.SaveContext.DomainEventCursor++;
                 }
 
-                _RecaptureAuditEntries(state.Context, state.SaveContext, state.AuditEntries);
+                _RecaptureAuditEntries(
+                    state.Context,
+                    state.SaveContext,
+                    state.AuditEntries,
+                    state.CapturesAgainAfterDrain
+                );
                 state.DomainEventsPublished.Value = true;
             }
 
@@ -800,28 +835,47 @@ internal sealed class HeadlessSaveChangesPipeline(
             return false;
         }
 
+        // Snapshot each entry's already-processed mutating state before the first handler can mutate it in place
+        // (for example via Remove or State assignment), so recollection detects state transitions accurately.
+        saveContext.ProcessedEntityStates ??= _CollectProcessedStates(saveContext.TrackedEntries);
         saveContext.HandlerMayHaveChangedGraph = true;
         saveContext.GraphChangedSinceSnapshot = true;
 
         return true;
     }
 
+    private EntityEntry[] _FinalizePostProcessorEntries(DbContext context, HeadlessSaveEntryContext saveContext)
+    {
+        var entries = _SnapshotEntries(context);
+        saveContext.TrackedEntries = entries;
+
+        foreach (var entry in entries)
+        {
+            HeadlessLocalizedSearchSync.SyncEntry(entry);
+        }
+
+        _ValidateFinalTenantWrites(saveContext, entries);
+        return entries;
+    }
+
     /// <summary>
-    /// Validates and recaptures tracked entries when handlers or custom processors may have changed them.
+    /// Validates and recaptures tracked entries when handlers or deferred post-processor saves require it.
     /// </summary>
     /// <remarks>
     /// With only the built-in processors, every framework write goes through the change tracker, so the entries
     /// captured before the drain are still exact unless a handler ran; after one ran, the drain's last recollection
-    /// already took the snapshot to capture from. A consumer processor may write CLR members that only change
-    /// detection reveals, so a chain with one keeps taking a fresh snapshot.
+    /// already took the snapshot to capture from. With a custom processor, direct and self-opened saves without
+    /// handled domain events already finalized and captured after <see cref="_ProcessEntries"/>; transactional saves
+    /// that deferred capture run the same finalization here.
     /// </remarks>
     private void _RecaptureAuditEntries(
         DbContext context,
         HeadlessSaveEntryContext saveContext,
-        StrongBox<IReadOnlyList<AuditLogEntryData>?> auditEntries
+        StrongBox<IReadOnlyList<AuditLogEntryData>?> auditEntries,
+        bool captureAfterDrain
     )
     {
-        if (_hasOnlyBuiltInProcessors && !saveContext.HandlerMayHaveChangedGraph)
+        if (!saveContext.HandlerMayHaveChangedGraph && !captureAfterDrain)
         {
             return;
         }
@@ -841,17 +895,8 @@ internal sealed class HeadlessSaveChangesPipeline(
         auditEntries.Value = auditPersistence.CaptureEntries(entries, saveContext);
     }
 
-    private void _ValidateFinalTenantWrites(
-        HeadlessSaveEntryContext saveContext,
-        IReadOnlyList<EntityEntry>? entries = null
-    )
+    private void _ValidateFinalTenantWrites(HeadlessSaveEntryContext saveContext, IReadOnlyList<EntityEntry> entries)
     {
-        // Direct saves with only built-ins already validated every pending write in the initial pass.
-        if (entries is null && _hasOnlyBuiltInProcessors)
-        {
-            return;
-        }
-
         // Handlers and custom processors can change entries after the first pass validates them. Recheck ownership
         // without rerunning lifecycle processors that may emit events or overwrite stamps.
         foreach (var processor in _entryProcessors)
@@ -863,19 +908,51 @@ internal sealed class HeadlessSaveChangesPipeline(
         }
     }
 
-    private static HashSet<object> _CollectEntities(IReadOnlyList<EntityEntry>? entries)
+    private static Dictionary<object, ProcessedEntryStates> _CollectProcessedStates(IReadOnlyList<EntityEntry>? entries)
     {
-        var entities = new HashSet<object>(entries?.Count ?? 0, ReferenceEqualityComparer.Instance);
+        var states = new Dictionary<object, ProcessedEntryStates>(ReferenceEqualityComparer.Instance);
 
         if (entries is not null)
         {
             foreach (var entry in entries)
             {
-                entities.Add(entry.Entity);
+                if (_ToProcessedStateFlag(entry.State) is var flag and not ProcessedEntryStates.None)
+                {
+                    states[entry.Entity] = flag;
+                }
             }
         }
 
-        return entities;
+        return states;
+    }
+
+    private static ProcessedEntryStates _ToProcessedStateFlag(EntityState state) =>
+        state switch
+        {
+            EntityState.Added => ProcessedEntryStates.Added,
+            EntityState.Modified => ProcessedEntryStates.Modified,
+            EntityState.Deleted => ProcessedEntryStates.Deleted,
+            _ => ProcessedEntryStates.None,
+        };
+
+    private static bool _TryMarkProcessedState(Dictionary<object, ProcessedEntryStates> processed, EntityEntry entry)
+    {
+        var flag = _ToProcessedStateFlag(entry.State);
+
+        if (flag == ProcessedEntryStates.None)
+        {
+            return false;
+        }
+
+        ref var seen = ref CollectionsMarshal.GetValueRefOrAddDefault(processed, entry.Entity, out _);
+
+        if ((seen & flag) != ProcessedEntryStates.None)
+        {
+            return false;
+        }
+
+        seen |= flag;
+        return true;
     }
 
     // The finite budget also covers lifecycle events and new emitters, so recursive handlers fail before saving.
@@ -883,9 +960,10 @@ internal sealed class HeadlessSaveChangesPipeline(
 
     private EventContext<object>? _TryTakeDomainOccurrence(DbContext context, HeadlessSaveEntryContext saveContext)
     {
-        // Recollect after each completed pass, without synthesizing lifecycle events again for existing entries. Only a
-        // handler can add entities or events, so the last snapshot stays current until one has run: a save with no
-        // occurrences, or whose occurrences have no handlers, skips a full tracker traversal.
+        // Recollect after each completed pass, running the full processor chain for new entities and for already-tracked
+        // entities that transitioned into a mutating state not yet processed in this save. Only a handler can change
+        // the graph, so the last snapshot stays current until one has run: a save with no occurrences, or whose
+        // occurrences have no handlers, skips a full tracker traversal.
         if (
             saveContext.DomainEventCursor == saveContext.PendingDomainEvents.Count
             && saveContext.GraphChangedSinceSnapshot
@@ -893,13 +971,12 @@ internal sealed class HeadlessSaveChangesPipeline(
         {
             var collector = _ResolveMessageCollector();
             saveContext.GraphChangedSinceSnapshot = false;
-            // Every entry of the snapshot being replaced has been processed, by the first pass or a recollection.
-            var processed = saveContext.ProcessedEntities ??= _CollectEntities(saveContext.TrackedEntries);
+            var processed = saveContext.ProcessedEntityStates ??= _CollectProcessedStates(saveContext.TrackedEntries);
             var snapshot = _SnapshotEntries(context);
             saveContext.TrackedEntries = snapshot;
             foreach (var entry in snapshot)
             {
-                if (processed.Add(entry.Entity))
+                if (_TryMarkProcessedState(processed, entry))
                 {
                     foreach (var processor in _entryProcessors)
                     {
@@ -908,6 +985,20 @@ internal sealed class HeadlessSaveChangesPipeline(
                 }
                 else
                 {
+                    if (entry.State == EntityState.Modified)
+                    {
+                        // A handler can soft-delete, restore, or add a domain change to an already-Modified entry
+                        // without changing its EntityState; re-run only the idempotent audit and lifecycle processors,
+                        // leaving HeadlessEntitySaveEntryProcessor out so ConcurrencyStamp rotates once.
+                        foreach (var processor in _entryProcessors)
+                        {
+                            if (processor is HeadlessAuditSaveEntryProcessor or HeadlessLocalEventSaveEntryProcessor)
+                            {
+                                processor.Process(entry, saveContext);
+                            }
+                        }
+                    }
+
                     collector?.Process(entry, saveContext);
                 }
             }
@@ -1064,12 +1155,11 @@ internal sealed class HeadlessSaveChangesPipeline(
     }
 
     /// <summary>
-    /// Whether this save handed at least one occurrence to a handler or to the outbox bridge. On the success path
-    /// every pending domain occurrence has been dispatched, so the pending list stands in for the dispatched set.
+    /// Whether this save handed at least one occurrence to a handler or to the outbox bridge.
     /// </summary>
     private static bool _DispatchedOccurrences(HeadlessSaveEntryContext saveContext)
     {
-        return saveContext.PendingDomainEvents.Count > 0 || saveContext.IntegrationEventEmitters.Count > 0;
+        return saveContext.HandlerMayHaveChangedGraph || saveContext.IntegrationEventEmitters.Count > 0;
     }
 
     /// <summary>
@@ -1171,6 +1261,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         DbContext Context,
         HeadlessSaveEntryContext SaveContext,
         StrongBox<IReadOnlyList<AuditLogEntryData>?> AuditEntries,
+        bool CapturesAgainAfterDrain,
         bool AcceptAllChangesOnSuccess,
         Func<bool, CancellationToken, Task<int>> BaseSaveChangesAsync,
         // Shared across the by-value state copies the execution strategy makes on retry, so the
@@ -1183,6 +1274,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         DbContext Context,
         HeadlessSaveEntryContext SaveContext,
         StrongBox<IReadOnlyList<AuditLogEntryData>?> AuditEntries,
+        bool CapturesAgainAfterDrain,
         bool AcceptAllChangesOnSuccess,
         Func<bool, int> BaseSaveChanges,
         // Shared across the by-value state copies the execution strategy makes on retry, so the

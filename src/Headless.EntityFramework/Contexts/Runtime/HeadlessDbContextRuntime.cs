@@ -113,7 +113,10 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     }
 
     /// <summary>The ambient tenant, read on every access so a tenant change inside one lease is observed.</summary>
-    public string? TenantId => (_currentTenant ??= _SingletonServices().GetRequiredService<ICurrentTenant>()).Id;
+    public string? TenantId =>
+        HeadlessTenantKey.NormalizeTenantId(
+            (_currentTenant ??= _SingletonServices().GetRequiredService<ICurrentTenant>()).Id
+        );
 
     /// <summary>
     /// The provider scoped collaborators resolve from: the bound scope, or the private scope opened on first use.
@@ -389,18 +392,15 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
 
         var property = entry.Property(plan.TenantProperty!);
-        if (!string.IsNullOrWhiteSpace(plan.TenantKey!.ToTenantId(property.CurrentValue)))
+        if (HeadlessTenantKey.NormalizeTenantId(plan.TenantKey!.ToTenantId(property.CurrentValue)) is not null)
         {
             return;
         }
 
-        var tenantId = TenantId;
-        if (string.IsNullOrWhiteSpace(tenantId))
-        {
-            throw new MissingTenantContextException(
+        var tenantId = TenantId
+            ?? throw new MissingTenantContextException(
                 $"Tenant-owned Added entry '{entry.Metadata.Name}' requires an ambient tenant before tracking."
             );
-        }
 
         // Required alternate keys enter EF's identity map during tracking, before Tracked/StateChanged fire.
         property.CurrentValue = plan.TenantKey.ToKey(tenantId);

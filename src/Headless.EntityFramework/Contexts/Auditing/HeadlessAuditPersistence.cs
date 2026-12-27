@@ -65,7 +65,7 @@ internal sealed class HeadlessAuditPersistence(
                 {
                     UserId = userId?.ToString(),
                     AccountId = accountId?.ToString(),
-                    TenantId = _currentTenant?.Id,
+                    TenantId = HeadlessTenantKey.NormalizeTenantId(_currentTenant?.Id),
                     CorrelationId = _correlationIdProvider?.CorrelationId,
                     IpAddress = _clientInfo?.IpAddress,
                     UserAgent = _clientInfo?.UserAgent,
@@ -385,8 +385,8 @@ internal sealed class HeadlessAuditPersistence(
 internal static partial class HeadlessAuditPersistenceLog
 {
     [LoggerMessage(
-        EventId = 1,
-        EventName = "AuditCaptureFailed",
+        EventId = 8,
+        EventName = "AuditPersistenceCaptureFailed",
         Level = LogLevel.Error,
         Message = "Audit change capture failed."
     )]

@@ -68,11 +68,11 @@ internal static class HeadlessTenantQueryFilter
     internal static string? GetTenantId(DbContext db, bool required)
     {
         var context = (IHeadlessDbContext)db;
-        var tenantId = context.TenantId;
+        var tenantId = HeadlessTenantKey.NormalizeTenantId(context.TenantId);
 
         if (
             required
-            && string.IsNullOrWhiteSpace(tenantId)
+            && tenantId is null
             && (
                 db is IHeadlessDbContextRuntimeOwner owner
                     ? owner.Runtime.IsGuardReadsEnabled
