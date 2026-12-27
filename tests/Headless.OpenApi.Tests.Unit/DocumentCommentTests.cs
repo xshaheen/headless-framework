@@ -117,7 +117,7 @@ public sealed class DocumentCommentTests : TestBase
     /// <param name="id">Route item identifier.</param>
     /// <param name="filter">Query filter wrapper.</param>
     private static IResult _HandleFilteredItem(string id, [AsParameters] MinimalItemFilter filter) =>
-        TypedResults.Ok(id);
+        TypedResults.Ok(filter.Id ?? id);
 
     [Fact]
     public async Task should_describe_actions_inherited_from_generic_controllers_and_nested_generic_parameters()
@@ -366,13 +366,13 @@ public sealed class MembersController : ControllerBase
     public ActionResult<MemberView[]> ListPaged(
         [FromQuery(Name = "page_size")] int pageSize,
         [FromHeader(Name = "X-Trace-Id")] string? traceId
-    ) => Ok(Array.Empty<MemberView>());
+    ) => Ok(new[] { new MemberView { CharityId = $"{pageSize}:{traceId}" } });
 
     /// <summary>Searches members with a query model.</summary>
     /// <param name="filter">Container filter description that must not copy to properties.</param>
     [HttpGet("filtered")]
     public ActionResult<MemberView[]> ListFiltered([FromQuery] MemberFilterQuery filter) =>
-        Ok(Array.Empty<MemberView>());
+        Ok(new[] { new MemberView { CharityId = filter.Search } });
 
     [HttpPost]
     public ActionResult<MemberView> Invite(InviteMember request) => Ok(new MemberView { CharityId = request.Email });

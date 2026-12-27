@@ -187,7 +187,7 @@ public static class HeadlessUrlValidators
                     {
                         var remainder = afterScheme[delimiterIndex..];
 
-                        if (remainder.SequenceEqual("/"))
+                        if (remainder is "/")
                         {
                             _BuildOriginFailure(
                                 context,

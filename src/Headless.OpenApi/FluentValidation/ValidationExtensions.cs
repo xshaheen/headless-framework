@@ -196,7 +196,7 @@ internal static class ValidationExtensions
         {
             double d => _FormatFloatingPoint(d.ToString(CultureInfo.InvariantCulture), d == 0d),
             float f => _FormatFloatingPoint(f.ToString(CultureInfo.InvariantCulture), f == 0f),
-            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            IFormattable formattable => formattable.ToString(format: null, CultureInfo.InvariantCulture),
             _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "",
         };
     }

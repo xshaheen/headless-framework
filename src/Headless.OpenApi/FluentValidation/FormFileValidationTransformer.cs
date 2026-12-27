@@ -122,7 +122,7 @@ internal sealed class FormFileValidationTransformer : IOpenApiOperationTransform
 
         foreach (var entry in resolved.AllOf ?? [])
         {
-            if (_Resolve(document, entry) is { Properties: { Count: > 0 } } member)
+            if (_Resolve(document, entry) is { Properties.Count: > 0 } member)
             {
                 schemas.Add(member);
             }
