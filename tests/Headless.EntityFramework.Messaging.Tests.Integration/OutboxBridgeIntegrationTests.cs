@@ -811,6 +811,10 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         services.AddLogging();
         if (useTenancySeamPropagation)
         {
+            // Non-HTTP host: register a consumer-supplied ICurrentTenant before tenancy setup so
+            // TenantPropagationStartupValidator recognizes a real ambient tenant source rather than the framework
+            // CurrentTenant fallback whose AsyncLocal nothing populates on its own.
+            services.AddSingleton<ICurrentTenant, AmbientTestCurrentTenant>();
             builder.AddHeadlessTenancy(tenancy =>
                 tenancy
                     .EntityFramework(ef => ef.GuardTenantWrites())
@@ -1190,6 +1194,19 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             modelBuilder.Entity<TenantOrderEntity>().Property(e => e.Id).ValueGeneratedNever();
             modelBuilder.Entity<DeadlineReceipt>().Property(e => e.Id).ValueGeneratedNever();
         }
+    }
+
+    private sealed class AmbientTestCurrentTenant(ICurrentTenantAccessor accessor) : ICurrentTenant
+    {
+        private readonly CurrentTenant _inner = new(accessor);
+
+        public bool IsAvailable => _inner.IsAvailable;
+
+        public string? Id => _inner.Id;
+
+        public string? Name => _inner.Name;
+
+        public IDisposable Change(string? id, string? name = null) => _inner.Change(id, name);
     }
 
     #endregion
