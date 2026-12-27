@@ -94,6 +94,61 @@ public sealed class JobsWakeClockDomainTests : TestBase
     }
 
     [Fact]
+    public async Task complete_workflow_wakes_scheduler_unconditionally_instead_of_using_node_clock()
+    {
+        var aheadNodeTime = new FakeTimeProvider(_StoreNow.AddHours(1));
+        var scheduler = Substitute.For<IJobsHostScheduler>();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(aheadNodeTime);
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "ahead-node" });
+        services.AddSingleton(scheduler);
+        await using var serviceProvider = services.BuildServiceProvider();
+
+        var persistence = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        persistence
+            .CompleteWorkflowAsync(Arg.Any<FencedRow<Guid>>(), workflowId, AbortToken)
+            .Returns(
+                Task.FromResult(
+                    new WorkflowCompletionResult
+                    {
+                        Settled = false,
+                        WorkflowChanged = true,
+                        PublishedCompensationRound = 1,
+                        WakeScheduler = true,
+                    }
+                )
+            );
+        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+            persistence,
+            aheadNodeTime,
+            Substitute.For<IJobsNotificationHubSender>(),
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            JobsRequestSerializationOptions.Default,
+            serviceProvider.GetRequiredService<IGuidGenerator>(),
+            serviceProvider,
+            serviceProvider.GetRequiredService<SchedulerOptionsBuilder>()
+        );
+        var context = new JobExecutionState
+        {
+            JobId = completionId,
+            WorkflowId = workflowId,
+            FunctionName = JobContract.WorkflowCompletionFunction,
+            Type = JobType.TimeJob,
+            ClaimOwner = "ahead-node",
+            ClaimGeneration = 1,
+        };
+
+        await manager.CompleteWorkflowAsync(context, AbortToken);
+
+        scheduler.Received(1).Restart();
+        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTimeOffset?>());
+    }
+
+    [Fact]
     public async Task immediate_acquire_takes_only_rows_due_on_the_store_clock()
     {
         // A node whose clock runs ahead of the store believes a row 30 seconds out is due and asks for it at enqueue;

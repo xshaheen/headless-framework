@@ -27,5 +27,11 @@ internal interface IJobsExecutionLifecycleHook
 
     void OnAttemptTimeoutArmed(Guid jobId, TimeSpan timeout) { }
 
+    void OnAttemptTimeoutCleared(Guid jobId) { }
+
+    IDisposable? BeginExecutionTimerScope(Guid jobId) => null;
+
+    IDisposable? EnterTimerScope(Guid jobId, JobsLifecycleTimerKind kind) => null;
+
     Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context) => null;
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Globalization;
 using Headless.Jobs.SourceGenerator.Models;
 using Headless.Jobs.SourceGenerator.Utilities;
 using Headless.Jobs.SourceGenerator.Validation;
@@ -39,7 +40,8 @@ internal static class JobsRegistrationBuilder
             diagnostics.AddRange(job.Diagnostics);
         }
 
-        var jobModels = jobs.Where(job => job.Job is not null).Select(job => job.Job!).ToEquatableArray();
+        var jobModels = _DisambiguateInvokerNames(jobs.Where(job => job.Job is not null).Select(job => job.Job!))
+            .ToEquatableArray();
         var registrations = _ResolveMiddleware(jobs, middleware, referencedFunctions, assemblyName, diagnostics);
         // An assembly that declares nothing gets no module: a public JobsModule type would otherwise appear in every
         // project that references Jobs.
@@ -49,6 +51,42 @@ internal static class JobsRegistrationBuilder
                 : new JobsRegistrationModel(assemblyName, jobModels, registrations);
 
         return new(model, diagnostics.Distinct().ToEquatableArray());
+    }
+
+    /// <summary>
+    /// Ensures every generated invoker method name is unique within the assembly even when two different
+    /// namespace/type combinations flatten to the same identifier (for example <c>A_B.C</c> and <c>A.B_C</c>).
+    /// </summary>
+    private static List<JobModel> _DisambiguateInvokerNames(IEnumerable<JobModel> jobs)
+    {
+        var ordered = jobs.OrderBy(x => x.TypeName, StringComparer.Ordinal).ToList();
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<JobModel>(ordered.Count);
+
+        foreach (var job in ordered)
+        {
+            var candidate = job.InvokerName;
+            if (!used.Add(candidate))
+            {
+                var suffix = 2;
+                do
+                {
+                    candidate = $"{job.InvokerName}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+                    suffix++;
+                } while (!used.Add(candidate));
+            }
+
+            result.Add(
+                string.Equals(candidate, job.InvokerName, StringComparison.Ordinal)
+                    ? job
+                    : job with
+                    {
+                        InvokerName = candidate,
+                    }
+            );
+        }
+
+        return result;
     }
 
     /// <summary>

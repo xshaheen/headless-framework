@@ -32,7 +32,11 @@ public sealed class JobOptionsBuilder
         return this;
     }
 
-    /// <summary>Copies the delay before each retry; null inherits and an empty array replaces inherited delays.</summary>
+    /// <summary>
+    /// Copies the delay before each retry; <see langword="null"/> inherits the policy's flattened delays at schedule
+    /// time, and an empty array clears per-row overrides so retries defer to the job's failure policy delays at
+    /// execution time (pass <see cref="TimeSpan.Zero"/> for immediate retries).
+    /// </summary>
     public JobOptionsBuilder WithRetryDelays(params TimeSpan[]? retryDelays)
     {
         _retryDelays = retryDelays?.ToArray();

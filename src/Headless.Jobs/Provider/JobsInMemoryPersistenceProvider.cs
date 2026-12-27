@@ -3308,6 +3308,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         CancellationToken cancellationToken = default
     )
     {
+        pageNumber = Math.Max(1, pageNumber);
+        pageSize = Math.Clamp(pageSize, 1, 1000);
+
         var compiledPredicate = predicate?.Compile();
         var query = _timeJobs.Values.AsEnumerable();
 
@@ -3369,13 +3372,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var counts = _timeJobs
             .Values.Where(x =>
                 x.ParentId == null
                 && !JobContract.IsWorkflowCompletionFunction(x.Function)
                 && x.ScheduledAt != null
-                && x.ScheduledAt.Value.UtcDateTime.Date >= startDate
-                && x.ScheduledAt.Value.UtcDateTime.Date <= endDate
+                && x.ScheduledAt.Value.UtcDateTime.Date >= startDay
+                && x.ScheduledAt.Value.UtcDateTime.Date <= endDay
             )
             .GroupBy(x => new { x.ScheduledAt!.Value.UtcDateTime.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
@@ -5558,6 +5563,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         CancellationToken cancellationToken = default
     )
     {
+        pageNumber = Math.Max(1, pageNumber);
+        pageSize = Math.Clamp(pageSize, 1, 1000);
+
         var compiledPredicate = predicate?.Compile();
         var query = _cronJobs.Values.AsEnumerable();
 
@@ -6661,11 +6669,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var startDay = startDate.Date;
+        var endDay = endDate.Date;
         var counts = _cronOccurrences
             .Values.Where(x =>
                 (cronJobId is null || x.CronJobId == cronJobId)
-                && x.ScheduledAt.UtcDateTime.Date >= startDate
-                && x.ScheduledAt.UtcDateTime.Date <= endDate
+                && x.ScheduledAt.UtcDateTime.Date >= startDay
+                && x.ScheduledAt.UtcDateTime.Date <= endDay
             )
             .GroupBy(x => new { x.ScheduledAt.UtcDateTime.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
@@ -6698,6 +6708,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         CancellationToken cancellationToken = default
     )
     {
+        pageNumber = Math.Max(1, pageNumber);
+        pageSize = Math.Clamp(pageSize, 1, 1000);
+
         var compiledPredicate = predicate?.Compile();
         var query = _cronOccurrences.Values.AsEnumerable();
 

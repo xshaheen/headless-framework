@@ -90,7 +90,9 @@ internal static class ConsumerParser
             .Concat(batchMessageTypes)
             .Concat(responders.SelectMany(responder => new[] { responder.Request, responder.Response }))
             .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var messageType in handledTypes.Where(type => !_IsAccessibleToGeneratedCode(compilation, type)))
+        foreach (
+            var messageType in handledTypes.Where(type => !GeneratedCodeAccessibility.IsAccessible(compilation, type))
+        )
         {
             diagnostics.Add(
                 DiagnosticInfo.Create(
@@ -357,35 +359,6 @@ internal static class ConsumerParser
                     )
                 );
             }
-        }
-    }
-
-    private static bool _IsAccessibleToGeneratedCode(Compilation compilation, ITypeSymbol type)
-    {
-        switch (type)
-        {
-            case IArrayTypeSymbol array:
-                return _IsAccessibleToGeneratedCode(compilation, array.ElementType);
-            case INamedTypeSymbol named:
-                for (INamedTypeSymbol? current = named; current is not null; current = current.ContainingType)
-                {
-                    if (
-                        !GeneratedCodeAccessibility.IsAccessible(current)
-                        || !compilation.IsSymbolAccessibleWithin(current, compilation.Assembly)
-                    )
-                    {
-                        return false;
-                    }
-
-                    if (current.TypeArguments.Any(argument => !_IsAccessibleToGeneratedCode(compilation, argument)))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            default:
-                return false;
         }
     }
 

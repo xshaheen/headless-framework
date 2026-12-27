@@ -45,7 +45,7 @@ internal static class JobsAdmissionWorkItem
             {
                 claimed = await internalJobsManager.SetTickersInProgress([function], ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 // The worker pool swallows delegate exceptions; without this log a failed claim write would
                 // leave the row Queued with zero operator signal until the fallback sweep re-claims it after

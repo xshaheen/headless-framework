@@ -105,4 +105,44 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(0);
     }
+
+    [Fact]
+    public async Task non_caller_operation_canceled_during_claim_write_is_logged_as_claim_failure()
+    {
+        var manager = Substitute.For<IInternalJobManager>();
+        var timeout = new OperationCanceledException("command timed out");
+        manager
+            .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+            .Returns<Task<JobExecutionState[]>>(_ => throw timeout);
+        var logger = new Tests.Transactions.CapturingLogger<JobsAdmissionWorkItemTests>();
+        await using var pool = new JobsTaskScheduler(maxConcurrency: 1, TimeProvider.System);
+        var work = JobsAdmissionWorkItem.Create(pool, manager, null!, logger, _Function, isDue: false);
+
+        await work(AbortToken);
+
+        logger
+            .Entries.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be((Microsoft.Extensions.Logging.LogLevel.Warning, (Exception?)timeout));
+    }
+
+    [Fact]
+    public async Task caller_cancellation_during_claim_write_still_propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+            .Returns<Task<JobExecutionState[]>>(_ => throw new OperationCanceledException(cts.Token));
+        var logger = new Tests.Transactions.CapturingLogger<JobsAdmissionWorkItemTests>();
+        await using var pool = new JobsTaskScheduler(maxConcurrency: 1, TimeProvider.System);
+        var work = JobsAdmissionWorkItem.Create(pool, manager, null!, logger, _Function, isDue: false);
+
+        var act = () => work(cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger.Entries.Should().BeEmpty();
+    }
 }

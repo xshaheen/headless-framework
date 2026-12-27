@@ -24,8 +24,7 @@ internal static class FailurePolicyType
                 is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsUnboundGenericType: false } named
             && !_ContainsTypeParameter(named)
             && _DerivesFrom(named, policyBase)
-            && GeneratedCodeAccessibility.IsAccessible(named)
-            && compilation.IsSymbolAccessibleWithin(named, compilation.Assembly)
+            && GeneratedCodeAccessibility.IsAccessible(compilation, named)
             && named.InstanceConstructors.Any(constructor =>
                 constructor.Parameters.IsEmpty && constructor.DeclaredAccessibility == Accessibility.Public
             );

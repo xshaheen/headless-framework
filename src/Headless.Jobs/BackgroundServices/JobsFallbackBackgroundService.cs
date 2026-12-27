@@ -222,6 +222,7 @@ internal sealed class JobsFallbackBackgroundService(
                                         capacityCancellationToken: loopToken,
                                         executionCancellationToken: null,
                                         concurrencyGate: semaphore,
+                                        notAdmitted: () => _ReleaseUnqueuedClaimsAsync([function]),
                                         claim: function
                                     )
                                     .ConfigureAwait(false);

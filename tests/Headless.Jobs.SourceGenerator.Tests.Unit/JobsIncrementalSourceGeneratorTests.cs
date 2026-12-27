@@ -91,7 +91,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .Should()
             .BeEquivalentTo(
                 Enumerable
-                    .Range(1, 24)
+                    .Range(1, 25)
                     .Where(number => number is not (2 or 6 or 10))
                     .Select(number => $"HF{number:000}")
             );
@@ -323,6 +323,10 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [InlineData("0 0 9 * * JAN")]
     [InlineData("0 0 0 1 MON *")]
     [InlineData("0 MON 9 * * *")]
+    [InlineData("0 0 12 * * * 2026")]
+    [InlineData("0 0 12 * * * extra")]
+    [InlineData("0 0 12 * * *-5")]
+    [InlineData("*-5 * * * * *")]
     public void should_report_the_cron_names_the_scheduler_rejects(string cron)
     {
         _RuntimeAccepts(cron).Should().BeFalse("the scheduler is the reference for which names are valid");
@@ -805,6 +809,103 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .Should()
             .OnlyContain(diagnostic => string.Equals(diagnostic.Id, "HF019", StringComparison.Ordinal));
         _RegistrationLines(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_reject_generic_middleware_with_inaccessible_type_argument_without_emitting_broken_code()
+    {
+        var driver = GeneratorTestHelper.Run(
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            public sealed class GenericMiddleware<T> : IJobExecuteMiddleware
+            {
+                public Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+            }
+
+            file sealed class FileLocalArg;
+
+            [Job("private.generic")]
+            [JobExecuteMiddleware<GenericMiddleware<PrivateGenericJob.PrivateArg>>]
+            [JobExecuteMiddleware<GenericMiddleware<FileLocalArg>>]
+            public sealed class PrivateGenericJob : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+
+                private sealed class PrivateArg;
+            }
+            """,
+            out var compilationDiagnostics
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Where(diagnostic => string.Equals(diagnostic.Id, "HF019", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(2);
+        compilationDiagnostics
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Should()
+            .OnlyContain(diagnostic => string.Equals(diagnostic.Id, "HF019", StringComparison.Ordinal));
+        _RegistrationLines(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_disambiguate_colliding_generated_invoker_names()
+    {
+        _ = GeneratorTestHelper.Run(
+            """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+
+            namespace A_B
+            {
+                [Job("jobs.first")]
+                public sealed class C : IJob
+                {
+                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                }
+            }
+
+            namespace A
+            {
+                [Job("jobs.second")]
+                public sealed class B_C : IJob
+                {
+                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                }
+            }
+            """,
+            out var compilationDiagnostics
+        );
+
+        compilationDiagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"   \"")]
+    [InlineData("\" v1\"")]
+    [InlineData("\"v1 \"")]
+    [InlineData("\"v1\\n\"")]
+    [InlineData("null!")]
+    public void should_report_invalid_contract_version_on_job_attribute(string versionLiteral)
+    {
+        var diagnostics = _Diagnostics(_Job("billing.run", "RunJob", $", ContractVersion = {versionLiteral}"));
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF025");
+    }
+
+    [Fact]
+    public void should_report_overlong_contract_version_on_job_attribute()
+    {
+        var tooLong = new string('v', 101);
+        var diagnostics = _Diagnostics(_Job("billing.run", "RunJob", $", ContractVersion = \"{tooLong}\""));
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF025");
     }
 
     [Fact]

@@ -385,46 +385,64 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
             if (_executionContext.Functions.Length != 0)
             {
+                var ordered = _executionContext.Functions.OrderBy(x => x.CachedPriority.DispatchRank()).ToArray();
+                var queued = 0;
                 var frozenMidDispatch = false;
 
-                foreach (var function in _executionContext.Functions.OrderBy(x => x.CachedPriority.DispatchRank()))
+                try
                 {
-                    var semaphore = _concurrencyGate.GetSemaphoreOrNull(
-                        function.FunctionName,
-                        function.CachedMaxConcurrency
-                    );
+                    for (; queued < ordered.Length; queued++)
+                    {
+                        var function = ordered[queued];
+                        var semaphore = _concurrencyGate.GetSemaphoreOrNull(
+                            function.FunctionName,
+                            function.CachedMaxConcurrency
+                        );
+                        // LongRunning admissions detach past QueueAsync's return; a restart ends this wake and cancels
+                        // and disposes cancellationToken, so binding to it would end the wait while the row stays
+                        // claimed, with nothing to start it, until its lease lapses.
+                        var capacityToken =
+                            function.CachedPriority == JobPriority.LongRunning ? stoppingToken : cancellationToken;
 
-                    try
-                    {
-                        await _taskScheduler
-                            .QueueAsync(
-                                JobsAdmissionWorkItem.Create(
-                                    _taskScheduler,
-                                    _internalJobsManager,
-                                    _taskHandler,
-                                    _logger,
-                                    function,
-                                    isDue: false
-                                ),
-                                function.CachedPriority,
-                                // A restart ends this wake. It must not end the wait of a long-running job, which
-                                // goes on after this call returned: the row would stay claimed, with nothing to start
-                                // it, until its lease lapses.
-                                function.CachedPriority == JobPriority.LongRunning
-                                    ? stoppingToken
-                                    : cancellationToken,
-                                stoppingToken,
-                                semaphore,
-                                claim: function
-                            )
-                            .ConfigureAwait(false);
+                        try
+                        {
+                            await _taskScheduler
+                                .QueueAsync(
+                                    JobsAdmissionWorkItem.Create(
+                                        _taskScheduler,
+                                        _internalJobsManager,
+                                        _taskHandler,
+                                        _logger,
+                                        function,
+                                        isDue: false
+                                    ),
+                                    function.CachedPriority,
+                                    capacityCancellationToken: capacityToken,
+                                    executionCancellationToken: stoppingToken,
+                                    concurrencyGate: semaphore,
+                                    notAdmitted: () => _ReleaseUnadmittedClaimAsync(function),
+                                    claim: function
+                                )
+                                .ConfigureAwait(false);
+                        }
+                        catch (InvalidOperationException) when (_taskScheduler.IsFrozen || _taskScheduler.IsDisposed)
+                        {
+                            // Freeze raced the pre-check; keep only the remaining unqueued tail in the context so the
+                            // guard above releases them on the next pass without touching already-queued claims.
+                            frozenMidDispatch = true;
+                            break;
+                        }
                     }
-                    catch (InvalidOperationException) when (_taskScheduler.IsFrozen || _taskScheduler.IsDisposed)
+                }
+                finally
+                {
+                    if (queued == ordered.Length)
                     {
-                        // Freeze raced the pre-check; keep the remaining functions in the context so the guard
-                        // above releases them on the next pass.
-                        frozenMidDispatch = true;
-                        break;
+                        _executionContext.ClearFunctions();
+                    }
+                    else if (queued > 0)
+                    {
+                        _executionContext.SetFunctions(ordered.AsSpan(queued), _functionRegistry);
                     }
                 }
 
@@ -432,8 +450,6 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 {
                     continue;
                 }
-
-                _executionContext.ClearFunctions();
             }
 
             // Taken before the poll, so a request that arrives while it runs is left for the next one. The first poll follows no sleep, so its lateness counts from now.
@@ -530,6 +546,18 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // instead of dropping them in finally with an active Queued lease.
         cancellationToken.ThrowIfCancellationRequested();
         stoppingToken.ThrowIfCancellationRequested();
+    }
+
+    private async Task _ReleaseUnadmittedClaimAsync(JobExecutionState claim)
+    {
+        try
+        {
+            await _internalJobsManager.ReleaseAcquiredResources([claim], CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogJobsSchedulerReleaseFailed(exception, 1);
+        }
     }
 
     private bool _IsCancelledPoll(Exception exception)

@@ -77,9 +77,19 @@ public readonly record struct JobOperationCursor(JobRunKind Kind, Guid AfterId)
     private const string _FormatVersion = "o1";
 
     /// <summary>Formats the cursor as a string <see cref="TryParse"/> reads back.</summary>
+    /// <exception cref="InvalidOperationException"><see cref="Kind"/> is not a defined <see cref="JobRunKind"/>.</exception>
     public override string ToString()
     {
-        return string.Join(':', _FormatVersion, Kind == JobRunKind.TimeJob ? "t" : "o", AfterId.ToString("N"));
+        var kindToken = Kind switch
+        {
+            JobRunKind.TimeJob => "t",
+            JobRunKind.CronJobOccurrence => "o",
+#pragma warning disable CA1065 // ToString is the cursor's wire format and must refuse an undefined JobRunKind instead of emitting a valid CronJobOccurrence token.
+            _ => throw new InvalidOperationException($"Unknown run kind '{Kind}'."),
+#pragma warning restore CA1065
+        };
+
+        return string.Join(':', _FormatVersion, kindToken, AfterId.ToString("N"));
     }
 
     /// <summary>Reads a cursor <see cref="ToString"/> formatted.</summary>

@@ -122,10 +122,14 @@ public static class SetupJobs
             schedulerOptionsBuilder.LeaseDuration > TimeSpan.Zero,
             "SchedulerOptionsBuilder.LeaseDuration must be greater than TimeSpan.Zero."
         );
+        // .NET timers reject finite durations above uint.MaxValue - 1 milliseconds (~49.71 days).
+        var maxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
         // A zero or negative wait makes the fallback loop spin on the store, or stops the host when the timer refuses it.
         Ensure.True(
-            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero."
+            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero
+                && schedulerOptionsBuilder.FallbackIntervalChecker <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero and at most {maxTimerInterval}."
         );
         Ensure.True(
             schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
@@ -136,8 +140,8 @@ public static class SetupJobs
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
         Ensure.True(
             schedulerOptionsBuilder.ProgressReportInterval > TimeSpan.Zero
-                && schedulerOptionsBuilder.ProgressReportInterval != Timeout.InfiniteTimeSpan,
-            "SchedulerOptionsBuilder.ProgressReportInterval must be finite and greater than TimeSpan.Zero."
+                && schedulerOptionsBuilder.ProgressReportInterval <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.ProgressReportInterval must be greater than TimeSpan.Zero and at most {maxTimerInterval}."
         );
         Ensure.True(
             optionInstance.RegisterStartupInitializer || !optionInstance.RegisterBackgroundServices,
@@ -165,8 +169,9 @@ public static class SetupJobs
             "SchedulerOptionsBuilder.DefaultOverlapPolicy must be a defined CronOverlapPolicy value."
         );
         Ensure.True(
-            schedulerOptionsBuilder.FingerprintSweepInterval > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.FingerprintSweepInterval must be greater than zero."
+            schedulerOptionsBuilder.FingerprintSweepInterval > TimeSpan.Zero
+                && schedulerOptionsBuilder.FingerprintSweepInterval <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.FingerprintSweepInterval must be greater than zero and at most {maxTimerInterval}."
         );
         // The interval doubles as the INITIAL delay of the durable defer backoff, whose ceiling is
         // MaximumStaleFingerprintDeferDelay. An initial delay above that ceiling makes the defer request itself

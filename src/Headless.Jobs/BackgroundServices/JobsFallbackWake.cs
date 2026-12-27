@@ -13,6 +13,7 @@ namespace Headless.Jobs.BackgroundServices;
 /// </summary>
 internal sealed class JobsFallbackWake
 {
+    private static readonly TimeSpan _MaxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly AsyncAutoResetEvent _signal = new();
 
     /// <summary>Starts the next fallback pass now, or right after the pass that is running.</summary>
@@ -22,9 +23,10 @@ internal sealed class JobsFallbackWake
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public async Task WaitAsync(TimeSpan period, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
+        var effectivePeriod = period <= _MaxTimerInterval ? period : _MaxTimerInterval;
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var requested = _signal.WaitAsync(waitCts.Token);
-        var elapsed = timeProvider.Delay(period, waitCts.Token);
+        var elapsed = timeProvider.Delay(effectivePeriod, waitCts.Token);
         // Whichever ends first ends the wait; the loser is cancelled below and its outcome does not matter.
         _ = await Task.WhenAny(requested, elapsed).ConfigureAwait(false);
 

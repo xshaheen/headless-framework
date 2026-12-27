@@ -103,7 +103,7 @@ internal sealed class JobsExecutionTaskHandler
             ?? JobsRequestSerializationOptions.Default;
         _lifecycleHook = serviceProvider.GetService<IJobsExecutionLifecycleHook>();
         _retryOptions = retryOptions ?? new JobsRetryOptions();
-        _retryPipeline = new JobsRetryPipeline(functionRegistry, timeProvider, logger);
+        _retryPipeline = new JobsRetryPipeline(functionRegistry, timeProvider, logger, _lifecycleHook);
         _metrics = serviceProvider.GetService<JobsMetrics>() ?? JobsMetrics.Default;
         _functionTags = functionTags;
         _taskScheduler = taskScheduler;
@@ -592,7 +592,8 @@ internal sealed class JobsExecutionTaskHandler
             _timeProvider,
             _progressReportInterval,
             () => executionOwnsRegistration(),
-            _logger
+            _logger,
+            _lifecycleHook
         );
         JobAttemptState? lastAttemptState = null;
 
@@ -794,6 +795,9 @@ internal sealed class JobsExecutionTaskHandler
                     return;
                 }
 
+                // Clear the completing registration before the Idle/backoff write makes the row claimable again.
+                _cancellationRegistry.TryRemove(cancellationRegistration);
+
                 // Registry versions can differ during a rolling deploy. Preserve the stored intent and retry budget
                 // so a compatible node can execute; a version absent from every node requires operator action.
                 _logger.LogJobContractVersionNotRegisteredOnNode(context.JobId, context.ContractVersionError);
@@ -835,6 +839,9 @@ internal sealed class JobsExecutionTaskHandler
                 {
                     return;
                 }
+
+                // Clear the completing registration before the Idle/backoff write makes the row claimable again.
+                _cancellationRegistry.TryRemove(cancellationRegistration);
 
                 _logger.LogJobFunctionNotRegisteredOnNode(context.JobId, context.FunctionName);
                 if (context.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(context.FunctionName))
@@ -953,6 +960,9 @@ internal sealed class JobsExecutionTaskHandler
                     {
                         return;
                     }
+
+                    // Clear the completing registration before the Idle release write makes the join claimable again.
+                    _cancellationRegistry.TryRemove(cancellationRegistration);
 
                     context.RequireNotCancelRequested = _IsWorkflowOrGroupMember(context);
                     context.SetProperty(x => x.Status, JobStatus.Idle).SetProperty(x => x.ReleaseLock, value: true);
@@ -1124,6 +1134,7 @@ internal sealed class JobsExecutionTaskHandler
                         duration: null
                     );
                     await stopRenewalAsync().ConfigureAwait(false);
+                    _cancellationRegistry.TryRemove(cancellationRegistration);
 
                     // #278: run the exhausted callback under the job's tenant and culture scope.
                     using (_EnterTenantScope(context))
@@ -1587,12 +1598,23 @@ internal sealed class JobsExecutionTaskHandler
                                 // Arm the monotonic timer AFTER _OpenAttemptAsync completed and BEFORE starting the
                                 // attempt task so the timer is guaranteed armed before user code runs and never starts
                                 // before the attempt row opens.
-                                using var attemptTimer = _timeProvider.CreateTimer(
-                                    static state => ((AttemptTimeoutState)state!).OnTimerFired(),
-                                    timeoutState,
-                                    attemptTimeout,
-                                    Timeout.InfiniteTimeSpan
-                                );
+                                ITimer attemptTimer;
+                                using (
+                                    _lifecycleHook?.EnterTimerScope(
+                                        context.JobId,
+                                        JobsLifecycleTimerKind.AttemptTimeout
+                                    )
+                                )
+                                {
+                                    attemptTimer = _timeProvider.CreateTimer(
+                                        static state => ((AttemptTimeoutState)state!).OnTimerFired(),
+                                        timeoutState,
+                                        attemptTimeout,
+                                        Timeout.InfiniteTimeSpan
+                                    );
+                                }
+
+                                using var attemptTimerScope = attemptTimer;
                                 _lifecycleHook?.OnAttemptTimeoutArmed(context.JobId, attemptTimeout);
 
                                 // Offload onto the ThreadPool (or a dedicated thread for LongRunning jobs, matching
@@ -1639,8 +1661,16 @@ internal sealed class JobsExecutionTaskHandler
                                             .Unwrap()
                                         : Task.Run(runAttemptAsync, CancellationToken.None);
 
-                                _ = await Task.WhenAny(attemptTask, timeoutState.WakeSignal.Task).ConfigureAwait(false);
-                                attemptTimer.Dispose();
+                                try
+                                {
+                                    _ = await Task.WhenAny(attemptTask, timeoutState.WakeSignal.Task)
+                                        .ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    attemptTimerScope.Dispose();
+                                    _lifecycleHook?.OnAttemptTimeoutCleared(context.JobId);
+                                }
 
                                 if (timeoutState.Outcome == AttemptTimeoutState.OutcomeRunning)
                                 {
@@ -1919,7 +1949,8 @@ internal sealed class JobsExecutionTaskHandler
             {
                 if (context.SettledByWorkflowDeadline)
                 {
-                    await stopRenewalAsync().ConfigureAwait(false);
+                    await _NotifyCommittedCancellationAsync(ex, context, cancellationRegistration, stopRenewalAsync)
+                        .ConfigureAwait(false);
                     return;
                 }
 
@@ -1978,11 +2009,8 @@ internal sealed class JobsExecutionTaskHandler
 
                     // The consumer hears about the cancellation only once it is the stored outcome, so a slow or
                     // throwing handler can neither delay nor replace it. #278: under the job's tenant and culture scope.
-                    using (_EnterTenantScope(context))
-                    using (_EnterCultureScope(context))
-                    {
-                        await _ObserveJobCancellationAsync(ex, context).ConfigureAwait(false);
-                    }
+                    await _NotifyCommittedCancellationAsync(ex, context, cancellationRegistration, stopRenewalAsync)
+                        .ConfigureAwait(false);
 
                     return;
                 }
@@ -2216,6 +2244,19 @@ internal sealed class JobsExecutionTaskHandler
                     {
                         context.MarkLeaseLost(JobsLeaseLossReason.CompletionRejected);
                     }
+                    else
+                    {
+                        await _NotifyCommittedCancellationAsync(
+                                new OperationCanceledException(
+                                    "Durable cancellation requested.",
+                                    fatalVerdict.Exception
+                                ),
+                                context,
+                                cancellationRegistration,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
+                    }
 
                     return;
                 }
@@ -2262,17 +2303,25 @@ internal sealed class JobsExecutionTaskHandler
                 var affected = await _TryWriteTerminalFailureAsync(context).ConfigureAwait(false);
                 if (affected == 0 && context.RequireNotCancelRequested)
                 {
+                    var refusedReason = fatalVerdict is not null
+                        ? "Durable cancellation requested before fatal failure write."
+                        : "Durable cancellation requested before execution timeout settled.";
                     var settledCancelled = await _TrySettleRefusedWriteAsCancelledAsync(
                             context,
-                            fatalVerdict is not null
-                                ? "Durable cancellation requested before fatal failure write."
-                                : "Durable cancellation requested before execution timeout settled.",
+                            refusedReason,
                             jobActivity,
                             stopRenewalAsync
                         )
                         .ConfigureAwait(false);
                     if (settledCancelled)
                     {
+                        await _NotifyCommittedCancellationAsync(
+                                new OperationCanceledException(refusedReason, failureException),
+                                context,
+                                cancellationRegistration,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
                         return;
                     }
                 }
@@ -2384,6 +2433,13 @@ internal sealed class JobsExecutionTaskHandler
         if (writtenStatus == JobStatus.Cancelled)
         {
             context.Status = JobStatus.Cancelled;
+            await _NotifyCommittedCancellationAsync(
+                    new OperationCanceledException("Durable cancellation requested.", deferral.Exception),
+                    context,
+                    cancellationRegistration,
+                    stopRenewalAsync: null
+                )
+                .ConfigureAwait(false);
             return;
         }
 
@@ -2785,6 +2841,29 @@ internal sealed class JobsExecutionTaskHandler
         );
     }
 
+    // Releases renewal and the completing registration before invoking user cancellation callbacks so a fast same-node
+    // requeue never collides with IsCompleting, and scopes the callback to the job's tenant and culture.
+    private async Task _NotifyCommittedCancellationAsync(
+        Exception exception,
+        JobExecutionState context,
+        JobsExecutionCancellationRegistration cancellationRegistration,
+        Func<Task>? stopRenewalAsync
+    )
+    {
+        if (stopRenewalAsync is not null)
+        {
+            await stopRenewalAsync().ConfigureAwait(false);
+        }
+
+        _cancellationRegistry.TryRemove(cancellationRegistration);
+
+        using (_EnterTenantScope(context))
+        using (_EnterCultureScope(context))
+        {
+            await _ObserveJobCancellationAsync(exception, context).ConfigureAwait(false);
+        }
+    }
+
     // The stop token is not passed: the Cancelled outcome is already stored, so only the timeout bounds the handler.
     private ValueTask _ObserveJobCancellationAsync(Exception exception, JobExecutionState context)
     {
@@ -3013,7 +3092,13 @@ internal sealed class JobsExecutionTaskHandler
             {
                 // Delay BEFORE the first renew: a job finishing within one cadence writes no renewal.
                 _lifecycleHook?.OnLeaseRenewalWaiting(context.JobId, _leaseRenewalInterval);
-                await _timeProvider.Delay(_leaseRenewalInterval, renewalLoopToken).ConfigureAwait(false);
+                Task renewalDelay;
+                using (_lifecycleHook?.EnterTimerScope(context.JobId, JobsLifecycleTimerKind.LeaseRenewal))
+                {
+                    renewalDelay = _timeProvider.Delay(_leaseRenewalInterval, renewalLoopToken);
+                }
+
+                await renewalDelay.ConfigureAwait(false);
 
                 var attemptedAt = _timeProvider.GetTimestamp();
                 var renewal = await _TryRenewLeaseAsync(context, answerTimeout, renewalLoopToken).ConfigureAwait(false);

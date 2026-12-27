@@ -23,13 +23,24 @@ internal static class JobsSeedId
     private const string _MarkerRoot = "headless.jobs.seed:";
 
     /// <summary>
-    /// Returns <paramref name="owner"/> when it can scope seed markers: not blank, and free of <c>:</c>, which would
-    /// let one owner's marker prefix match another owner's rows.
+    /// Returns <paramref name="owner"/> when it can scope seed markers: not blank, portable (no surrounding whitespace,
+    /// control characters, or invalid Unicode), and free of <c>:</c>, which would let one owner's marker prefix match
+    /// another owner's rows.
     /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="owner"/> is blank or contains <c>:</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="owner"/> is blank, contains non-portable characters, or contains <c>:</c>.
+    /// </exception>
     public static string ValidateOwner(string owner)
     {
         Argument.IsNotNullOrWhiteSpace(owner);
+
+        if (!JobContract.HasPortableCharacters(owner))
+        {
+            throw new ArgumentException(
+                "Seed owner must not contain surrounding whitespace, control characters, or invalid Unicode.",
+                nameof(owner)
+            );
+        }
 
         if (owner.Contains(':', StringComparison.Ordinal))
         {

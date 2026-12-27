@@ -39,25 +39,24 @@ internal static class CronOccurrenceGraphRangeSelector
         var futureDates = dates.Where(x => x > today).Order().ToArray();
 
         const int remainingSlots = MaxTotalDays - 1;
-        var emptyPastSlots = Math.Max(0, (remainingSlots - futureDates.Length) / 2);
-        var emptyFutureSlots = Math.Max(0, remainingSlots - pastDates.Length - emptyPastSlots);
+        var maxPastSlots = Math.Max(remainingSlots / 2, remainingSlots - futureDates.Length);
+        var selectedPast = pastDates.Length > maxPastSlots ? pastDates[^maxPastSlots..] : pastDates;
+        var maxFutureSlots = remainingSlots - selectedPast.Length;
+        var selectedFuture = futureDates.Length > maxFutureSlots ? futureDates[..maxFutureSlots] : futureDates;
 
-        var firstPastDate = pastDates.Length > 0 ? pastDates[0] : _AddDaysClamped(today, -1);
-        var lastFutureDate = futureDates.Length > 0 ? futureDates[^1] : _AddDaysClamped(today, 1);
+        var emptyPastSlots = Math.Max(0, ((remainingSlots - selectedFuture.Length) / 2) - selectedPast.Length);
+        var emptyFutureSlots = Math.Max(
+            0,
+            remainingSlots - selectedPast.Length - selectedFuture.Length - emptyPastSlots
+        );
 
-        var selectedDates = Enumerable
-            .Range(1, emptyPastSlots)
-            .Select(offset => _AddDaysClamped(firstPastDate, -offset))
-            .Concat(pastDates)
-            .Append(today)
-            .Concat(futureDates)
-            .Concat(Enumerable.Range(1, emptyFutureSlots).Select(offset => _AddDaysClamped(lastFutureDate, offset)))
-            .Distinct()
-            .Order()
-            .Take(MaxTotalDays)
-            .ToArray();
+        var pastAnchor = selectedPast.Length > 0 ? selectedPast[0] : today;
+        var futureAnchor = selectedFuture.Length > 0 ? selectedFuture[^1] : today;
 
-        return new CronOccurrenceGraphRange(selectedDates[0], selectedDates[^1]);
+        return new CronOccurrenceGraphRange(
+            _AddDaysClamped(pastAnchor, -emptyPastSlots),
+            _AddDaysClamped(futureAnchor, emptyFutureSlots)
+        );
     }
 
     private static DateTime _AddDaysClamped(DateTime date, int days)

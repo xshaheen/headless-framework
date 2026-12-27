@@ -652,11 +652,301 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         renewalCalls.Should().Be(1, "workflows without a deadline must pay zero extra renewal round trips on retry");
     }
 
+    [Fact]
+    public async Task should_clear_cancellation_registration_before_idle_release_writes()
+    {
+        // Case 1: join waiting for an incomplete branch releases back to Idle.
+        await using var joinHarness = new HandlerHarness();
+        var joinId = Guid.NewGuid();
+        var join = _Job("orders.join", RunCondition.OnSuccess, (_, _, _) => Task.CompletedTask);
+        join.JobId = joinId;
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        join.WorkflowId = Guid.NewGuid();
+        joinHarness
+            .Manager.GetJoinBranchesAsync(joinId, Arg.Any<CancellationToken>())
+            .Returns(
+                Task.FromResult<JobJoinBranch[]>([
+                    new JobJoinBranch(Guid.NewGuid(), "orders.branch", JobStatus.InProgress),
+                ])
+            );
+
+        JobsExecutionCancellationRegistration? joinReclaim = null;
+        using var joinReclaimCts = new CancellationTokenSource();
+        joinHarness
+            .Manager.UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var updated = call.Arg<JobExecutionState>();
+                if (updated.JobId == joinId && updated.Status == JobStatus.Idle)
+                {
+                    joinReclaim = joinHarness.CancellationRegistry.Register(
+                        joinReclaimCts,
+                        new JobExecutionState { JobId = joinId, FunctionName = join.FunctionName }
+                    );
+                }
+
+                return Task.FromResult(1);
+            });
+
+        await joinHarness.ExecuteAsync(join);
+
+        joinReclaim.Should().NotBeNull();
+        joinReclaim!.Cause.Should().Be(JobsExecutionCancellationCause.None);
+        joinHarness.CancellationRegistry.IsCurrent(joinReclaim).Should().BeTrue();
+        joinHarness.CancellationRegistry.TryRemove(joinReclaim);
+
+        // Case 2: unregistered function releases back to Idle.
+        await using var unregisteredHarness = new HandlerHarness();
+        var unregisteredId = Guid.NewGuid();
+        var unregistered = _Job("orders.missing", RunCondition.OnSuccess, null!);
+        unregistered.JobId = unregisteredId;
+
+        JobsExecutionCancellationRegistration? unregisteredReclaim = null;
+        using var unregisteredReclaimCts = new CancellationTokenSource();
+        unregisteredHarness
+            .Manager.UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var updated = call.Arg<JobExecutionState>();
+                if (updated.JobId == unregisteredId && updated.Status == JobStatus.Idle)
+                {
+                    unregisteredReclaim = unregisteredHarness.CancellationRegistry.Register(
+                        unregisteredReclaimCts,
+                        new JobExecutionState { JobId = unregisteredId, FunctionName = unregistered.FunctionName }
+                    );
+                }
+
+                return Task.FromResult(1);
+            });
+
+        await unregisteredHarness.ExecuteAsync(unregistered);
+
+        unregisteredReclaim.Should().NotBeNull();
+        unregisteredReclaim!.Cause.Should().Be(JobsExecutionCancellationCause.None);
+        unregisteredHarness.CancellationRegistry.IsCurrent(unregisteredReclaim).Should().BeTrue();
+        unregisteredHarness.CancellationRegistry.TryRemove(unregisteredReclaim);
+    }
+
+    [Fact]
+    public async Task should_clear_cancellation_registration_before_exhausted_and_cancellation_callbacks()
+    {
+        // Case 1: crash-recovery exhaustion callback sees no stale IsCompleting registration.
+        JobsExecutionCancellationRegistration? exhaustedReclaim = null;
+        using var exhaustedReclaimCts = new CancellationTokenSource();
+        var exhaustedRegistry = new JobsExecutionCancellationRegistry();
+        await using var exhaustedHarness = new HandlerHarness(
+            cancellationRegistry: exhaustedRegistry,
+            retryOptions: new JobsRetryOptions
+            {
+                OnExhausted = (ctx, _) =>
+                {
+                    exhaustedReclaim = exhaustedRegistry.Register(
+                        exhaustedReclaimCts,
+                        new JobExecutionState { JobId = ctx.JobId, FunctionName = ctx.FunctionName }
+                    );
+                    return Task.CompletedTask;
+                },
+            }
+        );
+        var exhaustedJob = _Job("orders.exhausted", RunCondition.OnSuccess, (_, _, _) => Task.CompletedTask);
+        exhaustedJob.Retries = 1;
+        exhaustedJob.RetryCount = 2;
+
+        await exhaustedHarness.ExecuteAsync(exhaustedJob);
+
+        exhaustedReclaim.Should().NotBeNull();
+        exhaustedReclaim!.Cause.Should().Be(JobsExecutionCancellationCause.None);
+        exhaustedRegistry.IsCurrent(exhaustedReclaim).Should().BeTrue();
+        exhaustedRegistry.TryRemove(exhaustedReclaim);
+
+        // Case 2: durable cancellation HandleCanceledExceptionAsync sees no stale IsCompleting registration.
+        JobsExecutionCancellationRegistration? cancelReclaim = null;
+        using var cancelReclaimCts = new CancellationTokenSource();
+        var cancelRegistry = new JobsExecutionCancellationRegistry();
+        var exceptionHandler = Substitute.For<IJobExceptionHandler>();
+        exceptionHandler
+            .HandleCanceledExceptionAsync(
+                Arg.Any<Exception>(),
+                Arg.Any<Guid>(),
+                Arg.Any<JobType>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                cancelReclaim = cancelRegistry.Register(
+                    cancelReclaimCts,
+                    new JobExecutionState { JobId = call.Arg<Guid>(), FunctionName = "orders.cancelled" }
+                );
+                return Task.CompletedTask;
+            });
+        await using var cancelHarness = new HandlerHarness(cancellationRegistry: cancelRegistry, configureServices: s =>
+            s.AddSingleton(exceptionHandler)
+        );
+        var cancelJob = _Job("orders.cancelled", RunCondition.OnSuccess, async (_, context, ct) =>
+        {
+            cancelRegistry.TrySignalDurableCancellation(_CurrentRegistration(cancelRegistry, context.Id));
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        });
+
+        await cancelHarness.ExecuteAsync(cancelJob);
+
+        cancelReclaim.Should().NotBeNull();
+        cancelReclaim!.Cause.Should().Be(JobsExecutionCancellationCause.None);
+        cancelRegistry.IsCurrent(cancelReclaim).Should().BeTrue();
+        cancelRegistry.TryRemove(cancelReclaim);
+    }
+
+    [Fact]
+    public async Task should_invoke_handle_canceled_exception_for_all_running_cancelled_settlement_paths()
+    {
+        // Path 1: JobContext.Fail / fatal verdict while DurableCancellation is active.
+        var handler1 = Substitute.For<IJobExceptionHandler>();
+        var registry1 = new JobsExecutionCancellationRegistry();
+        await using var h1 = new HandlerHarness(cancellationRegistry: registry1, configureServices: s =>
+            s.AddSingleton(handler1)
+        );
+        var job1 = _Job("orders.fatal-cancel", RunCondition.OnSuccess, (_, context, _) =>
+        {
+            registry1.TrySignalDurableCancellation(_CurrentRegistration(registry1, context.Id));
+            context.Fail("fatal during cancel");
+            return Task.CompletedTask;
+        });
+
+        await h1.ExecuteAsync(job1);
+
+        job1.Status.Should().Be(JobStatus.Cancelled);
+        await handler1
+            .Received(1)
+            .HandleCanceledExceptionAsync(
+                Arg.Any<OperationCanceledException>(),
+                job1.JobId,
+                JobType.TimeJob,
+                Arg.Any<CancellationToken>()
+            );
+
+        // Path 2: Fatal failure write refused by RequireNotCancelRequested and settled Cancelled.
+        var handler2 = Substitute.For<IJobExceptionHandler>();
+        await using var h2 = new HandlerHarness(configureServices: s => s.AddSingleton(handler2));
+        var job2 = _Job("orders.refused-fatal", RunCondition.OnSuccess, (_, context, _) =>
+        {
+            context.Fail("fatal refused by cancel");
+            return Task.CompletedTask;
+        });
+        h2.Manager.UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var updated = call.Arg<JobExecutionState>();
+                return Task.FromResult(updated.Status == JobStatus.Failed && updated.RequireNotCancelRequested ? 0 : 1);
+            });
+        h2.Manager.IsTimeJobCancellationRequestedAsync(job2.JobId, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<bool?>(true));
+
+        await h2.ExecuteAsync(job2);
+
+        job2.Status.Should().Be(JobStatus.Cancelled);
+        await handler2
+            .Received(1)
+            .HandleCanceledExceptionAsync(
+                Arg.Any<OperationCanceledException>(),
+                job2.JobId,
+                JobType.TimeJob,
+                Arg.Any<CancellationToken>()
+            );
+
+        // Path 3: Deferred retry write returns JobStatus.Cancelled from the store.
+        var handler3 = Substitute.For<IJobExceptionHandler>();
+        await using var h3 = new HandlerHarness(configureServices: s => s.AddSingleton(handler3));
+        var job3 = _Job("orders.deferred-cancel", RunCondition.OnSuccess, (_, _, _) =>
+            throw new InvalidOperationException("transient")
+        );
+        job3.Retries = 1;
+        job3.RetryDelays = [TimeSpan.FromSeconds(30)];
+        h3.Manager.RescheduleRetryAsync(
+                Arg.Any<JobExecutionState>(),
+                Arg.Any<int>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromResult<JobStatus?>(JobStatus.Cancelled));
+
+        await h3.ExecuteAsync(job3);
+
+        job3.Status.Should().Be(JobStatus.Cancelled);
+        await handler3
+            .Received(1)
+            .HandleCanceledExceptionAsync(
+                Arg.Any<OperationCanceledException>(),
+                job3.JobId,
+                JobType.TimeJob,
+                Arg.Any<CancellationToken>()
+            );
+
+        // Path 4: Workflow deadline expiration settled during retry backoff.
+        var handler4 = Substitute.For<IJobExceptionHandler>();
+        await using var h4 = new HandlerHarness(configureServices: s => s.AddSingleton(handler4));
+        var job4 = _Job("orders.deadline-cancel", RunCondition.OnSuccess, (_, _, _) =>
+            throw new InvalidOperationException("transient")
+        );
+        job4.WorkflowId = Guid.NewGuid();
+        job4.Retries = 1;
+        job4.RetryDelays = [TimeSpan.Zero];
+        h4.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                Task.FromResult(
+                    new JobLeaseRenewalResult(
+                        Renewed: true,
+                        CancellationRequested: false,
+                        DeadlineExpired: false,
+                        HasWorkflowDeadline: true
+                    )
+                ),
+                Task.FromResult(
+                    new JobLeaseRenewalResult(
+                        Renewed: true,
+                        CancellationRequested: false,
+                        DeadlineExpired: true,
+                        HasWorkflowDeadline: true
+                    )
+                )
+            );
+        h4.Manager.SettleDeadlineExpiredMemberAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call => Task.FromResult(new[] { call.Arg<JobExecutionState>().JobId }));
+
+        await h4.ExecuteAsync(job4);
+
+        job4.Status.Should().Be(JobStatus.Cancelled);
+        await handler4
+            .Received(1)
+            .HandleCanceledExceptionAsync(
+                Arg.Any<OperationCanceledException>(),
+                job4.JobId,
+                JobType.TimeJob,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    private static JobsExecutionCancellationRegistration _CurrentRegistration(
+        JobsExecutionCancellationRegistry registry,
+        Guid jobId
+    )
+    {
+        var dict = (System.Collections.Concurrent.ConcurrentDictionary<Guid, JobsExecutionCancellationRegistration>)
+            typeof(JobsExecutionCancellationRegistry)
+                .GetField(
+                    "_registrations",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+                )!
+                .GetValue(registry)!;
+        return dict[jobId];
+    }
+
     private sealed class HandlerHarness : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
 
         public IInternalJobManager Manager { get; }
+
+        public JobsExecutionCancellationRegistry CancellationRegistry { get; }
 
         public JobsExecutionTaskHandler Handler { get; }
 
@@ -665,10 +955,12 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             IJobsInstrumentation? instrumentation = null,
             SchedulerOptionsBuilder? options = null,
             JobsRetryOptions? retryOptions = null,
-            Action<IServiceCollection>? configureServices = null
+            Action<IServiceCollection>? configureServices = null,
+            JobsExecutionCancellationRegistry? cancellationRegistry = null
         )
         {
             Manager = _HealthyManager();
+            CancellationRegistry = cancellationRegistry ?? new JobsExecutionCancellationRegistry();
             var services = new ServiceCollection().AddSingleton(Manager);
             if (instrumentation is not null)
             {
@@ -677,7 +969,15 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
 
             configureServices?.Invoke(services);
             _services = services.BuildServiceProvider();
-            Handler = _CreateHandler(_services, Manager, registry, instrumentation, options, retryOptions);
+            Handler = _CreateHandler(
+                _services,
+                Manager,
+                registry,
+                instrumentation,
+                options,
+                retryOptions,
+                cancellationRegistry: CancellationRegistry
+            );
         }
 
         public Task ExecuteAsync(JobExecutionState root) =>
@@ -704,7 +1004,8 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         IJobsInstrumentation? instrumentation = null,
         SchedulerOptionsBuilder? options = null,
         JobsRetryOptions? retryOptions = null,
-        TimeProvider? time = null
+        TimeProvider? time = null,
+        JobsExecutionCancellationRegistry? cancellationRegistry = null
     )
     {
         var effectiveRegistry = registry ?? JobFunctionRegistryBuilder.Build([], [], []);
@@ -714,7 +1015,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             instrumentation ?? Substitute.For<IJobsInstrumentation>(),
             manager,
             effectiveRegistry,
-            new JobsExecutionCancellationRegistry(),
+            cancellationRegistry ?? new JobsExecutionCancellationRegistry(),
             options ?? new SchedulerOptionsBuilder(),
             NullLogger<JobsExecutionTaskHandler>.Instance,
             new JobsFunctionTagBound(effectiveRegistry),

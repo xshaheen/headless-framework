@@ -2663,7 +2663,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (result.WakeScheduler)
         {
-            _WakeSchedulerFor(timeProvider.GetUtcNow());
+            // Wake unconditionally rather than passing this node's clock to RestartIfNeeded, which compares in the
+            // store's clock domain and would drop the wake on a node ahead of the store.
+            serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
         }
 
         return result;

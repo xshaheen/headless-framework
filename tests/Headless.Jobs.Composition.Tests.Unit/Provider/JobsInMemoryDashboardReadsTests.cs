@@ -848,6 +848,195 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         (await store.GetTimeJobByIdAsync(join.Id, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_keep_today_and_recent_runs_in_cron_graph_range_and_clamp_calendar_bounds()
+    {
+        // given
+        var store = _Create();
+        var manyPast = await _AddCronJobAsync(store, "report.many-past");
+        var emptyCron = await _AddCronJobAsync(store, "report.empty");
+        var today = _Now.UtcDateTime.Date;
+
+        for (var daysAgo = 1; daysAgo <= 10; daysAgo++)
+        {
+            await _AddOccurrenceAsync(
+                store,
+                manyPast,
+                JobStatus.Succeeded,
+                new DateTimeOffset(today.AddDays(-daysAgo), TimeSpan.Zero).AddHours(6)
+            );
+        }
+
+        await _AddOccurrenceAsync(
+            store,
+            manyPast,
+            JobStatus.Failed,
+            new DateTimeOffset(today, TimeSpan.Zero).AddHours(6)
+        );
+
+        // when
+        var manyPastCounts = await store.GetCronOccurrenceGraphStatusCountsAsync(manyPast.Id, today, AbortToken);
+        var emptyCounts = await store.GetCronOccurrenceGraphStatusCountsAsync(emptyCron.Id, today, AbortToken);
+        var minBoundCounts = await store.GetCronOccurrenceGraphStatusCountsAsync(
+            emptyCron.Id,
+            DateTime.SpecifyKind(DateTime.MinValue.Date, DateTimeKind.Utc),
+            AbortToken
+        );
+        var maxBoundCounts = await store.GetCronOccurrenceGraphStatusCountsAsync(
+            emptyCron.Id,
+            DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Utc),
+            AbortToken
+        );
+
+        // then
+        var manyPastBoundaries = manyPastCounts.Where(x => x.IsRangeBoundary).Select(x => x.Date).Order().ToArray();
+        manyPastBoundaries.Should().Equal(today.AddDays(-10), today.AddDays(3));
+        manyPastCounts.Should().Contain(x => !x.IsRangeBoundary && x.Date == today && x.Status == JobStatus.Failed);
+        manyPastCounts.Where(x => !x.IsRangeBoundary).Sum(x => x.Count).Should().Be(11);
+
+        var emptyBoundaries = emptyCounts.Where(x => x.IsRangeBoundary).Select(x => x.Date).Order().ToArray();
+        emptyBoundaries.Should().Equal(today.AddDays(-6), today.AddDays(7));
+        ((emptyBoundaries[1] - emptyBoundaries[0]).Days + 1).Should().Be(14);
+
+        minBoundCounts
+            .Where(x => x.IsRangeBoundary)
+            .Select(x => x.Date)
+            .Order()
+            .Should()
+            .Equal(DateTime.MinValue.Date, DateTime.MinValue.Date.AddDays(7));
+        maxBoundCounts
+            .Where(x => x.IsRangeBoundary)
+            .Select(x => x.Date)
+            .Order()
+            .Should()
+            .Equal(DateTime.MaxValue.Date.AddDays(-6), DateTime.MaxValue.Date);
+    }
+
+    [Fact]
+    public async Task should_handle_empty_and_non_positive_page_sizes_in_pagination_result_and_in_memory_pages()
+    {
+        // given
+        var store = _Create();
+        var zeroSizeResult = new PaginationResult<int>
+        {
+            Items = [],
+            TotalCount = 5,
+            PageNumber = 1,
+            PageSize = 0,
+        };
+        var negativeSizeResult = new PaginationResult<int>
+        {
+            Items = [],
+            TotalCount = 5,
+            PageNumber = 1,
+            PageSize = -10,
+        };
+        var emptyResult = new PaginationResult<int>
+        {
+            Items = [],
+            TotalCount = 0,
+            PageNumber = 1,
+            PageSize = 20,
+        };
+
+        // when
+        var emptyTimePage = await store.GetTimeJobsPaginatedAsync(null, pageNumber: 0, pageSize: 0, AbortToken);
+        var emptyCronPage = await store.GetCronJobsPaginatedAsync(null, pageNumber: 0, pageSize: -1, AbortToken);
+        var emptyOccurrencePage = await store.GetAllCronJobOccurrencesPaginatedAsync(
+            null,
+            pageNumber: 0,
+            pageSize: 0,
+            AbortToken
+        );
+
+        // then
+        zeroSizeResult.TotalPages.Should().Be(0);
+        zeroSizeResult.HasNextPage.Should().BeFalse();
+        zeroSizeResult.FirstItemIndex.Should().Be(0);
+        zeroSizeResult.LastItemIndex.Should().Be(0);
+
+        negativeSizeResult.TotalPages.Should().Be(0);
+        negativeSizeResult.HasNextPage.Should().BeFalse();
+        negativeSizeResult.FirstItemIndex.Should().Be(0);
+        negativeSizeResult.LastItemIndex.Should().Be(0);
+
+        emptyResult.TotalPages.Should().Be(0);
+        emptyResult.FirstItemIndex.Should().Be(0);
+        emptyResult.LastItemIndex.Should().Be(0);
+
+        emptyTimePage.PageNumber.Should().Be(1);
+        emptyTimePage.PageSize.Should().Be(1);
+        emptyTimePage.FirstItemIndex.Should().Be(0);
+        emptyTimePage.LastItemIndex.Should().Be(0);
+
+        emptyCronPage.PageNumber.Should().Be(1);
+        emptyCronPage.PageSize.Should().Be(1);
+        emptyOccurrencePage.PageNumber.Should().Be(1);
+        emptyOccurrencePage.PageSize.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData((JobRunKind)0)]
+    [InlineData((JobRunKind)99)]
+    public void should_refuse_formatting_an_undefined_job_operation_cursor_kind(JobRunKind invalidKind)
+    {
+        // given
+        var cursor = new JobOperationCursor(invalidKind, Guid.NewGuid());
+
+        // when
+        var act = () => cursor.ToString();
+
+        // then
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_clamp_overview_figure_windows_at_min_value_and_normalize_offset()
+    {
+        // given
+        var store = _Create();
+        var nearMin = DateTimeOffset.MinValue.AddHours(10);
+        var localNow = _Now.ToOffset(TimeSpan.FromHours(2));
+        await _AddTimeJobAsync(store, JobStatus.Succeeded, _Base, executedAt: _Now.AddHours(-1));
+
+        // when
+        var minFigures = await _Store(store)
+            .GetJobOverviewFiguresAsync(DateTimeOffset.MinValue, TimeSpan.FromMinutes(1), AbortToken);
+        var nearMinFigures = await _Store(store)
+            .GetJobOverviewFiguresAsync(nearMin, TimeSpan.FromMinutes(1), AbortToken);
+        var localFigures = await _Store(store)
+            .GetJobOverviewFiguresAsync(localNow, TimeSpan.FromMinutes(1), AbortToken);
+
+        // then
+        minFigures.Current.Should().Be(new JobRunWindowFigures(Succeeded: 0, Failed: 0, Late: 0));
+        minFigures.Previous.Should().Be(new JobRunWindowFigures(Succeeded: 0, Failed: 0, Late: 0));
+        nearMinFigures.Current.Should().Be(new JobRunWindowFigures(Succeeded: 0, Failed: 0, Late: 0));
+        nearMinFigures.Previous.Should().Be(new JobRunWindowFigures(Succeeded: 0, Failed: 0, Late: 0));
+        localFigures.Current.Succeeded.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_count_full_inclusive_utc_calendar_days_when_daily_status_bounds_have_time_of_day()
+    {
+        // given
+        var store = _Create();
+        var cron = await _AddCronJobAsync(store, "report.daily");
+        var day = _Now.UtcDateTime.Date;
+        await _AddTimeJobAsync(store, JobStatus.Succeeded, new DateTimeOffset(day, TimeSpan.Zero).AddHours(3));
+        await _AddOccurrenceAsync(store, cron, JobStatus.Failed, new DateTimeOffset(day, TimeSpan.Zero).AddHours(4));
+        var midday = DateTime.SpecifyKind(day.AddHours(12), DateTimeKind.Utc);
+
+        // when
+        var timeCounts = await store.GetTimeJobDailyStatusCountsAsync(midday, midday, AbortToken);
+        var allCronCounts = await store.GetCronOccurrenceDailyStatusCountsAsync(midday, midday, AbortToken);
+        var singleCronCounts = await store.GetCronOccurrenceDailyStatusCountsAsync(cron.Id, midday, midday, AbortToken);
+
+        // then
+        timeCounts.Should().ContainSingle().Which.Should().Be((day, JobStatus.Succeeded, 1));
+        allCronCounts.Should().ContainSingle().Which.Should().Be((day, JobStatus.Failed, 1));
+        singleCronCounts.Should().ContainSingle().Which.Should().Be((day, JobStatus.Failed, 1));
+    }
+
     private static JobOperationScope _Scope(JobOperationKind kind, DateTimeOffset highWater)
     {
         return new JobOperationScope

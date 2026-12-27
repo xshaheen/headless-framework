@@ -166,6 +166,53 @@ internal static class JobValidator
                 )
             );
         }
+
+        if (!_IsValidContractVersion(values.ContractVersion))
+        {
+            diagnostics.Add(
+                DiagnosticInfo.Create(
+                    DiagnosticDescriptors.InvalidContractVersion,
+                    attributeLocation,
+                    values.ContractVersion,
+                    className,
+                    SourceGeneratorConstants.ContractVersionMaxLength
+                )
+            );
+        }
+    }
+
+    private static bool _IsValidContractVersion(string version)
+    {
+        if (
+            string.IsNullOrWhiteSpace(version)
+            || version.Length > SourceGeneratorConstants.ContractVersionMaxLength
+            || char.IsWhiteSpace(version[0])
+            || char.IsWhiteSpace(version[version.Length - 1])
+        )
+        {
+            return false;
+        }
+
+        for (var i = 0; i < version.Length; i++)
+        {
+            var c = version[i];
+            if (char.IsControl(c))
+            {
+                return false;
+            }
+
+            if (char.IsSurrogate(c))
+            {
+                if (!char.IsHighSurrogate(c) || i + 1 == version.Length || !char.IsLowSurrogate(version[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

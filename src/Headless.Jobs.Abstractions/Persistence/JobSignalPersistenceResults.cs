@@ -153,7 +153,7 @@ public sealed record JobUnmatchedSignalCursor
     /// <summary>Store-clock UTC instant when the last row on the previous page was received.</summary>
     public required DateTimeOffset ReceivedAt { get; init; }
 
-    /// <summary>Canonical scope key (<c>system</c> or <c>tenant:{id}</c>) tie-breaker.</summary>
+    /// <summary>Canonical scope key (<c>S</c> for system scope, or <c>T:{tenant-id}</c> for tenant scope) tie-breaker.</summary>
     public required string ScopeKey { get; init; }
 
     /// <summary>Ordinal signal name tie-breaker.</summary>
