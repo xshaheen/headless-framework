@@ -260,7 +260,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         var coordinated = _TryCaptureCoordinatedContext(
             unitOfWork,
             entity.Function,
-            requireSavepoints: idempotency is not null
+            idempotency is not null ? CoordinatedContextValidation.Idempotency : CoordinatedContextValidation.None
         );
         using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.TimeJob, entity.Function);
         var traceParent = JobTraceParent.Capture(scheduleActivity);
@@ -622,7 +622,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken
     )
     {
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, entity.Function, requireSavepoints: false);
+        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, entity.Function, CoordinatedContextValidation.None);
         var now = timeProvider.GetUtcNow();
         _StampJob(entity, now, assignId: true);
 
@@ -1369,7 +1369,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         var coordinated = _TryCaptureCoordinatedContext(
             unitOfWork,
             $"time-job batch ({entities.Count})",
-            requireSavepoints: false
+            CoordinatedContextValidation.None
         );
 
         // One span for the batch: the rows share the single call that scheduled them.
@@ -1505,7 +1505,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         var coordinated = _TryCaptureCoordinatedContext(
             unitOfWork,
             $"cron-job batch ({entities.Count})",
-            requireSavepoints: false
+            CoordinatedContextValidation.None
         );
         var validEntities = new List<TCronJob>();
         List<string>? errors = null;

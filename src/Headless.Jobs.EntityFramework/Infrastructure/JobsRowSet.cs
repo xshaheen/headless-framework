@@ -168,15 +168,32 @@ internal sealed class JobsRowSet
             return milliseconds == 0 ? now : $"({now} + {ms} * interval '1 millisecond')";
         }
 
-        // DATEADD takes an int, so a long offset is split into whole seconds and the remaining milliseconds.
-        var sqlServerNow =
-            milliseconds == 0
-                ? "SYSUTCDATETIME()"
-                : "DATEADD(millisecond, "
-                    + (milliseconds % 1000).ToString(CultureInfo.InvariantCulture)
-                    + ", DATEADD(second, "
-                    + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture)
-                    + ", SYSUTCDATETIME()))";
+        // DATEADD takes a 32-bit int, so large offsets split into whole days, remaining seconds, and milliseconds.
+        var sqlServerNow = "SYSUTCDATETIME()";
+        if (milliseconds != 0)
+        {
+            const long millisecondsPerDay = 86_400_000L;
+            var days = milliseconds / millisecondsPerDay;
+            var subDayMilliseconds = milliseconds % millisecondsPerDay;
+            var seconds = subDayMilliseconds / 1000;
+            var remainingMilliseconds = subDayMilliseconds % 1000;
+
+            if (days != 0)
+            {
+                sqlServerNow = $"DATEADD(day, {days.ToString(CultureInfo.InvariantCulture)}, {sqlServerNow})";
+            }
+
+            if (seconds != 0)
+            {
+                sqlServerNow = $"DATEADD(second, {seconds.ToString(CultureInfo.InvariantCulture)}, {sqlServerNow})";
+            }
+
+            if (remainingMilliseconds != 0)
+            {
+                sqlServerNow =
+                    $"DATEADD(millisecond, {remainingMilliseconds.ToString(CultureInfo.InvariantCulture)}, {sqlServerNow})";
+            }
+        }
 
         return isDateTimeOffset ? $"TODATETIMEOFFSET({sqlServerNow}, 0)" : sqlServerNow;
     }

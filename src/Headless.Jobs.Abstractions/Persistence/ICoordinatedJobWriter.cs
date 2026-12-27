@@ -13,6 +13,15 @@ namespace Headless.Jobs;
 /// </summary>
 internal readonly record struct KeyedJobWriteResult(JobScheduleResult Result, Guid? ReplacedRunId = null);
 
+/// <summary>Feature-specific relational prerequisites checked when capturing a coordinated unit of work.</summary>
+internal enum CoordinatedContextValidation
+{
+    None = 0,
+    Keyed = 1,
+    Idempotency = 2,
+    Signal = 3,
+}
+
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
 /// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}" />: only the relational (EF Core) provider implements
@@ -34,7 +43,10 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     where TCronJob : CronJobEntity, new()
 {
     /// <summary>Validates actual configured database compatibility and exact live caller handles before middleware.</summary>
-    void ValidateContext(IRelationalUnitOfWorkResource relationalResource, bool requireSavepoints = false);
+    void ValidateContext(
+        IRelationalUnitOfWorkResource relationalResource,
+        CoordinatedContextValidation validation = CoordinatedContextValidation.None
+    );
 
     /// <summary>
     /// Executes the idempotent enqueue inside the caller transaction: reserves the key and inserts the job, or

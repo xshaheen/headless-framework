@@ -200,7 +200,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         (await store.GetTimeJobByIdAsync(childId, ct))!.Status.Should().Be(JobStatus.Idle);
 
         // 2. Also prove ApplyParentTerminalRunConditionsAsync(null) with an OnDecision child AND
-        //    RecoverStrandedWorkflowWaitsAsync on an unarmed Reserved wait both refuse to skip after retry!
+        //    PrepareStrandedWorkflowWaitsAsync on an unarmed Reserved wait both refuse to skip after retry!
         var decWfId = Guid.NewGuid();
         var decChildId = Guid.NewGuid();
         var waitChildId = Guid.NewGuid();
@@ -350,7 +350,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         (await store.GetTimeJobByIdAsync(decChildId, ct))!.Status.Should().Be(JobStatus.Idle);
         (await store.GetTimeJobByIdAsync(waitChildId, ct))!.Status.Should().Be(JobStatus.Idle);
 
-        // 3. Also prove RecoverStrandedWorkflowWaitsAsync specifically refuses to skip an unarmed wait after retry.
+        // 3. Also prove PrepareStrandedWorkflowWaitsAsync specifically refuses to skip an unarmed wait after retry.
         var waitOnlyWfId = Guid.NewGuid();
         var waitOnlyChildId = Guid.NewGuid();
         var waitOnlyCompId = Guid.NewGuid();

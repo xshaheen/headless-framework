@@ -31,7 +31,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         var batch = () => sut.Time.AddBatchAsync([root], AbortToken);
         await batch.Should().ThrowAsync<InvalidOperationException>().WithMessage(_NoRelationalResourceRefusal);
         middlewareCalls.Should().Be(0);
-        sut.Writer.DidNotReceive().ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<bool>());
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
         await sut
             .Persistence.DidNotReceive()
             .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
@@ -51,7 +52,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
             }
         );
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true);
-        sut.Writer.When(writer => writer.ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), keyed))
+        var validation = keyed ? CoordinatedContextValidation.Keyed : CoordinatedContextValidation.None;
+        sut.Writer.When(writer => writer.ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), validation))
             .Do(_ => throw new NotSupportedException("configured capability rejected"));
         var candidate = _FutureTimeJob();
         Func<Task> write = keyed
@@ -182,7 +184,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         var batch = () => sut.Cron.AddBatchAsync([_CronJob(), _CronJob()], AbortToken);
         await batch.Should().ThrowAsync<InvalidOperationException>().WithMessage(_NoRelationalResourceRefusal);
         middlewareCalls.Should().Be(0);
-        sut.Writer.DidNotReceive().ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<bool>());
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
         await sut
             .Persistence.DidNotReceive()
             .InsertCronJobsAsync(
@@ -237,7 +240,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         await viaCron.Should().ThrowAsync<InvalidOperationException>().WithMessage("*completed*");
 
         middlewareCalls.Should().Be(0);
-        sut.Writer.DidNotReceive().ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<bool>());
+        sut.Writer.DidNotReceive()
+            .ValidateContext(Arg.Any<IRelationalUnitOfWorkResource>(), Arg.Any<CoordinatedContextValidation>());
         sut.Coordinator!.OnCommitCount.Should().Be(0);
     }
 

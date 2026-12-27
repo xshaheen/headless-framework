@@ -255,6 +255,62 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
     }
 
     [Fact]
+    public async Task cancelled_signal_sweep_and_workflow_purge_throw_operation_canceled_exception()
+    {
+        var ct = AbortToken;
+        await using var host = await StartHostAsync("sweep-cancel", ct);
+        await _SeedExpiredReplyAsync(host, ct);
+        await SeedExpiredWorkflowAsync(host, Past, ct);
+
+        await _AssertCancelledWhileTableLockedAsync(
+            await TableAsync<JobSignalKeyEntity>(host, ct),
+            async token => _ = await host.Persistence.SweepExpiredSignalKeysAsync(10, token),
+            ct
+        );
+
+        await _AssertCancelledWhileTableLockedAsync(
+            await TableAsync<JobWorkflowInstanceEntity>(host, ct),
+            async token => _ = await host.Persistence.PurgeExpiredWorkflowsAsync(50, token),
+            ct
+        );
+    }
+
+    private async Task _AssertCancelledWhileTableLockedAsync(
+        string table,
+        Func<CancellationToken, Task> sweepAsync,
+        CancellationToken ct
+    )
+    {
+        await using var blocker = (SqlConnection)Fixture.CreateConnection();
+        await blocker.OpenAsync(ct);
+        await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync(ct);
+        int spid;
+        await using (var lockCommand = blocker.CreateCommand())
+        {
+            lockCommand.Transaction = transaction;
+            lockCommand.CommandText = $"""
+                SELECT @@SPID;
+                SELECT TOP (1) 1 FROM {table} WITH (TABLOCKX, HOLDLOCK);
+                """;
+            spid = Convert.ToInt32(
+                await lockCommand.ExecuteScalarAsync(ct),
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var sweepTask = sweepAsync(cts.Token);
+        await WaitUntilBlockedByAsync(spid, ct);
+        await cts.CancelAsync();
+
+        var act = () => sweepTask;
+        var ex = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        ex.InnerException.Should().BeOfType<SqlException>();
+
+        await transaction.RollbackAsync(ct);
+    }
+
+    [Fact]
     public async Task idempotency_sweep_deletes_every_batch_around_a_locked_reservation()
     {
         var ct = AbortToken;
@@ -547,7 +603,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
 
         using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var running = sweep();
-        var blocked = _WaitUntilBlockedByAsync(writer.ServerProcessId, watch.Token);
+        var blocked = WaitUntilBlockedByAsync(writer.ServerProcessId, watch.Token);
         var waiting = await Task.WhenAny(running, blocked) == blocked ? await blocked : null;
         await watch.CancelAsync();
         await updateAsync(moveIndexEntry);
@@ -714,7 +770,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct);
 
     // Returns the statement that waits, so a failure names it.
-    private async Task<string?> _WaitUntilBlockedByAsync(int blockingSpid, CancellationToken ct)
+    protected async Task<string?> WaitUntilBlockedByAsync(int blockingSpid, CancellationToken ct)
     {
         string? statement = null;
         await Eventually.UntilAsync(

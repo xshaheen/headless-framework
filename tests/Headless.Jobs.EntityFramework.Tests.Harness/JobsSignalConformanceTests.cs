@@ -716,6 +716,58 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task early_reply_attach_preserves_max_length_expected_version()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("sig-maxver", ct);
+
+        var maxVersion = "v" + new string('1', JobContract.VersionMaxLength - 1);
+        var key = new JobSignalKey<PaymentReceipt>(JobsSignalScenarios.PaymentKeyV1.Name, maxVersion);
+        var occ = $"max-ver-{Guid.NewGuid():N}";
+        var receipt = new PaymentReceipt("max-ver-payload", 42m);
+
+        // Send an unmatched early reply carrying the 100-char contract version before the workflow is enqueued.
+        (await host.Scheduler.SignalAsync(key, occ, receipt, ct)).Should().Be(JobSignalOutcome.Stored);
+
+        var builder = JobWorkflow.Named("max-version-attach").Start(new SignalStepArgs("mv", "start"));
+        builder
+            .Root.Named("start")
+            .WaitFor(key, occ, TimeSpan.FromMinutes(5))
+            .Named("wait")
+            .Then(new SignalStepArgs("mv", "after"))
+            .Named("after");
+        var wfId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+
+        // The stored ExpectedVersion must not be truncated, and an idempotent resend while Reserved must return Stored.
+        await using (
+            var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
+        )
+        {
+            var storedKey = await db.Set<JobSignalKeyEntity>()
+                .AsNoTracking()
+                .SingleAsync(x => x.SignalName == key.Name && x.Occurrence == occ, ct);
+            storedKey.ExpectedVersion.Should().Be(maxVersion);
+        }
+
+        (await host.Scheduler.SignalAsync(key, occ, receipt, ct)).Should().Be(JobSignalOutcome.Stored);
+
+        // Settling the parent must match PayloadVersion == ExpectedVersion and consume the held reply.
+        var claimedRoot = (await host.Persistence.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(
+            host.Persistence,
+            claimedRoot,
+            host.Services.GetRequiredService<TimeProvider>(),
+            ct
+        );
+
+        var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, wfId, ct);
+        steps
+            .Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal))
+            .Status.Should()
+            .Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
     public virtual async Task claiming_due_wait_leaves_descendant_leases_untouched()
     {
         var ct = AbortToken;
