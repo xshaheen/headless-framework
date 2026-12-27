@@ -323,16 +323,34 @@ internal sealed partial class InMemoryDataStorage
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var result = PublishedMessages
-            .Values.Where(x =>
-                _IsSupportedLane(x.Lane)
-                && (
-                    (x.StatusName == StatusName.Delayed && x.ExpiresAt < timeProvider.GetUtcNow().AddMinutes(2))
-                    || (x.StatusName == StatusName.Queued && x.ExpiresAt < timeProvider.GetUtcNow().AddMinutes(-1))
+
+        var now = timeProvider.GetUtcNow();
+        var delayedBefore = now.AddMinutes(2);
+        var queuedBefore = now.AddMinutes(-1);
+        var batchSize = messagingOptions.Value.SchedulerBatchSize;
+        var result = new List<MediumMessage>(batchSize);
+
+        foreach (var message in PublishedMessages.Values)
+        {
+            if (result.Count >= batchSize)
+            {
+                break;
+            }
+
+            lock (message)
+            {
+                if (
+                    _IsSupportedLane(message.Lane)
+                    && (
+                        (message.StatusName == StatusName.Delayed && message.ExpiresAt < delayedBefore)
+                        || (message.StatusName == StatusName.Queued && message.ExpiresAt < queuedBefore)
+                    )
                 )
-            )
-            .Take(messagingOptions.Value.SchedulerBatchSize)
-            .Cast<MediumMessage>();
+                {
+                    result.Add(message);
+                }
+            }
+        }
 
         return scheduleTask(null, result);
     }

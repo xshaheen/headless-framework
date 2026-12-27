@@ -55,18 +55,20 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         try
         {
             await new SchemaRunner([prior]).ApplyAsync(AbortToken);
-            await _SeedPopulatedRowsAsync(schema, outbox);
+            var seededLeaseHolder = new string('h', leaseHolderMaxLength);
+            await _SeedPopulatedRowsAsync(schema, outbox, seededLeaseHolder);
             var indexesBefore = await _IndexDefinitionsAsync(schema);
             var columnsBefore = await _TargetColumnsAsync(schema, outbox);
 
             // when: provisioning applies the binary-collation step on populated tables
             var provisioned = await new SchemaRunner([latest]).ApplyAsync(AbortToken);
 
-            // then: only the new step ran, index definitions and column metadata remain intact, and every target
-            // column uses Latin1_General_100_BIN2
+            // then: only the new step ran, index definitions and column metadata remain intact, seeded wide
+            // LeaseHolder values survive without truncation, and every target column uses Latin1_General_100_BIN2
             provisioned.Mismatches.Should().BeEmpty();
             provisioned.AppliedSteps.Should().Equal(new SchemaAppliedStep(schema, latest.Feature, step.Version));
             (await _IndexDefinitionsAsync(schema)).Should().BeEquivalentTo(indexesBefore);
+            (await _ReadSeededLeaseHoldersAsync(schema, outbox)).Should().AllBe(seededLeaseHolder);
 
             var columnsAfter = await _TargetColumnsAsync(schema, outbox);
             columnsAfter.Should().NotBeEmpty();
@@ -88,8 +90,9 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
                 await connection.ExecuteAsync(step.Sql);
             }
 
-            // then: index definitions and collations are unchanged
+            // then: index definitions, seeded data, and collations are unchanged
             (await _IndexDefinitionsAsync(schema)).Should().BeEquivalentTo(indexesBefore);
+            (await _ReadSeededLeaseHoldersAsync(schema, outbox)).Should().AllBe(seededLeaseHolder);
             (await _TargetColumnsAsync(schema, outbox))
                 .Values.Select(static c => c.Collation)
                 .Should()
@@ -103,7 +106,7 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         }
     }
 
-    private async Task _SeedPopulatedRowsAsync(string schema, bool outbox)
+    private async Task _SeedPopulatedRowsAsync(string schema, bool outbox, string leaseHolder)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -111,14 +114,15 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         await connection.ExecuteAsync(
             $$"""
             INSERT INTO [{{schema}}].[MessagingPublished] (
-                [Id], [Version], [Name], [Content], [Retries], [Added], [ExpiresAt], [StatusName],
-                [Lane], [LeaseHolder], [MessageId], [FailureFingerprint]
+                [Id], [Version], [Name], [Content], [IntentType], [Retries], [Added], [ExpiresAt], [StatusName],
+                [LeaseHolder], [MessageId], [FailureFingerprint]
             )
             VALUES (
-                NEWID(), N'v1', N'orders.placed', N'{}', 0, SYSUTCDATETIME(), DATEADD(HOUR, 1, SYSUTCDATETIME()),
-                N'Failed', N'Bus', N'node-a:holder', N'msg-a', N'fp-a'
+                NEWID(), N'v1', N'orders.placed', N'{}', 0, 0, TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
+                TODATETIMEOFFSET(DATEADD(HOUR, 1, SYSUTCDATETIME()), 0), N'Failed', @LeaseHolder, N'msg-a', N'fp-a'
             );
-            """
+            """,
+            new { LeaseHolder = leaseHolder }
         );
 
         if (!outbox)
@@ -126,16 +130,42 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
             await connection.ExecuteAsync(
                 $$"""
                 INSERT INTO [{{schema}}].[MessagingReceived] (
-                    [Id], [Version], [Name], [Group], [Content], [Retries], [Added], [ExpiresAt], [StatusName],
-                    [Lane], [LeaseHolder], [MessageId], [FailureFingerprint]
+                    [Id], [Version], [Name], [Content], [IntentType], [Retries], [Added], [ExpiresAt], [StatusName],
+                    [LeaseHolder], [MessageId], [FailureFingerprint], [ConsumerIdentity], [ConsumerIdentityHash]
                 )
                 VALUES (
-                    NEWID(), N'v1', N'orders.placed', N'orders.group', N'{}', 0, SYSUTCDATETIME(),
-                    DATEADD(HOUR, 1, SYSUTCDATETIME()), N'Failed', N'Bus', N'node-a:holder', N'msg-a', N'fp-a'
+                    NEWID(), N'v1', N'orders.placed', N'{}', 0, 0, TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
+                    TODATETIMEOFFSET(DATEADD(HOUR, 1, SYSUTCDATETIME()), 0), N'Failed', @LeaseHolder, N'msg-a',
+                    N'fp-a', N'orders.group', HASHBYTES('SHA2_256', N'orders.group')
                 );
-                """
+                """,
+                new { LeaseHolder = leaseHolder }
             );
         }
+    }
+
+    private async Task<IReadOnlyList<string>> _ReadSeededLeaseHoldersAsync(string schema, bool outbox)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        List<string> holders =
+        [
+            .. await connection.QueryAsync<string>(
+                $"SELECT [LeaseHolder] FROM [{schema}].[MessagingPublished] WHERE [MessageId] = N'msg-a';"
+            ),
+        ];
+
+        if (!outbox)
+        {
+            holders.AddRange(
+                await connection.QueryAsync<string>(
+                    $"SELECT [LeaseHolder] FROM [{schema}].[MessagingReceived] WHERE [MessageId] = N'msg-a';"
+                )
+            );
+        }
+
+        return holders;
     }
 
     private async Task<IReadOnlyList<string>> _IndexDefinitionsAsync(string schema)
