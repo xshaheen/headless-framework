@@ -140,8 +140,8 @@ services.AddHeadlessDashboard(dashboard => dashboard
 
 ### Behavior
 
-- At startup, the node registers in Consul with a TCP health check on `CurrentNodeHostName:CurrentNodePort` every 10 seconds, and deregistration after 30 seconds critical.
-- Consul addresses nodes by service name alone, with no namespace. Forwarding resolves a node by name through Consul on each call, with no cache, and never forwards to this node's own `NodeName`.
+- At startup, the node registers in Consul with a TCP health check on `CurrentNodeHostName:CurrentNodePort` (bracketing IPv6 hosts) every 10 seconds, and deregistration after 30 seconds critical.
+- Consul addresses nodes by service name alone, with no namespace. When a service registers with an empty `ServiceAddress`, discovery falls back to the Consul node's `Address`, and IPv6 hosts are bracketed automatically. Forwarding resolves a node by name through Consul and never forwards to this node's own `NodeName`.
 - A discovery failure is logged and returns no nodes. Caller cancellation propagates.
 
 ## Headless.Dashboard.K8s
@@ -181,4 +181,5 @@ A dashboard-only host that shows the Services Kubernetes lists uses `AddHeadless
 ### Behavior
 
 - Each call queries the Kubernetes API for Services in the configured namespace.
-- A forwarded call names the Service, never a client-composed endpoint. The server resolves that name in the configured namespace on each call and applies the visibility and port-label rules before forwarding, so a hidden, cross-namespace, or missing Service is refused.
+- Set every pod's `MessagingDashboardOptions.NodeName` to the Kubernetes Service's name: in key mode, a pod refuses a forwarded call whose `X-Headless-Forwarded-To` name does not match its own (`wrong-node`).
+- A forwarded call names the Service, never a client-composed endpoint. Forwarding resolves that name against the Services discovered in the configured namespace (reusing each discovery answer for 3 seconds) and applies the visibility and port-label rules before forwarding, so a hidden, cross-namespace, or missing Service is refused.

@@ -27,7 +27,9 @@ namespace Headless.Dashboard;
 /// for it. In key mode a forwarded call fails (<c>401</c>, refusal <c>key-rejected</c>) when its signature is missing,
 /// malformed, outside <see cref="DashboardForwardingOptions.MaxClockSkew"/>, already used, or matches neither
 /// <see cref="DashboardForwardingOptions.Key"/> nor <see cref="DashboardForwardingOptions.PreviousKey"/>, and when it
-/// carries the raw key header older builds sent. Under a host policy, a node the
+/// carries the raw key header older builds sent; a call whose signature matches but whose target node header does not
+/// name this node fails (<c>401</c>, refusal <c>wrong-node</c>) without recording its nonce. Under a host policy, a
+/// node the
 /// policy's schemes do not authenticate fails too; a node they authenticate but the policy denies gets an identity
 /// without the admitted claim, so the forwarding policy refuses it (<c>403</c>, refusal <c>policy-denied</c>). Neither
 /// reaches a store.
@@ -45,7 +47,8 @@ internal sealed class ForwardingAuthenticationHandler(
     UrlEncoder encoder,
     IOptions<HeadlessDashboardOptions> dashboard,
     TimeProvider time,
-    ForwardingNonceCache nonces
+    ForwardingNonceCache nonces,
+    PeerDirectory directory
 ) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     // Bounded so that the operator's own name stays whole inside the joined ledger name.
@@ -73,6 +76,10 @@ internal sealed class ForwardingAuthenticationHandler(
         StatusCodes.Status413PayloadTooLarge
     );
 
+    private static readonly AuthenticationFailureException _WrongNodeFailure = new(
+        "The forwarded call was addressed to another node."
+    );
+
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var forwarding = dashboard.Value.Forwarding;
@@ -93,7 +100,7 @@ internal sealed class ForwardingAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        var hop = _Hop(rawHop);
+        var hop = _NodeName(rawHop);
 
         if (hop is null)
         {
@@ -109,6 +116,11 @@ internal sealed class ForwardingAuthenticationHandler(
             if (verification.IsTooLarge)
             {
                 return AuthenticateResult.Fail(_BodyTooLargeFailure);
+            }
+
+            if (verification.IsWrongNode)
+            {
+                return AuthenticateResult.Fail(_WrongNodeFailure);
             }
 
             if (verification.Refusal is { } refusal)
@@ -145,6 +157,13 @@ internal sealed class ForwardingAuthenticationHandler(
         {
             // Do not set the refusal header: an oversized body is not a rejected key or policy denial.
             Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return;
+        }
+
+        if (ReferenceEquals(result.Failure, _WrongNodeFailure))
+        {
+            Response.Headers[ForwardingProtocol.RefusalHeader] = ForwardingProtocol.RefusalWrongNode;
+            Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
 
@@ -220,6 +239,7 @@ internal sealed class ForwardingAuthenticationHandler(
             return VerificationResult.Refused("The forwarded call's body could not be read.");
         }
 
+        var rawTo = Request.Headers[ForwardingProtocol.NodeHeader].ToString();
         var canonical = ForwardingSignature.Canonical(
             timestamp,
             nonce,
@@ -227,6 +247,7 @@ internal sealed class ForwardingAuthenticationHandler(
             _Target(),
             body.Hash,
             rawHop,
+            rawTo,
             Request.Headers[ForwardingProtocol.ActorHeader].ToString(),
             Request.Headers[ForwardingProtocol.AccessHeader].ToString(),
             Request.Headers[ForwardingProtocol.PayloadHeader].ToString()
@@ -243,7 +264,14 @@ internal sealed class ForwardingAuthenticationHandler(
             return VerificationResult.Refused("The forwarding signature does not match.");
         }
 
-        // Recorded only after the signature matched, so a caller without the key cannot fill the cache.
+        // Checked after the signature matched and before the nonce is recorded: only a caller holding the key learns
+        // the name mismatch, and a call meant for another node takes no nonce slot here.
+        if (_NodeName(rawTo) is not { } targetNode || !directory.IsLocal(targetNode))
+        {
+            return VerificationResult.WrongNode;
+        }
+
+        // Recorded only after the signature matched and the node matched, so a caller without the key cannot fill the cache.
         return nonces.TryUse(nonce, timestamp + skew)
             ? VerificationResult.Admitted
             : VerificationResult.Refused("The forwarding signature was already used.");
@@ -467,25 +495,25 @@ internal sealed class ForwardingAuthenticationHandler(
         return actor;
     }
 
-    private static string? _Hop(string raw)
+    private static string? _NodeName(string raw)
     {
         if (raw.Length is 0 or > _MaxEscapedHopLength)
         {
             return null;
         }
 
-        string hop;
+        string name;
 
         try
         {
-            hop = Uri.UnescapeDataString(raw);
+            name = Uri.UnescapeDataString(raw);
         }
         catch (UriFormatException)
         {
             return null;
         }
 
-        return _IsName(hop, _MaxHopLength, allowSpaces: true) ? hop : null;
+        return _IsName(name, _MaxHopLength, allowSpaces: true) ? name : null;
     }
 
     private static string _FormatAdmittedName(string actor, string hop)
@@ -518,13 +546,15 @@ internal sealed class ForwardingAuthenticationHandler(
             );
     }
 
-    private readonly record struct VerificationResult(string? Refusal, bool IsTooLarge)
+    private readonly record struct VerificationResult(string? Refusal, bool IsTooLarge, bool IsWrongNode)
     {
-        public static VerificationResult Admitted => new(Refusal: null, IsTooLarge: false);
+        public static VerificationResult Admitted => new(Refusal: null, IsTooLarge: false, IsWrongNode: false);
 
-        public static VerificationResult TooLarge => new(Refusal: null, IsTooLarge: true);
+        public static VerificationResult TooLarge => new(Refusal: null, IsTooLarge: true, IsWrongNode: false);
 
-        public static VerificationResult Refused(string reason) => new(reason, IsTooLarge: false);
+        public static VerificationResult WrongNode => new(Refusal: null, IsTooLarge: false, IsWrongNode: true);
+
+        public static VerificationResult Refused(string reason) => new(reason, IsTooLarge: false, IsWrongNode: false);
     }
 
     private readonly record struct BodyHashResult(string? Hash, bool IsTooLarge)

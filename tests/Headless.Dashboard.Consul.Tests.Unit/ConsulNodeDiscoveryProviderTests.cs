@@ -208,6 +208,133 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         handler.MaxInFlight.Should().BeInRange(2, 8);
     }
 
+    [Fact]
+    public async Task should_fall_back_to_node_address_and_bracket_ipv6_for_discovered_nodes_tcp_check_and_agent_client()
+    {
+        // given: one service relies on node-address fallback (empty ServiceAddress) and both use IPv6 literals
+        using var handler = new CustomCatalogHandler(
+            servicesJson: """{"ipv6-svc":["Headless","Messaging"],"fallback-svc":["Headless","Messaging"]}""",
+            serviceResponses: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["/v1/catalog/service/ipv6-svc"] = """
+                [{"Node":"n1","Address":"10.0.0.1","ServiceID":"ipv6-1","ServiceName":"ipv6-svc","ServiceAddress":"fd00::10","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/fallback-svc"] = """
+                [{"Node":"n2","Address":"::1","ServiceID":"fb-1","ServiceName":"fallback-svc","ServiceAddress":"","ServicePort":9443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+            }
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        var options = new ConsulDiscoveryOptions
+        {
+            NodeName = "test-node",
+            Scheme = "https",
+            CurrentNodeHostName = "fd00::10",
+            CurrentNodePort = 7443,
+        };
+        using var provider = _CreateProvider(options, consul);
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+        var fallback = await provider.GetNodeAsync("fallback-svc", cancellationToken: AbortToken);
+        await provider.RegisterNodeAsync(AbortToken);
+
+        // Agent client construction with an IPv6 discovery server host must also bracket the host cleanly.
+        var createIpv6Agent = () =>
+        {
+            using var ipv6AgentProvider = new ConsulNodeDiscoveryProvider(
+                NullLoggerFactory.Instance,
+                new ConsulDiscoveryOptions
+                {
+                    DiscoveryServerHostName = "::1",
+                    DiscoveryServerPort = 8500,
+                    NodeName = "test-node",
+                }
+            );
+        };
+
+        // then
+        createIpv6Agent.Should().NotThrow();
+        nodes
+            .Single(n => string.Equals(n.Name, "ipv6-svc", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://[fd00::10]");
+        nodes
+            .Single(n => string.Equals(n.Name, "fallback-svc", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://[::1]");
+        fallback.Should().NotBeNull();
+        fallback!.Address.Should().Be("https://[::1]");
+        handler.LastBody.Should().Contain("\"TCP\":\"[fd00::10]:7443\"");
+    }
+
+    [Fact]
+    public async Task should_return_healthy_services_when_another_service_has_a_malformed_address()
+    {
+        // given: one service has a path in ServiceAddress (ArgumentException from UriBuilder), one has a space
+        // (UriFormatException), and one is healthy
+        using var handler = new CustomCatalogHandler(
+            servicesJson: """{"bad-path":["Headless","Messaging"],"bad-space":["Headless","Messaging"],"healthy":["Headless","Messaging"]}""",
+            serviceResponses: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["/v1/catalog/service/bad-path"] = """
+                [{"Node":"n1","Address":"10.0.0.1","ServiceID":"bad-path-1","ServiceName":"bad-path","ServiceAddress":"orders.internal/subpath","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/bad-space"] = """
+                [{"Node":"n2","Address":"10.0.0.2","ServiceID":"bad-space-1","ServiceName":"bad-space","ServiceAddress":"orders internal","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+                ["/v1/catalog/service/healthy"] = """
+                [{"Node":"n3","Address":"10.0.0.5","ServiceID":"healthy-1","ServiceName":"healthy","ServiceAddress":"10.0.0.5","ServicePort":8443,"ServiceTags":["Headless","Messaging"]}]
+                """,
+            }
+        );
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(
+            new ConsulDiscoveryOptions { NodeName = "test-node", Scheme = "https" },
+            consul
+        );
+
+        // when
+        var nodes = await provider.GetNodesAsync(cancellationToken: AbortToken);
+
+        // then: the malformed addresses become empty strings for PeerDirectory to report, and the healthy service stays
+        nodes.Should().HaveCount(3);
+        nodes
+            .Single(n => string.Equals(n.Name, "healthy", StringComparison.Ordinal))
+            .Address.Should()
+            .Be("https://10.0.0.5");
+        nodes.Single(n => string.Equals(n.Name, "bad-path", StringComparison.Ordinal)).Address.Should().BeEmpty();
+        nodes.Single(n => string.Equals(n.Name, "bad-space", StringComparison.Ordinal)).Address.Should().BeEmpty();
+    }
+
+    private sealed class CustomCatalogHandler(string servicesJson, IReadOnlyDictionary<string, string> serviceResponses)
+        : HttpMessageHandler
+    {
+        public string LastBody { get; private set; } = "";
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            LastBody = request.Content is null
+                ? ""
+                : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+
+            var json = string.Equals(path, "/v1/catalog/services", StringComparison.Ordinal)
+                ? servicesJson
+                : serviceResponses.GetValueOrDefault(path, "[]");
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+
     private static ConsulNodeDiscoveryProvider _CreateProvider()
     {
         return new(

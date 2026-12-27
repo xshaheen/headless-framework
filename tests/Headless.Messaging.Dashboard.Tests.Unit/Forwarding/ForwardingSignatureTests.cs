@@ -4,13 +4,16 @@ using System.Net;
 using System.Text;
 using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
+using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute;
 using Tests.Module;
 
 namespace Tests.Forwarding;
@@ -39,6 +42,297 @@ public sealed class ForwardingSignatureTests : TestBase
     public ForwardingSignatureTests()
     {
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
+    }
+
+    [Fact]
+    public async Task should_refuse_a_call_captured_for_another_node_with_401_wrong_node_without_reading_the_store()
+    {
+        // given: node A discovers a third address node-x alongside node B; node B holds a received row with a payload
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b"),
+            ForwardingHost.Entry("node-x", "https://node-x")
+        );
+
+        var storeReads = 0;
+        IDataStorage? innerStorageB = null;
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            configure: services =>
+            {
+                var descriptor = services.Last(d => d.ServiceType == typeof(IDataStorage));
+                services.Replace(
+                    ServiceDescriptor.Singleton<IDataStorage>(sp =>
+                    {
+                        innerStorageB = (IDataStorage)(
+                            descriptor.ImplementationInstance
+                            ?? descriptor.ImplementationFactory?.Invoke(sp)
+                            ?? ActivatorUtilities.CreateInstance(sp, descriptor.ImplementationType!)
+                        );
+                        var spy = Substitute.For<IDataStorage>();
+                        spy.GetMonitoringApi()
+                            .Returns(_ =>
+                            {
+                                Interlocked.Increment(ref storeReads);
+                                return innerStorageB.GetMonitoringApi();
+                            });
+
+                        return spy;
+                    })
+                );
+            }
+        );
+        _network.Add("node-b", nodeB);
+
+        // Resolve IDataStorage once so innerStorageB is initialized, then seed node B's store directly.
+        _ = nodeB.Services.GetRequiredService<IDataStorage>();
+        var rowOnB = await MessagingCommandHost.InboxFailureAsync(
+            innerStorageB!,
+            "secret-order",
+            """{"secret":"node-b-only"}""",
+            AbortToken
+        );
+
+        await using var nodeA = await _StartAAsync();
+        var captured = new List<HttpRequestMessage>();
+        _network.Answer("node-x", request =>
+        {
+            captured.Add(_CloneRequest(request));
+
+            return request.RequestUri!.AbsolutePath.EndsWith("/peer/payload", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"items":[]}""", Encoding.UTF8, "application/json"),
+                };
+        });
+
+        using var clientA = MessagingCommandHost.Client(nodeA);
+        var cookieA = await MessagingCommandHost.SignInAsync(clientA, "ops", AbortToken);
+
+        // Node A sends a signed GET read and a signed payload read to node-x.
+        using var readOnA = await MessagingCommandHost.GetAsync(
+            clientA,
+            $"{_Api}/received?node=node-x",
+            cookieA,
+            AbortToken
+        );
+        readOnA.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var payloadId = $"node-x~primary~{rowOnB.StorageId:D}";
+        using var payloadOnA = await MessagingCommandHost.GetAsync(
+            clientA,
+            $"/headless/api/payload?module={MessagingDashboardOptions.ModuleId}&kind=received&id={Uri.EscapeDataString(payloadId)}",
+            cookieA,
+            AbortToken
+        );
+
+        captured.Should().HaveCount(2);
+        captured[1]
+            .Headers.GetValues(ForwardingProtocol.PayloadHeader)
+            .Should()
+            .Equal(ForwardingProtocol.PayloadAllowed);
+
+        // when: rogue node-x replays both captured requests unchanged to node B
+        using var clientB = MessagingCommandHost.Client(nodeB);
+        using var replayedReadRequest = captured[0];
+        using var replayedPayloadRequest = captured[1];
+        using var replayedRead = await clientB.SendAsync(replayedReadRequest, AbortToken);
+        using var replayedPayload = await clientB.SendAsync(replayedPayloadRequest, AbortToken);
+
+        // then: node B refuses both as wrong-node and never reads its store
+        replayedRead.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        replayedRead.Headers.GetValues(ForwardingProtocol.RefusalHeader).Should().Equal("wrong-node");
+        replayedPayload.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        replayedPayload.Headers.GetValues(ForwardingProtocol.RefusalHeader).Should().Equal("wrong-node");
+        Volatile.Read(ref storeReads).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_consume_a_nonce_slot_when_refusing_a_call_for_another_node()
+    {
+        // given: a capacity-1 nonce cache so recording the wrong-node call would block the follow-up call
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            configure: services =>
+                services.Replace(ServiceDescriptor.Singleton(new ForwardingNonceCache(_time, capacity: 1)))
+        );
+        using var client = MessagingCommandHost.Client(nodeB);
+        const string sharedNonce = "AAAAAAAAAAAAAAAAAAAAAA";
+        var timestamp = _time.GetUtcNow().ToUnixTimeSeconds();
+
+        using var wrongNodeCall = _Read();
+        _SignWithFixedNonce(wrongNodeCall, "node-x", timestamp, sharedNonce);
+
+        using var localNodeCall = _Read();
+        _SignWithFixedNonce(localNodeCall, "node-b", timestamp, sharedNonce);
+
+        // when: the wrong-node call arrives first, followed by a valid call for this node using the same nonce
+        using var wrongNodeResponse = await client.SendAsync(wrongNodeCall, AbortToken);
+        using var localNodeResponse = await client.SendAsync(localNodeCall, AbortToken);
+
+        // then: the wrong-node call is refused without recording the nonce or taking the single cache slot
+        wrongNodeResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        wrongNodeResponse
+            .Headers.GetValues(ForwardingProtocol.RefusalHeader)
+            .Should()
+            .Equal(ForwardingProtocol.RefusalWrongNode);
+        localNodeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("empty")]
+    [InlineData("too-long")]
+    [InlineData("control")]
+    [InlineData("wrong-case")]
+    public async Task should_refuse_with_401_wrong_node_for_invalid_or_mismatched_target_node_headers(string kind)
+    {
+        // given
+        await using var nodeB = await _StartBAsync();
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = _Read();
+
+        string? to = kind switch
+        {
+            "missing" => null,
+            "empty" => null,
+            "too-long" => new string('b', 257),
+            "control" => "node-b\n",
+            "wrong-case" => "NODE-B",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+        if (string.Equals(kind, "empty", StringComparison.Ordinal))
+        {
+            request.Headers.TryAddWithoutValidation(ForwardingProtocol.NodeHeader, string.Empty);
+        }
+
+        await ForwardingHost.SignAsync(request, _time, AbortToken, to: to);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        response
+            .Headers.GetValues(ForwardingProtocol.RefusalHeader)
+            .Should()
+            .Equal(ForwardingProtocol.RefusalWrongNode);
+    }
+
+    private static void _SignWithFixedNonce(HttpRequestMessage request, string to, long timestamp, string nonce)
+    {
+        var escapedTo = Uri.EscapeDataString(to);
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.NodeHeader, escapedTo);
+        var target = request.RequestUri!.IsAbsoluteUri
+            ? request.RequestUri.PathAndQuery
+            : new Uri(new Uri("http://localhost/"), request.RequestUri).PathAndQuery;
+        var canonical = ForwardingSignature.Canonical(
+            timestamp,
+            nonce,
+            request.Method.Method,
+            target,
+            ForwardingSignature.EmptyBodyHash,
+            request.Headers.GetValues(ForwardingProtocol.HopHeader).Single(),
+            escapedTo,
+            request.Headers.GetValues(ForwardingProtocol.ActorHeader).Single(),
+            request.Headers.GetValues(ForwardingProtocol.AccessHeader).Single(),
+            string.Empty
+        );
+        var sig = System.Buffers.Text.Base64Url.EncodeToString(
+            ForwardingSignature.Compute(ForwardingHost.Key, canonical)
+        );
+        request.Headers.TryAddWithoutValidation(
+            ForwardingProtocol.SignatureHeader,
+            $"{ForwardingSignature.Version};ts={timestamp};nonce={nonce};sig={sig}"
+        );
+    }
+
+    private static HttpRequestMessage _CloneRequest(HttpRequestMessage source)
+    {
+        var clone = new HttpRequestMessage(source.Method, new Uri(source.RequestUri!.PathAndQuery, UriKind.Relative));
+
+        foreach (var header in source.Headers)
+        {
+            clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        return clone;
+    }
+
+    [Fact]
+    public async Task should_report_wrong_node_with_operator_sentence_when_peer_knows_itself_under_another_name()
+    {
+        // given: discovery lists node B under alias-b while node B knows itself as node-b
+        _discoveryA.Set(ForwardingHost.Entry("alias-b", "https://node-b"));
+        await using var nodeB = await _StartBAsync();
+        await using var nodeA = await _StartAAsync();
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/received?node=alias-b",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+        response.Headers.GetValues(ForwardingProtocol.NodeStateHeader).Should().Equal(PeerState.WrongNode.ToWire());
+        var body = await response.Content.ReadAsStringAsync(AbortToken);
+        body.Should().Contain("Node alias-b knows itself under another name: give it the name service discovery lists");
+        nodeA.Services.GetRequiredService<PeerDirectory>().StatusOf("alias-b")!.State.Should().Be(PeerState.WrongNode);
+    }
+
+    [Fact]
+    public async Task should_admit_a_peer_whose_current_node_identity_becomes_known_after_directory_construction()
+    {
+        // given: node B's CurrentNodeIdentity is null when PeerDirectory is built, then becomes coord-b
+        string? dynamicName = null;
+        _discoveryA.Set(ForwardingHost.Entry("coord-b", "https://coord-b"));
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "local-messaging-name",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            configure: services => services.AddSingleton(new CurrentNodeIdentity(() => dynamicName))
+        );
+        _network.Add("coord-b", nodeB);
+
+        // Resolve PeerDirectory while dynamicName is still null, as happens before membership registers.
+        var directoryB = nodeB.Services.GetRequiredService<PeerDirectory>();
+        directoryB.IsLocal("coord-b").Should().BeFalse();
+
+        dynamicName = "coord-b";
+
+        await using var nodeA = await _StartAAsync();
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/received?node=coord-b",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]
@@ -161,6 +455,7 @@ public sealed class ForwardingSignatureTests : TestBase
     [InlineData("actor")]
     [InlineData("access")]
     [InlineData("hop")]
+    [InlineData("node")]
     [InlineData("payload")]
     public async Task should_refuse_with_401_key_rejected_when_a_signed_part_of_the_call_changed_after_signing(
         string tampered
@@ -235,6 +530,10 @@ public sealed class ForwardingSignatureTests : TestBase
         await ForwardingHost.SignAsync(first, _time, AbortToken);
         using var replay = _Read();
         replay.Headers.TryAddWithoutValidation(
+            ForwardingProtocol.NodeHeader,
+            first.Headers.GetValues(ForwardingProtocol.NodeHeader)
+        );
+        replay.Headers.TryAddWithoutValidation(
             ForwardingProtocol.SignatureHeader,
             first.Headers.GetValues(ForwardingProtocol.SignatureHeader)
         );
@@ -266,9 +565,10 @@ public sealed class ForwardingSignatureTests : TestBase
 
     [Theory]
     [InlineData("")]
-    [InlineData("v1")]
-    [InlineData("v1;ts=1;nonce=AAAAAAAAAAAAAAAAAAAAAA;sig=short")]
-    [InlineData("v2;ts=1;nonce=AAAAAAAAAAAAAAAAAAAAAA;sig=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("v2")]
+    [InlineData("v2;ts=1;nonce=AAAAAAAAAAAAAAAAAAAAAA;sig=short")]
+    [InlineData("v1;ts=1;nonce=AAAAAAAAAAAAAAAAAAAAAA;sig=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("v3;ts=1;nonce=AAAAAAAAAAAAAAAAAAAAAA;sig=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
     public async Task should_refuse_with_401_key_rejected_when_the_signature_is_missing_or_malformed(string header)
     {
         // given
@@ -964,6 +1264,9 @@ public sealed class ForwardingSignatureTests : TestBase
                 break;
             case "hop":
                 _Replace(request, ForwardingProtocol.HopHeader, "node-c");
+                break;
+            case "node":
+                _Replace(request, ForwardingProtocol.NodeHeader, "node-c");
                 break;
             case "payload":
                 // The call was signed without the payload permission, so adding it afterwards breaks the signature.

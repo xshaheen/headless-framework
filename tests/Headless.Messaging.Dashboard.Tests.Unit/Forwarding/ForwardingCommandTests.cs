@@ -597,6 +597,362 @@ public sealed class ForwardingCommandTests : TestBase
         _logB.Entries.Should().ContainSingle().Which.Actor.Should().Be("ops via node-a");
     }
 
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("dropped")]
+    [InlineData("redirect")]
+    [InlineData("oversized")]
+    public async Task should_not_retry_a_second_address_for_a_command_when_first_address_outcome_is_unknown(
+        string failure
+    )
+    {
+        // given: node B has two https addresses; the first fails with an unknown outcome and the second is healthy
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b-1", id: "node-b-1"),
+            ForwardingHost.Entry("node-b", "https://node-b-2", id: "node-b-2")
+        );
+        await using var nodeB = await _StartBAsync(_Operate);
+        _network.Add("node-b-2", nodeB);
+        await using var nodeA = await _StartAAsync(options => options.MaxResponseBytes = 2_048);
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        _FailAddress("node-b-1", failure, oversizedBytes: 4_096);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var run = await _ReExecuteAsync(client, cookie, _IdOnB(row));
+
+        // then: the second address was never called and node B never ran the command; the row reads failed, because
+        // node A cannot know what the first address did with the call
+        run.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = (await MessagingCommandHost.ReadAsync(run, AbortToken)).GetProperty("rows")[0];
+        result.GetProperty("outcome").GetString().Should().Be("failed");
+        _network.Calls.Should().ContainSingle().Which.Uri.Host.Should().Be("node-b-1");
+        _logB.Entries.Should().BeEmpty();
+        nodeA
+            .Services.GetRequiredService<PeerDirectory>()
+            .StatusOf("node-b")!
+            .State.Should()
+            .Be(PeerState.NotAnswering);
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("dropped")]
+    [InlineData("redirect")]
+    [InlineData("oversized")]
+    public async Task should_not_retry_a_second_address_for_an_operation_chunk_when_first_address_outcome_is_unknown(
+        string failure
+    )
+    {
+        // given: confirm succeeds on node-b-1; then node-b-1 fails on the chunk while node-b-2 is healthy
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b-1", id: "node-b-1"),
+            ForwardingHost.Entry("node-b", "https://node-b-2", id: "node-b-2")
+        );
+        await using var nodeB = await _StartBAsync(_Operate);
+        _network.Add("node-b-1", nodeB);
+        _network.Add("node-b-2", nodeB);
+        await using var nodeA = await _StartAAsync(options => options.MaxResponseBytes = 4_096);
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        _ = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/confirm",
+            new
+            {
+                filter = new
+                {
+                    node = "node-b",
+                    status = "Failed",
+                    terminalOnly = true,
+                },
+                reason = "retry",
+            },
+            cookie,
+            AbortToken
+        );
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = (await MessagingCommandHost.ReadAsync(confirm, AbortToken)).GetProperty("token").GetString();
+
+        _FailAddress("node-b-1", failure, oversizedBytes: 8_192);
+
+        // when
+        using var chunk = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/chunks",
+            new
+            {
+                token,
+                cursor = (string?)null,
+                confirmed = true,
+                typedCount = 1,
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then: the chunk call stopped at node-b-1 and never retried on node-b-2
+        chunk.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+        chunk.Headers.GetValues(ForwardingProtocol.NodeStateHeader).Should().Equal("not-answering");
+        var chunkCalls = _network
+            .Calls.Where(call => call.Uri.AbsolutePath.EndsWith("/chunk", StringComparison.Ordinal))
+            .ToList();
+        chunkCalls.Should().ContainSingle().Which.Uri.Host.Should().Be("node-b-1");
+        _logB.Entries.Should().BeEmpty();
+        nodeA
+            .Services.GetRequiredService<PeerDirectory>()
+            .StatusOf("node-b")!
+            .State.Should()
+            .Be(PeerState.NotAnswering);
+    }
+
+    [Theory]
+    [InlineData(HttpRequestError.NameResolutionError)]
+    [InlineData(HttpRequestError.ConnectionError)]
+    [InlineData(HttpRequestError.SecureConnectionError)]
+    [InlineData(HttpRequestError.ProxyTunnelError)]
+    public async Task should_retry_a_second_address_for_a_command_when_first_address_fails_before_connecting(
+        HttpRequestError error
+    )
+    {
+        // given: node-b-1 never accepted a connection, and node-b-2 is healthy
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b-1", id: "node-b-1"),
+            ForwardingHost.Entry("node-b", "https://node-b-2", id: "node-b-2")
+        );
+        await using var nodeB = await _StartBAsync(_Operate);
+        _network.Add("node-b-2", nodeB);
+        await using var nodeA = await _StartAAsync();
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        _network.Answer("node-b-1", _ => throw new HttpRequestException(error, "Could not connect."));
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var run = await _ReExecuteAsync(client, cookie, _IdOnB(row));
+
+        // then
+        run.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = (await MessagingCommandHost.ReadAsync(run, AbortToken)).GetProperty("rows")[0];
+        result.GetProperty("id").GetString().Should().Be(_IdOnB(row));
+        result.GetProperty("outcome").GetString().Should().Be("done");
+        _network.Calls.Select(call => call.Uri.Host).Should().Equal("node-b-1", "node-b-2");
+        _logB.Entries.Should().ContainSingle(entry => entry.Done == 1);
+    }
+
+    [Fact]
+    public async Task should_retry_a_second_address_for_an_operation_chunk_when_first_address_has_a_connection_error()
+    {
+        // given
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b-1", id: "node-b-1"),
+            ForwardingHost.Entry("node-b", "https://node-b-2", id: "node-b-2")
+        );
+        await using var nodeB = await _StartBAsync(_Operate);
+        _network.Add("node-b-1", nodeB);
+        _network.Add("node-b-2", nodeB);
+        await using var nodeA = await _StartAAsync();
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        _ = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/confirm",
+            new
+            {
+                filter = new
+                {
+                    node = "node-b",
+                    status = "Failed",
+                    terminalOnly = true,
+                },
+                reason = "retry",
+            },
+            cookie,
+            AbortToken
+        );
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = (await MessagingCommandHost.ReadAsync(confirm, AbortToken)).GetProperty("token").GetString();
+
+        _network.Answer("node-b-1", static _ =>
+            throw new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused.")
+        );
+
+        // when
+        using var chunk = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.ReExecuteId}/chunks",
+            new
+            {
+                token,
+                cursor = (string?)null,
+                confirmed = true,
+                typedCount = 1,
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        chunk.StatusCode.Should().Be(HttpStatusCode.OK);
+        _network
+            .Calls.Where(call => call.Uri.AbsolutePath.EndsWith("/chunk", StringComparison.Ordinal))
+            .Select(call => call.Uri.Host)
+            .Should()
+            .Equal("node-b-1", "node-b-2");
+        _logB
+            .Entries.Should()
+            .ContainSingle(entry => entry.Action == OperatorLogAction.OperationChunk && entry.Done == 1);
+    }
+
+    [Fact]
+    public async Task should_retry_a_second_address_after_a_timeout_for_get_trace_and_relayed_search()
+    {
+        // given: node-b-1 times out and node-b-2 answers
+        _discoveryA.Set(
+            ForwardingHost.Entry("node-b", "https://node-b-1", id: "node-b-1"),
+            ForwardingHost.Entry("node-b", "https://node-b-2", id: "node-b-2")
+        );
+        await using var nodeB = await _StartBAsync();
+        _network.Add("node-b-2", nodeB);
+        await using var nodeA = await _StartAAsync();
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(
+            storageB,
+            "order-1",
+            """{"Headers":{},"Value":{"tag":"needle-read"}}""",
+            AbortToken
+        );
+        var published = MessagingRows.Medium("order-trace");
+        published.Origin.Headers[Headers.CorrelationId] = "corr-retry-read";
+        var storedTrace = await storageB.StoreMessageAsync(
+            MessagingRows.Name,
+            published,
+            cancellationToken: AbortToken
+        );
+        (await storageB.ChangePublishStateAsync(storedTrace, StatusName.Succeeded, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        _network.Answer("node-b-1", static _ => throw new TaskCanceledException("The request timed out."));
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when: GET read, POST /peer/trace, and relayed POST search
+        using var getRead = await MessagingCommandHost.GetAsync(
+            client,
+            "/headless/api/messaging/received?node=node-b",
+            cookie,
+            AbortToken
+        );
+        using var trace = await MessagingCommandHost.PostAsync(
+            client,
+            "/headless/api/trace",
+            new { correlationId = "corr-retry-read" },
+            cookie,
+            AbortToken
+        );
+        using var search = await MessagingCommandHost.PostAsync(
+            client,
+            "/headless/api/messaging/received/search?node=node-b",
+            new { content = "needle-read", limit = 20 },
+            cookie,
+            AbortToken
+        );
+
+        // then: all three fell over to node-b-2 and returned node B's row
+        getRead.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await getRead.Content.ReadAsStringAsync(AbortToken)).Should().Contain(row.StorageId.ToString("D"));
+        trace.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await trace.Content.ReadAsStringAsync(AbortToken)).Should().Contain(storedTrace.StorageId.ToString("D"));
+        search.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await search.Content.ReadAsStringAsync(AbortToken)).Should().Contain(row.StorageId.ToString("D"));
+
+        _network
+            .Calls.Where(call => call.Uri.AbsolutePath.EndsWith("/received", StringComparison.Ordinal))
+            .Select(call => call.Uri.Host)
+            .Should()
+            .Equal("node-b-1", "node-b-2");
+        _network
+            .Calls.Where(call => call.Uri.AbsolutePath.EndsWith("/peer/trace", StringComparison.Ordinal))
+            .Select(call => call.Uri.Host)
+            .Should()
+            .Equal("node-b-1", "node-b-2");
+        _network
+            .Calls.Where(call => call.Uri.AbsolutePath.EndsWith("/received/search", StringComparison.Ordinal))
+            .Select(call => call.Uri.Host)
+            .Should()
+            .Equal("node-b-1", "node-b-2");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_report_not_answering_with_timeout_instead_of_insecure_peer_when_an_https_address_was_tried(
+        bool httpsFirst
+    )
+    {
+        // given: node B lists both an https address that times out and an http address, with AllowInsecurePeers off
+        var httpsEntry = ForwardingHost.Entry("node-b", "https://node-b-https", id: "node-b-https");
+        var httpEntry = ForwardingHost.Entry("node-b", "http://node-b-http", id: "node-b-http");
+        _discoveryA.Set(httpsFirst ? [httpsEntry, httpEntry] : [httpEntry, httpsEntry]);
+        await using var nodeA = await _StartAAsync();
+        _network.Answer("node-b-https", static _ => throw new TaskCanceledException("The request timed out."));
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when: ping reports both the recorded PeerState and whether the attempted call timed out
+        using var ping = await MessagingCommandHost.PostAsync(
+            client,
+            "/headless/api/messaging/nodes/ping",
+            new { node = "node-b" },
+            cookie,
+            AbortToken
+        );
+
+        // then: the https timeout is preserved instead of being overwritten by insecure-peer
+        ping.StatusCode.Should().Be(HttpStatusCode.OK);
+        var item = (await MessagingCommandHost.ReadAsync(ping, AbortToken)).GetProperty("items")[0];
+        item.GetProperty("outcome").GetString().Should().Be("timeout");
+        nodeA
+            .Services.GetRequiredService<PeerDirectory>()
+            .StatusOf("node-b")!
+            .State.Should()
+            .Be(PeerState.NotAnswering);
+        _network.Calls.Should().ContainSingle().Which.Uri.Host.Should().Be("node-b-https");
+    }
+
+    private void _FailAddress(string host, string failure, int oversizedBytes)
+    {
+        _network.Answer(host, _ =>
+            failure switch
+            {
+                "timeout" => throw new TaskCanceledException("The request timed out."),
+                "dropped" => throw new HttpRequestException(HttpRequestError.ResponseEnded, "Connection dropped."),
+                "redirect" => new HttpResponseMessage(HttpStatusCode.Found)
+                {
+                    Headers = { Location = new Uri("https://elsewhere.example/") },
+                },
+                "oversized" => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        new string('x', oversizedBytes),
+                        System.Text.Encoding.UTF8,
+                        "application/json"
+                    ),
+                },
+                _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, "Unknown failure mode."),
+            }
+        );
+    }
+
     [Fact]
     public async Task should_run_on_this_node_and_call_no_peer_when_discovery_lists_this_node_itself()
     {

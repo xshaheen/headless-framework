@@ -794,6 +794,7 @@ const nodeStates: Readonly<Record<string, { tone: DashboardStateRole; label: str
   'policy-denied': { tone: 'fail', label: 'Policy denied' },
   'view-only': { tone: 'proc', label: 'View only' },
   'insecure-peer': { tone: 'fail', label: 'Insecure peer' },
+  'wrong-node': { tone: 'fail', label: 'Wrong node name' },
 }
 
 export function nodeMark(node: { isLocal: boolean; state?: string | null }): {

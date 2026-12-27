@@ -44,6 +44,39 @@ public sealed class SetupCoordinationDiscoveryTests
     }
 
     [Fact]
+    public void should_resolve_current_node_identity_after_membership_registers_and_retain_it_across_rejoin()
+    {
+        var services = new ServiceCollection();
+        NodeIdentity? identity = null;
+        var membership = Substitute.For<INodeMembership>();
+        membership.Identity.Returns(_ => identity);
+        services.AddSingleton(membership);
+
+        services.AddHeadlessDashboard(dashboard =>
+        {
+            dashboard.WithNoAuth();
+            dashboard.UseCoordinationDiscovery(options =>
+            {
+                options.AdvertisedAddress = "https://node-1.internal:5001/";
+            });
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var currentNode = provider.GetRequiredService<CurrentNodeIdentity>();
+
+        // Before membership registers, the name is not yet known.
+        currentNode.Name.Should().BeNull();
+
+        // Once registered, the live node id is returned.
+        identity = new NodeIdentity(new NodeId("node-1"), new NodeIncarnation(1));
+        currentNode.Name.Should().Be("node-1");
+
+        // While a lost membership rejoins, the last seen node id is retained.
+        identity = null;
+        currentNode.Name.Should().Be("node-1");
+    }
+
+    [Fact]
     public void should_register_discovery_via_service_provider_overload()
     {
         var services = new ServiceCollection();

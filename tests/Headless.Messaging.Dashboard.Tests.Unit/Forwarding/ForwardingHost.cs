@@ -38,12 +38,18 @@ internal static class ForwardingHost
         HttpRequestMessage request,
         TimeProvider time,
         CancellationToken cancellationToken,
-        string? key = null
+        string? key = null,
+        string? to = "node-b"
     )
     {
         if (request.RequestUri is { IsAbsoluteUri: false } relative)
         {
             request.RequestUri = new Uri(_TestServerAddress, relative);
+        }
+
+        if (to is not null && !request.Headers.Contains("X-Headless-Forwarded-To"))
+        {
+            request.Headers.TryAddWithoutValidation("X-Headless-Forwarded-To", Uri.EscapeDataString(to));
         }
 
         return ForwardingSignature.SignAsync(request, key ?? Key, time, cancellationToken);

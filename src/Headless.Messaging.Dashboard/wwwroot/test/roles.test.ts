@@ -113,6 +113,7 @@ describe('messaging roles', () => {
     expect(nodeMark({ isLocal: false, state: 'policy-denied' }).label).toBe('Policy denied')
     expect(nodeMark({ isLocal: false, state: 'view-only' })).toEqual({ tone: 'proc', label: 'View only' })
     expect(nodeMark({ isLocal: false, state: 'insecure-peer' }).label).toBe('Insecure peer')
+    expect(nodeMark({ isLocal: false, state: 'wrong-node' })).toEqual({ tone: 'fail', label: 'Wrong node name' })
   })
 
   it('tones each circuit state', () => {

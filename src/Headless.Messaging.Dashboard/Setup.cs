@@ -272,7 +272,7 @@ public static class SetupMessagingDashboard
         {
             var directory = provider.GetRequiredService<PeerDirectory>();
             var options = provider.GetRequiredService<IOptions<MessagingDashboardOptions>>().Value;
-            directory.AddLocalName(options.EffectiveNodeName);
+            directory.AddLocalName(new CurrentNodeIdentity(options.EffectiveNodeName));
 
             return new MessagingForwarding(
                 directory,
