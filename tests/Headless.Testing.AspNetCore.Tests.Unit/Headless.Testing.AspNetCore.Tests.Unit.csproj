@@ -9,7 +9,9 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Context\Headless.Context.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Encryption.Abstractions\Headless.Encryption.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Dashboard\Headless.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />

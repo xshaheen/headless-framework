@@ -5,8 +5,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using System.Security.Claims;
+using Headless.Caching;
 using Headless.Checks;
 using Headless.Context;
+using Headless.Encryption;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Testing.Database;
@@ -38,6 +40,11 @@ namespace Headless.Testing.AspNetCore;
 /// Unless <see cref="InitialTimeProvider"/> is set, the server registers a <see cref="FakeTimeProvider"/> before
 /// <c>configureTestServices</c> runs, so the delegate can replace it. Only <see cref="AdvanceTime"/> and
 /// <see cref="SetTime"/> need a fake clock.
+/// </para>
+/// <para>
+/// Every server has its own <see cref="IHostIdentityAccessor.HostName"/>, because Coordination treats two hosts with
+/// one host name as one cluster node. When the application and the delegates leave the host name to discovery, the
+/// server appends <c>-server-</c> and a random token to it. A host name that differs from the discovered one is kept.
 /// </para>
 /// </remarks>
 /// <param name="configureTestServices">DI registrations applied after the application's own.</param>
@@ -108,6 +115,7 @@ public sealed class HeadlessTestServer<TProgram>(
     private HostIdentityOptions? _hostIdentity;
     private HeadlessTestServer<TProgram>? _owner;
     private int _variantCount;
+    private readonly string _hostNameSuffix = $"-server-{Guid.NewGuid().ToString("N")[..8]}";
 
     // Guards _variants and _disposal together, so a variant is either adopted before disposal takes its list of
     // variants, or refused after it: never both, which would dispose it from two places at once.
@@ -428,6 +436,18 @@ public sealed class HeadlessTestServer<TProgram>(
     /// Resets the database using the configured <see cref="DatabaseReset"/>. Schema discovery runs lazily on the first
     /// call (after migrations have completed during host startup). Thread-safe for concurrent test execution.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// After the rows are gone, the reset clears the state this process cached from them: every
+    /// <c>IInMemoryCache</c> the host registers, default or named, and the data keys held by
+    /// <c>IDataKeyCacheInvalidator</c>. It does the same on the server this one was derived from and on every running
+    /// derived server.
+    /// </para>
+    /// <para>
+    /// It never flushes a distributed cache, including the L2 of a hybrid cache, because other tests may share that
+    /// store. It also leaves a separately constructed server's memory alone.
+    /// </para>
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// Reset is not configured, the connection provider is missing, or all reset attempts failed transiently.
     /// On exhaustion, the inner exception is the last failure.
@@ -537,10 +557,82 @@ public sealed class HeadlessTestServer<TProgram>(
                         );
                 throw new InvalidOperationException(message, ex);
             }
+
+            await _ClearInProcessCachesAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _resetGate.Release();
+        }
+    }
+
+    // Servers derived from one another share a database, so rows deleted through any of them leave all of them stale.
+    private async Task _ClearInProcessCachesAsync(CancellationToken cancellationToken)
+    {
+        var root = this;
+
+        while (root._owner is { } owner)
+        {
+            root = owner;
+        }
+
+        foreach (var server in root._SelfAndVariants())
+        {
+            if (server._factory is not { } factory)
+            {
+                continue;
+            }
+
+            try
+            {
+                await _ClearInProcessCachesAsync(factory.Services, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) when (Volatile.Read(ref server._disposal) is not null)
+            {
+                // A related server stopped while we were clearing it, and its memory went with it.
+            }
+        }
+    }
+
+    private IEnumerable<HeadlessTestServer<TProgram>> _SelfAndVariants()
+    {
+        HeadlessTestServer<TProgram>[] variants;
+
+        lock (_lifecycleLock)
+        {
+            variants = [.. _variants];
+        }
+
+        return variants.SelectMany(variant => variant._SelfAndVariants()).Prepend(this);
+    }
+
+    // Only the in-process tier: flushing a distributed cache would also drop entries of tests sharing that store.
+    private static async Task _ClearInProcessCachesAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        services.GetService<IDataKeyCacheInvalidator>()?.Clear();
+
+        var caches = new HashSet<IInMemoryCache>(ReferenceEqualityComparer.Instance);
+
+        // The local tier of a default hybrid cache is registered only as IInMemoryCache.
+        if (services.GetService<IInMemoryCache>() is { } localCache)
+        {
+            caches.Add(localCache);
+        }
+
+        if (services.GetService<ICacheProvider>() is { } cacheProvider)
+        {
+            foreach (var name in cacheProvider.RegisteredNames)
+            {
+                if (cacheProvider.GetCacheOrNull(name) is IInMemoryCache namedCache)
+                {
+                    caches.Add(namedCache);
+                }
+            }
+        }
+
+        foreach (var cache in caches)
+        {
+            await cache.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -710,6 +802,7 @@ public sealed class HeadlessTestServer<TProgram>(
                 _configureHost,
                 InitialTimeProvider,
                 _hostIdentity,
+                _hostNameSuffix,
                 setupResources,
                 seed,
                 verifyResources
@@ -915,12 +1008,15 @@ public sealed class HeadlessTestServer<TProgram>(
         }
     }
 
+    private sealed record ServerHostIdentity(string ApplicationName, string HostName) : IHostIdentityAccessor;
+
     private sealed class ServerFactory(
         Action<IServiceCollection>? configureTestServices,
         Action<IWebHostBuilder>? configureWebHost,
         Action<IHostBuilder>? configureHost,
         TimeProvider? sharedClock,
         HostIdentityOptions? hostIdentity,
+        string hostNameSuffix,
         bool setupResources,
         bool seed,
         bool verifyResources
@@ -977,6 +1073,12 @@ public sealed class HeadlessTestServer<TProgram>(
                 builder.ConfigureServices(services => _ApplyVariantOverrides(services));
             }
 
+            // A derived server already got its host name from the server it came from.
+            if (hostIdentity is null)
+            {
+                builder.ConfigureServices(_UseOwnHostName);
+            }
+
             // Last, after every test and host callback, so a test that clears or replaces the logging providers keeps
             // the recorder.
             builder.ConfigureServices(_startupFault.AddTo);
@@ -985,6 +1087,26 @@ public sealed class HeadlessTestServer<TProgram>(
             builder.ConfigureServices(services => services.AddRateLimiterRelease());
 
             return _startupFault.CreateHost(() => base.CreateHost(builder));
+        }
+
+        // Decorates rather than replaces, so the name the application resolves is what decides.
+        private void _UseOwnHostName(IServiceCollection services)
+        {
+            services.AddHeadlessHostIdentity();
+            services.DecorateWith<IHostIdentityAccessor>(
+                (inner, provider) =>
+                {
+                    var discovered = new HostIdentityAccessor(
+                        new HostIdentityOptions(),
+                        provider.GetRequiredService<IBuildInformationAccessor>(),
+                        provider.GetRequiredService<IGuidGenerator>()
+                    ).HostName;
+
+                    return string.Equals(inner.HostName, discovered, StringComparison.Ordinal)
+                        ? new ServerHostIdentity(inner.ApplicationName, inner.HostName + hostNameSuffix)
+                        : inner;
+                }
+            );
         }
 
         private void _ApplyVariantOverrides(IServiceCollection services)
