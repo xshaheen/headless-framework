@@ -644,6 +644,39 @@ public sealed class CircuitBreakerStateManagerTests : TestBase
         h.Manager.GetRetryDecision(MessageLane.Bus, _Group).ProbeOutcome!.IsCompleted.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task holds_half_open_probe_returns_true_only_for_active_half_open_probe_epoch()
+    {
+        var laneGroup = CircuitBreakerKeys.For(MessageLane.Bus, _Group);
+        await using var h = _CreateHarness(
+            failureThreshold: 1,
+            openDuration: TimeSpan.FromMinutes(1),
+            group: laneGroup
+        );
+
+        // Closed state: false even for non-zero epochs
+        h.Manager.HoldsHalfOpenProbe(laneGroup, 0).Should().BeFalse();
+        h.Manager.HoldsHalfOpenProbe(laneGroup, 1).Should().BeFalse();
+
+        // HalfOpen without probe acquired: false
+        await h.TripAsync();
+        h.TimeProvider.Advance(TimeSpan.FromMinutes(1));
+        h.Manager.GetState(laneGroup).Should().Be(CircuitBreakerState.HalfOpen);
+        h.Manager.HoldsHalfOpenProbe(laneGroup, 1).Should().BeFalse();
+        h.Manager.HoldsHalfOpenProbe(laneGroup, 2).Should().BeFalse();
+
+        // HalfOpen with probe acquired: true only for the acquired epoch
+        var probeEpoch = h.Manager.TryAcquireHalfOpenProbe(laneGroup)!.Value;
+        h.Manager.HoldsHalfOpenProbe(laneGroup, probeEpoch).Should().BeTrue();
+        h.Manager.HoldsHalfOpenProbe(laneGroup, 0).Should().BeFalse();
+        h.Manager.HoldsHalfOpenProbe(laneGroup, probeEpoch - 1).Should().BeFalse();
+        h.Manager.HoldsHalfOpenProbe(laneGroup, probeEpoch + 1).Should().BeFalse();
+
+        // After probe release: false
+        h.Manager.ReleaseHalfOpenProbe(laneGroup, probeEpoch);
+        h.Manager.HoldsHalfOpenProbe(laneGroup, probeEpoch).Should().BeFalse();
+    }
+
     [Theory]
     [Guarantee("MSG-CB-01")]
     [InlineData("success")]

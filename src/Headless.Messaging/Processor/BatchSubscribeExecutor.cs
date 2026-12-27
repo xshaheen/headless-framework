@@ -141,11 +141,6 @@ internal sealed class BatchSubscribeExecutor(
     )
     {
         var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
-        foreach (var row in rows)
-        {
-            _PrepareRow(row);
-        }
-
         var run = new BatchRun(
             descriptor,
             budget,
@@ -155,17 +150,40 @@ internal sealed class BatchSubscribeExecutor(
             executionState,
             cancellationToken
         );
-        var live = await _EndRecoveredRowsAsync(run, rows).ConfigureAwait(false);
-        while (live.Count > 0)
+        var live = rows;
+        try
         {
-            await _AcquirePermitsAsync(descriptor, live, cancellationToken).ConfigureAwait(false);
-            live = await _ReserveAsync(run, live).ConfigureAwait(false);
-            live = await _EndExpiredAsync(run, live).ConfigureAwait(false);
-            var (members, retryNow) = await _DeserializeAsync(run, live).ConfigureAwait(false);
-            live =
-                members.Count == 0
-                    ? retryNow
-                    : [.. await _AttemptAsync(run, members).ConfigureAwait(false), .. retryNow];
+            foreach (var row in rows)
+            {
+                _PrepareRow(row);
+            }
+
+            live = await _EndRecoveredRowsAsync(run, rows).ConfigureAwait(false);
+            while (live.Count > 0)
+            {
+                if (!await _AcquirePermitsAsync(run, live).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                live = await _ReserveAsync(run, live).ConfigureAwait(false);
+                live = await _EndExpiredAsync(run, live).ConfigureAwait(false);
+                var (members, retryNow) = await _DeserializeAsync(run, live).ConfigureAwait(false);
+                live =
+                    members.Count == 0
+                        ? retryNow
+                        : [.. await _AttemptAsync(run, members).ConfigureAwait(false), .. retryNow];
+            }
+        }
+#pragma warning disable CA1031 // Top of a batch dispatch: an unhandled fault abandons active leases and logs once.
+        catch (Exception exception) when (!RetryHelper.IsCancellation(exception, run.CancellationToken))
+#pragma warning restore CA1031
+        {
+            await _AbandonAsync(run, live, exception).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ReleaseProbes(rows);
         }
     }
 
@@ -219,7 +237,6 @@ internal sealed class BatchSubscribeExecutor(
                     .ConfigureAwait(false)
             )
             {
-                _ReleaseProbe(row);
                 continue;
             }
 
@@ -234,7 +251,6 @@ internal sealed class BatchSubscribeExecutor(
         if (writes is not null)
         {
             await _WriteFailuresAsync(run, writes).ConfigureAwait(false);
-            _ReleaseProbes(writes.Select(static write => write.Message));
         }
 
         return live ?? rows;
@@ -242,17 +258,15 @@ internal sealed class BatchSubscribeExecutor(
 
     /// <summary>
     /// Takes one rate-limit permit per row that will run, holding no lease while it waits, so a throttled batch holds
-    /// neither a connection nor lease time.
+    /// neither a connection nor lease time. A persisted retry defers unleased instead of waiting when no permit is
+    /// free, returning <see langword="false"/> to end the dispatch.
     /// </summary>
-    private async Task _AcquirePermitsAsync(
-        ConsumerExecutorDescriptor descriptor,
-        List<MediumMessage> rows,
-        CancellationToken cancellationToken
-    )
+    private async Task<bool> _AcquirePermitsAsync(BatchRun run, List<MediumMessage> rows)
     {
-        if (_rateLimiters is null || descriptor.RateLimit is null)
+        var descriptor = run.Descriptor;
+        if (_rateLimiters is null || descriptor.RateLimit is not { } rateLimit)
         {
-            return;
+            return true;
         }
 
         var now = timeProvider.GetUtcNow();
@@ -266,11 +280,36 @@ internal sealed class BatchSubscribeExecutor(
             }
         }
 
-        var wait = _rateLimiters.WaitAsync(descriptor, permits, cancellationToken);
+        if (permits == 0)
+        {
+            return true;
+        }
+
+        // A persisted retry holds its row's claim and its consumer's turn (always a batch of one), so it takes a permit
+        // now or puts the row back for later; its immediate retries land here too and do the same.
+        if (
+            run.ExecutionState is { DefersWhenThrottled: true } executionState
+            && dataStorage is ICircuitRetryDeferralStorage deferralStorage
+            && rows is [{ Lease.State: RowLeaseState.Active } retryRow]
+        )
+        {
+            if (!_rateLimiters.TryAcquire(descriptor))
+            {
+                await _outcomes
+                    .DeferForRateLimitAsync(retryRow, rateLimit, deferralStorage, executionState)
+                    .ConfigureAwait(false);
+                return false;
+            }
+
+            return true;
+        }
+
+        var storageIds = rows.ConvertAll(static row => row.StorageId);
+        var wait = _rateLimiters.WaitAsync(descriptor, storageIds, permits, run.CancellationToken);
         if (wait.IsCompleted)
         {
             await wait.ConfigureAwait(false);
-            return;
+            return true;
         }
 
         var waiting = rows.ConvertAll(static row => new WaitingRow(row));
@@ -287,6 +326,8 @@ internal sealed class BatchSubscribeExecutor(
         {
             await _permitWaits.TakeAsync(waiting).ConfigureAwait(false);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -322,10 +363,6 @@ internal sealed class BatchSubscribeExecutor(
                 {
                     reserved.Add(unleased[i]);
                 }
-                else
-                {
-                    _ReleaseProbe(unleased[i]);
-                }
             }
         }
 
@@ -339,10 +376,6 @@ internal sealed class BatchSubscribeExecutor(
                 if (results[i].IsApplied)
                 {
                     reserved.Add(leased[i]);
-                }
-                else
-                {
-                    _ReleaseProbe(leased[i]);
                 }
             }
         }
@@ -387,7 +420,6 @@ internal sealed class BatchSubscribeExecutor(
             );
         });
         await _WriteFailuresAsync(run, writes).ConfigureAwait(false);
-        _ReleaseProbes(expired);
 
         var ended = new HashSet<MediumMessage>(expired, ReferenceEqualityComparer.Instance);
         return rows.FindAll(row => !ended.Contains(row));
@@ -496,7 +528,6 @@ internal sealed class BatchSubscribeExecutor(
         }
 
         var results = await _WriteFailuresAsync(run, failed).ConfigureAwait(false);
-        _ReleaseProbes(failed.Select(static write => write.Message));
 
         var retryNow = new List<MediumMessage>();
         for (var i = 0; i < failed.Count; i++)
@@ -556,6 +587,7 @@ internal sealed class BatchSubscribeExecutor(
             var leaseRenewal = renewal;
 
             BatchSettlement settlement;
+            List<MediumMessage> retryNow;
             if (transactional)
             {
                 var succeededExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
@@ -604,6 +636,12 @@ internal sealed class BatchSubscribeExecutor(
                         [.. settlement.Failed.Select(static _ => true)]
                     )
                     .ConfigureAwait(false);
+                retryNow =
+                [
+                    .. settlement
+                        .Failed.Where(static write => write.State.IsInlineRetryInFlight)
+                        .Select(static write => write.Message),
+                ];
             }
             else
             {
@@ -623,10 +661,12 @@ internal sealed class BatchSubscribeExecutor(
                 planned = _Plan(run, invocation);
                 settlement = planned;
 
-                if (!await _SettleDurableAsync(run, settlement).ConfigureAwait(false))
+                if (await _SettleDurableAsync(run, rows, settlement).ConfigureAwait(false) is not { } durableRetryNow)
                 {
                     return [];
                 }
+
+                retryNow = durableRetryNow;
             }
 
             await _ReportOutcomeAsync(run, rows, settlement).ConfigureAwait(false);
@@ -640,12 +680,7 @@ internal sealed class BatchSubscribeExecutor(
                 );
             }
 
-            return
-            [
-                .. settlement
-                    .Failed.Where(static write => write.State.IsInlineRetryInFlight)
-                    .Select(static write => write.Message),
-            ];
+            return retryNow;
         }
         catch (Exception exception) when (renewal is { IsLost: true })
         {
@@ -665,7 +700,6 @@ internal sealed class BatchSubscribeExecutor(
             // Whether the rows committed is unknown, so nothing more is written; recovery settles them once the
             // leases end, as after a crash at this point.
             logger.ConsumeBatchAttemptAbandoned(exception, descriptor.ResolvedConsumerIdentity, rows.Count);
-            _ReleaseProbes(rows);
             return [];
         }
         catch (InboxAttemptNotStartedException exception)
@@ -674,7 +708,6 @@ internal sealed class BatchSubscribeExecutor(
             // The handler never ran, so the attempt goes back unspent; past the pre-entry bound it is charged instead.
             // No consumer failure either: the circuit neither counts it nor stays held by it.
             await _HandBackAsync(run, rows, exception.Fault).ConfigureAwait(false);
-            _ReleaseProbes(rows);
             return [];
         }
         catch (Exception exception)
@@ -684,15 +717,14 @@ internal sealed class BatchSubscribeExecutor(
                 && rows.TrueForAll(row => row.PreEntryFailures < _retryPolicy.MaxPreEntryFailures)
             )
         {
-            // The handler finished and the store failed while settling or committing its rows, usually a blip that
-            // clears: the attempt goes back unspent with back-off. It counts toward the pre-entry bound, because the
-            // fault may come from the handler's own writes and recur on every pass; past the bound the attempt is
-            // charged instead, so such a batch still reaches its retry budget. The outage counts once toward the
-            // circuit, which is how a lasting outage pauses the consumer.
+            // The handler finished and the store failed while flushing or committing its transactional rows, usually a
+            // blip that clears: the attempt goes back unspent with back-off. It counts toward the pre-entry bound,
+            // because the fault may come from the handler's own writes and recur on every pass; past the bound the
+            // attempt is charged instead, so such a batch still reaches its retry budget. The outage counts once toward
+            // the circuit, which is how a lasting outage pauses the consumer.
             _RestorePlannedCounters(planned);
             await _HandBackAsync(run, rows, fault).ConfigureAwait(false);
             await _ReportFailureAsync(rows[0], fault, run.CancellationToken).ConfigureAwait(false);
-            _ReleaseProbes(rows.Skip(1));
             return [];
         }
         catch (Exception exception) when (RetryHelper.IsCancellation(exception, run.CancellationToken))
@@ -870,10 +902,14 @@ internal sealed class BatchSubscribeExecutor(
 
     /// <summary>
     /// Settles a returned handler's rows below the transactional tier: the consumed rows in one success write, then the
-    /// failed rows in one failure write. Returns <see langword="false"/> when the store failed the success write, which
-    /// ends the attempt with the rows left for the retry pickup.
+    /// failed rows in one failure write. Returns the failed rows whose write applied and schedules an immediate retry,
+    /// or <see langword="null"/> when a store fault ended settlement early after reporting the handler's outcome.
     /// </summary>
-    private async Task<bool> _SettleDurableAsync(BatchRun run, BatchSettlement settlement)
+    private async Task<List<MediumMessage>?> _SettleDurableAsync(
+        BatchRun run,
+        List<MediumMessage> rows,
+        BatchSettlement settlement
+    )
     {
         if (settlement.Completed.Count > 0)
         {
@@ -913,8 +949,7 @@ internal sealed class BatchSubscribeExecutor(
                     settlement.Completed.Count
                 );
                 await _ReportSuccessAsync(settlement.Completed[0]).ConfigureAwait(false);
-                _ReleaseProbes(settlement.Completed.Skip(1).Concat(settlement.Failed.Select(static w => w.Message)));
-                return false;
+                return null;
             }
 
             var succeeded = new List<MediumMessage>(results.Count);
@@ -934,10 +969,48 @@ internal sealed class BatchSubscribeExecutor(
             _AfterCompleted(run, succeeded);
         }
 
+        if (settlement.Failed.Count == 0)
+        {
+            return [];
+        }
+
         // Not atomic with the success write: a crash between the two leaves the failed rows as spent reservations,
         // which crash recovery already bounds.
-        await _WriteFailuresAsync(run, settlement.Failed).ConfigureAwait(false);
-        return true;
+        IReadOnlyList<ReceivedRowResult> failureResults;
+        try
+        {
+            failureResults = await _WriteFailuresAsync(run, settlement.Failed).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!RetryHelper.IsCancellation(exception, run.CancellationToken))
+        {
+            try
+            {
+                // The prepared writes stay fenced on the counters the attempt read: if the first write never landed,
+                // this one lands with each row's own exception and decision; if it landed and lost its reply, the
+                // store refuses this one so each row keeps its single charge.
+                failureResults = await _WriteFailuresAsync(run, settlement.Failed).ConfigureAwait(false);
+            }
+            catch (Exception retryException) when (!RetryHelper.IsCancellation(retryException, run.CancellationToken))
+            {
+                // Both failure writes threw: release only the failed rows' leases (their spent attempt stays counted
+                // via the stored reservation), leave completed rows untouched, and report the handler's real outcome.
+                await _AbandonAsync(run, settlement.Failed.ConvertAll(static write => write.Message), retryException)
+                    .ConfigureAwait(false);
+                await _ReportOutcomeAsync(run, rows, settlement).ConfigureAwait(false);
+                return null;
+            }
+        }
+
+        var retryNow = new List<MediumMessage>(settlement.Failed.Count);
+        for (var i = 0; i < settlement.Failed.Count; i++)
+        {
+            if (failureResults[i].IsApplied && settlement.Failed[i].State.IsInlineRetryInFlight)
+            {
+                retryNow.Add(settlement.Failed[i].Message);
+            }
+        }
+
+        return retryNow;
     }
 
     /// <summary>Tells the observers and the inbox metrics about every row a success write consumed.</summary>
@@ -982,8 +1055,6 @@ internal sealed class BatchSubscribeExecutor(
             await _ReportFailureAsync(rows[0], exception, run.CancellationToken).ConfigureAwait(false);
         }
 
-        _ReleaseProbes(applied > 0 ? rows.Skip(1) : rows);
-
         var retryNow = new List<MediumMessage>(rows.Count);
         for (var i = 0; i < writes.Count; i++)
         {
@@ -996,7 +1067,7 @@ internal sealed class BatchSubscribeExecutor(
         return retryNow;
     }
 
-    /// <summary>Reports the attempt's one circuit outcome and gives back every other row's half-open probe epoch.</summary>
+    /// <summary>Reports the attempt's one circuit outcome.</summary>
     private async Task _ReportOutcomeAsync(BatchRun run, List<MediumMessage> rows, BatchSettlement settlement)
     {
         if (settlement.Completed.Count == 0 && settlement.Failed.Count > 0)
@@ -1010,8 +1081,6 @@ internal sealed class BatchSubscribeExecutor(
             // A partial failure still shows the dependency answered.
             await _ReportSuccessAsync(rows[0]).ConfigureAwait(false);
         }
-
-        _ReleaseProbes(rows.Skip(1));
     }
 
     /// <summary>Writes the failure of many rows in one store call and runs what follows each write that landed.</summary>
@@ -1056,7 +1125,7 @@ internal sealed class BatchSubscribeExecutor(
     /// <summary>
     /// Gives back an attempt the store kept from running or settling, without charging it: each row's reserved attempt
     /// is returned and its retries stay, and the row is due again shortly. Each row counts the hand-back toward its
-    /// pre-entry bound, so a fault that never clears still ends it. The caller settles the rows' circuit probes.
+    /// pre-entry bound, so a fault that never clears still ends it.
     /// </summary>
     private async Task _HandBackAsync(BatchRun run, List<MediumMessage> rows, Exception fault)
     {
@@ -1147,7 +1216,6 @@ internal sealed class BatchSubscribeExecutor(
     private async Task _AbandonAsync(BatchRun run, List<MediumMessage> rows, Exception exception)
     {
         logger.ConsumeBatchAttemptAbandoned(exception, run.Descriptor.ResolvedConsumerIdentity, rows.Count);
-        _ReleaseProbes(rows);
 
         try
         {

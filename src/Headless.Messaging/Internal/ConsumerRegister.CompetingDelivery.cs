@@ -694,9 +694,15 @@ internal sealed partial class ConsumerRegister
         {
             _logger.LogProcessReceivedMessageFailed(e, transportMessage);
 
+            // Only a receive middleware's hand-back and the host's stop cancel a delivery on purpose. A store or broker
+            // client reports its own timeout with the same exception type, and that is a failure like any other.
+            var handedBack =
+                e is OperationCanceledException
+                && (receiveOutcomeCancelled || hostShutdownToken.IsCancellationRequested);
+
             if (!transportSettled)
             {
-                if (e is OperationCanceledException)
+                if (handedBack)
                 {
                     // Settlement is must-complete: never abandon a reject on host shutdown.
                     await client.RejectAsync(sender, CancellationToken.None).ConfigureAwait(false);
@@ -728,7 +734,7 @@ internal sealed partial class ConsumerRegister
                 }
             }
 
-            if (e is OperationCanceledException)
+            if (handedBack)
             {
                 // Benign cancellation (host shutdown) is not a consume failure: stop (export) the span
                 // without an error status, matching the publish/subscriber-invoke emission sites.
@@ -788,10 +794,7 @@ internal sealed partial class ConsumerRegister
                 return await admit().ConfigureAwait(false);
             }
             catch (Exception e)
-                when (retry <= RedeliveryBackoff.AdmissionRetries
-                    && e is not OperationCanceledException
-                    && !hostShutdownToken.IsCancellationRequested
-                )
+                when (retry <= RedeliveryBackoff.AdmissionRetries && !hostShutdownToken.IsCancellationRequested)
             {
                 var delay = RedeliveryBackoff.AdmissionRetryDelay(retry, Random.Shared);
                 _logger.LogInboxAdmissionRetrying(

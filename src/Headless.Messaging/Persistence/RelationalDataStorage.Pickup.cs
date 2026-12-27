@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Retry;
 using Headless.Sql;
 
 namespace Headless.Messaging.Persistence;
@@ -425,7 +426,7 @@ internal sealed partial class RelationalDataStorage
 
             await transaction.ReleaseAsync(savepointName, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!RetryHelper.IsCancellation(ex, cancellationToken))
         {
             foreach (var poisonMessage in poisonMessages)
             {

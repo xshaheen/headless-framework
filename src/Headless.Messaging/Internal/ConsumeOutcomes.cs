@@ -252,6 +252,41 @@ internal sealed class ConsumeOutcomes(
         );
     }
 
+    /// <summary>
+    /// Ends a persisted-retry dispatch without running the handler and puts <paramref name="message"/> back unleased,
+    /// due again once the rate adds permits. The attempt is not reserved yet, so the row keeps its retry budget and a
+    /// later pickup goes on with the immediate retries it has left.
+    /// </summary>
+    public async Task DeferForRateLimitAsync(
+        MediumMessage message,
+        ConsumerRateLimit rateLimit,
+        ICircuitRetryDeferralStorage deferralStorage,
+        RetryExecutionState executionState
+    )
+    {
+        logger.RetryAttemptDeferredForRateLimit(message.StorageId);
+
+        var identity = new MessageLeaseIdentity(
+            message.StorageId,
+            message.Lease.Generation,
+            message.Lane,
+            message.InboxAttemptFence
+        );
+        var delay = ConsumerRateLimiters.DeferralFor(rateLimit, _retryPolicy.InitialDispatchGrace);
+
+        // Not cancellable: a deferral cut off by shutdown would leave the row leased for the whole dispatch timeout.
+        var deferred = await deferralStorage
+            .DeferReceivedRetryAsync(new CircuitRetryDeferral(identity, delay), CancellationToken.None)
+            .ConfigureAwait(false);
+
+        // A refused deferral means the lease is no longer this attempt's, so there is nothing left to release either.
+        executionState.RecordLeaseTransition(affected: true, keepLease: false);
+        if (deferred)
+        {
+            StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
+        }
+    }
+
     /// <summary>The back-to-back retries a row's dispatch has run: the durable counter counts reserved attempts, the first one included.</summary>
     public static int InlineRetriesCompleted(MediumMessage message) => Math.Max(0, message.InlineAttempts - 1);
 

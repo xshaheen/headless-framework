@@ -556,6 +556,91 @@ public sealed class CollectorProcessorTests : TestBase
         validator.Validate(options).IsValid.Should().Be(expectedValid);
     }
 
+    [Fact]
+    public async Task should_keep_cleaning_other_outboxes_and_primary_when_one_outbox_throws_non_stopping_task_canceled_exception()
+    {
+        // given: one secondary outbox times out with TaskCanceledException while the host is still running
+        var storage = AdditionalOutboxDoubles.CreateRelationalStorage("orders");
+        var broken = AdditionalOutboxDoubles.CreateOutbox("broken");
+        var timeout = new TaskCanceledException("outbox request timed out");
+        broken
+            .Storage.DeleteExpiresAsync("broken.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken)
+            .Returns<ValueTask<int>>(_ => ValueTask.FromException<int>(timeout));
+        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
+        var logger = Substitute.For<ILogger<CollectorProcessor>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(
+            storage,
+            clock,
+            new LocalClusterDutyElection(),
+            AdditionalOutboxDoubles.CreateOutboxes(storage, broken, billing)
+        );
+        await using var context = new ProcessingContext(provider, clock, AbortToken);
+        var sut = new CollectorProcessor(
+            logger,
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
+            provider
+        );
+
+        // when
+        await _RunAsync(sut, context, clock);
+
+        // then: the next outbox and primary storage still ran, and one error entry was logged for the timed-out outbox
+        await billing
+            .Storage.Received(1)
+            .DeleteExpiresAsync("billing.published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        await storage.Received(1).DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, AbortToken);
+        var error = logger
+            .ReceivedCalls()
+            .Single(call =>
+                string.Equals(call.GetMethodInfo().Name, "Log", StringComparison.Ordinal)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Error
+            );
+        error.GetArguments()[3].Should().BeSameAs(timeout);
+        error.GetArguments()[2]!.ToString().Should().Contain("broken");
+    }
+
+    [Fact]
+    public async Task should_not_log_error_when_primary_cleanup_is_cancelled_by_host_stop()
+    {
+        // given: the host stops while primary cleanup is deleting expired rows
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var cancellationToken = cancellation.Token;
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .DeleteExpiresAsync("published", Arg.Any<DateTimeOffset>(), 1000, cancellationToken)
+            .Returns<ValueTask<int>>(async _ =>
+            {
+                await cancellation.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+                return 0;
+            });
+        var logger = Substitute.For<ILogger<CollectorProcessor>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(storage, clock);
+        await using var context = new ProcessingContext(provider, clock, cancellationToken);
+        var sut = new CollectorProcessor(
+            logger,
+            Options.Create(new MessagingOptions { CleanupInterval = TimeSpan.FromSeconds(37) }),
+            provider
+        );
+
+        // when
+        var act = () => _RunAsync(sut, context, clock);
+
+        // then: shutdown propagates without logging a spurious error
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger
+            .ReceivedCalls()
+            .Should()
+            .NotContain(call =>
+                string.Equals(call.GetMethodInfo().Name, "Log", StringComparison.Ordinal)
+                && (LogLevel)call.GetArguments()[0]! == LogLevel.Error
+            );
+    }
+
     private static ServiceProvider _CreateProvider(
         IDataStorage storage,
         TimeProvider clock,

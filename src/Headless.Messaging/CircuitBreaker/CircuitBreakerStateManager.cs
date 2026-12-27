@@ -423,9 +423,37 @@ internal sealed class CircuitBreakerStateManager(
     }
 
     /// <inheritdoc />
+    public bool HoldsHalfOpenProbe(string consumerKey, long epoch)
+    {
+        Argument.IsNotNull(consumerKey);
+
+        // Fast path: every batch enqueue asks, and the circuit is rarely HalfOpen. Reading the volatile State first
+        // avoids taking the lock on the common Closed/Open path.
+        if (
+            epoch <= 0
+            || !_circuits.TryGetValue(consumerKey, out var state)
+            || state.State is not CircuitBreakerState.HalfOpen
+        )
+        {
+            return false;
+        }
+
+        var stateLock = state.SyncLock;
+
+        lock (stateLock)
+        {
+            return state.State is CircuitBreakerState.HalfOpen
+                && state.ProbeAcquired
+                && state.ProbeAcquiredEpoch == epoch;
+        }
+    }
+
+    /// <inheritdoc />
     public void ReleaseHalfOpenProbe(string consumerKey, long epoch)
     {
-        if (!_circuits.TryGetValue(consumerKey, out var state))
+        // Fast path: every message passes through here once its executor finishes, and the circuit is rarely
+        // HalfOpen. Reading the volatile State first avoids taking the lock on the common Closed/Open path.
+        if (!_circuits.TryGetValue(consumerKey, out var state) || state.State is not CircuitBreakerState.HalfOpen)
         {
             return;
         }

@@ -1335,6 +1335,14 @@ internal static partial class LoggerExtensions
     internal static partial void RetryQueueDispatchFailed(this ILogger logger, Exception exception, Guid storageId);
 
     [LoggerMessage(
+        EventId = 4165,
+        EventName = "RetryClaimReleaseFailed",
+        Level = LogLevel.Warning,
+        Message = "Releasing the claim on message {StorageId} after its persisted retry ran failed; the claim runs out on its own, and the retry pickup then takes the row again if it is still due."
+    )]
+    internal static partial void RetryClaimReleaseFailed(this ILogger logger, Exception exception, Guid storageId);
+
+    [LoggerMessage(
         EventId = 4140,
         EventName = "SequenceGateReadFailed",
         Level = LogLevel.Warning,
