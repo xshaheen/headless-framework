@@ -237,6 +237,63 @@ public sealed class RunHeadlessRetentionTests : TestBase
         run.StandardOutput.Should().Contain("slow.store").And.Contain("Failed").And.Contain("TimeoutException");
     }
 
+    [Fact]
+    public async Task should_isolate_broken_target_in_cli_run_named_run_and_list()
+    {
+        // bare 'retention run': broken target reports Failed, healthy target still runs
+        var runAll = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddRetentionTarget<ThrowingIsEnabledTarget>();
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+            },
+            ["retention", "run"],
+            AbortToken
+        );
+
+        runAll.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        runAll.StandardOutput.Should().Contain("broken.enabled").And.Contain("Failed");
+        runAll.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded").And.Contain("12");
+
+        // targeted 'retention run --target enabled.store': succeeds even while unrelated target throws
+        var runNamed = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddRetentionTarget<ThrowingIsEnabledTarget>();
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+            },
+            ["retention", "run", "--target", "enabled.store"],
+            AbortToken
+        );
+
+        runNamed.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        runNamed.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded").And.Contain("12");
+
+        // 'retention list': reports Error row for broken target alongside healthy target
+        var list = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddRetentionTarget<ThrowingIsEnabledTarget>();
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+            },
+            ["retention", "list"],
+            AbortToken
+        );
+
+        list.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        list.StandardOutput.Should().Contain("broken.enabled").And.Contain("Error");
+        list.StandardOutput.Should().Contain("enabled.store").And.Contain("Enabled");
+    }
+
+    private sealed class ThrowingIsEnabledTarget : IRetentionTarget
+    {
+        public string Name => "broken.enabled";
+        public bool IsEnabled => throw new InvalidOperationException("Invalid retention options.");
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty);
+    }
+
     private sealed class SlowTarget : IRetentionTarget
     {
         public string Name => "slow.store";

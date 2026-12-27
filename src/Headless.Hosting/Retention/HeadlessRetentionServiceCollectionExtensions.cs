@@ -47,5 +47,5 @@ public static class HeadlessRetentionServiceCollectionExtensions
         }
     }
 
-    private sealed record RetentionTargetRegistration(Type TargetType);
+    internal sealed record RetentionTargetRegistration(Type TargetType);
 }

@@ -13,7 +13,8 @@ namespace Headless.Fencing;
 internal sealed class FencingRetentionTarget(
     ILeaseStore store,
     IOptionsMonitor<FencingOptions> options,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    FencingRetentionCursor? cursor = null
 ) : IRetentionTarget
 {
     public const string TargetName = "fencing.leases";
@@ -31,10 +32,17 @@ internal sealed class FencingRetentionTarget(
         }
 
         var batchOptions = retention.ToBatchOptions();
-        var activeKinds = retention
+        var sortedKinds = retention
             .KindWindows.OrderBy(static kvp => kvp.Key, StringComparer.Ordinal)
             .Select(static kvp => (StoredKind: LeaseRequestResolver.ResolveKind(kvp.Key), Window: kvp.Value))
             .ToList();
+
+        var startOffset = cursor?.NextStart(sortedKinds.Count) ?? 0;
+        var activeKinds = new List<(string StoredKind, TimeSpan Window)>(sortedKinds.Count);
+        for (var i = 0; i < sortedKinds.Count; i++)
+        {
+            activeKinds.Add(sortedKinds[(startOffset + i) % sortedKinds.Count]);
+        }
 
         var totalDeleted = 0;
         var totalBatches = 0;
@@ -88,4 +96,12 @@ internal sealed class FencingRetentionTarget(
             HasMore = hasMore,
         };
     }
+}
+
+/// <summary>Tracks cross-pass round-robin start rotation across transient <see cref="FencingRetentionTarget"/> invocations.</summary>
+internal sealed class FencingRetentionCursor
+{
+    private int _offset;
+
+    public int NextStart(int count) => (int)((uint)(Interlocked.Increment(ref _offset) - 1) % (uint)count);
 }

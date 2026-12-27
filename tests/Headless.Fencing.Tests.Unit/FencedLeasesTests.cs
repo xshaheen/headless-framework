@@ -702,4 +702,37 @@ public sealed class FencedLeasesTests : TestBase
         await context.Store.Received(1).PurgeBatchAsync("alpha", TimeSpan.FromDays(7), 2, AbortToken);
         await context.Store.Received(1).PurgeBatchAsync("zeta", TimeSpan.FromDays(7), 2, AbortToken);
     }
+
+    [Fact]
+    public async Task should_rotate_starting_kind_across_passes_when_kinds_exceed_max_batches_per_run()
+    {
+        // given — 3 busy kinds under MaxBatchesPerRun = 2: without cross-pass rotation, "gamma" would never run
+        var context = new FencingTestContext();
+        context.Options.Retention.BatchSize = 2;
+        context.Options.Retention.MaxBatchesPerRun = 2;
+        context.Options.Retention.KindWindows["alpha"] = TimeSpan.FromDays(7);
+        context.Options.Retention.KindWindows["beta"] = TimeSpan.FromDays(7);
+        context.Options.Retention.KindWindows["gamma"] = TimeSpan.FromDays(7);
+
+        context.Store.PurgeBatchAsync(Arg.Any<string>(), TimeSpan.FromDays(7), 2, AbortToken).Returns(2);
+
+        var monitor = Substitute.For<Microsoft.Extensions.Options.IOptionsMonitor<FencingOptions>>();
+        monitor.CurrentValue.Returns(context.Options);
+        var cursor = new FencingRetentionCursor();
+
+        // when — two consecutive transient target passes run
+        var pass1 = await new FencingRetentionTarget(context.Store, monitor, TimeProvider.System, cursor).RunAsync(
+            AbortToken
+        );
+        var pass2 = await new FencingRetentionTarget(context.Store, monitor, TimeProvider.System, cursor).RunAsync(
+            AbortToken
+        );
+
+        // then — pass 1 starts at alpha (hits alpha, beta); pass 2 rotates to beta (hits beta, gamma)
+        pass1.HasMore.Should().BeTrue();
+        pass2.HasMore.Should().BeTrue();
+        await context.Store.Received(1).PurgeBatchAsync("alpha", TimeSpan.FromDays(7), 2, AbortToken);
+        await context.Store.Received(2).PurgeBatchAsync("beta", TimeSpan.FromDays(7), 2, AbortToken);
+        await context.Store.Received(1).PurgeBatchAsync("gamma", TimeSpan.FromDays(7), 2, AbortToken);
+    }
 }

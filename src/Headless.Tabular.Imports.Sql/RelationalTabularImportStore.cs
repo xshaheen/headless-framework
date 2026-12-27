@@ -313,7 +313,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         _markBlobsDeletedSql = _dialect.Render(
             new SqlClockedStatement(
                 isSqlServer
-                    ? $"UPDATE t SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END FROM {t.Table} AS t WITH (FORCESEEK) WHERE {keysInTuples};"
+                    ? $"UPDATE run SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples};"
                     : $"UPDATE {t.Table} SET {t.BlobDeleted} = {boolTrue}, {t.UpdatedAt} = CASE WHEN {t.Status} IN ({completed}, {failed}, {expired}, {cancelled}) THEN {t.UpdatedAt} ELSE {now} END WHERE {keysInTuples};"
             )
         );
@@ -338,9 +338,15 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             }
         );
 
+        // Guard parent deletion so a concurrent pass that exited Step 2 early (SKIP LOCKED / READPAST) never triggers
+        // ON DELETE CASCADE over rows locked by another runner's Step 2 transaction.
+        var noRemainingChildren = isSqlServer
+            ? $"NOT EXISTS (SELECT 1 FROM {t.RowResultsTable} AS r WITH (FORCESEEK) WHERE r.{t.TenantId} = run.{t.TenantId} AND r.{t.ImportId} = run.{t.ImportId})"
+            : $"NOT EXISTS (SELECT 1 FROM {t.RowResultsTable} AS r WHERE r.{t.TenantId} = run.{t.TenantId} AND r.{t.ImportId} = run.{t.ImportId})";
+
         DeleteLockedRunsSql = isSqlServer
-            ? $"DELETE t FROM {t.Table} AS t WITH (FORCESEEK) WHERE {keysInTuples};"
-            : $"DELETE FROM {t.Table} WHERE {keysInTuples};";
+            ? $"DELETE run FROM {t.Table} AS run WITH (FORCESEEK) WHERE {keysInTuples} AND {noRemainingChildren};"
+            : $"DELETE FROM {t.Table} AS run WHERE {keysInTuples} AND {noRemainingChildren};";
     }
 
     public void ValidateEnlistment(IUnitOfWork unitOfWork)

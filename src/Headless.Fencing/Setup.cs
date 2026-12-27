@@ -57,6 +57,7 @@ public static class SetupFencing
             services.TryAddSingleton<IFencedLeases, FencedLeases>();
             services.TryAddSingleton<IFencedLeaseInspector, FencedLeaseInspector>();
             services.TryAddSingleton<IUnitOfWorkLeases, UnitOfWorkLeasesFeature>();
+            services.TryAddSingleton<FencingRetentionCursor>();
             services.AddRetentionTarget<FencingRetentionTarget>();
 
             foreach (var extension in setup.Extensions)

@@ -270,6 +270,48 @@ public sealed class RetentionRunnerTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_isolate_throwing_target_constructor_across_run_all_and_named_run()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddRetentionTarget<ThrowingConstructorTarget>();
+        services.AddRetentionTarget<HealthyTarget>();
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var summary = await runner.RunAllAsync(AbortToken);
+        var named = await runner.RunAsync("healthy.store", AbortToken);
+
+        // then — broken constructor fails in isolation while healthy target succeeds in both RunAll and RunAsync
+        summary.HasFailures.Should().BeTrue();
+        summary.Outcomes.Should().HaveCount(2);
+        summary.Outcomes[0].Name.Should().Be(nameof(ThrowingConstructorTarget));
+        summary.Outcomes[0].Status.Should().Be(RetentionTargetStatus.Failed);
+        summary.Outcomes[0].Error.Should().BeOfType<InvalidOperationException>();
+        summary.Outcomes[1].Name.Should().Be("healthy.store");
+        summary.Outcomes[1].Status.Should().Be(RetentionTargetStatus.Succeeded);
+        summary.Outcomes[1].DeletedCount.Should().Be(42);
+
+        named.Status.Should().Be(RetentionTargetStatus.Succeeded);
+        named.DeletedCount.Should().Be(42);
+    }
+
+    private sealed class ThrowingConstructorTarget : IRetentionTarget
+    {
+        public ThrowingConstructorTarget() => throw new InvalidOperationException("Target DI activation failed.");
+
+        public string Name => "broken.ctor";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty);
+    }
+
     private sealed class InternalTimeoutTarget : IRetentionTarget
     {
         public string Name => "timeout.store";

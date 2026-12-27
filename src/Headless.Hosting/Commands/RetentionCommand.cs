@@ -58,6 +58,12 @@ internal sealed class RetentionCommand : IHostCommand
             return HostCommandExitCodes.Success;
         }
 
+        if (runner is RetentionRunner concreteRunner)
+        {
+            return await _RunConcreteAsync(context, concreteRunner, requestedTargets, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var registered = await runner.ListTargetsAsync(cancellationToken).ConfigureAwait(false);
 
         if (registered.Count == 0)
@@ -193,6 +199,182 @@ internal sealed class RetentionCommand : IHostCommand
             .ConfigureAwait(false);
 
         return outcomes.Exists(static o => o.Status == RetentionTargetStatus.Failed)
+            ? HostCommandExitCodes.Failure
+            : HostCommandExitCodes.Success;
+    }
+
+    private static async Task<int> _RunConcreteAsync(
+        HostCommandContext context,
+        RetentionRunner runner,
+        IReadOnlyList<string> requestedTargets,
+        CancellationToken cancellationToken
+    )
+    {
+        var arguments = context.Arguments;
+
+        if (string.Equals(arguments.Subcommand, "list", StringComparison.Ordinal))
+        {
+            var probes = await runner.ProbeTargetsAsync(cancellationToken).ConfigureAwait(false);
+            if (probes.Count == 0)
+            {
+                if (requestedTargets.Count > 0)
+                {
+                    await context
+                        .WriteErrorAsync(
+                            $"No retention target is named {string.Join(", ", requestedTargets)}.\n",
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+
+                    return HostCommandExitCodes.Usage;
+                }
+
+                await context
+                    .WriteErrorAsync("No retention targets are registered.\n", cancellationToken)
+                    .ConfigureAwait(false);
+
+                return HostCommandExitCodes.Success;
+            }
+
+            var unknownList = requestedTargets
+                .Where(name => !probes.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            if (unknownList.Count > 0)
+            {
+                await context
+                    .WriteErrorAsync(
+                        $"No retention target is named {string.Join(", ", unknownList)}.\n",
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                return HostCommandExitCodes.Usage;
+            }
+
+            var selected = probes
+                .Where(p =>
+                    requestedTargets.Count == 0 || requestedTargets.Contains(p.Name, StringComparer.OrdinalIgnoreCase)
+                )
+                .ToList();
+
+            await context
+                .WriteOutputAsync(
+                    HostCommandTable.Format([
+                        .. selected.Select(static p => new HostCommandRow(
+                            [
+                                p.Name,
+                                p.Error is not null ? "Error"
+                                : p.IsEnabled ? "Enabled"
+                                : "Disabled",
+                            ],
+                            p.Error?.GetType().Name ?? ""
+                        )),
+                    ]),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            return selected.Exists(static p => p.Error is not null)
+                ? HostCommandExitCodes.Failure
+                : HostCommandExitCodes.Success;
+        }
+
+        var timeout = arguments.Timeout ?? _DefaultTimeout;
+        using var budget = BudgetedStep.CreateBudget(timeout, cancellationToken);
+
+        if (requestedTargets.Count == 0)
+        {
+            var summary = await runner.RunAllWithBudgetAsync(budget.Token, cancellationToken).ConfigureAwait(false);
+
+            if (summary.Outcomes.Count == 0)
+            {
+                await context
+                    .WriteErrorAsync("No retention targets are registered.\n", cancellationToken)
+                    .ConfigureAwait(false);
+
+                return HostCommandExitCodes.Success;
+            }
+
+            await context
+                .WriteOutputAsync(
+                    HostCommandTable.Format([.. summary.Outcomes.Select(_Row)], rightAlignedColumn: 3),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            return summary.HasFailures ? HostCommandExitCodes.Failure : HostCommandExitCodes.Success;
+        }
+
+        var probesForNames = await runner.ProbeTargetsAsync(cancellationToken).ConfigureAwait(false);
+        var unknownTargets = requestedTargets
+            .Where(name => !probesForNames.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (unknownTargets.Count > 0)
+        {
+            await context
+                .WriteErrorAsync(
+                    $"No retention target is named {string.Join(", ", unknownTargets)}.\n",
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            return HostCommandExitCodes.Usage;
+        }
+
+        var distinctNames = requestedTargets.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var namedOutcomes = new List<RetentionTargetOutcome>(distinctNames.Count);
+
+        foreach (var name in distinctNames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (budget.Token.IsCancellationRequested)
+            {
+                namedOutcomes.Add(
+                    new RetentionTargetOutcome
+                    {
+                        Name = name,
+                        Status = RetentionTargetStatus.Failed,
+                        Duration = TimeSpan.Zero,
+                        Error = new TimeoutException("The timeout elapsed before this retention target started."),
+                    }
+                );
+                continue;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                namedOutcomes.Add(await runner.RunAsync(name, budget.Token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException ex)
+                when (!cancellationToken.IsCancellationRequested && budget.Token.IsCancellationRequested)
+            {
+                namedOutcomes.Add(
+                    new RetentionTargetOutcome
+                    {
+                        Name = name,
+                        Status = RetentionTargetStatus.Failed,
+                        Duration = Stopwatch.GetElapsedTime(started),
+                        Error = new TimeoutException(
+                            "The timeout elapsed while this retention target was running.",
+                            ex
+                        ),
+                    }
+                );
+            }
+        }
+
+        await context
+            .WriteOutputAsync(
+                HostCommandTable.Format([.. namedOutcomes.Select(_Row)], rightAlignedColumn: 3),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return namedOutcomes.Exists(static o => o.Status == RetentionTargetStatus.Failed)
             ? HostCommandExitCodes.Failure
             : HostCommandExitCodes.Success;
     }
