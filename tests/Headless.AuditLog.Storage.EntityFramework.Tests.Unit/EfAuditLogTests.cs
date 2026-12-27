@@ -506,16 +506,7 @@ public sealed class EfAuditLogTests : TestBase
 
         var dbFactory = new RecordingSaveDbContextFactory(options, recordedAcceptAllChanges);
 
-        var sut = new EfAuditLogWriter<RecordingSaveDbContext>(
-            dbFactory,
-            Substitute.For<ICurrentUser>(),
-            Substitute.For<ICurrentTenant>(),
-            Substitute.For<ICorrelationIdProvider>(),
-            new FakeTimeProvider(_Timestamp),
-            Options.Create(new AuditLogOptions()),
-            [],
-            new AuditLogMetrics(new TestMeterFactory())
-        );
+        var sut = _CreateWriter(dbFactory);
 
         // when
         await sut.WriteAsync(new() { Action = "user.login" }, AbortToken);
@@ -526,6 +517,45 @@ public sealed class EfAuditLogTests : TestBase
             new DbContextOptionsBuilder<AuditStoreDbContext>().UseSqlite(connection).Options
         );
         (await verifyDb.Set<AuditLogEntry>().AsNoTracking().SingleAsync(AbortToken)).Action.Should().Be("user.login");
+    }
+
+    [Fact]
+    public async Task should_store_writer_entry_when_another_connection_is_reading_the_sqlite_file()
+    {
+        // given
+        await using var file = new SqliteFileBeingRead();
+        var options = new DbContextOptionsBuilder<AuditStoreDbContext>()
+            .UseSqlite(file.ConnectionString)
+            .AddInterceptors(file)
+            .Options;
+        await using var db = new AuditStoreDbContext(options);
+        await db.Database.EnsureCreatedAsync(AbortToken);
+        var dbFactory = Substitute.For<IDbContextFactory<AuditStoreDbContext>>();
+        dbFactory.CreateDbContextAsync(Arg.Any<CancellationToken>()).Returns(_ => new AuditStoreDbContext(options));
+        var sut = _CreateWriter(dbFactory);
+        await file.StartReadAsync(AbortToken);
+
+        // when
+        await sut.WriteAsync(new() { Action = "access.denied" }, AbortToken);
+
+        // then
+        var actions = await db.Set<AuditLogEntry>().Select(x => x.Action).ToListAsync(AbortToken);
+        actions.Should().Equal("access.denied");
+    }
+
+    private static EfAuditLogWriter<TContext> _CreateWriter<TContext>(IDbContextFactory<TContext> dbFactory)
+        where TContext : DbContext
+    {
+        return new EfAuditLogWriter<TContext>(
+            dbFactory,
+            Substitute.For<ICurrentUser>(),
+            Substitute.For<ICurrentTenant>(),
+            Substitute.For<ICorrelationIdProvider>(),
+            new FakeTimeProvider(_Timestamp),
+            Options.Create(new AuditLogOptions()),
+            [],
+            new AuditLogMetrics(new TestMeterFactory())
+        );
     }
 
     private sealed class RecordingSaveDbContextFactory(

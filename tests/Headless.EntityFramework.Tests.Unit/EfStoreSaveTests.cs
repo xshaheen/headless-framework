@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Transactions;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Headless.Testing.Tests;
@@ -158,6 +159,92 @@ public sealed class EfStoreSaveTests : TestBase
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_save_a_change_to_one_row_when_another_connection_is_reading_the_sqlite_file(
+        bool managed,
+        bool retrying
+    )
+    {
+        // given
+        await using var file = new SqliteFileBeingRead();
+        await using var services = _CreateServices(options =>
+            options
+                .UseSqlite(file.ConnectionString, sqlite =>
+                {
+                    if (retrying)
+                    {
+                        sqlite.ExecutionStrategy(dependencies => new RetryingStrategy(dependencies));
+                    }
+                })
+                .AddInterceptors(file)
+        );
+
+        // when
+        var rows = managed
+            ? await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<ManagedDbContext>>(), file)
+            : await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<PlainDbContext>>(), file);
+
+        // then
+        rows.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_save_a_change_to_one_row_inside_a_transaction_scope_when_another_connection_is_reading_the_sqlite_file(
+        bool managed
+    )
+    {
+        // given: EF Core refuses to use SQLite inside a TransactionScope, unless the application turns that off
+        await using var file = new SqliteFileBeingRead();
+        await using var services = _CreateServices(options =>
+            options
+                .UseSqlite(file.ConnectionString)
+                .AddInterceptors(file)
+                .ConfigureWarnings(warnings => warnings.Ignore(RelationalEventId.AmbientTransactionWarning))
+        );
+        using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+
+        // when
+        var rows = managed
+            ? await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<ManagedDbContext>>(), file)
+            : await _DeleteDuringReadAsync(services.GetRequiredService<IDbContextFactory<PlainDbContext>>(), file);
+
+        // then
+        rows.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_save_the_applications_own_context_in_a_transaction_only_while_a_store_saves()
+    {
+        // given: a factory that hands the store the application's own scoped context, which outlives the store's save
+        var registrations = new ServiceCollection().AddLogging();
+        registrations.AddHeadlessDbContextPool<ManagedDbContext>(options => options.UseSqlite("Data Source=:memory:"));
+        await using var services = registrations.BuildServiceProvider();
+        await using var scope = services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<ManagedDbContext>();
+        AutoTransactionBehavior? whileSaving = null;
+
+        // when
+        await new SharedContextFactory(context).SaveStoreChangesAsync(
+            (db, _) =>
+            {
+                whileSaving = db.Database.AutoTransactionBehavior;
+
+                return Task.FromResult(0);
+            },
+            AbortToken
+        );
+
+        // then
+        whileSaving.Should().Be(AutoTransactionBehavior.Always);
+        context.Database.AutoTransactionBehavior.Should().Be(AutoTransactionBehavior.WhenNeeded);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task should_not_repeat_a_transactional_write_whose_commit_failed(bool managed)
@@ -254,6 +341,33 @@ public sealed class EfStoreSaveTests : TestBase
         return writes;
     }
 
+    /// <summary>Deletes the only row while the file is read, and returns how many rows are left.</summary>
+    private static async Task<int> _DeleteDuringReadAsync<TContext>(
+        IDbContextFactory<TContext> factory,
+        SqliteFileBeingRead file
+    )
+        where TContext : DbContext
+    {
+        var row = new Row { Id = Guid.NewGuid() };
+        await using var context = await factory.CreateDbContextAsync(AbortToken);
+        await context.Database.EnsureCreatedAsync(AbortToken);
+        context.Add(row);
+        await context.SaveChangesAsync(AbortToken);
+        await file.StartReadAsync(AbortToken);
+
+        await factory.SaveStoreChangesAsync(
+            (db, ct) =>
+            {
+                db.Remove(row);
+
+                return db.SaveChangesAsync(ct);
+            },
+            AbortToken
+        );
+
+        return await context.Set<Row>().CountAsync(AbortToken);
+    }
+
     private static Task<int> _AddRowAsync(ManagedDbContext context, CancellationToken cancellationToken)
     {
         context.Add(new Row { Id = Guid.NewGuid() });
@@ -285,23 +399,29 @@ public sealed class EfStoreSaveTests : TestBase
 
     private static ServiceProvider _CreateServices(params IInterceptor[] interceptors)
     {
+        return _CreateServices(options =>
+            options
+                .UseSqlite("Data Source=:memory:", sqlite =>
+                    sqlite.ExecutionStrategy(dependencies => new RetryingStrategy(dependencies))
+                )
+                .AddInterceptors(interceptors)
+        );
+    }
+
+    private static ServiceProvider _CreateServices(Action<DbContextOptionsBuilder> configure)
+    {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<PlainDbContext>(options => _UseRetryingSqlite(options, interceptors));
-        services.AddHeadlessDbContext<ManagedDbContext>(options => _UseRetryingSqlite(options, interceptors));
+        services.AddDbContextFactory<PlainDbContext>(configure);
+        services.AddHeadlessDbContext<ManagedDbContext>(configure);
 
         return services.BuildServiceProvider();
     }
 
-    private static void _UseRetryingSqlite(DbContextOptionsBuilder options, IInterceptor[] interceptors)
+    private sealed class PlainDbContext(DbContextOptions<PlainDbContext> options) : DbContext(options)
     {
-        options.UseSqlite("Data Source=:memory:", sqlite =>
-            sqlite.ExecutionStrategy(dependencies => new RetryingStrategy(dependencies))
-        );
-        options.AddInterceptors(interceptors);
+        protected override void OnModelCreating(ModelBuilder modelBuilder) => modelBuilder.Entity<Row>();
     }
-
-    private sealed class PlainDbContext(DbContextOptions<PlainDbContext> options) : DbContext(options);
 
     private sealed class ManagedDbContext(DbContextOptions<ManagedDbContext> options) : HeadlessDbContext(options)
     {

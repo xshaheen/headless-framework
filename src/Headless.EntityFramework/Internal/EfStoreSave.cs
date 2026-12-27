@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
@@ -34,7 +35,7 @@ internal static class EfStoreSave
 
         if (!strategy.RetriesOnFailure)
         {
-            return await save(context, cancellationToken).ConfigureAwait(false);
+            return await _SaveAsync(context, save, cancellationToken).ConfigureAwait(false);
         }
 
         // A Headless context's own save pipeline refuses to repeat a timed-out save it runs in a transaction. An outer
@@ -61,7 +62,7 @@ internal static class EfStoreSave
                     await using var attempt = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
                     return await EfStoreStatement
-                        .AttemptAsync(attempt, token => save(attempt, token), ct)
+                        .AttemptAsync(attempt, token => _SaveAsync(attempt, save, token), ct)
                         .ConfigureAwait(false);
                 },
                 cancellationToken
@@ -107,6 +108,46 @@ internal static class EfStoreSave
                 .ConfigureAwait(false)
             : await _AttemptWriteAsync(context, write, cancellationToken).ConfigureAwait(false);
         fault?.Throw();
+    }
+
+    /// <summary>Runs <paramref name="save" />, on SQLite always in a transaction.</summary>
+    /// <remarks>
+    /// EF Core opens no transaction for a save of one row. Outside one, SQLite commits that save when EF Core finishes
+    /// reading its result. Unless the file is in WAL mode, that commit fails at once when another connection reads the
+    /// file. <c>Microsoft.Data.Sqlite</c> 11.0 before 11.0.3 can hide the failure, and the store would report a row that
+    /// was never stored. The commit of a transaction waits for the read to end.
+    /// </remarks>
+    private static async Task<int> _SaveAsync<TContext>(
+        TContext context,
+        Func<TContext, CancellationToken, Task<int>> save,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        var database = context.Database;
+
+        if (database.ProviderName is not HeadlessLocalizedTextModelBuilderExtensions.SqliteProviderName)
+        {
+            return await save(context, cancellationToken).ConfigureAwait(false);
+        }
+
+        // EF Core opens no transaction inside a TransactionScope, and SQLite cannot join the scope's own.
+        using var scope = new TransactionScope(
+            TransactionScopeOption.Suppress,
+            TransactionScopeAsyncFlowOption.Enabled
+        );
+        var behavior = database.AutoTransactionBehavior;
+        database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+
+        try
+        {
+            return await save(context, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // The application's factory may hand out a context that outlives this save.
+            database.AutoTransactionBehavior = behavior;
+        }
     }
 
     private static async Task<ExceptionDispatchInfo?> _AttemptWriteAsync<TContext>(
