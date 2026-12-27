@@ -237,6 +237,67 @@ public sealed class RequireIfMatchAttributeTests : TestBase
         ifMatch.IsCreateOnly.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("invalid-tag", null, false, GeneralErrors.Codes.IfMatchInvalid, "Localized invalid If-Match.")]
+    [InlineData(null, "\"v1\"", true, GeneralErrors.Codes.IfNoneMatchInvalid, "Localized invalid If-None-Match.")]
+    public async Task should_localize_problem_detail_for_invalid_precondition_headers(
+        string? ifMatchHeader,
+        string? ifNoneMatchHeader,
+        bool allowCreateOnly,
+        string expectedCode,
+        string localizedMessage
+    )
+    {
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        localizer.Localize(Arg.Is<ErrorDescriptor>(e => e.Code == expectedCode)).Returns(localizedMessage);
+        var services = new ServiceCollection();
+        services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.AddHeadlessProblemDetails();
+        services.AddSingleton(localizer);
+        services.AddHeadlessMvcEntityTagConcurrency();
+        await using var provider = services.BuildServiceProvider();
+
+        var http = new DefaultHttpContext { RequestServices = provider };
+        if (ifMatchHeader is not null)
+        {
+            http.Request.Headers.IfMatch = ifMatchHeader;
+        }
+
+        if (ifNoneMatchHeader is not null)
+        {
+            http.Request.Headers.IfNoneMatch = ifNoneMatchHeader;
+        }
+
+        var descriptor = new ActionDescriptor
+        {
+            EndpointMetadata = [new RequireIfMatchAttribute { AllowCreateOnly = allowCreateOnly }],
+        };
+        var context = new ActionExecutingContext(
+            new ActionContext(http, new RouteData(), descriptor),
+            [],
+            new Dictionary<string, object?>(StringComparer.Ordinal),
+            new object()
+        );
+
+        await new IfMatchActionFilter().OnActionExecutionAsync(context, _Next);
+
+        var problem = context
+            .Result.Should()
+            .BeOfType<ObjectResult>()
+            .Which.Value.Should()
+            .BeOfType<ProblemDetails>()
+            .Which;
+        problem.Detail.Should().Be(localizedMessage);
+        problem
+            .Extensions["error"]
+            .Should()
+            .BeOfType<ErrorDescriptor>()
+            .Which.Description.Should()
+            .Be(localizedMessage);
+    }
+
     [Fact]
     public async Task should_ignore_unmarked_actions()
     {

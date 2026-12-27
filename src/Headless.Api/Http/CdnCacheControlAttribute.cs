@@ -71,9 +71,20 @@ public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICd
 /// <c>MapControllers()</c>. For Minimal API endpoints and route groups, use <c>WithNoCdnCache()</c>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
-public sealed class NoCdnCacheAttribute : Attribute, ICdnCacheControlMetadata, IResourceFilter
+public sealed class NoCdnCacheAttribute
+    : Attribute,
+        ICdnCacheControlMetadata,
+        IAuthorizationFilter,
+        IOrderedFilter,
+        IResourceFilter
 {
     CdnCacheControlOptions ICdnCacheControlMetadata.Options => CdnCacheControlOptions.NoStoreOptions;
+
+    // Run ahead of other MVC authorization filters so a short-circuited authorization response still gets no-store.
+    int IOrderedFilter.Order => int.MinValue;
+
+    void IAuthorizationFilter.OnAuthorization(AuthorizationFilterContext context) =>
+        CdnCacheControl.Writer.Register(context.HttpContext);
 
     void IResourceFilter.OnResourceExecuting(ResourceExecutingContext context) =>
         CdnCacheControl.Writer.Register(context.HttpContext);

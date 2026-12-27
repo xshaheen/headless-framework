@@ -77,7 +77,7 @@ public static class HeadlessHttpContextExtensions
         var duration = cacheProfile.Duration.GetValueOrDefault().ToString(CultureInfo.InvariantCulture);
         string cacheControlValue;
 
-        switch (cacheProfile.Location)
+        switch (cacheProfile.Location.GetValueOrDefault())
         {
             case ResponseCacheLocation.Any:
                 cacheControlValue = _PublicMaxAge + duration;

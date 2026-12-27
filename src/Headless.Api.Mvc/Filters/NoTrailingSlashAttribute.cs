@@ -33,7 +33,7 @@ public sealed class NoTrailingSlashAttribute : Attribute, IAsyncResourceFilter
 
         var path = context.HttpContext.Request.Path;
 
-        if (!path.HasValue || path.Value[^1] != _SlashCharacter)
+        if (!path.HasValue || path.Value.Length <= 1 || path.Value[^1] != _SlashCharacter)
         {
             return next();
         }

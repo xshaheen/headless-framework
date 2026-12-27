@@ -28,7 +28,7 @@ internal static class IfMatchRequestValidator
 
                 return context
                     .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-                    .BadRequest(invalidNoneMatch.Description, invalidNoneMatch);
+                    .BadRequest(error: invalidNoneMatch);
             }
 
             context.RequestServices.GetRequiredService<IfMatchContext>().IsCreateOnly = true;
@@ -44,9 +44,7 @@ internal static class IfMatchRequestValidator
         {
             var invalid = GeneralErrors.IfMatchInvalid();
 
-            return context
-                .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-                .BadRequest(invalid.Description, invalid);
+            return context.RequestServices.GetRequiredService<IProblemDetailsCreator>().BadRequest(error: invalid);
         }
 
         var options = context.RequestServices.GetRequiredService<IOptions<EntityTagConcurrencyOptions>>().Value;

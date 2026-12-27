@@ -33,13 +33,13 @@ internal sealed class TenantContextRequiredFeature : IStatusCodeRejectionFeature
             return false;
         }
 
-        // Clear() also resets the status to 200; WriteAsync assigns the 403 again before writing.
-        context.Response.Clear();
+        // Clear also resets the status to 200; WriteAsync assigns the 403 again before writing.
+        TenantCatalogRejectionWriter.ClearResponsePreservingNegotiationHeaders(context.Response);
 
         var error = TenancyErrors.TenantRequired();
         var problemDetails = context
             .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-            .Forbidden(detail: error.Description, error: error);
+            .Forbidden(error: error);
 
         await TenantCatalogRejectionWriter
             .WriteAsync(context, StatusCodes.Status403Forbidden, problemDetails)

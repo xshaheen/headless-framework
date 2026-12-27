@@ -6,6 +6,7 @@ using Headless.Primitives;
 using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
@@ -133,7 +134,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPost(pattern, _FromBody<TRequest, TResponse>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPost(pattern, _FromBody<TRequest, TResponse>));
     }
 
     /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
@@ -179,13 +180,19 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         Argument.IsNotNull(location);
 
-        return endpoints.MapPost(
-            pattern,
-            (
-                [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
-                [FromServices] ISender sender,
-                CancellationToken cancellationToken
-            ) => sender.DispatchCreatedAsync(request, location, cancellationToken)
+        return RejectEmptyValueTypeBody<TRequest>(
+            endpoints.MapPost(
+                pattern,
+                (
+                    [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
+                    HttpContext httpContext,
+                    [FromServices] ISender sender,
+                    CancellationToken cancellationToken
+                ) =>
+                    _IsMissingBody(request, httpContext)
+                        ? Task.FromResult(new ApiCreatedHttpResult<TResponse>(MalformedRequestError.Instance))
+                        : sender.DispatchCreatedAsync(request, location, cancellationToken)
+            )
         );
     }
 
@@ -234,7 +241,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPost(pattern, _FromBody<TRequest>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPost(pattern, _FromBody<TRequest>));
     }
 
     /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
@@ -272,7 +279,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPut(pattern, _FromBody<TRequest, TResponse>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPut(pattern, _FromBody<TRequest, TResponse>));
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
@@ -310,7 +317,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPut(pattern, _FromBody<TRequest>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPut(pattern, _FromBody<TRequest>));
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
@@ -348,7 +355,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPatch(pattern, _FromBody<TRequest, TResponse>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPatch(pattern, _FromBody<TRequest, TResponse>));
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
@@ -386,7 +393,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPatch(pattern, _FromBody<TRequest>);
+        return RejectEmptyValueTypeBody<TRequest>(endpoints.MapPatch(pattern, _FromBody<TRequest>));
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
@@ -420,27 +427,64 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
-    // EmptyBodyBehavior.Allow binds an empty body as null so DispatchAsync answers it with a problem-details 400; the
-    // framework default answers a bare 400 before the handler runs.
+    // EmptyBodyBehavior.Allow binds an empty body as null for reference types and default(T) for value types
+    // without reading the stream; checking CanHaveBody ensures value-type requests also answer 400 ProblemDetails.
     private static Task<ApiHttpResult<TResponse>> _FromBody<TRequest, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
+        HttpContext httpContext,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
     )
         where TRequest : IRequest<Result<TResponse>>
         where TResponse : notnull
     {
-        return sender.DispatchAsync<TResponse>(request, cancellationToken);
+        return _IsMissingBody(request, httpContext)
+            ? Task.FromResult(new ApiHttpResult<TResponse>(MalformedRequestError.Instance))
+            : sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
     private static Task<ApiHttpResult> _FromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
+        HttpContext httpContext,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
     )
         where TRequest : IRequest<Result>
     {
-        return sender.DispatchAsync(request, cancellationToken);
+        return _IsMissingBody(request, httpContext)
+            ? Task.FromResult(new ApiHttpResult(MalformedRequestError.Instance))
+            : sender.DispatchAsync(request, cancellationToken);
+    }
+
+    // EmptyBodyBehavior.Allow binds an empty body on a value type as boxed default(TRequest) without failing
+    // binding; inserting this filter at index 0 runs it ahead of group-level and endpoint-level validation filters
+    // so an empty body answers 400 Bad Request rather than validating default(TRequest) as 422.
+    internal static RouteHandlerBuilder RejectEmptyValueTypeBody<TRequest>(RouteHandlerBuilder builder)
+    {
+        if (!typeof(TRequest).IsValueType)
+        {
+            return builder;
+        }
+
+        builder.Add(static endpoint =>
+            endpoint.FilterFactories.Insert(0, static (_, next) =>
+                context =>
+                    context.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true
+                        ? ValueTask.FromResult<object?>(ApiHttpResult.MalformedRequest)
+                        : next(context)
+            )
+        );
+
+        return builder;
+    }
+
+    private static bool _IsMissingBody<TRequest>(TRequest? request, HttpContext httpContext)
+    {
+        return request is null
+            || (
+                typeof(TRequest).IsValueType
+                && httpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true
+            );
     }
 
     private static Task<ApiHttpResult> _FromParameters<TRequest>(

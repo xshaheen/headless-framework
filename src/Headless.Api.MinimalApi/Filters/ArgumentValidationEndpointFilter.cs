@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.IO.Pipelines;
 using System.Reflection;
+using System.Security.Claims;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
@@ -43,7 +46,14 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
 
         for (var i = 0; i < parameters.Length; i++)
         {
-            if (ArgumentValidation.For(parameters[i].ParameterType, isService) is { } validate)
+            var parameter = parameters[i];
+
+            if (_IsServiceOrSpecialParameter(parameter, isService))
+            {
+                continue;
+            }
+
+            if (ArgumentValidation.For(parameter.ParameterType, isService) is { } validate)
             {
                 (arguments ??= []).Add(new ValidatedArgument(i, validate));
             }
@@ -81,6 +91,54 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
         return failures is null
             ? await next(context).ConfigureAwait(false)
             : EndpointValidation.UnprocessableEntity(context.HttpContext, failures);
+    }
+
+    private static bool _IsServiceOrSpecialParameter(ParameterInfo parameter, IServiceProviderIsService isService)
+    {
+        var hasExplicitRequestBinding = false;
+
+        foreach (var attribute in parameter.GetCustomAttributes(inherit: true))
+        {
+            if (attribute is IFromServiceMetadata or FromKeyedServicesAttribute)
+            {
+                return true;
+            }
+
+            if (
+                attribute
+                is IFromBodyMetadata
+                    or IFromRouteMetadata
+                    or IFromQueryMetadata
+                    or IFromHeaderMetadata
+                    or IFromFormMetadata
+                    or AsParametersAttribute
+            )
+            {
+                hasExplicitRequestBinding = true;
+            }
+        }
+
+        if (hasExplicitRequestBinding)
+        {
+            return false;
+        }
+
+        var type = parameter.ParameterType;
+
+        if (
+            type == typeof(HttpContext)
+            || type == typeof(HttpRequest)
+            || type == typeof(HttpResponse)
+            || type == typeof(ClaimsPrincipal)
+            || type == typeof(CancellationToken)
+            || type == typeof(Stream)
+            || type == typeof(PipeReader)
+        )
+        {
+            return true;
+        }
+
+        return isService.IsService(type);
     }
 
     private readonly record struct ValidatedArgument(int Index, ArgumentValidator Validate);

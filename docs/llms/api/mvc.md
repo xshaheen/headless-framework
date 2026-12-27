@@ -109,7 +109,7 @@ To answer 412 for a stale tag even when the request changes nothing, check the d
 
 #### URL Canonicalization
 
-`RedirectToCanonicalUrlRule` answers a non-canonical GET with a 301 to one canonical URL: a trailing slash appended or stripped per `RouteOptions.AppendTrailingSlash`, and the path and query string lowercased per `RouteOptions.LowercaseUrls`. `ConfigureHeadlessDefaultApi()` sets those to `false` and `true`.
+`RedirectToCanonicalUrlRule` answers a non-canonical GET with a 301 to one canonical URL: a trailing slash appended or stripped per `RouteOptions.AppendTrailingSlash`, and the path (`PathBase` included) and query string lowercased per `RouteOptions.LowercaseUrls` while keeping `%XX` percent-encoding hex digits in the query string untouched and writing an ASCII percent-encoded `Location` header. `ConfigureHeadlessDefaultApi()` sets those to `false` and `true`.
 
 Register it after `UseRouting()`:
 
@@ -122,7 +122,7 @@ app.UseRedirectToCanonicalUrl(); // or: UseRedirectToCanonicalUrl(appendTrailing
 
 Two attributes opt an endpoint out. Both are read from endpoint metadata, which exists only after routing matched the request:
 
-- `[NoTrailingSlash]`: stops the rule from appending a trailing slash. The same attribute is a resource filter that answers 404 to trailing-slash requests.
+- `[NoTrailingSlash]`: stops the rule from appending a trailing slash. The same attribute is a resource filter that answers 404 to trailing-slash requests (except the root path `/`, which is always allowed).
 - `[NoLowercaseQueryString]`: keeps query-string casing for case-sensitive tokens such as OAuth `state` and `code` values or signed URLs.
 
 A request with no routed endpoint is left unchanged. Registered before `UseRouting()`, the rule canonicalizes nothing, rather than redirect past an opt-out it cannot see, and logs `HEADLESS_CANONICAL_URL_ENDPOINT_UNAVAILABLE` once.
