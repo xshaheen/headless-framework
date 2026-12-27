@@ -73,7 +73,7 @@ internal sealed class NeededClassSection : ModuleSection
 
         // The attribute asks for the middleware, so the class it names is needed like one that a constructor takes.
         var middleware = JobSection
-            .MiddlewareOf(context.Generator)
+            .MiddlewareOf(context)
             .Select(static (results, _) => _ReadMiddleware(results))
             .WithTrackingName(TrackingNames.NamedMiddleware);
 

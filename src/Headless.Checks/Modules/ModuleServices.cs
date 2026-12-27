@@ -18,7 +18,8 @@ public static class ModuleServices
     /// </summary>
     /// <remarks>
     /// The second registration hands out the object of the first, so the lifetime of the class is stated once, and a line
-    /// that registers the class itself decides it, before or after this call.
+    /// that registers the class itself decides it, before or after this call. For a disposable class that line has to come
+    /// before this call, which reads the lifetime from it.
     /// </remarks>
     /// <typeparam name="TService">The contract whose every service runs.</typeparam>
     /// <typeparam name="TImplementation">The class.</typeparam>

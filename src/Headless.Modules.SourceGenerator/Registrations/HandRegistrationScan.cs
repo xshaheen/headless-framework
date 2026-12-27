@@ -203,11 +203,8 @@ internal static class HandRegistrationScan
         }
 
         private static bool _IsLifetime(ExpressionSyntax expression, string lifetime) =>
-            expression
-                is MemberAccessExpressionSyntax
-                {
-                    Expression: SimpleNameSyntax { Identifier.ValueText: "ServiceLifetime" }
-                } access
+            expression is MemberAccessExpressionSyntax access
+            && _LastNameOf(access.Expression) is "ServiceLifetime"
             && string.Equals(access.Name.Identifier.ValueText, lifetime, StringComparison.Ordinal);
 
         private static IEnumerable<TypeSyntax> _NamedTypes(

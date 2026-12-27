@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Jobs;
 using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
@@ -21,6 +22,9 @@ internal sealed class ModuleSectionContext(
 
     /// <summary>The classes of the project that are registered by hand, in no fixed order.</summary>
     public IncrementalValueProvider<EquatableArray<HandRegistration>> HandRegistrations { get; } = handRegistrations;
+
+    /// <summary>The middleware attributes of jobs, once a section asked for them. Read them with <see cref="JobSection.MiddlewareOf"/>.</summary>
+    internal IncrementalValueProvider<EquatableArray<MiddlewareResult>>? Middleware { get; set; }
 
     /// <summary>
     /// The models this section's <see cref="ModuleSection.Roles"/> read, in no fixed order. The value changes only when one

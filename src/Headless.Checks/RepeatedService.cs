@@ -17,8 +17,9 @@ internal static class RepeatedService
     /// <remarks>
     /// <see cref="ModuleServices.AddRole{TService,TImplementation}"/> hands out the object that the container holds for
     /// the class itself, and that is what tells it from an object somebody made. An object that somebody made always
-    /// runs, because its arguments may differ. Nothing is allocated, and the container is asked only when two entries
-    /// have one class.
+    /// runs, because its arguments may differ. For a class that somebody registered as transient the container has no such
+    /// object, so nothing tells its entries apart and all of them run. Nothing is allocated, and the container is asked
+    /// only when two entries have one class.
     /// </remarks>
     public static bool IsRepeated<TService>(this IReadOnlyList<TService> all, int index, IServiceProvider services)
         where TService : class

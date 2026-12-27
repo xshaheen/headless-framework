@@ -225,6 +225,9 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
         // Follows this(...) from the constructor the container calls to the one that calls the base class.
         private string? _ReadConstructors(IMethodSymbol constructor)
         {
+            // Two constructors that call each other are an error, and the generator still runs on the code that has it.
+            HashSet<IMethodSymbol> followed = [with(SymbolEqualityComparer.Default)];
+
             for (var current = constructor; ; )
             {
                 var syntax = current.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken);
@@ -257,7 +260,7 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
                         return null;
                     }
 
-                    if (target is null)
+                    if (target is null || !followed.Add(target))
                     {
                         return "the build cannot tell which of its constructors runs";
                     }

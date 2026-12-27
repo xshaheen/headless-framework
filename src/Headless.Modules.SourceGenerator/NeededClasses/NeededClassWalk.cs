@@ -70,6 +70,8 @@ internal sealed class NeededClassWalk
             }
         }
 
+        walk._ReportForSingletonsByHand(ordered.SelectMany(role => role.Needs));
+
         foreach (var role in ordered.Where(role => !walk._IsSingleton(role)))
         {
             foreach (var need in role.Needs)
@@ -89,6 +91,56 @@ internal sealed class NeededClassWalk
 
     private bool _IsSingleton(ClassNeeds role) =>
         role.IsSingleton || _byHand[role.ClassName].Any(registration => registration.IsSingleton);
+
+    /// <summary>
+    /// Reports what a class takes that somebody registered as a singleton for the container to construct, when a class with
+    /// a role reaches it from <paramref name="needs"/>.
+    /// </summary>
+    private void _ReportForSingletonsByHand(IEnumerable<string> needs)
+    {
+        if (!_byHand.Any(registrations => registrations.Any(_IsSingletonItself)))
+        {
+            return;
+        }
+
+        var reached = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>(needs);
+
+        while (queue.Count > 0)
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+
+            var className = queue.Dequeue();
+
+            if (!reached.Add(className) || _compilation.Assembly.GetTypeByMetadataName(className) is not { } type)
+            {
+                continue;
+            }
+
+            var asItself = _AsItself(className).ToList();
+
+            // Only its author knows what the objects of another registration take.
+            if (asItself.Exists(registration => registration.Source is not HandRegistrationSource.Container))
+            {
+                continue;
+            }
+
+            var isSingleton = asItself.Exists(_IsSingletonItself);
+
+            foreach (var need in _NeedsOf(type))
+            {
+                if (isSingleton)
+                {
+                    _ReportForSingleton(need, type.ToDisplayString());
+                }
+
+                queue.Enqueue(need);
+            }
+        }
+    }
+
+    private static bool _IsSingletonItself(HandRegistration registration) =>
+        registration is { ServiceName: null, Source: HandRegistrationSource.Container, IsSingleton: true };
 
     private void _ReportForSingleton(string className, string neededBy)
     {
@@ -212,11 +264,14 @@ internal sealed class NeededClassWalk
 
     private void _Follow(INamedTypeSymbol type)
     {
-        foreach (var need in ClassNeeds.In(type))
+        foreach (var need in _NeedsOf(type))
         {
-            _queue.Enqueue((ClassNames.MetadataNameOf(need), type.ToDisplayString()));
+            _queue.Enqueue((need, type.ToDisplayString()));
         }
     }
+
+    private static IEnumerable<string> _NeedsOf(INamedTypeSymbol type) =>
+        ClassNeeds.In(type).Select(ClassNames.MetadataNameOf);
 
     private static NeededClass _Report(INamedTypeSymbol type, string neededBy, PlainClassRefusal refusal) =>
         new(

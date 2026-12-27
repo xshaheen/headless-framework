@@ -876,6 +876,15 @@ public sealed partial class NeededClassSectionTests : TestBase
     [Theory]
     [InlineData("services.AddScoped<Pricing>();", true)]
     [InlineData("services.AddTransient<Pricing>();", true)]
+    [InlineData("services.Add(new ServiceDescriptor(typeof(Pricing), typeof(Pricing), ServiceLifetime.Scoped));", true)]
+    [InlineData(
+        "services.Add(new ServiceDescriptor(typeof(Pricing), typeof(Pricing), Microsoft.Extensions.DependencyInjection.ServiceLifetime.Scoped));",
+        true
+    )]
+    [InlineData(
+        "services.Add(new ServiceDescriptor(typeof(Pricing), typeof(Pricing), global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Scoped));",
+        true
+    )]
     // A scoped class cannot go into a singleton, and only the factory knows what it passes.
     [InlineData("services.AddSingleton<Pricing>();", false)]
     [InlineData("services.AddScoped(_ => new Pricing(null!));", false)]
@@ -891,6 +900,78 @@ public sealed partial class NeededClassSectionTests : TestBase
         );
 
         _Registered(driver).Should().Equal(isFollowed ? ["global::Shop.Rates"] : []);
+    }
+
+    /// <summary>A scoped class that a singleton takes would live as long as the singleton.</summary>
+    [Theory]
+    [InlineData("Pricing pricing", "services.AddSingleton<Pricing>();", "Rates", "Pricing")]
+    // The handler alone would have the module register the class as scoped.
+    [InlineData("Rates rates, Pricing pricing", "services.AddSingleton<Pricing>();", "Rates", "Pricing")]
+    [InlineData("Shelf shelf", "services.AddSingleton<Pricing>();", "Rates", "Pricing")]
+    [InlineData(
+        "Pricing pricing",
+        "services.AddSingleton<Pricing>(); services.AddSingleton<Rates>();",
+        "Table",
+        "Rates"
+    )]
+    public void should_ask_for_a_singleton_when_a_singleton_registered_by_hand_needs_the_class(
+        string handlerTakes,
+        string registrations,
+        string reported,
+        string neededBy
+    )
+    {
+        var driver = _RunHandler(_Chain + _Setup(registrations), out _, handlerTakes);
+
+        _ShouldAskForSingleton(driver, reported, neededBy);
+    }
+
+    [Fact]
+    public void should_ask_for_the_next_singleton_after_the_one_that_a_definition_provider_takes()
+    {
+        var driver = _Run(
+            "public sealed class P(Pricing p) : Headless.Settings.ISettingDefinitionProvider { public void Define(Headless.Settings.ISettingDefinitionContext context) { } }"
+                + _Chain
+                + _Setup("services.AddSingleton<Pricing>();"),
+            out _
+        );
+
+        _ShouldAskForSingleton(driver, "Rates", "Pricing");
+    }
+
+    private const string _Chain =
+        "public sealed class Shelf(Pricing pricing) { public object Pricing => pricing; } public sealed class Pricing(Rates rates) { public object Rates => rates; } public sealed class Rates(Table table) { public object Table => table; } public sealed class Table;";
+
+    private static void _ShouldAskForSingleton(GeneratorDriver driver, string className, string neededBy)
+    {
+        GeneratorTestHelper
+            .Reported(driver)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .StartWith($"HA018 {className}: ")
+            .And.Contain($"'Shop.{neededBy}' is a singleton, which can take no scoped class")
+            .And.EndWith($"with 'services.AddSingleton<{className}>()'");
+        _Registered(driver).Should().NotContain(["global::Shop.Rates", "global::Shop.Table"]);
+    }
+
+    /// <summary>The generator runs on code that does not compile yet, and it must come to an end there.</summary>
+    [Theory]
+    [InlineData("public Pricing(IClock clock) : this(clock) { }")]
+    [InlineData(
+        "public Pricing(IClock clock) : this(clock, clock) { } private Pricing(IClock a, IClock b) : this(a) { }"
+    )]
+    public void should_stop_at_constructors_that_call_each_other(string constructors)
+    {
+        var driver = _RunHandler($"public sealed class Pricing {{ {constructors} }}", out _);
+
+        GeneratorTestHelper
+            .Reported(driver)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("the build cannot tell which of its constructors runs");
+        _Registered(driver).Should().BeEmpty();
     }
 
     [Fact]
@@ -1067,9 +1148,13 @@ public sealed partial class NeededClassSectionTests : TestBase
             out compilation
         );
 
-    private static GeneratorDriver _RunHandler(string declaration, out ImmutableArray<Diagnostic> compilation) =>
+    private static GeneratorDriver _RunHandler(
+        string declaration,
+        out ImmutableArray<Diagnostic> compilation,
+        string takes = "Pricing pricing"
+    ) =>
         _Run(
-            "public interface IClock; public interface IRates; public sealed record Place : IRequest; internal sealed class PlaceHandler(Pricing pricing) : IRequestHandler<Place> { public ValueTask Handle(Place request, CancellationToken token) => default; } "
+            $"public interface IClock; public interface IRates; public sealed record Place : IRequest; internal sealed class PlaceHandler({takes}) : IRequestHandler<Place> {{ public ValueTask Handle(Place request, CancellationToken token) => default; }} "
                 + declaration,
             out compilation
         );

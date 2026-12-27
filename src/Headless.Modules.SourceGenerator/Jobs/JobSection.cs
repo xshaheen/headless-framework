@@ -44,7 +44,7 @@ internal sealed class JobSection : ModuleSection
             .WhereNotNull()
             .WithTrackingName(TrackingNames.Jobs);
 
-        var middleware = MiddlewareOf(generator);
+        var middleware = MiddlewareOf(context);
 
         // The facts of the references are read only when some assembly middleware targets a job by identity, so an
         // edit in a project without such middleware never walks its references.
@@ -104,9 +104,13 @@ internal sealed class JobSection : ModuleSection
 
     /// <summary>
     /// Every middleware attribute of the project, on the assembly or on a job. <c>NeededClassSection</c> reads it too, to
-    /// register the classes that the attributes name.
+    /// register the classes that the attributes name, so the two share one step.
     /// </summary>
     internal static IncrementalValueProvider<EquatableArray<MiddlewareResult>> MiddlewareOf(
+        ModuleSectionContext context
+    ) => context.Middleware ??= _FindMiddleware(context.Generator);
+
+    private static IncrementalValueProvider<EquatableArray<MiddlewareResult>> _FindMiddleware(
         IncrementalGeneratorInitializationContext generator
     )
     {
