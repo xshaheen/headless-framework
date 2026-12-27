@@ -17,6 +17,7 @@
   <ItemGroup Label="Receivers the test sources compile against, so the rules match real metadata names">
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.Abstractions\Headless.DistributedLocks.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks\Headless.DistributedLocks.csproj" />
+    <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.Abstractions\Headless.Idempotency.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />

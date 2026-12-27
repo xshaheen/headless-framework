@@ -26,9 +26,10 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         _Descriptors()
             .Select(descriptor => descriptor.Id)
             .Should()
-            .BeEquivalentTo(["HF2001", "HF2002", "HF2003", "HF2004", "HF2005"]);
+            .BeEquivalentTo(["HF2001", "HF2002", "HF2003", "HF2004", "HF2005", "HF2006"]);
         new AutonomousReceiverAnalyzer()
-            .SupportedDiagnostics.Select(descriptor => descriptor.Id)
+            .SupportedDiagnostics.Concat(new TrackedContextAnalyzer().SupportedDiagnostics)
+            .Select(descriptor => descriptor.Id)
             .Should()
             .BeEquivalentTo(_Descriptors().Select(descriptor => descriptor.Id));
     }

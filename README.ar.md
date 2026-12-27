@@ -757,7 +757,7 @@ Unit of work صريح: تبدأه من singleton factory في السطر الل�
 | [Headless.UnitOfWork.Abstractions](src/Headless.UnitOfWork.Abstractions/README.md) | الـ contracts بتاعة الـ unit of work: `IUnitOfWorkFactory` (singleton)، `IUnitOfWork`، `IUnitOfWorkResource`، `IUnitOfWorkFeature` (من غير dependencies) |
 | [Headless.UnitOfWork](src/Headless.UnitOfWork/README.md) | الـ singleton factory والـ engine وتسجيل `AddUnitOfWork()` |
 | [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | Provider للـ EF Core: `BeginAsync(db)` / `Enlist(db, tx)` / `RunAsync(db, ...)` |
-| [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers و code fixes بتنبّه لأي write autonomous بيحصل والـ unit of work موجود، وبتقولك الـ enlisted receiver اللي تستخدمه (`unit.Outbox`، `unit.Jobs`) |
+| [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers و code fixes بتنبّه لأي write autonomous بيحصل والـ unit of work موجود، وبتقولك الـ enlisted receiver اللي تستخدمه (`unit.Outbox`، `unit.Jobs`)، وبتنبّه كمان لو الـ unit بدأت على `DbContext` ممكن يكون بيعمل track لـ entities |
 
 الـ providers بتاعة الـ ADO الخام (`NpgsqlConnection` و `SqlConnection` و `SqliteConnection`) موجودة في الـ `Headless.Sql.*` package المقابلة؛ شوف [SQL](#sql).
 

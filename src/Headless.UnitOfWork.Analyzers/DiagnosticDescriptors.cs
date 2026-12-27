@@ -10,7 +10,7 @@ namespace Headless.UnitOfWork.Analyzers;
 /// Every descriptor is declared with a literal ID, category, and severity so the release-tracking analyzer can check it
 /// against <c>AnalyzerReleases.Shipped.md</c> and <c>AnalyzerReleases.Unshipped.md</c>. Text comes from
 /// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's row in the unit-of-work guide. Every rule is
-/// <see cref="DiagnosticSeverity.Info"/> by default because some autonomous calls inside a unit are correct; a host
+/// <see cref="DiagnosticSeverity.Info"/> by default because some autonomous calls inside a unit are correct, and a context may track nothing on the path that runs; a host
 /// raises a rule per ID in <c>.editorconfig</c>.
 /// </remarks>
 internal static class DiagnosticDescriptors
@@ -84,6 +84,18 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: _Resource("IdempotencyReceiverDescription"),
         helpLinkUri: _HelpLinkBase + "hf2005",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor TrackedContext = new(
+        "HF2006",
+        _Resource("TrackedContextTitle"),
+        _Resource("TrackedContextMessage"),
+        _Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        description: _Resource("TrackedContextDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2006",
         customTags: _CustomTags
     );
 

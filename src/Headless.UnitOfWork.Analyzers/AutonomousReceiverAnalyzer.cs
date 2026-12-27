@@ -91,7 +91,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         if (
             !memberNames.Contains(invocation.TargetMethod.Name)
             || invocation.Syntax is not InvocationExpressionSyntax syntax
-            || _ExtendedType(invocation.TargetMethod) is not INamedTypeSymbol extendedType
+            || InvocationShape.ExtendedType(invocation.TargetMethod) is not INamedTypeSymbol extendedType
         )
         {
             return;
@@ -161,27 +161,6 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// The type a member is called on: the receiver parameter of a classic or C# 14 extension member, otherwise the
-    /// declaring type. Matching on it, not on the call's instance, keeps a call through a concrete implementation, such as
-    /// the enlisted <c>UnitOfWorkOutbox</c>, out of the rules.
-    /// </summary>
-    private static ITypeSymbol? _ExtendedType(IMethodSymbol method)
-    {
-        if (method.IsExtensionMethod)
-        {
-            // The operation tree carries the unreduced method, whose first parameter is the receiver.
-            return method.ReducedFrom is null ? method.Parameters.FirstOrDefault()?.Type : method.ReceiverType;
-        }
-
-        if (method.ContainingType is { IsExtension: true } extension)
-        {
-            return extension.ExtensionParameter?.Type;
-        }
-
-        return method.ContainingType;
     }
 
     private static string _ReceiverText(

@@ -39,7 +39,7 @@ See [Choosing a Provider](#choosing-a-provider) for the selection table.
 
 - Inject `IUnitOfWorkFactory` anywhere. It is a singleton with no scope-bound state, so a hosted service or another singleton depends on it directly, with no `IServiceScopeFactory`. `IBus`, `IQueue`, `IJobScheduler`, and the Jobs managers are also singletons, and all of them are autonomous.
 - To enlist a write, call it on the handle: `unit.Outbox.PublishAsync(...)`, `unit.Jobs.ScheduleAsync(...)`, `unit.TimeJobs<T>().AddAsync(...)`. The injected publishers and schedulers never enlist, whatever scope they came from. Read the accessors at each call site; each binds once per unit. An accessor read on a unit that already completed, failed, or rolled back throws, and a binding kept past that point throws on its next use, before anything is stored.
-- To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules (HF2001 to HF2005) report the call and name the enlisted receiver, and a code fix rewrites the one-to-one calls. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
+- To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules HF2001 to HF2005 report the call and name the enlisted receiver, and a code fix rewrites the one-to-one calls. HF2006 reports a `RunAsync(db, …)` that would begin on a context the same method already left tracking entities. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
 - To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `BeginAsync` in a callee to "get one": on a context or connection that already carries a live unit, `BeginAsync` and `Enlist` throw and name the join.
 - To return a result without committing, call `await unit.RollbackAsync()` in a block that owns its unit and return immediately. Otherwise `RunAsync` commits on return and rolls back on exception. Never call `CompleteAsync` or dispose the unit inside the block. Completing it yourself logs a warning and returns the result. Disposing it instead of rolling back throws `InvalidOperationException` on return. A joined block must leave the owner's unit active.
 - Open every unit yourself. No mediator behavior, endpoint filter, or consumer runtime opens one for you. If a handler needs a unit, call `factory.BeginAsync(...)` or `factory.RunAsync(...)`.
@@ -717,7 +717,7 @@ dotnet add package Headless.Sql.Sqlite
 
 ## Headless.UnitOfWork.Analyzers
 
-Roslyn analyzers that report a write made through an autonomous service while a unit of work is in scope, and name the enlisted receiver on that unit. A code fix rewrites the call where the enlisted call is one-to-one.
+Roslyn analyzers that report a write made through an autonomous service while a unit of work is in scope, and name the enlisted receiver on that unit. A code fix rewrites the call where the enlisted call is one-to-one. One more rule, [HF2006](#hf2006), reports a unit of work that begins on a context that may already track entities, which throws at run time.
 
 ### Setup
 
@@ -731,7 +731,7 @@ The package is a development dependency: it adds analyzers to the project that r
 
 ### When a unit is in scope
 
-A call is reported only when an `IUnitOfWork` local or parameter is visible at the call:
+HF2001 to HF2005 report a call only when an `IUnitOfWork` local or parameter is visible at the call:
 
 - The unit is a lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or `await factory.BeginAsync(ct)`. A unit captured from an enclosing method or lambda counts at any depth.
 - The unit is declared before the call and definitely assigned there.
@@ -749,11 +749,13 @@ A call is reported only when an `IUnitOfWork` local or parameter is visible at t
 - A unit declared as a `foreach` iteration variable is not counted, so calls in the loop body are not reported.
 - A local function declared before the unit cannot capture it, so a call inside it is not reported even when the function runs later.
 - The analyzer cannot see provider topology. Where a provider refuses enlistment, the enlisted receiver throws: the cache idempotency provider refuses every `unit.Idempotency` call, SQLite idempotency refuses enlisted admission, and `unit.Outbox` refuses a unit on a different database from the messaging storage. On such a host, do not apply the fix: set that rule's severity to `none`, or suppress the call with a reason.
+- HF2006 reads one method at a time. It does not see entities that a caller, a repository, or a helper method left tracked, so the run-time check still decides.
+- HF2006 follows a context held in a local, a parameter, or a field or property of the current instance, and is silent while any unit is in scope, because the block may join it. It cannot see a unit your caller holds, or a context set to `NoTracking` by default: suppress the call with a reason there.
 - Where nullable analysis is off, the code fix can write `unit.Outbox` in a branch where the unit is null at run time.
 
 ### Severity and suppression
 
-Every rule is a suggestion by default, because some autonomous calls inside a unit are correct: a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. Raise each rule on its own in `.editorconfig`:
+Every rule is a suggestion by default, because some autonomous calls inside a unit are correct: a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. HF2006 is one too, because the path that tracks may never reach the call. Raise each rule on its own in `.editorconfig`:
 
 ```ini
 [*.cs]
@@ -775,3 +777,4 @@ Every rule reports in category `Headless.UnitOfWork.Analyzers` at `info` severit
 | <a id="hf2003"></a>HF2003 | `IDistributedLock` (`AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`) or `IDistributedReadWriteLock` (`AcquireReadLockAsync`, `TryAcquireReadLockAsync`, `AcquireWriteLockAsync`, `TryAcquireWriteLockAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`, `AcquireAllReadAsync`, `TryAcquireAllReadAsync`, `AcquireAllWriteAsync`, `TryAcquireAllWriteAsync`) is called while a unit of work is in scope. | When the lock should end with the transaction, take it with the matching exclusive, shared, or mixed member of `unit.TransactionLocks`. Semaphore composites have no transaction-scoped counterpart and are not reported. Keep the autonomous lock when it must outlive the transaction. No code fix: the transaction lock takes an acquire timeout and returns a different handle. |
 | <a id="hf2004"></a>HF2004 | `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. `SweepExpiredAsync` and `PurgeAsync` have no enlisted counterpart and are not reported. | Call the same member on `unit.Leases`. The code fix swaps the receiver. |
 | <a id="hf2005"></a>HF2005 | `IIdempotentOperations.AdmitAsync`, `CompleteAsync`, `SetRecoveryPointAsync`, `AddTagAsync`, `AddTagsAsync`, `ReplaceResultAsync`, `ReplaceResultsByTagAsync`, `ReplaceHttpResponseAsync`, `ReplaceHttpResponsesByTagAsync`, or `ReleaseAsync`, including the JSON overloads, is called while a unit of work is in scope. `RenewAsync`, `PeekAsync`, and `GetResultAsync` have no enlisted counterpart and are not reported. | Call the same member on `unit.Idempotency`. The code fix swaps the receiver. |
+| <a id="hf2006"></a>HF2006 | `RunAsync(db, …)`, `RunOrConflictAsync`, or `RunOrResolveAsync` is called on a context that the same method may already have left tracking entities: a write (`Add`, `Update`, `Remove`, `Attach`, and their range forms), `Find`, a save, a query that returns tracked entities, or an earlier block that does one of these, including the previous round of a loop. The call throws `InvalidOperationException` at run time. | Load and change the entities inside the block, or read them with `AsNoTracking()`. Between two blocks on one context, call `db.ChangeTracker.Clear()`. No code fix: only you know whether the tracked entities are still needed. |
