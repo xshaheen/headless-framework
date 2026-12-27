@@ -89,7 +89,7 @@ internal sealed class HybridCacheInvalidationRouter(
 internal static partial class HybridCacheInvalidationRouterLoggerExtensions
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 301,
         EventName = "FailedToProcessCacheInvalidation",
         Level = LogLevel.Error,
         Message = "Failed to process cache invalidation message (instanceId={InstanceId}, keyCount={KeyCount}, hasPrefix={HasPrefix}, flushAll={FlushAll})"
@@ -104,7 +104,7 @@ internal static partial class HybridCacheInvalidationRouterLoggerExtensions
     );
 
     [LoggerMessage(
-        EventId = 2,
+        EventId = 302,
         EventName = "FailedToFlushCacheAfterSubscriptionGap",
         Level = LogLevel.Error,
         Message = "Failed to flush local hybrid cache {CacheName} after subscription gap (generation={Generation})"

@@ -807,7 +807,8 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
             AbortToken
         );
 
-        // when — backplane reconnects and flushes L1 before the recovery timer fires
+        // when — time advances and backplane reconnects, flushing L1 before the recovery timer fires
+        FakeTime.Advance(TimeSpan.FromSeconds(2));
         await cache.FlushLocalAfterSubscriptionGapAsync(generation: 2, AbortToken);
 
         // then — unrelated L1 entry is flushed, while pending recovery writes remain in L1 and replay to L2
@@ -819,6 +820,64 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
         await _AdvanceAndProcessAsync(cache);
         (await l2.GetAsync<string>("scalar-key", AbortToken)).Value.Should().Be("new");
         (await l2.GetAsync<string>("entry-key", AbortToken)).Value.Should().Be("new-entry");
+    }
+
+    [Fact]
+    public async Task should_reject_pre_flush_factory_write_across_hybrid_l1_and_l2()
+    {
+        // given — a hybrid factory started before FlushAsync
+        var (cache, l1, l2, _) = CreateCache();
+        const string key = "hybrid-stale-after-flush";
+        var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) };
+
+        var getOrAddTask = cache
+            .GetOrAddAsync(
+                key,
+                async ct =>
+                {
+                    factoryStarted.SetResult();
+                    return await factoryGate.Task.WaitAsync(ct).ConfigureAwait(false);
+                },
+                options,
+                AbortToken
+            )
+            .AsTask();
+
+        await factoryStarted.Task.Bounded();
+
+        // when — time advances, FlushAsync runs, and then the pre-flush factory returns
+        FakeTime.Advance(TimeSpan.FromMilliseconds(50));
+        await cache.FlushAsync(AbortToken);
+        FakeTime.Advance(TimeSpan.FromMilliseconds(50));
+
+        factoryGate.SetResult("stale-pre-flush");
+        _ = await getOrAddTask.Bounded();
+
+        // then — neither L1 nor L2 serves the stale pre-flush value
+        (await l1.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        (await l2.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_still_promote_older_l2_entries_into_l1_after_subscription_gap_flush()
+    {
+        // given — an entry was written to L2 before this node's subscription connected
+        var (cache, l1, l2, _) = CreateCache();
+        const string key = "pre-connect-l2-entry";
+        await l2.UpsertAsync(key, "from-l2", TimeSpan.FromMinutes(10), AbortToken);
+
+        // when — time advances and the subscription connects (wiping L1 locally without a logical flush)
+        FakeTime.Advance(TimeSpan.FromMinutes(1));
+        await cache.FlushLocalAfterSubscriptionGapAsync(generation: 1, AbortToken);
+
+        // then — reading the key from hybrid cache promotes the pre-connect L2 entry into L1
+        var read = await cache.GetAsync<string>(key, AbortToken);
+        read.HasValue.Should().BeTrue();
+        read.Value.Should().Be("from-l2");
+        (await l1.GetAsync<string>(key, AbortToken)).Value.Should().Be("from-l2");
     }
 
     [Fact]

@@ -168,6 +168,7 @@ public static class SetupInMemoryCache
 
     internal static IServiceCollection AddNamedCacheCore(IServiceCollection services, string name)
     {
+        services.TryAddSingleton(TimeProvider.System);
         services.AddCacheProvider();
 
         // Surface the registered instance name on the headless.cache.name telemetry dimension (unless the user
@@ -231,8 +232,9 @@ public static class SetupInMemoryCacheNamed
     {
         /// <summary>
         /// Uses the in-memory cache for this named instance, binding <see cref="InMemoryCacheOptions"/> from the
-        /// <c>Headless:Caching:InMemory:{name}</c> configuration section. Named instances read only their own
-        /// sub-section and never inherit values from the default section.
+        /// <c>Headless:Caching:InMemory:{name}</c> configuration section when <see cref="IConfiguration"/> is
+        /// registered in DI. Named instances read only their own sub-section and never inherit values from the
+        /// default section.
         /// </summary>
         /// <returns>The instance builder for chaining.</returns>
         public HeadlessCacheInstanceBuilder UseInMemory()
@@ -242,7 +244,10 @@ public static class SetupInMemoryCacheNamed
 
             instance.RegisterProvider(services =>
             {
-                services.Configure<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(sectionPath, name);
+                services.ConfigureOptionalSection<InMemoryCacheOptions, InMemoryCacheOptionsValidator>(
+                    sectionPath,
+                    name
+                );
                 SetupInMemoryCache.AddNamedCacheCore(services, name);
             });
 

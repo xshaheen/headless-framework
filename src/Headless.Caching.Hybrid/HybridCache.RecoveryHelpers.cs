@@ -7,6 +7,7 @@ public sealed partial class HybridCache
     private readonly record struct ScalarUpsertSnapshot(
         DateTimeOffset WrittenAt,
         (long Global, long Key) Generation,
+        long WriteGeneration,
         string? ConcurrencyStamp,
         DateTime? PhysicalExpiresAt,
         bool StoredInL1,
@@ -57,7 +58,8 @@ public sealed partial class HybridCache
         string key,
         T? value,
         TimeSpan? expiration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        long? writeGeneration = null
     )
     {
         if (RecoveryQueue is null)
@@ -68,6 +70,7 @@ public sealed partial class HybridCache
 
         var clearOrFlushGeneration = _CaptureClearOrFlushGeneration();
         var subscriptionGapFlushGeneration = _CaptureSubscriptionGapFlushGeneration();
+        var resolvedWriteGeneration = writeGeneration ?? RecoveryQueue.NextWriteGeneration();
         var writtenAt = _timeProvider.GetUtcNow();
         var committed = await _L1For(key, out var generation)
             .UpsertAsync(key, value, expiration, cancellationToken)
@@ -80,6 +83,7 @@ public sealed partial class HybridCache
             return new ScalarUpsertSnapshot(
                 writtenAt,
                 generation,
+                resolvedWriteGeneration,
                 ConcurrencyStamp: null,
                 PhysicalExpiresAt: null,
                 StoredInL1: false,
@@ -93,6 +97,7 @@ public sealed partial class HybridCache
             return new ScalarUpsertSnapshot(
                 writtenAt,
                 generation,
+                resolvedWriteGeneration,
                 ConcurrencyStamp: null,
                 PhysicalExpiresAt: null,
                 StoredInL1: true,
@@ -116,6 +121,7 @@ public sealed partial class HybridCache
             return new ScalarUpsertSnapshot(
                 writtenAt,
                 generation,
+                resolvedWriteGeneration,
                 ConcurrencyStamp: null,
                 PhysicalExpiresAt: null,
                 StoredInL1: false,
@@ -130,6 +136,7 @@ public sealed partial class HybridCache
                 ? new ScalarUpsertSnapshot(
                     writtenAt,
                     generation,
+                    resolvedWriteGeneration,
                     ConcurrencyStamp: null,
                     PhysicalExpiresAt: null,
                     StoredInL1: false,
@@ -155,6 +162,7 @@ public sealed partial class HybridCache
         return new ScalarUpsertSnapshot(
             writtenAt,
             generation,
+            resolvedWriteGeneration,
             current.ConcurrencyStamp,
             current.PhysicalExpiresAt,
             StoredInL1: true,
@@ -337,6 +345,10 @@ public sealed partial class HybridCache
                 if (LocalCache is IFactoryCacheStore l1Store)
                 {
                     var expiresAt = remaining.HasValue ? deadline.UtcDateTime : DateTime.MaxValue;
+                    var restoredCreatedAt =
+                        LocalCache is IHybridTagHistory || write.WrittenAt.UtcDateTime >= now.UtcDateTime
+                            ? write.WrittenAt.UtcDateTime
+                            : now.UtcDateTime;
                     var l1Entry = new CacheStoreEntry<T>(
                         Found: true,
                         IsNull: value is null,
@@ -346,7 +358,7 @@ public sealed partial class HybridCache
                         SlidingExpiration: null
                     )
                     {
-                        CreatedAt = write.WrittenAt.UtcDateTime,
+                        CreatedAt = restoredCreatedAt,
                     };
 
                     var (committed, physicalStamp) = await _SetLocalEntryAsync(
@@ -441,11 +453,17 @@ public sealed partial class HybridCache
                         await l2Cache.UpsertAsync(key, value, remaining, ct).ConfigureAwait(false);
                     }
 
-                    await _PublishReplayedInvalidationAsync(key, write.WrittenAt, ct).ConfigureAwait(false);
+                    await _PublishReplayedInvalidationAsync(
+                            key,
+                            write.WrittenAt,
+                            ct,
+                            writeGeneration: write.WriteGeneration
+                        )
+                        .ConfigureAwait(false);
                     return HybridCacheRecoveryReplayOutcome.Replayed;
                 },
                 enqueuedAt: write.WrittenAt,
-                scalarWriteGeneration: write.Generation.Key,
+                writeGeneration: write.WriteGeneration,
                 isCurrent: isCurrent,
                 restoreToL1: restoreToL1
             );
@@ -475,11 +493,12 @@ public sealed partial class HybridCache
         string key,
         CacheStoreEntryWrite<T> entry,
         DateTime? l1PhysicalStamp,
-        string? l1ConcurrencyStamp
+        string? l1ConcurrencyStamp,
+        long? writeGeneration,
+        DateTimeOffset writeTimestamp
     )
     {
         var queue = RecoveryQueue!;
-        var writeTimestamp = _timeProvider.GetUtcNow();
         var clearOrFlushGeneration = _CaptureClearOrFlushGeneration();
         var storedInL1 =
             !entry.SkipMemoryCacheWrite && (LocalCache is not IFactoryCacheStore || l1PhysicalStamp.HasValue);
@@ -494,6 +513,11 @@ public sealed partial class HybridCache
             {
                 if (LocalCache is IFactoryCacheStore l1Store)
                 {
+                    var nowUtc = _GetUtcNow();
+                    var restoredCreatedAt =
+                        LocalCache is IHybridTagHistory ? entry.CreatedAt
+                        : entry.CreatedAt is { } original && original >= nowUtc ? original
+                        : nowUtc;
                     var l1Entry = new CacheStoreEntry<T>(
                         Found: true,
                         IsNull: entry.IsNull,
@@ -506,7 +530,7 @@ public sealed partial class HybridCache
                         EagerRefreshAt = entry.EagerRefreshAt,
                         ETag = entry.ETag,
                         LastModifiedAt = entry.LastModifiedAt,
-                        CreatedAt = entry.CreatedAt,
+                        CreatedAt = restoredCreatedAt,
                         TagTimestampResolutionTicks = entry.TagTimestampResolutionTicks,
                         ThrottledUntil = entry.ThrottledUntil,
                         Tags = entry.Tags,
@@ -592,59 +616,84 @@ public sealed partial class HybridCache
                 // for a metadata-only restamp, so only value-bearing replays broadcast.
                 if (!entry.IsRestamp)
                 {
-                    await _PublishReplayedInvalidationAsync(key, writeTimestamp, ct).ConfigureAwait(false);
+                    await _PublishReplayedInvalidationAsync(key, writeTimestamp, ct, writeGeneration: writeGeneration)
+                        .ConfigureAwait(false);
                 }
 
                 return HybridCacheRecoveryReplayOutcome.Replayed;
             },
+            enqueuedAt: writeTimestamp,
+            writeGeneration: writeGeneration,
             isCurrent: isCurrent,
             restoreToL1: restoreToL1
         );
     }
 
-    private void _QueueRemoveRecovery(string key)
+    private void _QueueRemoveRecovery(string key, long? writeGeneration)
     {
         var queue = RecoveryQueue!;
         var removeTimestamp = _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, removeTimestamp, allowLogicallyExpiredReserve: false);
 
-        queue.Enqueue(key, HybridCacheRecoveryKind.Remove, removeTimestamp.SafeAdd(queue.DefaultRetention), async ct =>
-        {
-            // Guard against replaying a remove that would delete a value written during the outage: if L1 now
-            // holds an entry newer than this remove, a newer write landed and replaying would clobber it.
-            if (!await l1Guard(ct).ConfigureAwait(false))
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.Remove,
+            removeTimestamp.SafeAdd(queue.DefaultRetention),
+            async ct =>
             {
-                return HybridCacheRecoveryReplayOutcome.Obsolete;
-            }
+                // Guard against replaying a remove that would delete a value written during the outage: if L1 now
+                // holds an entry newer than this remove, a newer write landed and replaying would clobber it.
+                if (!await l1Guard(ct).ConfigureAwait(false))
+                {
+                    return HybridCacheRecoveryReplayOutcome.Obsolete;
+                }
 
-            await l2Cache.RemoveAsync(key, ct).ConfigureAwait(false);
-            await _PublishReplayedInvalidationAsync(key, removeTimestamp, ct).ConfigureAwait(false);
-            return HybridCacheRecoveryReplayOutcome.Replayed;
-        });
+                await l2Cache.RemoveAsync(key, ct).ConfigureAwait(false);
+                await _PublishReplayedInvalidationAsync(key, removeTimestamp, ct, writeGeneration: writeGeneration)
+                    .ConfigureAwait(false);
+                return HybridCacheRecoveryReplayOutcome.Replayed;
+            },
+            enqueuedAt: removeTimestamp,
+            writeGeneration: writeGeneration
+        );
     }
 
-    private void _QueueExpireRecovery(string key)
+    private void _QueueExpireRecovery(string key, long? writeGeneration)
     {
         var queue = RecoveryQueue!;
         var expireTimestamp = _timeProvider.GetUtcNow();
         var l1Guard = _BuildL1PresenceGuard(key, expireTimestamp, allowLogicallyExpiredReserve: true);
 
-        queue.Enqueue(key, HybridCacheRecoveryKind.Expire, expireTimestamp.SafeAdd(queue.DefaultRetention), async ct =>
-        {
-            // Guard: if L1 now holds an entry newer than this expire, a write landed during the outage and
-            // replaying the expire would evict it on L2 — preserve the newer write.
-            if (!await l1Guard(ct).ConfigureAwait(false))
+        queue.Enqueue(
+            key,
+            HybridCacheRecoveryKind.Expire,
+            expireTimestamp.SafeAdd(queue.DefaultRetention),
+            async ct =>
             {
-                return HybridCacheRecoveryReplayOutcome.Obsolete;
-            }
+                // Guard: if L1 now holds an entry newer than this expire, a write landed during the outage and
+                // replaying the expire would evict it on L2 — preserve the newer write.
+                if (!await l1Guard(ct).ConfigureAwait(false))
+                {
+                    return HybridCacheRecoveryReplayOutcome.Obsolete;
+                }
 
-            await l2Cache.ExpireAsync(key, ct).ConfigureAwait(false);
-            await _PublishReplayedInvalidationAsync(key, expireTimestamp, ct, expire: true).ConfigureAwait(false);
-            return HybridCacheRecoveryReplayOutcome.Replayed;
-        });
+                await l2Cache.ExpireAsync(key, ct).ConfigureAwait(false);
+                await _PublishReplayedInvalidationAsync(
+                        key,
+                        expireTimestamp,
+                        ct,
+                        expire: true,
+                        writeGeneration: writeGeneration
+                    )
+                    .ConfigureAwait(false);
+                return HybridCacheRecoveryReplayOutcome.Replayed;
+            },
+            enqueuedAt: expireTimestamp,
+            writeGeneration: writeGeneration
+        );
     }
 
-    private void _QueuePublishRecovery(CacheInvalidationMessage message)
+    private void _QueuePublishRecovery(CacheInvalidationMessage message, long? writeGeneration = null)
     {
         var queue = RecoveryQueue!;
 
@@ -661,7 +710,8 @@ public sealed partial class HybridCache
             },
             // The item's intent timestamp is the original publish time, not now: a foreign write that raced in
             // between must still win the incoming-invalidation conflict check against this pending publish.
-            enqueuedAt: message.Timestamp
+            enqueuedAt: message.Timestamp,
+            writeGeneration: writeGeneration
         );
     }
 
@@ -715,7 +765,8 @@ public sealed partial class HybridCache
         string key,
         DateTimeOffset writeTimestamp,
         CancellationToken ct,
-        bool expire = false
+        bool expire = false,
+        long? writeGeneration = null
     )
     {
         await _PublishInvalidationAsync(
@@ -727,7 +778,8 @@ public sealed partial class HybridCache
                     Timestamp = writeTimestamp,
                 },
                 ct,
-                queueOnFailure: true
+                queueOnFailure: true,
+                writeGeneration: writeGeneration
             )
             .ConfigureAwait(false);
     }

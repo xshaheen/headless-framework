@@ -105,11 +105,11 @@ internal sealed class HybridCacheBestPracticesAdvisor(
 
 internal static partial class HybridCacheBestPracticesAdvisorLogger
 {
-    // EventId 5 (InvalidationConsumerNotRegistered) is retired: a host without a working backplane no longer starts.
+    // EventId 205 (InvalidationConsumerNotRegistered) is retired: a host without a working backplane no longer starts.
     // Keep the id reserved — do not reuse it for a new advisor message.
 
     [LoggerMessage(
-        EventId = 1,
+        EventId = 201,
         EventName = "AutoRecoveryDelayTooLarge",
         Level = LogLevel.Warning,
         Message = "HybridCacheOptions.AutoRecoveryDelay is {AutoRecoveryDelay}, which exceeds the recommended "
@@ -123,7 +123,7 @@ internal static partial class HybridCacheBestPracticesAdvisorLogger
     );
 
     [LoggerMessage(
-        EventId = 2,
+        EventId = 202,
         EventName = "FailSafeMaxDurationNotBeyondDuration",
         Level = LogLevel.Warning,
         Message = "HybridCacheOptions.DefaultEntryOptions has IsFailSafeEnabled=true but "
@@ -139,7 +139,7 @@ internal static partial class HybridCacheBestPracticesAdvisorLogger
     );
 
     [LoggerMessage(
-        EventId = 3,
+        EventId = 203,
         EventName = "FactorySoftTimeoutInertWithoutFailSafe",
         Level = LogLevel.Warning,
         Message = "HybridCacheOptions.DefaultEntryOptions has FactorySoftTimeout set to {FactorySoftTimeout} "
@@ -153,7 +153,7 @@ internal static partial class HybridCacheBestPracticesAdvisorLogger
     );
 
     [LoggerMessage(
-        EventId = 4,
+        EventId = 204,
         EventName = "EagerRefreshThresholdTooHigh",
         Level = LogLevel.Warning,
         Message = "HybridCacheOptions.DefaultEntryOptions has EagerRefreshThreshold={EagerRefreshThreshold}, "
@@ -168,7 +168,7 @@ internal static partial class HybridCacheBestPracticesAdvisorLogger
     );
 
     [LoggerMessage(
-        EventId = 6,
+        EventId = 206,
         EventName = "AutoRecoveryWithoutCircuitBreaker",
         Level = LogLevel.Warning,
         Message = "HybridCacheOptions.EnableAutoRecovery is true but DistributedCacheCircuitBreakerDuration is zero "

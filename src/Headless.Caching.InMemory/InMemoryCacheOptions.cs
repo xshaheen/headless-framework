@@ -98,7 +98,11 @@ internal sealed class InMemoryCacheOptionsValidator : AbstractValidator<InMemory
 {
     public InMemoryCacheOptionsValidator()
     {
-        RuleFor(x => x.KeyPrefix).NotNull();
+        RuleFor(x => x.KeyPrefix)
+            .Cascade(CascadeMode.Stop)
+            .NotNull()
+            .Must(static prefix => !prefix.Contains('\0', StringComparison.Ordinal))
+            .WithMessage("In-memory cache key prefixes must not contain NUL characters.");
         // The configuration binder ignores `required`, so an entry bound without a Duration arrives here with zero.
         RuleFor(x => x.DefaultEntryOptions!.Value.Duration)
             .GreaterThan(TimeSpan.Zero)

@@ -251,15 +251,149 @@ public sealed class InMemoryCacheExpireTests : TestBase
         cache.CurrentMemorySize.Should().Be(shouldRemain ? 1 : 0);
     }
 
+    [Fact]
+    public async Task should_not_rearm_sliding_expiration_on_bulk_reads_get_all_and_get_by_prefix()
+    {
+        // given — a sliding entry (Duration 10s, SlidingExpiration 1s)
+        using var cache = _CreateCache();
+        const string key = "slide:key";
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromSeconds(10),
+            SlidingExpiration = TimeSpan.FromSeconds(1),
+        };
+        await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("v"), options, AbortToken);
+        var initialDeadline = (
+            await ((IFactoryCacheStore)cache).TryGetEntryAsync<string>(key, cancellationToken: AbortToken)
+        ).LogicalExpiresAt;
+
+        // when — advance 600ms (past the 100ms re-arm throttle) and perform bulk reads
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(600));
+        var all = await cache.GetAllAsync<string>([key], AbortToken);
+        var byPrefix = await cache.GetByPrefixAsync<string>("slide:", AbortToken);
+
+        // then — bulk reads return the value without extending LogicalExpiresAt
+        all[key].Value.Should().Be("v");
+        byPrefix[key].Value.Should().Be("v");
+        var afterBulk = await ((IFactoryCacheStore)cache).TryGetEntryAsync<string>(key, cancellationToken: AbortToken);
+        afterBulk.LogicalExpiresAt.Should().Be(initialDeadline, "bulk reads must not re-arm SlidingExpiration");
+
+        // and — advancing past the original 1s idle window expires the entry
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(450));
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_throw_when_rearming_sliding_entry_with_max_value_sliding_expiration()
+    {
+        // given — valid sliding entry with SlidingExpiration = TimeSpan.MaxValue (clamped to absolute cap)
+        using var cache = _CreateCache();
+        const string key = "max-sliding";
+        var options = new CacheEntryOptions { Duration = TimeSpan.FromDays(30), SlidingExpiration = TimeSpan.MaxValue };
+        await cache.UpsertEntryAsync(key, "value", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
+
+        // when / then — reads and RefreshAsync clamp safely via SafeAdd instead of overflowing DateTime.Add
+        var hit = await cache.GetAsync<string>(key, AbortToken);
+        hit.HasValue.Should().BeTrue();
+        hit.Value.Should().Be("value");
+        await cache.RefreshAsync(key, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_rearm_already_idle_expired_sliding_entry_via_try_rearm_sliding()
+    {
+        // given — a sliding entry whose logical idle window has already elapsed
+        using var cache = _CreateCache();
+        const string key = "idle-expired-rearm";
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(10),
+            SlidingExpiration = TimeSpan.FromMinutes(1),
+        };
+        await cache.UpsertEntryAsync(key, "value", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(2));
+
+        // when — TryRearmSlidingAsync is called past LogicalExpiresAt
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        await ((IFactoryCacheStore)cache).TryRearmSlidingAsync(
+            key,
+            TimeSpan.FromMinutes(1),
+            now.AddMinutes(8),
+            now,
+            AbortToken
+        );
+
+        // then — the already-idle-expired entry must not be resurrected
+        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_return_false_from_expire_and_not_found_from_try_get_entry_when_sliding_entry_is_idle_expired()
+    {
+        // given — a sliding entry past its idle window (LogicalExpiresAt <= now < PhysicalExpiresAt)
+        using var cache = _CreateCache(new InMemoryCacheOptions { MaintenanceInterval = TimeSpan.MaxValue });
+        const string key = "sliding-idle-expired";
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(10),
+            SlidingExpiration = TimeSpan.FromMinutes(1),
+        };
+        await cache.UpsertEntryAsync(key, "value", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(2));
+
+        // when / then — TryGetEntryAsync must not treat an idle-expired sliding entry as a fail-safe reserve
+        var storeEntry = await ((IFactoryCacheStore)cache).TryGetEntryAsync<string>(key, cancellationToken: AbortToken);
+        storeEntry.Found.Should().BeFalse();
+
+        // and — ExpireAsync on a second idle-expired sliding entry must return false (already absent)
+        const string key2 = "sliding-idle-expired-2";
+        await cache.UpsertEntryAsync(key2, "value", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(2));
+
+        (await cache.ExpireAsync(key2, AbortToken)).Should().BeFalse("an already idle-expired sliding entry is absent");
+    }
+
+    [Fact]
+    public async Task should_never_return_zero_or_negative_expiration_when_clock_advances_during_get_expiration()
+    {
+        // given — a clock that advances past LogicalExpiresAt after the first expiry read inside GetExpirationAsync
+        var clock = new CallbackTimeProvider(_timeProvider);
+        using var cache = new InMemoryCache(clock, new InMemoryCacheOptions());
+        const string key = "expiring-now";
+        await cache.UpsertAsync(key, "value", TimeSpan.FromSeconds(10), AbortToken);
+
+        var reads = 0;
+        clock.OnEveryRead = () =>
+        {
+            if (++reads == 3)
+            {
+                _timeProvider.Advance(TimeSpan.FromSeconds(20));
+            }
+        };
+
+        // when
+        var remaining = await cache.GetExpirationAsync(key, AbortToken);
+
+        // then — with a single clock read, GetExpirationAsync never returns zero or negative
+        if (remaining.HasValue)
+        {
+            remaining.Value.Should().BeGreaterThan(TimeSpan.Zero);
+        }
+    }
+
     private sealed class CallbackTimeProvider(TimeProvider inner) : TimeProvider
     {
         public Action? BeforeNextRead { get; set; }
+
+        public Action? OnEveryRead { get; set; }
 
         public override DateTimeOffset GetUtcNow()
         {
             var callback = BeforeNextRead;
             BeforeNextRead = null;
             callback?.Invoke();
+            OnEveryRead?.Invoke();
             return inner.GetUtcNow();
         }
     }
