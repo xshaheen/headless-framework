@@ -49,7 +49,7 @@ internal sealed class RequestClient(
         cancellationToken.ThrowIfCancellationRequested();
 
         var inbound = consumeContextAccessor.Current;
-        if (inbound?.UnitOfWork is not null)
+        if (inbound?.UnitOfWork is not null || consumeContextAccessor.HasActiveTransactionalInboxUnit)
         {
             throw new InvalidOperationException(
                 "A request cannot be sent from inside a transactional inbox unit: waiting for the reply would hold the "

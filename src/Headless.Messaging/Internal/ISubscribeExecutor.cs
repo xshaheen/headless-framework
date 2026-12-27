@@ -1204,6 +1204,7 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
+        message.MarkProbeReleased();
         circuitBreakerStateManager.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), message.ProbeEpoch);
     }
 

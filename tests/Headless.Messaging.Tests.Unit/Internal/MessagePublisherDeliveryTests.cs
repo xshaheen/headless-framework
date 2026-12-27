@@ -1475,4 +1475,52 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             await services.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    [Fact]
+    public async Task should_use_post_configured_transport_publish_timeout_for_direct_publishes()
+    {
+        // given: AddHeadlessMessaging keeps the default 10s timeout, then a later Configure<MessagingOptions> lowers it to 5s
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var transport = Substitute.For<IBusTransport>();
+        transport.BrokerAddress.Returns(new BrokerAddress("test", "localhost"));
+        transport
+            .SendAsync(Arg.Any<TransportMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var ct = call.ArgAt<CancellationToken>(1);
+                var tcs = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                ct.Register(static state => ((TaskCompletionSource<OperateResult>)state!).TrySetCanceled(), tcs);
+                return tcs.Task;
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, clock);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.ConfigureMessaging(m => m.Message<DeliveryMessage>("delivery.timeout", MessageLanes.Bus));
+        services.AddSingleton(transport);
+        services.Configure<MessagingOptions>(o => o.TransportPublishTimeout = TimeSpan.FromSeconds(5));
+
+        await using var provider = services.BuildServiceProvider();
+        var bus = provider.GetRequiredService<IBus>();
+
+        // when
+        var publishTask = bus.PublishAsync(
+            new DeliveryMessage("direct-timeout"),
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
+            AbortToken
+        );
+
+        var armedDelay = await clock.WaitForTimerAsync(AbortToken);
+        clock.Advance(armedDelay);
+
+        // then: the direct publish used the post-configured 5s timeout rather than the stale 10s registration default
+        armedDelay.Should().Be(TimeSpan.FromSeconds(5));
+        await FluentActions.Awaiting(() => publishTask).Should().ThrowAsync<OperationCanceledException>();
+    }
 }

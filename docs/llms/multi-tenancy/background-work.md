@@ -207,8 +207,8 @@ The Messaging seam reports these startup diagnostics:
 
 | Code | Severity | Fires when |
 |---|---|---|
-| `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnPublish()` is on and no other seam or custom `ICurrentTenant` supplies an ambient tenant. |
-| `HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on but no tenant source is registered. |
+| `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnPublish()` is on and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) supplies an ambient tenant. |
+| `HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) is registered. |
 | `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_DISABLED` | Error | The seam asked for `RequireTenantOnPublish()` but `MessagingOptions.TenantContextRequired` resolved to `false`. |
 
 **Verify:** with `RequireTenantOnPublish()`, a publish with no explicit and no ambient tenant throws `MissingTenantContextException`.
