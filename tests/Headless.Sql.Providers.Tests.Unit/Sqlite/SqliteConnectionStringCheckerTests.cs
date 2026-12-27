@@ -68,4 +68,57 @@ public sealed class SqliteConnectionStringCheckerTests : TestBase
                 && (LogLevel)call.GetArguments()[0]! == LogLevel.Warning
             );
     }
+
+    [Fact]
+    public async Task should_report_missing_file_as_not_existing_without_creating_it()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-sqlite-check-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var missingPath = Path.Combine(tempDir, "missing.db");
+
+        try
+        {
+            var logger = Substitute.For<ILogger<SqliteConnectionStringChecker>>();
+            var sut = new SqliteConnectionStringChecker(logger);
+
+            var result = await sut.CheckAsync($"Data Source={missingPath}", AbortToken);
+
+            result.Connected.Should().BeFalse();
+            result.DatabaseExists.Should().BeFalse();
+            File.Exists(missingPath).Should().BeFalse("checking a missing database must not create the file");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task should_report_existing_file_database_as_connected_and_existing()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"headless-sqlite-check-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "existing.db");
+
+        try
+        {
+            await using (var init = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+            {
+                await init.OpenAsync(AbortToken);
+            }
+
+            var logger = Substitute.For<ILogger<SqliteConnectionStringChecker>>();
+            var sut = new SqliteConnectionStringChecker(logger);
+
+            var result = await sut.CheckAsync($"Data Source={dbPath}", AbortToken);
+
+            result.Connected.Should().BeTrue();
+            result.DatabaseExists.Should().BeTrue();
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

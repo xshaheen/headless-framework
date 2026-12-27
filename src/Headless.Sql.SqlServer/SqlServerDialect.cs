@@ -222,6 +222,7 @@ public sealed class SqlServerDialect : ISqlDialect
         IReadOnlyCollection<T> values
     )
     {
+        Argument.IsNotNull(values);
         _ListElementType(elementType);
 
         return new SqlParameter(parameter, SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(values) };
@@ -463,15 +464,16 @@ public sealed class SqlServerDialect : ISqlDialect
         Argument.IsNotEmpty(statement.ResourceParameters);
 
         // A transaction-owned application lock ends with the transaction. The wait is left to the command timeout; a
-        // refusal (a deadlock, or a cancelled wait) is raised so it cannot pass for an acquired lock, and THROW ends the
-        // batch, so no later name is locked after a refused one. The result variable is declared once per batch.
+        // refusal (a deadlock, timeout, or cancelled wait) is raised with a distinct error number so callers and retry
+        // loops can classify deadlocks (-3) and lock timeouts (-1) separately from cancelled waits (-2) and generic
+        // refusals, and THROW ends the batch so no later name is locked after a refused one.
         var locks = statement.ResourceParameters.Select(static parameter => $"""
             EXEC @lockResult = sp_getapplock @Resource = @{parameter}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = -1;
-            IF @lockResult < 0 THROW 51000, N'The application lock was not granted.', 1;
+            IF @lockResult < 0 BEGIN SET @lockError = CASE @lockResult WHEN -3 THEN {SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim} WHEN -1 THEN {SqlErrorCodes.SqlServer.ApplicationLockTimeout} WHEN -2 THEN {SqlErrorCodes.SqlServer.ApplicationLockCanceled} ELSE 51000 END; SET @lockMessage = CASE @lockResult WHEN -3 THEN N'The application lock request was chosen as a deadlock victim.' WHEN -1 THEN N'The application lock request timed out.' WHEN -2 THEN N'The application lock request was canceled.' ELSE N'The application lock was not granted.' END; THROW @lockError, @lockMessage, 1; END;
             """
         );
 
-        return "DECLARE @lockResult int;\n" + string.Join('\n', locks);
+        return "DECLARE @lockResult int, @lockError int, @lockMessage nvarchar(2048);\n" + string.Join('\n', locks);
     }
 
     public SqlErrorKind Classify(Exception exception)
@@ -485,10 +487,12 @@ public sealed class SqlServerDialect : ISqlDialect
         {
             SqlErrorCodes.SqlServer.DuplicateKeyUniqueIndex or SqlErrorCodes.SqlServer.DuplicateKeyUniqueConstraint =>
                 SqlErrorKind.UniqueViolation,
-            SqlErrorCodes.SqlServer.DeadlockVictim => SqlErrorKind.Deadlock,
+            SqlErrorCodes.SqlServer.DeadlockVictim or SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim =>
+                SqlErrorKind.Deadlock,
             SqlErrorCodes.SqlServer.SnapshotUpdateConflict => SqlErrorKind.SerializationConflict,
             2714 or 1913 or 2759 => SqlErrorKind.DuplicateObject,
-            1222 => SqlErrorKind.LockTimeout,
+            SqlErrorCodes.SqlServer.LockTimeout or SqlErrorCodes.SqlServer.ApplicationLockTimeout =>
+                SqlErrorKind.LockTimeout,
             SqlErrorCodes.SqlServer.UncommittableTransaction => SqlErrorKind.TransactionAborted,
             _ => SqlErrorKind.None,
         };
@@ -526,6 +530,14 @@ public sealed class SqlServerDialect : ISqlDialect
         Action<SqlColumnType> ensureListable
     )
     {
+        Argument.IsNotNull(elementTypes);
+        Argument.IsNotNull(rows);
+
+        if (elementTypes.Count < 2)
+        {
+            throw new ArgumentException("A tuple list needs at least two element types.", nameof(elementTypes));
+        }
+
         foreach (var type in elementTypes)
         {
             ensureListable(type);

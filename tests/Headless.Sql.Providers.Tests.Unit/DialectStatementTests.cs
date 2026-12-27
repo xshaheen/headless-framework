@@ -195,13 +195,39 @@ public sealed class DialectStatementTests : TestBase
             );
 
         var sqlServer = SqlServerDialect.Instance.Render(statement);
-        sqlServer.Should().StartWith("DECLARE @lockResult int;").And.Contain("@Resource = @A");
+        sqlServer.Should().StartWith("DECLARE @lockResult int,").And.Contain("@Resource = @A");
         sqlServer
             .IndexOf("@Resource = @A", StringComparison.Ordinal)
             .Should()
             .BeLessThan(sqlServer.IndexOf("@Resource = @B", StringComparison.Ordinal));
         sqlServer.Split("DECLARE").Should().HaveCount(2, "a batch declares the result variable once");
         sqlServer.Split("THROW").Should().HaveCount(3, "every refused lock ends the batch");
+        sqlServer.Should().Contain("WHEN -3 THEN 51003");
+        sqlServer.Should().Contain("WHEN -1 THEN 51001");
+        sqlServer.Should().Contain("WHEN -2 THEN 51002");
+    }
+
+    [Fact]
+    public void should_render_valid_returning_clause_on_postgresql_when_returning_is_empty()
+    {
+        var dialect = PostgreSqlDialect.Instance;
+        var transition = new SqlFencedTransition(
+            dialect.Qualify("s", "t"),
+            [new(dialect.Quote("k"), "K")],
+            "\"v\" > 0",
+            "\"v\" = 1",
+            []
+        );
+        var insert = new SqlInsertIfAbsent(
+            dialect.Qualify("s", "t"),
+            [new(dialect.Quote("k"), "K")],
+            ["\"v\""],
+            ["1"],
+            []
+        );
+
+        dialect.Render(transition).Should().Contain("RETURNING 1");
+        dialect.Render(insert).Should().Contain("RETURNING 1");
     }
 
     [Fact]

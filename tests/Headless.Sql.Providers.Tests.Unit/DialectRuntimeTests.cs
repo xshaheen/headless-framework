@@ -6,6 +6,7 @@ using Headless.Sql.PostgreSql;
 using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Npgsql;
@@ -332,14 +333,120 @@ public sealed class DialectRuntimeTests : TestBase
     [InlineData(new[] { 2627 }, SqlErrorKind.UniqueViolation)]
     [InlineData(new[] { 2601 }, SqlErrorKind.UniqueViolation)]
     [InlineData(new[] { 1205 }, SqlErrorKind.Deadlock)]
+    [InlineData(new[] { 51003 }, SqlErrorKind.Deadlock)]
     [InlineData(new[] { 3960 }, SqlErrorKind.SerializationConflict)]
     [InlineData(new[] { 1222 }, SqlErrorKind.LockTimeout)]
+    [InlineData(new[] { 51001 }, SqlErrorKind.LockTimeout)]
+    [InlineData(new[] { 51002 }, SqlErrorKind.None)]
+    [InlineData(new[] { 51000 }, SqlErrorKind.None)]
     [InlineData(new[] { 8152 }, SqlErrorKind.None)]
     [InlineData(new[] { 8152, 2627 }, SqlErrorKind.UniqueViolation)] // a duplicate key behind an unclassified error
     [InlineData(new[] { 1205, 2627 }, SqlErrorKind.Deadlock)] // the first error still decides when it is classified
     public void should_classify_sql_server_errors_by_number(int[] numbers, SqlErrorKind expected)
     {
         SqlServerDialect.Instance.Classify(SqlClientExceptions.Create(numbers)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(51003, true)]
+    [InlineData(51001, true)]
+    [InlineData(51002, false)]
+    [InlineData(51000, false)]
+    public void should_classify_application_lock_deadlock_and_timeout_as_transient_and_cancel_or_refusal_as_permanent(
+        int number,
+        bool expectedTransient
+    )
+    {
+        var exception = SqlClientExceptions.Create(number);
+
+        RelationalTransientFaults.IsTransient(exception, AbortToken).Should().Be(expectedTransient);
+    }
+
+    [Fact]
+    public void should_reject_null_list_and_tuple_parameters_on_every_dialect()
+    {
+        ISqlDialect[] dialects = [PostgreSqlDialect.Instance, SqlServerDialect.Instance, SqliteDialect.Instance];
+        SqlColumnType[] pair = [SqlColumnType.KeyText(8), SqlColumnType.Int64];
+
+        foreach (var dialect in dialects)
+        {
+            FluentActions
+                .Invoking(() =>
+                    dialect.CreateListParameter("Keys", SqlColumnType.KeyText(64), (IReadOnlyCollection<string>)null!)
+                )
+                .Should()
+                .Throw<ArgumentNullException>()
+                .WithParameterName("values");
+
+            FluentActions
+                .Invoking(() => dialect.CreateTupleListParameters("p", pair, null!))
+                .Should()
+                .Throw<ArgumentNullException>()
+                .WithParameterName("rows");
+
+            FluentActions
+                .Invoking(() =>
+                    dialect.CreateTupleListParameters(
+                        "p",
+                        [SqlColumnType.Int64],
+                        [
+                            [1L],
+                        ]
+                    )
+                )
+                .Should()
+                .Throw<ArgumentException>()
+                .WithParameterName("elementTypes");
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_blank_connection_string_in_every_provider_connection_factory(string? connectionString)
+    {
+        FluentActions
+            .Invoking(() => new NpgsqlConnectionFactory(connectionString!))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("connectionString");
+        FluentActions
+            .Invoking(() => new SqlServerConnectionFactory(connectionString!))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("connectionString");
+        FluentActions
+            .Invoking(() => new SqliteConnectionFactory(connectionString!))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("connectionString");
+    }
+
+    [Fact]
+    public void should_resolve_symlinks_in_sqlite_schema_dialect_database_identity()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"headless-sql-identity-{Guid.NewGuid():N}");
+        var realDir = Path.Combine(root, "real");
+        var linkDir = Path.Combine(root, "link");
+        Directory.CreateDirectory(realDir);
+
+        try
+        {
+            Directory.CreateSymbolicLink(linkDir, realDir);
+
+            using var viaReal = new SqliteConnection($"Data Source={Path.Combine(realDir, "app.db")}");
+            using var viaLink = new SqliteConnection($"Data Source={Path.Combine(linkDir, "app.db")}");
+
+            var realIdentity = SqliteSchemaDialect.Instance.DatabaseIdentity(viaReal);
+            var linkIdentity = SqliteSchemaDialect.Instance.DatabaseIdentity(viaLink);
+
+            linkIdentity.Should().Be(realIdentity);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

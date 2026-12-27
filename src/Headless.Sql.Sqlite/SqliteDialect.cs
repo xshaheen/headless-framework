@@ -227,6 +227,7 @@ public sealed class SqliteDialect : ISqlDialect
         IReadOnlyCollection<T> values
     )
     {
+        Argument.IsNotNull(values);
         _EnsureListable(elementType);
 
         return new SqliteParameter(parameter, SqliteType.Text)
@@ -658,6 +659,14 @@ public sealed class SqliteDialect : ISqlDialect
         IReadOnlyCollection<IReadOnlyList<object>> rows
     )
     {
+        Argument.IsNotNull(elementTypes);
+        Argument.IsNotNull(rows);
+
+        if (elementTypes.Count < 2)
+        {
+            throw new ArgumentException("A tuple list needs at least two element types.", nameof(elementTypes));
+        }
+
         foreach (var type in elementTypes)
         {
             _EnsureListable(type);
