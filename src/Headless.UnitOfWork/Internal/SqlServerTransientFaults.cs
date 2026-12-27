@@ -29,7 +29,7 @@ internal static class SqlServerTransientFaults
     /// branch of the pinned <c>Microsoft.EntityFrameworkCore.SqlServer</c>), so an EF block and a raw-ADO block
     /// replay the same faults on the same database. Two of EF's entries are deliberately absent: the client-side
     /// command timeout (-2) can fire after the statement completed on the server, and 203 is transient only when
-    /// a <c>Win32Exception</c> sits beneath it, which a driver-free read cannot see.
+    /// a <see cref="Win32Exception" /> sits beneath it, which <see cref="IsConnectionFailure(DbException, bool)" /> reads.
     /// </summary>
     // The numbers are copied from EF Core's SqlServerTransientExceptionDetector, (c) .NET Foundation and
     // Contributors, MIT license:
@@ -229,6 +229,7 @@ internal static class SqlServerTransientFaults
     // missing named pipe, is left out because it does not tell a stopped server from a wrong instance name.
     private static readonly FrozenSet<int> _UnreachableServerCodes = FrozenSet.ToFrozenSet([
         53, // ERROR_BAD_NETPATH
+        203, // ERROR_ENVVAR_NOT_FOUND: says nothing about the server, but EF Core replays it as a lost connection too
         258, // WAIT_TIMEOUT
         (int)SocketError.NetworkUnreachable,
         (int)SocketError.ConnectionRefused,
@@ -249,7 +250,15 @@ internal static class SqlServerTransientFaults
     /// safe is not decided here: the transaction a dropped connection held is rolled back by the server, and every
     /// replayer refuses to replay once the commit started.
     /// </summary>
-    public static bool IsConnectionFailure(DbException exception)
+    /// <param name="exception">The driver's exception.</param>
+    /// <param name="nativeNetworkLayer">
+    /// Whether SqlClient ran on its native network layer, which exists on Windows only. Elsewhere its managed layer
+    /// puts a <see cref="Win32Exception" /> beneath an error in two cases: the connect got no answer, or the server
+    /// closed the connection. For the second it reports the last error code the thread recorded, which any earlier
+    /// call may have left there, so every code counts. A rejected certificate carries an
+    /// <see cref="System.Security.Authentication.AuthenticationException" /> there.
+    /// </param>
+    public static bool IsConnectionFailure(DbException exception, bool nativeNetworkLayer)
     {
         for (Exception? current = exception.InnerException; current is not null; current = current.InnerException)
         {
@@ -264,7 +273,7 @@ internal static class SqlServerTransientFaults
         if (
             exceptionSeverity >= _ConnectionClosingSeverity
             && exception.InnerException is Win32Exception cause
-            && _UnreachableServerCodes.Contains(cause.NativeErrorCode)
+            && (!nativeNetworkLayer || _UnreachableServerCodes.Contains(cause.NativeErrorCode))
         )
         {
             return true;
@@ -330,7 +339,8 @@ internal static class SqlServerTransientFaults
             }
         }
 
-        return IsConnectionFailure(exception) || _IsFailedRecoveryOverTransientError(exception);
+        return IsConnectionFailure(exception, OperatingSystem.IsWindows())
+            || _IsFailedRecoveryOverTransientError(exception);
     }
 
     /// <summary>
