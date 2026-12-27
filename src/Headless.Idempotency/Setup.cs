@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Coordination;
 using Headless.Hosting;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.DependencyInjection;
@@ -58,9 +59,13 @@ public static class SetupHeadlessIdempotency
             services.TryAddSingleton<IIdempotentOperations, IdempotentOperations>();
             services.TryAddSingleton<IIdempotencyInspector, IdempotencyInspector>();
 
+            // Every host sweeps locally until AddHeadlessCoordination replaces this with the cluster-wide election.
+            services.TryAddSingleton<IClusterDutyElection, LocalClusterDutyElection>();
+
             // Always registered; the service itself stays idle on a fixed re-check cadence when PurgeInterval is
             // null, so the switch stays an option that configuration can flip without re-registering services.
             services.AddHostedService<IdempotencyRetentionService>();
+            services.AddRetentionTarget<IdempotencyRetentionTarget>();
 
             foreach (var extension in setup.Extensions)
             {

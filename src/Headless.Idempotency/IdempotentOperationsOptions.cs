@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.ConfigurationSchema;
+using Headless.Hosting;
 
 namespace Headless.Idempotency;
 
@@ -47,10 +48,21 @@ public sealed class IdempotentOperationsOptions
     public TimeSpan? PurgeInterval { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. A purge run
-    /// repeats batches until one comes back short. Default: 1000.
+    /// Gets or sets the most records one purge statement deletes, which bounds how long it holds locks. Backed by
+    /// <see cref="Retention" /><c>.BatchSize</c>. Default: 1,000. Range: 1 to 4,000.
     /// </summary>
-    public int PurgeBatchSize { get; set; } = 1000;
+    public int PurgeBatchSize
+    {
+        get => Retention.BatchSize;
+        set => Retention.BatchSize = value;
+    }
+
+    /// <summary>
+    /// Gets the bounded-batch draining limits for background and on-demand idempotency retention passes.
+    /// <see cref="RetentionBatchOptions.BatchSize" /> defaults to 1,000 and stays synchronized with
+    /// <see cref="PurgeBatchSize" />.
+    /// </summary>
+    public RetentionBatchOptions Retention { get; } = new() { BatchSize = 1_000 };
 }
 
 internal sealed class IdempotentOperationsOptionsValidator : AbstractValidator<IdempotentOperationsOptions>
@@ -64,6 +76,7 @@ internal sealed class IdempotentOperationsOptionsValidator : AbstractValidator<I
             .GreaterThanOrEqualTo(x => x.MinimumLeaseDuration)
             .LessThanOrEqualTo(x => x.MaximumLeaseDuration);
         RuleFor(x => x.PurgeInterval).GreaterThan(TimeSpan.Zero).When(x => x.PurgeInterval is not null);
-        RuleFor(x => x.PurgeBatchSize).GreaterThan(0);
+        RuleFor(x => x.PurgeBatchSize).InclusiveBetween(1, RetentionBatchOptions.MaxBatchSize);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionBatchOptionsValidator());
     }
 }

@@ -2,9 +2,13 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Headless.Coordination;
+using Headless.Hosting;
 using Headless.Idempotency;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -110,7 +114,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
 
         // then
         service.ExecuteTask!.IsCompletedSuccessfully.Should().BeTrue();
-        _store.ReceivedCalls().Should().BeEmpty();
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
     }
 
     [Fact]
@@ -129,7 +133,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         await _time.WaitForTimerAsync(AbortToken);
 
         // then — a disabled purge keeps re-checking on a fixed cadence instead of exiting the hosted service
-        _store.ReceivedCalls().Should().BeEmpty();
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
         service.ExecuteTask!.IsCompleted.Should().BeFalse();
 
         await service.StopAsync(AbortToken);
@@ -156,7 +160,7 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(_Interval);
         await _time.WaitForTimerAsync(AbortToken);
-        _store.ReceivedCalls().Should().BeEmpty("the interval is still null");
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
 
         // and then the option reloads back to a value on the already-running service
         _options.PurgeInterval = _Interval;
@@ -170,7 +174,167 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         service.ExecuteTask!.IsCompletedSuccessfully.Should().BeTrue();
     }
 
-    private IdempotencyRetentionService _Service()
+    [Fact]
+    public async Task should_cap_batches_at_max_batches_per_run()
+    {
+        // given
+        _options.Retention.MaxBatchesPerRun = 3;
+        var calls = 0;
+        var capped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref calls) == 3)
+                {
+                    capped.TrySetResult();
+                }
+
+                return ValueTask.FromResult(2);
+            });
+        using var service = _Service();
+
+        // when
+        await service.StartAsync(AbortToken);
+        await _time.WaitForTimerAsync(AbortToken);
+        _time.Advance(_Interval);
+        await capped.Task.Bounded();
+        await _time.WaitForTimerAsync(AbortToken);
+        await service.StopAsync(AbortToken);
+
+        // then
+        calls.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_respect_cluster_duty_election_for_shared_stores_and_withdraw_on_null_interval()
+    {
+        // given: shared store (non-null Location) with election denying execution
+        _store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun().Returns(false);
+        var election = Substitute.For<IClusterDutyElection>();
+        election.Declare(IdempotencyRetentionService.RetentionDuty, _Interval).Returns(duty);
+
+        using var service = _Service(election);
+
+        // when: interval ticks while not elected
+        await service.StartAsync(AbortToken);
+        await _time.WaitForTimerAsync(AbortToken);
+        _time.Advance(_Interval);
+        await _time.WaitForTimerAsync(AbortToken);
+
+        // then: did not purge because standby node is not elected
+        await _store.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        duty.DidNotReceive().RecordProgress();
+
+        // when: PurgeInterval reloads to null -> duty must be disposed/withdrawn
+        _options.PurgeInterval = null;
+        _time.Advance(_Interval);
+        await _time.WaitForTimerAsync(AbortToken);
+
+        duty.Received(1).Dispose();
+        await service.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_ignore_cluster_duty_election_for_in_memory_stores_and_skip_cache_stores()
+    {
+        // given: in-memory store (Location == null) -> always purges locally even if cluster election says false
+        _store.Info.Returns(new IdempotencyStoreInfo("InMemory", Location: null, PurgeDeletesRecords: true));
+        var purged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                purged.TrySetResult();
+                return ValueTask.FromResult(0);
+            });
+
+        var standbyElection = Substitute.For<IClusterDutyElection>();
+        var standbyDuty = Substitute.For<IClusterDuty>();
+        standbyDuty.ShouldRun().Returns(false);
+        standbyElection.Declare(Arg.Any<string>(), Arg.Any<TimeSpan>()).Returns(standbyDuty);
+
+        using (var inMemoryService = _Service(standbyElection))
+        {
+            await inMemoryService.StartAsync(AbortToken);
+            await _time.WaitForTimerAsync(AbortToken);
+            _time.Advance(_Interval);
+            await purged.Task.Bounded();
+            await inMemoryService.StopAsync(AbortToken);
+        }
+
+        standbyElection.DidNotReceiveWithAnyArgs().Declare(default!, default);
+
+        // given: cache store (PurgeDeletesRecords == false) -> exits immediately without declaring duty or purging
+        var cacheStore = Substitute.For<IIdempotencyRecordStore>();
+        cacheStore.Info.Returns(new IdempotencyStoreInfo("Cache", "redis", PurgeDeletesRecords: false));
+        var monitor = Substitute.For<IOptionsMonitor<IdempotentOperationsOptions>>();
+        monitor.CurrentValue.Returns(_options);
+        using var cacheService = new IdempotencyRetentionService(
+            cacheStore,
+            monitor,
+            _time,
+            NullLogger<IdempotencyRetentionService>.Instance,
+            standbyElection
+        );
+
+        await cacheService.StartAsync(AbortToken);
+        await cacheService.ExecuteTask!.Bounded();
+        await cacheStore.DidNotReceiveWithAnyArgs().PurgeAsync(default, default, default);
+        standbyElection.DidNotReceiveWithAnyArgs().Declare(default!, default);
+    }
+
+    [Fact]
+    public async Task should_sync_purge_batch_size_with_retention_options_and_expose_retention_target()
+    {
+        // given: configuration binding PurgeBatchSize updates Retention.BatchSize
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["PurgeBatchSize"] = "250",
+                    ["Retention:MaxBatchesPerRun"] = "5",
+                }
+            )
+            .Build();
+
+        var store = Substitute.For<IIdempotencyRecordStore>();
+        store.Info.Returns(new IdempotencyStoreInfo("PostgreSql", "db-1", PurgeDeletesRecords: true));
+        store.PurgeAsync(TimeSpan.Zero, 250, Arg.Any<CancellationToken>()).Returns(4);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessIdempotency(setup =>
+        {
+            setup.RegisterExtension(new StubExtension(store));
+            setup.ConfigureOptions(config);
+        });
+
+        await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        var opts = provider.GetRequiredService<IOptions<IdempotentOperationsOptions>>().Value;
+        opts.PurgeBatchSize.Should().Be(250);
+        opts.Retention.BatchSize.Should().Be(250);
+        opts.Retention.MaxBatchesPerRun.Should().Be(5);
+
+        // Target is disabled for scheduled RunAllAsync while PurgeInterval is non-null, yet runs on explicit RunAsync.
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+        var listed = await runner.ListTargetsAsync(AbortToken);
+        listed
+            .Should()
+            .ContainSingle(static t =>
+                string.Equals(t.Name, "idempotency.records", StringComparison.Ordinal) && !t.IsEnabled
+            );
+
+        var outcome = await runner.RunAsync("idempotency.records", AbortToken);
+        outcome.Status.Should().Be(RetentionTargetStatus.Succeeded);
+        outcome.DeletedCount.Should().Be(4);
+    }
+
+    private IdempotencyRetentionService _Service(IClusterDutyElection? dutyElection = null)
     {
         var monitor = Substitute.For<IOptionsMonitor<IdempotentOperationsOptions>>();
         monitor.CurrentValue.Returns(_ =>
@@ -183,8 +347,14 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
             _store,
             monitor,
             _time,
-            NullLogger<IdempotencyRetentionService>.Instance
+            NullLogger<IdempotencyRetentionService>.Instance,
+            dutyElection
         );
+    }
+
+    private sealed class StubExtension(IIdempotencyRecordStore store) : IIdempotencyProviderOptionsExtension
+    {
+        public void AddServices(IServiceCollection services) => services.AddSingleton(store);
     }
 
     // The service's loop runs on its own thread, so its next delay may not exist when the test advances the clock, and
