@@ -17,14 +17,7 @@ public sealed class SqliteMembershipPruneThrottleTests(SqliteMembershipFixture f
     public async Task should_throttle_the_retention_prune_on_the_registered_clock()
     {
         var cluster = $"cluster-{Guid.NewGuid():N}";
-        await using var node = await fixture.CreateNodeAsync(
-            cluster,
-            "node-a",
-            MembershipLostBehavior.StopMembershipOnly,
-            schema: null,
-            configure: null,
-            AbortToken
-        );
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         await node.Membership.RegisterAsync(AbortToken);
 
         var options = node.Services.GetRequiredService<IOptions<CoordinationOptions>>();
