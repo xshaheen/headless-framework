@@ -17,15 +17,18 @@ namespace Headless.Hosting;
 /// It never throws out of the background run: a faulted background task would read as a crashed host, and a warm-up
 /// failure only delays readiness. As an <see cref="IInitializer" /> it lets a test server wait until the host is warm.
 /// </remarks>
-internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<WarmupRunner> logger)
-    : IHostedLifecycleService,
-        IInitializer,
-        IDisposable
+internal sealed partial class WarmupRunner(
+    IServiceScopeFactory scopes,
+    IEnumerable<WarmupFactory> factories,
+    ILogger<WarmupRunner> logger
+) : IHostedLifecycleService, IInitializer, IDisposable
 {
-    private readonly ConcurrentDictionary<string, string?> _pending = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<int, PendingWarmup> _pending = new();
     private volatile TaskCompletionSource _gated = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _stopping;
     private Task? _run;
+    private int _started;
+    private int _remainingGating;
     private int _readyRecorded;
 
     public bool IsInitialized => _gated.Task.IsCompletedSuccessfully;
@@ -44,14 +47,22 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
             return null;
         }
 
-        if (_pending.IsEmpty)
+        if (Volatile.Read(ref _started) == 0)
         {
             return "Warm-up has not started.";
         }
 
-        var steps = _pending
-            .OrderBy(static p => p.Key, StringComparer.Ordinal)
-            .Select(static p => p.Value is null ? p.Key : $"{p.Key} (last error: {p.Value})");
+        var snapshot = _pending.ToArray();
+
+        if (snapshot.Length == 0)
+        {
+            return IsInitialized ? null : "Warming up...";
+        }
+
+        var steps = snapshot
+            .OrderBy(static p => p.Value.Name, StringComparer.Ordinal)
+            .ThenBy(static p => p.Key)
+            .Select(static p => p.Value.Error is null ? p.Value.Name : $"{p.Value.Name} (last error: {p.Value.Error})");
 
         return "Warming up: " + string.Join("; ", steps);
     }
@@ -65,6 +76,8 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
         }
 
         _pending.Clear();
+        Volatile.Write(ref _started, 0);
+        Volatile.Write(ref _remainingGating, 0);
         Volatile.Write(ref _readyRecorded, 0);
 
         return Task.CompletedTask;
@@ -72,26 +85,33 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public Task StartedAsync(CancellationToken cancellationToken)
+    public async Task StartedAsync(CancellationToken cancellationToken)
     {
         _stopping = new CancellationTokenSource();
-        var scope = scopes.CreateAsyncScope();
 
-        // Resolved here, not in the background run, so the readiness check names every pending warm-up from the first
-        // probe after the start returns.
-        if (!_TryResolve(scope.ServiceProvider, out var warmups))
+        // Planned in a short scope here, not in the background run, so the readiness check names every pending
+        // warm-up from the first probe after the start returns, while each warm-up still executes in its own scope.
+        IReadOnlyList<PlannedWarmup> planned;
+
+        await using (var planningScope = scopes.CreateAsyncScope())
         {
-            _run = scope.DisposeAsync().AsTask();
+            if (!_TryPlan(planningScope.ServiceProvider, out planned))
+            {
+                Volatile.Write(ref _started, 1);
 
-            return Task.CompletedTask;
+                return;
+            }
         }
 
-        var gating = warmups.Where(static w => w.GatesReadiness).ToList();
+        var gating = planned.Where(static w => w.GatesReadiness).ToList();
 
         foreach (var warmup in gating)
         {
-            _pending[warmup.Name] = null;
+            _pending[warmup.Index] = new PendingWarmup(warmup.Name, Error: null);
         }
+
+        Volatile.Write(ref _remainingGating, gating.Count);
+        Volatile.Write(ref _started, 1);
 
         if (gating.Count == 0)
         {
@@ -99,9 +119,7 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
         }
 
         var token = _stopping.Token;
-        _run = Task.Run(() => _RunAllAsync(scope, warmups, token), CancellationToken.None);
-
-        return Task.CompletedTask;
+        _run = Task.Run(() => _RunAllAsync(planned, token), CancellationToken.None);
     }
 
     public async Task StoppingAsync(CancellationToken cancellationToken)
@@ -135,43 +153,56 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
         _stopping = null;
     }
 
-    private bool _TryResolve(IServiceProvider services, out IReadOnlyList<IWarmup> warmups)
+    private bool _TryPlan(IServiceProvider services, out IReadOnlyList<PlannedWarmup> planned)
     {
 #pragma warning disable CA1031 // False positive: a warm-up that cannot be constructed only keeps the host unready; the host must not crash.
         try
         {
-            warmups = [.. services.GetServices<IWarmup>()];
+            var registeredFactories = factories as IReadOnlyList<WarmupFactory> ?? [.. factories];
+            var warmups = services.GetServices<IWarmup>().ToList();
+            var useFactories = registeredFactories.Count == warmups.Count;
+
+            planned =
+            [
+                .. warmups.Select(
+                    (w, index) =>
+                        new PlannedWarmup(
+                            index,
+                            w.Name,
+                            w.GatesReadiness,
+                            useFactories ? registeredFactories[index] : null
+                        )
+                ),
+            ];
 
             return true;
         }
         catch (Exception exception)
         {
-            _pending["(construction)"] = exception.Message;
+            _pending[-1] = new PendingWarmup("(construction)", exception.Message);
             LogWarmupFailed(logger, exception, "(construction)", 1);
-            warmups = [];
+            planned = [];
 
             return false;
         }
 #pragma warning restore CA1031
     }
 
-    private async Task _RunAllAsync(
-        AsyncServiceScope scope,
-        IReadOnlyList<IWarmup> warmups,
-        CancellationToken cancellationToken
-    )
+    private Task _RunAllAsync(IReadOnlyList<PlannedWarmup> planned, CancellationToken cancellationToken)
     {
-        await using (scope.ConfigureAwait(false))
-        {
-            await Task.WhenAll(warmups.Select(w => _RunOneAsync(w, cancellationToken))).ConfigureAwait(false);
-        }
+        return Task.WhenAll(planned.Select(w => _RunOneAsync(w, cancellationToken)));
     }
 
-    private async Task _RunOneAsync(IWarmup warmup, CancellationToken cancellationToken)
+    private async Task _RunOneAsync(PlannedWarmup planned, CancellationToken cancellationToken)
     {
+        // Each warm-up runs in its own scope, disposed as soon as it finishes, so concurrent warm-ups never share a
+        // scoped DbContext or hold each other's scoped resources alive.
+        await using var scope = scopes.CreateAsyncScope();
+
         // Real time on purpose: the back-off paces retries against external systems, not an app schedule.
         var backoff = new ReconnectBackoff();
         var started = Stopwatch.GetTimestamp();
+        IWarmup? warmup = null;
 
         for (var attempt = 1; ; attempt++)
         {
@@ -179,16 +210,22 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
 
             try
             {
+                // Construct only this warm-up inside its own scope; fall back to positional lookup only when an
+                // IWarmup was registered directly without AddWarmup.
+                warmup ??= planned.Factory is not null
+                    ? planned.Factory.Create(scope.ServiceProvider)
+                    : scope.ServiceProvider.GetServices<IWarmup>().ElementAt(planned.Index);
+
                 await warmup.WarmUpAsync(cancellationToken).ConfigureAwait(false);
                 HostingTelemetry.WarmupAttemptCompleted(
-                    warmup.Name,
+                    planned.Name,
                     attempt,
                     Stopwatch.GetElapsedTime(attemptStarted),
                     fault: null
                 );
                 var elapsed = Stopwatch.GetElapsedTime(started);
-                LogWarmupCompleted(logger, warmup.Name, attempt, elapsed.TotalMilliseconds);
-                _Complete(warmup);
+                _Complete(planned);
+                LogWarmupCompleted(logger, planned.Name, attempt, elapsed.TotalMilliseconds);
 
                 return;
             }
@@ -200,18 +237,18 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
             catch (Exception exception)
             {
                 HostingTelemetry.WarmupAttemptCompleted(
-                    warmup.Name,
+                    planned.Name,
                     attempt,
                     Stopwatch.GetElapsedTime(attemptStarted),
                     exception
                 );
 
-                if (warmup.GatesReadiness)
+                if (planned.GatesReadiness)
                 {
-                    _pending[warmup.Name] = exception.Message;
+                    _pending[planned.Index] = new PendingWarmup(planned.Name, exception.Message);
                 }
 
-                LogWarmupFailed(logger, exception, warmup.Name, attempt);
+                LogWarmupFailed(logger, exception, planned.Name, attempt);
             }
 #pragma warning restore CA1031
 
@@ -222,20 +259,26 @@ internal sealed partial class WarmupRunner(IServiceScopeFactory scopes, ILogger<
         }
     }
 
-    private void _Complete(IWarmup warmup)
+    private void _Complete(PlannedWarmup planned)
     {
-        if (!warmup.GatesReadiness)
+        if (!planned.GatesReadiness)
         {
             return;
         }
 
-        _pending.TryRemove(warmup.Name, out _);
-
-        if (_pending.IsEmpty)
+        if (Interlocked.Decrement(ref _remainingGating) == 0)
         {
+            // Flip readiness before clearing the last pending entry so DescribePending() never sees an empty
+            // dictionary while IsInitialized is still false.
             _SetReady();
         }
+
+        _pending.TryRemove(planned.Index, out _);
     }
+
+    private readonly record struct PlannedWarmup(int Index, string Name, bool GatesReadiness, WarmupFactory? Factory);
+
+    private readonly record struct PendingWarmup(string Name, string? Error);
 
     private void _SetReady()
     {

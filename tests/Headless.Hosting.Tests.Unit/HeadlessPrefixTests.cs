@@ -121,6 +121,22 @@ public sealed class HeadlessPrefixTests : TestBase
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Prefix*");
     }
 
+    [Fact]
+    public void should_report_options_validation_exception_when_prefix_is_null()
+    {
+        // given
+        var services = _CreateServices();
+        services.AddHeadlessPrefix();
+        services.Configure<HeadlessPrefixOptions>(static options => options.Prefix = null!);
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<HeadlessPrefixOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
     [Theory]
     [InlineData("a")]
     [InlineData("wt1")]

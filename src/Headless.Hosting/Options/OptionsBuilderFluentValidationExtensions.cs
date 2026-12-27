@@ -17,7 +17,7 @@ public static class OptionsBuilderFluentValidationExtensions
         where TOptions : class
     {
         /// <summary>
-        /// Registers an <see cref="IValidateOptions{TOptions}"/> that resolves an
+        /// Registers an <see cref="IValidateOptions{TOptions}"/> that resolves every registered
         /// <c>IValidator&lt;TOptions&gt;</c> from DI and validates the options instance at startup (when
         /// chained with <c>ValidateOnStart()</c>).
         /// </summary>
@@ -27,9 +27,12 @@ public static class OptionsBuilderFluentValidationExtensions
         {
             Argument.IsNotNull(optionsBuilder);
 
-            optionsBuilder.Services.AddTransient<IValidateOptions<TOptions>>(
-                provider => new FluentValidationValidateOptions<TOptions>(optionsBuilder.Name, provider)
-            );
+            if (_GetRegistry<TOptions>(optionsBuilder.Services).TryAdd(optionsBuilder.Name, validatorType: null))
+            {
+                optionsBuilder.Services.AddTransient<IValidateOptions<TOptions>>(
+                    provider => new FluentValidationValidateOptions<TOptions>(optionsBuilder.Name, provider)
+                );
+            }
 
             return optionsBuilder;
         }
@@ -77,6 +80,52 @@ public static class OptionsBuilderFluentValidationExtensions
         }
     }
 
+    internal static OptionsBuilder<TOptions> ValidateFluentValidationFor<TOptions, TOptionValidator>(
+        OptionsBuilder<TOptions> optionsBuilder
+    )
+        where TOptions : class
+        where TOptionValidator : class, IValidator<TOptions>
+    {
+        Argument.IsNotNull(optionsBuilder);
+
+        if (_GetRegistry<TOptions>(optionsBuilder.Services).TryAdd(optionsBuilder.Name, typeof(TOptionValidator)))
+        {
+            optionsBuilder.Services.AddTransient<IValidateOptions<TOptions>>(
+                provider => new TypedFluentValidationValidateOptions<TOptions, TOptionValidator>(
+                    optionsBuilder.Name,
+                    provider
+                )
+            );
+        }
+
+        return optionsBuilder;
+    }
+
+    private static RegisteredOptionValidators<TOptions> _GetRegistry<TOptions>(IServiceCollection services)
+        where TOptions : class
+    {
+        if (
+            services
+                .FirstOrDefault(static d => d.ServiceType == typeof(RegisteredOptionValidators<TOptions>))
+                ?.ImplementationInstance
+            is not RegisteredOptionValidators<TOptions> registry
+        )
+        {
+            registry = new RegisteredOptionValidators<TOptions>();
+            services.AddSingleton(registry);
+        }
+
+        return registry;
+    }
+
+    private sealed class RegisteredOptionValidators<TOptions>
+        where TOptions : class
+    {
+        private readonly HashSet<(string? Name, Type? ValidatorType)> _entries = [];
+
+        public bool TryAdd(string? name, Type? validatorType) => _entries.Add((name, validatorType));
+    }
+
     private sealed class FluentValidationValidateOptions<TOptions>(string? optionName, IServiceProvider serviceProvider)
         : IValidateOptions<TOptions>
         where TOptions : class
@@ -100,9 +149,9 @@ public static class OptionsBuilderFluentValidationExtensions
             Argument.IsNotNull(options);
 
             using var scope = serviceProvider.CreateScope();
-            var validator = scope.ServiceProvider.GetService<IValidator<TOptions>>();
+            var validators = scope.ServiceProvider.GetServices<IValidator<TOptions>>().ToList();
 
-            if (validator is null)
+            if (validators.Count == 0)
             {
                 // Surface a clear options-validation failure instead of letting a raw DI
                 // InvalidOperationException escape through ValidateOnStart at host startup.
@@ -112,21 +161,69 @@ public static class OptionsBuilderFluentValidationExtensions
                 );
             }
 
+            return _RunValidators(serviceProvider, name, options, validators);
+        }
+    }
+
+    private sealed class TypedFluentValidationValidateOptions<TOptions, TOptionValidator>(
+        string? optionName,
+        IServiceProvider serviceProvider
+    ) : IValidateOptions<TOptions>
+        where TOptions : class
+        where TOptionValidator : class, IValidator<TOptions>
+    {
+        public ValidateOptionsResult Validate(string? name, TOptions options)
+        {
+            if (optionName is not null && !string.Equals(optionName, name, StringComparison.Ordinal))
+            {
+                return ValidateOptionsResult.Skip;
+            }
+
+            Argument.IsNotNull(options);
+
+            using var scope = serviceProvider.CreateScope();
+            var validator = scope.ServiceProvider.GetRequiredService<TOptionValidator>();
+
+            return _RunValidators(serviceProvider, name, options, [validator]);
+        }
+    }
+
+    private static ValidateOptionsResult _RunValidators<TOptions>(
+        IServiceProvider serviceProvider,
+        string? name,
+        TOptions options,
+        IReadOnlyList<IValidator<TOptions>> validators
+    )
+        where TOptions : class
+    {
+        List<string>? failures = null;
+        string? optionTypeName = null;
+        OptionsConfigurationSection<TOptions>? binding = null;
+        IConfigurationRoot? configurationRoot = null;
+        IConfigurationSection? boundSection = null;
+        var resolvedContext = false;
+
+        foreach (var validator in validators)
+        {
             var validationResult = validator.Validate(options);
 
             if (validationResult.IsValid)
             {
-                return ValidateOptionsResult.Success;
+                continue;
             }
 
-            var optionTypeName = typeof(TOptions).Name;
-            var binding = _ResolveBinding(name);
-            var configuration = serviceProvider.GetService<IConfiguration>();
-            var configurationRoot = configuration as IConfigurationRoot;
-            var boundSection = binding?.Section
-                ?? (binding is not null ? configuration?.GetSection(binding.Path) : null);
+            if (!resolvedContext)
+            {
+                optionTypeName = typeof(TOptions).Name;
+                binding = _ResolveBinding<TOptions>(serviceProvider, name);
+                var configuration = serviceProvider.GetService<IConfiguration>();
+                configurationRoot = configuration as IConfigurationRoot;
+                boundSection = binding?.Section
+                    ?? (binding is not null ? configuration?.GetSection(binding.Path) : null);
+                resolvedContext = true;
+            }
 
-            var failures = new List<string>(validationResult.Errors.Count);
+            failures ??= [with(validationResult.Errors.Count)];
 
             foreach (var error in validationResult.Errors)
             {
@@ -135,31 +232,35 @@ public static class OptionsBuilderFluentValidationExtensions
                         binding?.Path,
                         boundSection,
                         configurationRoot,
-                        optionTypeName,
+                        optionTypeName!,
                         name,
                         error.PropertyName,
                         error.ErrorMessage
                     )
                 );
             }
-
-            return ValidateOptionsResult.Fail(failures);
         }
 
-        private OptionsConfigurationSection<TOptions>? _ResolveBinding(string? name)
+        return failures is null ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+    }
+
+    private static OptionsConfigurationSection<TOptions>? _ResolveBinding<TOptions>(
+        IServiceProvider serviceProvider,
+        string? name
+    )
+        where TOptions : class
+    {
+        var effectiveName = name ?? Options.DefaultName;
+        OptionsConfigurationSection<TOptions>? matched = null;
+
+        foreach (var registration in serviceProvider.GetServices<OptionsConfigurationSection<TOptions>>())
         {
-            var effectiveName = name ?? Options.DefaultName;
-            OptionsConfigurationSection<TOptions>? matched = null;
-
-            foreach (var registration in serviceProvider.GetServices<OptionsConfigurationSection<TOptions>>())
+            if (string.Equals(registration.Name, effectiveName, StringComparison.Ordinal))
             {
-                if (string.Equals(registration.Name, effectiveName, StringComparison.Ordinal))
-                {
-                    matched = registration;
-                }
+                matched = registration;
             }
-
-            return matched;
         }
+
+        return matched;
     }
 }

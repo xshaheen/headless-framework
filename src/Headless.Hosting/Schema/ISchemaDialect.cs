@@ -54,7 +54,7 @@ public interface ISchemaDialect
 
     /// <summary>
     /// Returns the query that reads the history table of <paramref name="schema"/>, projecting feature, step version,
-    /// checksum, and description, in that order.
+    /// and checksum, in that order.
     /// </summary>
     string ReadHistorySql(string schema);
 

@@ -11,7 +11,17 @@ internal sealed class SeedCommand : IHostCommand
         new("seed", "Usage: seed [verify|list] [-n|--name <seeder>]... [--timeout <seconds>]")
         {
             Subcommands = ["verify", "list"],
-            Options = [new("name", "-n", "--name") { AllowsRepeat = true }, HostCommandOption.Timeout],
+            Options =
+            [
+                new("name", "-n", "--name") { AllowsRepeat = true },
+                new(HostCommandOption.TimeoutName, "--timeout")
+                {
+                    Subcommands = ["verify"],
+                    AppliesToBareVerb = true,
+                    Accepts = HostCommandOption.Timeout.Accepts,
+                    ValueDescription = HostCommandOption.Timeout.ValueDescription,
+                },
+            ],
         };
 
     public async Task<int> RunAsync(HostCommandContext context, CancellationToken cancellationToken)

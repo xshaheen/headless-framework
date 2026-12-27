@@ -187,6 +187,86 @@ public sealed class WarmupRunnerTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
+    [Fact]
+    public async Task should_give_each_warmup_its_own_di_scope_disposed_when_that_warmup_finishes()
+    {
+        // given
+        var slowNever = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fastCompleted = new TaskCompletionSource<FastScopedProbe>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondStarted = new TaskCompletionSource<ScopedProbe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var liveFastProbes = 0;
+        using var host = _BuildHost(services =>
+        {
+            services.AddScoped(_ => new FastScopedProbe(
+                onCreated: () => Interlocked.Increment(ref liveFastProbes),
+                onDisposed: () => Interlocked.Decrement(ref liveFastProbes)
+            ));
+            services.AddScoped<ScopedProbe>();
+            services.AddWarmup(sp => new FastScopedWarmup(
+                "Fast",
+                sp.GetRequiredService<FastScopedProbe>(),
+                fastCompleted,
+                Task.CompletedTask
+            ));
+            services.AddWarmup(sp => new SecondScopedWarmup(
+                "Slow",
+                sp.GetRequiredService<ScopedProbe>(),
+                secondStarted,
+                slowNever.Task
+            )
+            {
+                Gates = false,
+            });
+        });
+
+        // when
+        await host.StartAsync(AbortToken);
+        await _Runner(host).WaitForInitializationAsync(AbortToken).Bounded();
+        var fastProbe = await fastCompleted.Task.Bounded();
+        var slowProbe = await secondStarted.Task.Bounded();
+
+        // then
+        await fastProbe.Disposed.Bounded();
+        Volatile
+            .Read(ref liveFastProbes)
+            .Should()
+            .Be(0, "the slow warmup's scope must not hold the fast warmup's scoped dependency");
+        slowProbe.IsDisposed.Should().BeFalse("the slow warmup is still running in its own scope");
+        slowNever.SetResult();
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_stay_unready_until_all_gating_warmups_with_the_same_name_finish()
+    {
+        // given
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var completed = new WarmupCompletedSignal();
+        using var host = _BuildHost(services =>
+        {
+            services.AddWarmup(_ => new BlockingWarmup("Cache", first.Task));
+            services.AddWarmup(_ => new SecondNamedBlockingWarmup("Cache", second.Task));
+            services.AddSingleton<ILoggerProvider>(completed);
+        });
+
+        // when
+        await host.StartAsync(AbortToken);
+        first.SetResult();
+        await completed.Recorded.Bounded();
+
+        // then
+        _Runner(host).IsInitialized.Should().BeFalse();
+        (await _CheckAsync(host.Services)).Status.Should().Be(HealthStatus.Unhealthy);
+
+        second.SetResult();
+        await _Runner(host).WaitForInitializationAsync(AbortToken).Bounded();
+        (await _CheckAsync(host.Services)).Status.Should().Be(HealthStatus.Healthy);
+        await host.StopAsync(AbortToken);
+    }
+
     private static IHost _BuildHost(Action<IServiceCollection> configure)
     {
         var builder = Host.CreateApplicationBuilder();
@@ -273,5 +353,119 @@ public sealed class WarmupRunnerTests : TestBase
         public string Name => "Counting";
 
         public Task WarmUpAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class SecondNamedBlockingWarmup(string name, Task release) : IWarmup
+    {
+        public string Name => name;
+
+        public Task WarmUpAsync(CancellationToken cancellationToken) => release.WaitAsync(cancellationToken);
+    }
+
+    private sealed class FastScopedProbe : IDisposable
+    {
+        private readonly Action _onDisposed;
+        private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public FastScopedProbe(Action onCreated, Action onDisposed)
+        {
+            _onDisposed = onDisposed;
+            onCreated();
+        }
+
+        public Task Disposed => _disposed.Task;
+
+        public void Dispose()
+        {
+            if (_disposed.TrySetResult())
+            {
+                _onDisposed();
+            }
+        }
+    }
+
+    private sealed class FastScopedWarmup(
+        string name,
+        FastScopedProbe probe,
+        TaskCompletionSource<FastScopedProbe> started,
+        Task release
+    ) : IWarmup
+    {
+        public string Name => name;
+
+        public Task WarmUpAsync(CancellationToken cancellationToken)
+        {
+            started.TrySetResult(probe);
+
+            return release.WaitAsync(cancellationToken);
+        }
+    }
+
+    private sealed class ScopedProbe : IDisposable
+    {
+        private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Disposed => _disposed.Task;
+
+        public bool IsDisposed => _disposed.Task.IsCompleted;
+
+        public void Dispose() => _disposed.TrySetResult();
+    }
+
+    private class ScopedWarmup(string name, ScopedProbe probe, TaskCompletionSource<ScopedProbe> started, Task release)
+        : IWarmup
+    {
+        public string Name => name;
+
+        public bool Gates { get; init; } = true;
+
+        public bool GatesReadiness => Gates;
+
+        public Task WarmUpAsync(CancellationToken cancellationToken)
+        {
+            started.TrySetResult(probe);
+
+            return release.WaitAsync(cancellationToken);
+        }
+    }
+
+    private sealed class SecondScopedWarmup(
+        string name,
+        ScopedProbe probe,
+        TaskCompletionSource<ScopedProbe> started,
+        Task release
+    ) : ScopedWarmup(name, probe, started, release);
+
+    private sealed class WarmupCompletedSignal : ILoggerProvider
+    {
+        private readonly TaskCompletionSource _recorded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Recorded => _recorded.Task;
+
+        public ILogger CreateLogger(string categoryName) => new SignalLogger(_recorded);
+
+        public void Dispose() { }
+
+        private sealed class SignalLogger(TaskCompletionSource recorded) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            )
+            {
+                if (string.Equals(eventId.Name, "WarmupCompleted", StringComparison.Ordinal))
+                {
+                    recorded.TrySetResult();
+                }
+            }
+        }
     }
 }

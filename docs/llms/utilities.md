@@ -568,7 +568,7 @@ services.AddHostCommand<ReindexCommand>();
 ```
 
 1. Implement `IHostCommand`. The static `Syntax` names the verb, its usage text, its subcommands, and its options. `RunAsync` receives `context.Arguments`, already parsed.
-2. Declare each option with `HostCommandOption`: `IsSwitch` for a flag with no value, `AllowsRepeat` to keep every value, `Subcommands` to limit it to some subcommands, and `Accepts` with `ValueDescription` to check its value. Use `HostCommandOption.Timeout` for `--timeout <seconds>` and read it with `context.Arguments.Timeout`.
+2. Declare each option with `HostCommandOption`: `IsSwitch` for a flag with no value, `AllowsRepeat` to keep every value, `Subcommands` to limit it to some subcommands, and `Accepts` with `ValueDescription` to check its value. Use `HostCommandOption.Timeout` for `--timeout <seconds>` (1 to 4,294,967 seconds) and read it with `context.Arguments.Timeout`.
 3. Write the result with `context.WriteOutputAsync` and diagnostics with `context.WriteErrorAsync`. For an argument error the syntax cannot express, such as two options that exclude each other, return `context.UsageErrorAsync(message, ct)`. Return a `HostCommandExitCodes` value: `Success` (0), `Failure` (1), or `Usage` (2).
 4. For an operation that deletes data, call `context.GetDestructiveRefusal(operation, remedy)`. It returns a refusal outside `ResourceProvisioningOptions.DestructiveEnvironments` (Development and Test by default). Print it and return `Usage` unless the operator passed your confirmation switch, as `resources purge --force` does.
 5. Register it with `services.AddHostCommand<TCommand>()`.
@@ -716,7 +716,7 @@ For anything else, change the registration in `services.PostConfigure<HealthChec
 
 **Observed behavior.**
 
-- A probe that throws reports the failure status with the fixed description `The '{name}' dependency probe failed.` and the exception attached for the health-check log. The driver's message stays out of the description, because health endpoints are usually anonymous. The entry's `Duration` is the probe latency. Checks add no result data.
+- A probe that throws reports the failure status with the fixed description `The '{name}' dependency probe failed.` and the exception attached for the health-check log. The driver's message stays out of the description, because health endpoints are usually anonymous. The entry's `Duration` is the probe latency. Checks add no result data. Wrapped third-party checks strip `Healthy` descriptions and failure `Data`, and preserve `Degraded` without escalating it to `Unhealthy`.
 - A cancelled health request cancels the probe and reports nothing, instead of reporting the dependency as down.
 - One name gives one check. A second contribution with the same name adds its tags to the first one.
 - One dependency gives one check. Checks that reach the same database (same provider, host, port, and database) or the same Redis deployment (same endpoints) collapse into one. The owner's check (`sql-*`, `dbcontext-*`) keeps its name, failure status, and timeout and takes the others' tags. So `jobs-storage-{T}` folds into `dbcontext-{T}`, a Messaging store on the application's database folds into `sql-postgresql`, and `distributed-locks-redis` folds into `cache-redis` when both use one deployment. A store on its own database keeps its own check. Turning the owner off leaves the next check probing the dependency.
@@ -900,7 +900,7 @@ dotnet MyApp.dll resources status -n PostgreSql/headless/Sequences
 
 - **A subcommand is required.** A bare `resources` exits `2` with the usage, so a deploy script never changes state by omission.
 - **Filters.** `-k|--kind <kind>` and `-n|--name <name>` match exactly, ignoring case. Repeat a flag to match any of its values. When you pass both flags, a resource must match both.
-- **Timeout.** `--timeout <seconds>` bounds the whole run. The resource running when it elapses, and every resource not yet reached, report `TimedOut`. Without it, each resource's own timeouts apply, such as the schema runner's 2-minute lock wait and 10-minute DDL command timeout.
+- **Timeout.** `--timeout <seconds>` (1 to 4,294,967 seconds; not accepted on `list`) bounds the whole run. The resource running when it elapses, and every resource not yet reached, report `TimedOut`. Without it, each resource's own timeouts apply, such as the schema runner's 2-minute lock wait and 10-minute DDL command timeout. `--force` is accepted only on `purge` and `delete`.
 - **Output.** One aligned line per resource on standard output: kind, name, status (`Ok`, `Failed`, `Unsupported`, or `TimedOut`), duration, and the failure message.
 - **Every resource runs.** A failure does not stop the run, so the report names every resource. Resources run one at a time, in dependency order.
 
@@ -1057,7 +1057,7 @@ The `seed` verb:
 | `seed -n Jobs` | Runs the named seeder. Repeat `-n` for more. |
 | `seed list` | Lists the seeders |
 | `seed verify` | Asks each seeder whether its store already holds what it would write. Writes nothing. |
-| `--timeout <seconds>` | Bounds the run. Default 300. |
+| `--timeout <seconds>` | Bounds `seed` and `seed verify` (1 to 4,294,967 seconds; not accepted on `seed list`). Default 300. |
 
 - **Output.** One line per seeder: name, status, duration, and message. `seed` prints `Ok`, `Failed`, or `Skipped`. A failed seeder stops the run and the rest are `Skipped`, because a later seeder may need what an earlier one writes.
 - **`seed verify` output.** `Current`, `Stale`, `Unknown`, or `Failed` per seeder. `Unknown` comes from a seeder that cannot tell (the `ISeeder.VerifyAsync` default) and does not fail the command. The Features, Permissions, and Settings seeders compare their store with the code-declared definitions.
@@ -1069,7 +1069,7 @@ A warm-up is work a feature does once after the host starts so its first request
 
 **Verify:** `/health` reports the `warmup` check `Healthy` once the warm-up finishes. In a test, `await host.Services.WaitForWarmupAsync(cancellationToken)` returns.
 
-- **Never delays the start.** Every warm-up runs concurrently in the background after the host starts, each in its own scope.
+- **Never delays the start.** Every warm-up runs concurrently in the background after the host starts, each in its own scope, disposed when that warm-up finishes. `Name` and `GatesReadiness` are read from a separate planning scope before execution starts, so keep both free of side effects.
 - **Readiness waits.** The first `AddWarmup` call adds the `warmup` health check (`HeadlessHealthCheckNames.Warmup`), tagged `ready`, `headless`, and `host-state`. It reports `Unhealthy`, naming each pending warm-up and its last error, until every warm-up whose `GatesReadiness` is `true` (the default) has finished. Liveness is not affected, and the [`check` verb](#health-check-command) skips it.
 - **Failures retry and never crash.** A failed warm-up logs `WarmupFailed` and retries with a jittered back-off from 1 to 30 seconds, in real time, until it succeeds or the host stops. A misconfiguration that must stop the start belongs in an [`IHeadlessStartupValidator`](#startup-validators) instead.
 - **Tests wait for it.** `WaitForWarmupAsync(cancellationToken)` returns once every gating warm-up has finished. Its cancellation message names each pending one. `HeadlessTestServer` calls it before it returns.
@@ -1229,7 +1229,7 @@ The JSON alone does nothing: the host reads the section only after `ConfigureDev
 
 ### Options with validation
 
-`Configure<TOptions, TValidator>(...)` and `AddOptions<TOptions, TValidator>()` (namespace `Microsoft.Extensions.DependencyInjection`) register the FluentValidation validator, validate the options, and mark them `ValidateOnStart`. Overloads take an `IConfiguration` section, an `Action<TOptions>`, or an `Action<TOptions, IServiceProvider>`, plus an optional options name.
+`Configure<TOptions, TValidator>(...)` and `AddOptions<TOptions, TValidator>()` (namespace `Microsoft.Extensions.DependencyInjection`) register the FluentValidation validator, validate the options, and mark them `ValidateOnStart`. Overloads take an `IConfiguration` section, an `Action<TOptions>`, or an `Action<TOptions, IServiceProvider>`, plus an optional options name. `ValidateFluentValidation()` runs every registered `IValidator<TOptions>`; named `AddOptions<TOptions, TValidator>(name)` and `Configure<TOptions, TValidator>(..., name)` bind validation strictly to `TValidator` for that name.
 
 ```csharp
 services.Configure<AppOptions, AppOptionsValidator>(configuration.GetSection("App"));

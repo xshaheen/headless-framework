@@ -72,4 +72,7 @@ public sealed class SchemaRunnerException(string message, Exception? innerExcept
 {
     /// <summary>The mismatches that failed startup, when that is the cause; otherwise empty.</summary>
     public IReadOnlyList<SchemaMismatch> Mismatches { get; init; } = [];
+
+    /// <summary>Every mismatch the pass observed, including non-fatal <see cref="SchemaMismatchKind.Unknown"/> rows.</summary>
+    internal IReadOnlyList<SchemaMismatch>? AllMismatches { get; init; }
 }

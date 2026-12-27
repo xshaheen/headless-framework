@@ -93,27 +93,35 @@ public sealed class HeadlessHealthCheckResource
             return null;
         }
 
+        var family = _Family(provider);
         var port = _First(builder, "Port");
 
         // SQL Server carries the port in the server name: "tcp:db1,1433".
-        var comma = host.IndexOf(',', StringComparison.Ordinal);
-        if (comma >= 0)
+        if (string.Equals(family, "sqlserver", StringComparison.Ordinal))
         {
-            port ??= host[(comma + 1)..].Trim();
-            host = host[..comma];
-        }
+            var comma = host.IndexOf(',', StringComparison.Ordinal);
+            if (comma >= 0)
+            {
+                port ??= host[(comma + 1)..].Trim();
+                host = host[..comma];
+            }
 
-        host = host.Trim();
-        if (host.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+            host = host.Trim();
+            if (host.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+            {
+                host = host[4..];
+            }
+        }
+        else
         {
-            host = host[4..];
+            host = host.Trim();
         }
 
         var database = _First(builder, "Database", "Initial Catalog") ?? string.Empty;
 
         var portSuffix = string.IsNullOrEmpty(port) ? string.Empty : ":" + port;
 
-        return $"{_Family(provider)}://{host}{portSuffix}/{database}".ToLowerInvariant();
+        return $"{family}://{host}{portSuffix}/{database}".ToLowerInvariant();
     }
 
     private static string _Family(string provider) =>

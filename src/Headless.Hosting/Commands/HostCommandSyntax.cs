@@ -114,13 +114,12 @@ public sealed class HostCommandSyntax
                 continue;
             }
 
-            var option = Options.FirstOrDefault(o => o.Flags.Contains(flag, StringComparer.Ordinal));
+            var option = Options.FirstOrDefault(o =>
+                o.Flags.Contains(flag, StringComparer.Ordinal) && o.AppliesTo(subcommand)
+            );
 
             // An option that does not apply would otherwise be ignored, and the operator would believe it took effect.
-            if (
-                option is null
-                || (option.Subcommands is { } only && !only.Contains(subcommand, StringComparer.Ordinal))
-            )
+            if (option is null)
             {
                 error = subcommand is null
                     ? $"Unknown {Verb} option '{flag}'."
@@ -218,14 +217,14 @@ public sealed class HostCommandOption
     }
 
     /// <summary>
-    /// Gets the shared <c>--timeout &lt;seconds&gt;</c> option: a whole number of seconds above zero, read with
-    /// <see cref="HostCommandArguments.Timeout" />.
+    /// Gets the shared <c>--timeout &lt;seconds&gt;</c> option: a whole number of seconds from 1 to 4,294,967, read
+    /// with <see cref="HostCommandArguments.Timeout" />.
     /// </summary>
     public static HostCommandOption Timeout { get; } =
         new(TimeoutName, "--timeout")
         {
             Accepts = static value => TryParseSeconds(value, out _),
-            ValueDescription = "a whole number of seconds above zero",
+            ValueDescription = "a whole number of seconds between 1 and 4294967",
         };
 
     /// <summary>Gets the name its values are read by.</summary>
@@ -258,10 +257,20 @@ public sealed class HostCommandOption
 
     internal const string TimeoutName = "timeout";
 
+    // CancellationTokenSource.CancelAfter rejects delays above uint.MaxValue - 1 ms (4,294,967,294 ms).
+    internal const int MaxTimeoutSeconds = 4_294_967;
+
+    internal bool AppliesToBareVerb { get; init; }
+
+    internal bool AppliesTo(string? subcommand) =>
+        Subcommands is null
+        || (subcommand is null ? AppliesToBareVerb : Subcommands.Contains(subcommand, StringComparer.Ordinal));
+
     internal static bool TryParseSeconds(string value, out TimeSpan timeout)
     {
         var valid =
-            int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0;
+            int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+            && seconds is > 0 and <= MaxTimeoutSeconds;
         timeout = valid ? TimeSpan.FromSeconds(seconds) : default;
 
         return valid;

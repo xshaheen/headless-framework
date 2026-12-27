@@ -64,7 +64,8 @@ public abstract partial class DefinitionStoreSeeder(ILogger logger, TimeProvider
 
                 return;
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception)
+                when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 LogSaveFailed(logger, exception, Name, attempt);
 
