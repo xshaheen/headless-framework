@@ -1332,20 +1332,33 @@ internal sealed partial class ConsumerRegister(
         TransportConnectivity connectivity
     )
     {
-        var groupCts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token);
-        var handle = new SubscriptionHandle
-        {
-            Logger = _logger,
-            Cts = groupCts,
-            SubscriptionName = handleName,
-            Shape = _GetGroupShape(subscriptionKey, descriptors),
-            Connectivity = connectivity,
-            CircuitKeys = everyInstance
-                ? []
-                : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal),
-        };
+        var shape = _GetGroupShape(subscriptionKey, descriptors);
+        FrozenSet<string> circuitKeys = everyInstance
+            ? []
+            : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal);
+        SubscriptionHandle handle;
 
-        _subscriptionHandles[handleName] = handle;
+        lock (_shutdownLock)
+        {
+            // The shutdown sets this state and then lists the handles to retire. A client can finish connecting after
+            // that, and nothing would retire a handle added then, so the caller keeps the client and disposes it.
+            if ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+            {
+                throw new OperationCanceledException("Consumer register was shut down while it was starting.");
+            }
+
+            handle = new SubscriptionHandle
+            {
+                Logger = _logger,
+                Cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token),
+                SubscriptionName = handleName,
+                Shape = shape,
+                Connectivity = connectivity,
+                CircuitKeys = circuitKeys,
+            };
+
+            _subscriptionHandles[handleName] = handle;
+        }
 
         if (_circuitBreakerStateManager is not null)
         {

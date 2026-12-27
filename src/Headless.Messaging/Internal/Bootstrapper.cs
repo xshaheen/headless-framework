@@ -232,6 +232,12 @@ internal sealed class Bootstrapper(
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                // The token is canceled only after every processor is quiesced, so it can still be live here.
+                if (_IsShutdownStarted())
+                {
+                    throw new OperationCanceledException("Messaging was stopped while it was starting.");
+                }
+
                 await item.StartAsync(cancellationToken).ConfigureAwait(false);
 
                 if (_IsShutdownStarted())

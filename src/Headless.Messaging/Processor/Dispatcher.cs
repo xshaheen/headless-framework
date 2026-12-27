@@ -60,8 +60,9 @@ internal sealed class Dispatcher
     // One per start, like the sequencers; absent when the dispatcher was built without a batch executor.
     private ConsumerBatcher? _batcher;
 
-    // Volatile because writers (DisposeAsync, _ResetStateIfNeeded) race readers on channel-writer
-    // and processing-loop threads. Without the barrier, a stale `false` read can slip past the
+    // Set when the shutdown begins and never cleared: the dispatcher cannot start again after it.
+    // Volatile because that write races readers on channel-writer and processing-loop threads.
+    // Without the barrier, a stale `false` read can slip past the
     // post-dispose guard in _WriteToChannelAsync and only get caught by the ObjectDisposedException
     // → OCE fallback. Volatile makes the post-dispose visibility deterministic.
     private volatile bool _disposed;
@@ -879,30 +880,26 @@ internal sealed class Dispatcher
     #region Initialization Methods
 
     /// <summary>
-    /// Resets <see cref="_tasksCts"/> and <see cref="_disposed"/> so the dispatcher can be
-    /// re-started after a previous <c>StopAsync</c>/<c>DisposeAsync</c> cycle. Hosts that
-    /// re-host the underlying <c>IHostedService</c> (test harnesses, dashboard hot-restart
-    /// flows) call <see cref="StartAsync"/> again on the same instance; without this reset
-    /// the second start would observe the cancelled token or the post-dispose flag and refuse
-    /// to bring the channels back up.
+    /// Refuses a start once the shutdown began, and otherwise clears a generation whose start token was canceled so
+    /// the dispatcher can start again.
     /// </summary>
     /// <remarks>
-    /// This is the only call site that flips <see cref="_disposed"/> back to <see langword="false"/>.
-    /// All other consumers must treat the dispatcher as terminally disposed once
-    /// <see cref="DisposeAsync()"/> has run.
+    /// A shutdown is final because it disposes the scheduler queue, which belongs to the instance and not to one
+    /// start: a later start would fault its scheduler loop and stop the application.
     /// </remarks>
     private void _ResetStateIfNeeded()
     {
-        if (_disposed || _tasksCts is { IsCancellationRequested: true })
+        if (_disposed)
         {
-            // A lagging eventual cleanup (e.g. after a timed-out DisposeAsync) still references the
-            // shutting-down generation's state; resetting fields underneath it would let the old
-            // cleanup clear and dispose the fresh generation's tasks/CTS/scheduler when it resumes.
-            if (_eventualCleanupTask is { IsCompleted: false })
-            {
-                throw new ProcessorStoppingException("Dispatcher shutdown is still in progress.");
-            }
+            throw new ProcessorStoppingException(
+                _eventualCleanupTask is { IsCompleted: true }
+                    ? "Dispatcher was shut down and cannot start again."
+                    : "Dispatcher shutdown is still in progress."
+            );
+        }
 
+        if (_tasksCts is { IsCancellationRequested: true })
+        {
             if (
                 _sendingTask is { IsCompleted: false }
                 || _processingTasks.Any(static task => !task.IsCompleted)
@@ -912,7 +909,7 @@ internal sealed class Dispatcher
                 throw new ProcessorStoppingException("Dispatcher shutdown is still in progress.");
             }
 
-            _tasksCts?.Dispose();
+            _tasksCts.Dispose();
             _tasksCts = null;
             _sendingTask = null;
             _processingTasks = [];
@@ -920,9 +917,6 @@ internal sealed class Dispatcher
             _sequencers = null;
             _retryQueues = null;
             _batcher = null;
-            _eventualCleanupTask = null;
-            _quiesceTask = null;
-            _disposed = false;
         }
     }
 
@@ -1054,10 +1048,7 @@ internal sealed class Dispatcher
     {
         try
         {
-            // Snapshot the shutting-down generation's CTS and background tasks before any await so
-            // this cleanup never observes a fresh generation's state through the live fields if it
-            // resumes after a restart (the _ResetStateIfNeeded guard makes that unreachable, but the
-            // snapshot also removes the read-after-await pattern outright).
+            // Read once, before any await, so the rest of this cleanup never depends on the live fields.
             var tasksCts = _tasksCts;
             var backgroundTasks = _GetBackgroundTasks();
             var sequencers = _sequencers;

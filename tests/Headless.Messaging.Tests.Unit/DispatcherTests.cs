@@ -1489,6 +1489,40 @@ public sealed class DispatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_a_start_that_lands_between_the_quiesce_and_the_shutdown()
+    {
+        await using var dispatcher = _CreateDispatcher();
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+
+        var act = async () => await dispatcher.StartAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<ProcessorStoppingException>()
+            .WithMessage("Dispatcher shutdown is still in progress.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_a_start_after_a_completed_shutdown(bool startedBefore)
+    {
+        await using var dispatcher = _CreateDispatcher();
+
+        if (startedBefore)
+        {
+            await dispatcher.StartAsync(AbortToken);
+        }
+
+        await dispatcher.DisposeAsync();
+
+        var act = async () => await dispatcher.StartAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<ProcessorStoppingException>()
+            .WithMessage("Dispatcher was shut down and cannot start again.");
+    }
+
+    [Fact]
     public async Task concurrent_quiesce_cannot_be_undone_by_dispatcher_start_publication()
     {
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();

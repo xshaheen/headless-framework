@@ -110,6 +110,49 @@ public sealed class BootstrapperTests : TestBase
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task should_not_start_a_later_processor_when_a_stop_lands_during_an_earlier_start(
+        bool earlierProcessorFailed
+    )
+    {
+        // given: a processor whose start finishes inside its own quiesce, so before the stop cancels the start token
+        var failure = new InvalidOperationException("processor boom");
+        await using var failing = new FailingProcessingServer(failure);
+        await using var finishing = new FinishesStartInQuiesceProcessingServer();
+        await using var never = new PhasedProcessingServer();
+        await using var provider = _CreateProvider(
+            beforeMessaging: earlierProcessorFailed ? failing : null,
+            extraSetup: services =>
+            {
+                services.AddSingleton<IProcessingServer>(finishing);
+                services.AddSingleton<IProcessingServer>(never);
+            }
+        );
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        var bootstrap = bootstrapper.BootstrapAsync(AbortToken);
+        await finishing.WaitUntilStartingAsync(AbortToken);
+
+        // when: on a pool thread, because a synchronization context here would move the start's continuation off the stop
+        await Task.Run(() => ((IHostedService)bootstrapper).StopAsync(AbortToken), AbortToken);
+
+        // then
+        var act = async () => await bootstrap;
+
+        if (earlierProcessorFailed)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("processor boom");
+        }
+        else
+        {
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        never.StartCount.Should().Be(0);
+        bootstrapper.IsStarted.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task should_cancel_the_bootstrap_when_the_register_shuts_down_while_a_client_is_being_created(
         bool stopTheBootstrapper
     )
@@ -955,6 +998,40 @@ public sealed class BootstrapperTests : TestBase
         public ValueTask DisposeAsync()
         {
             return inner.DisposeAsync();
+        }
+    }
+
+    // Finishes its start on the thread that quiesces it. Neither the source nor the await moves to another thread, so the
+    // bootstrap goes on to its next processor before the stop reaches the token cancellation that follows the quiesce.
+    private sealed class FinishesStartInQuiesceProcessingServer : IProcessingServer, IProcessingServerShutdown
+    {
+        private readonly TaskCompletionSource _starting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _quiesced = new();
+
+        public Task WaitUntilStartingAsync(CancellationToken cancellationToken)
+        {
+            return _starting.Task.WaitAsync(cancellationToken);
+        }
+
+        public async ValueTask StartAsync(CancellationToken stoppingToken)
+        {
+            _starting.TrySetResult();
+            await _quiesced.Task.ConfigureAwait(false);
+        }
+
+        public void Quiesce()
+        {
+            _quiesced.TrySetResult();
+        }
+
+        public ValueTask StopAsync(TimeSpan timeout)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return ValueTask.CompletedTask;
         }
     }
 
