@@ -230,8 +230,10 @@ internal sealed partial class InMemoryDataStorage
 
             var now = timeProvider.GetUtcNow();
             ScheduledDeliveryOperationState? state = null;
-            MemoryMessage? row = null;
             InboxOperationOutcome? outcome = null;
+            string? messageName = null;
+            string? messageId = null;
+            MessageLane? messageLane = null;
 
             if (PublishedMessages.TryGetValue(request.StorageId, out var candidate))
             {
@@ -242,7 +244,9 @@ internal sealed partial class InMemoryDataStorage
                         && ReferenceEquals(current, candidate)
                     )
                     {
-                        row = current;
+                        messageName = current.Name;
+                        messageId = _ReadMessageId(current);
+                        messageLane = current.Lane;
                         var hasLiveLease = _HasLiveLease(current, now);
                         state = new ScheduledDeliveryOperationState(
                             current.StatusName,
@@ -259,15 +263,15 @@ internal sealed partial class InMemoryDataStorage
                             if (operationType == MessagingOperationType.Revoke)
                             {
                                 PublishedMessages.TryRemove(
-                                    new KeyValuePair<Guid, MemoryMessage>(request.StorageId, row)
+                                    new KeyValuePair<Guid, MemoryMessage>(request.StorageId, current)
                                 );
                             }
                             else if (operationType == MessagingOperationType.DispatchNow)
                             {
-                                row.StatusName = StatusName.Delayed;
-                                row.ExpiresAt = now;
-                                row.Lease = RowLeaseRules.Revoke(row.Lease).Next;
-                                _StampChange(row);
+                                current.StatusName = StatusName.Delayed;
+                                current.ExpiresAt = now;
+                                current.Lease = RowLeaseRules.Revoke(current.Lease).Next;
+                                _StampChange(current);
                             }
                         }
                     }
@@ -276,10 +280,6 @@ internal sealed partial class InMemoryDataStorage
 
             var finalOutcome = outcome
                 ?? MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedDueAt, state);
-
-            var messageName = row?.Name;
-            var messageId = row is null ? null : _ReadMessageId(row);
-            var messageLane = row?.Lane;
 
             var receipt = attempt with
             {

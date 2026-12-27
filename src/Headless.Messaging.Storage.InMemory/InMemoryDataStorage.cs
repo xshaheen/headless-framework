@@ -1422,17 +1422,46 @@ internal sealed partial class InMemoryDataStorage(
         var removed = 0;
         if (string.Equals(table, nameof(PublishedMessages), StringComparison.Ordinal))
         {
-            var ids = PublishedMessages
-                .Values.Where(x =>
-                    _IsSupportedLane(x.Lane)
-                    && x.ExpiresAt < timeout
-                    && x.NextRetryAt is null
-                    && (x.StatusName == StatusName.Succeeded || x.StatusName == StatusName.Failed)
-                )
-                .Select(x => x.StorageId)
-                .Take(batchCount);
+            List<MemoryMessage> candidates = [];
+            foreach (var row in PublishedMessages.Values)
+            {
+                lock (row)
+                {
+                    if (
+                        _IsSupportedLane(row.Lane)
+                        && row.ExpiresAt < timeout
+                        && row.NextRetryAt is null
+                        && (row.StatusName == StatusName.Succeeded || row.StatusName == StatusName.Failed)
+                    )
+                    {
+                        candidates.Add(row);
+                    }
+                }
+            }
 
-            removed += ids.Count(id => PublishedMessages.TryRemove(id, out _));
+            foreach (var row in candidates)
+            {
+                if (removed >= batchCount)
+                {
+                    break;
+                }
+
+                lock (row)
+                {
+                    if (
+                        PublishedMessages.TryGetValue(row.StorageId, out var stored)
+                        && ReferenceEquals(stored, row)
+                        && _IsSupportedLane(row.Lane)
+                        && row.ExpiresAt < timeout
+                        && row.NextRetryAt is null
+                        && (row.StatusName == StatusName.Succeeded || row.StatusName == StatusName.Failed)
+                        && PublishedMessages.TryRemove(new KeyValuePair<Guid, MemoryMessage>(row.StorageId, row))
+                    )
+                    {
+                        removed++;
+                    }
+                }
+            }
         }
         else
         {
@@ -1839,13 +1868,29 @@ internal sealed partial class InMemoryDataStorage(
         // Snapshot and sort only plausible candidates. A row that becomes due while scanning can be picked up on the
         // next poll, and eligibility is rechecked under its lock before granting a lease.
         var claimed = new List<MediumMessage>();
-        var ordered = source
-            .Select(static entry => (Row: entry.Value, DueAt: entry.Value.NextRetryAt))
-            .Where(candidate => isEligible(candidate.Row, candidate.DueAt))
-            .OrderBy(static candidate => candidate.DueAt)
-            .ThenBy(static candidate => candidate.Row.StorageId);
+        List<(MemoryMessage Row, DateTimeOffset? DueAt)> candidates = [];
+        foreach (var entry in source)
+        {
+            var row = entry.Value;
+            lock (row)
+            {
+                var dueAt = row.NextRetryAt;
+                if (isEligible(row, dueAt))
+                {
+                    candidates.Add((row, dueAt));
+                }
+            }
+        }
 
-        foreach (var (candidate, _) in ordered)
+        candidates.Sort(
+            static (left, right) =>
+            {
+                var cmp = Nullable.Compare(left.DueAt, right.DueAt);
+                return cmp != 0 ? cmp : left.Row.StorageId.CompareTo(right.Row.StorageId);
+            }
+        );
+
+        foreach (var (candidate, _) in candidates)
         {
             if (claimed.Count >= retryBatchSize)
             {

@@ -761,6 +761,46 @@ public sealed class EndToEndTests : TestBase
     }
 
     [Fact]
+    public async Task create_async_preserves_bootstrap_exception_when_disposal_also_throws()
+    {
+        // given: a failing processing server whose DI singleton also throws during cleanup disposal
+        var probe = new DisposableProbe(throwOnDispose: true);
+
+        // when
+        var act = async () =>
+            await MessagingTestHarness.CreateAsync(
+                services =>
+                {
+                    services.AddSingleton(_ => probe);
+                    services.AddSingleton<IProcessingServer, FailingBootstrapProcessingServer>();
+                    services.AddHeadlessMessaging(setup =>
+                    {
+                        setup.UseInMemory();
+                        setup.UseInMemoryStorage();
+                    });
+                },
+                AbortToken
+            );
+
+        // then: AggregateException preserves the original bootstrap failure first alongside the teardown exception
+        var thrown = (await act.Should().ThrowAsync<AggregateException>()).Which;
+        thrown.InnerExceptions.Should().HaveCount(2);
+        thrown
+            .InnerExceptions[0]
+            .Should()
+            .BeOfType<InvalidOperationException>()
+            .Which.Message.Should()
+            .Be("Simulated bootstrap failure.");
+        thrown
+            .InnerExceptions[1]
+            .Should()
+            .BeOfType<IOException>()
+            .Which.Message.Should()
+            .Be("Simulated disposal failure.");
+        probe.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task null_arguments_throw_argument_null_exception_with_caller_parameter_name()
     {
         // given
@@ -815,14 +855,16 @@ public sealed class EndToEndTests : TestBase
             .Be("services");
     }
 
-    private sealed class DisposableProbe : IAsyncDisposable
+    private sealed class DisposableProbe(bool throwOnDispose = false) : IAsyncDisposable
     {
         public bool Disposed { get; private set; }
 
         public ValueTask DisposeAsync()
         {
             Disposed = true;
-            return ValueTask.CompletedTask;
+            return throwOnDispose
+                ? ValueTask.FromException(new IOException("Simulated disposal failure."))
+                : ValueTask.CompletedTask;
         }
     }
 

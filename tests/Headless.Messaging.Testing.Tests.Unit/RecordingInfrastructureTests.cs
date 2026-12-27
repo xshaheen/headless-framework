@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Testing.Internal;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -417,6 +418,85 @@ public sealed class RecordingInfrastructureTests : TestBase
         // then: batch failure is recorded as Faulted
         (await batchAct.Should().ThrowAsync<TaskCanceledException>()).Which.Should().BeSameAs(timeoutException);
         batchStore.Faulted.Should().ContainSingle().Which.Exception.Should().BeSameAs(timeoutException);
+    }
+
+    [Fact]
+    public void observed_payload_resolver_prefers_exact_lane_and_type_across_metadata_and_consumer_registries()
+    {
+        // given: metadata registers QueueOrderContract on Queue while consumers register BusOrderContract on Bus
+        // under the same message name
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+        });
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<QueueOrderContract>("shared.orders", MessageLanes.Queue);
+        });
+
+        using var sp = services.BuildServiceProvider();
+        var metadata = sp.GetRequiredService<IMessageMetadataRegistry>();
+        var consumers = Substitute.For<IConsumerRegistry>();
+        consumers
+            .GetAll()
+            .Returns([
+                new ConsumerMetadata(
+                    typeof(BusOrderContract),
+                    typeof(DualLaneBusOrderConsumer),
+                    "shared.orders",
+                    Concurrency: 1,
+                    MessageLane.Bus,
+                    "tests.messaging-testing.dual-lane-bus",
+                    "1"
+                ),
+            ]);
+
+        var busHeadersWithType = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.Type] = nameof(BusOrderContract),
+        };
+        var busHeadersWithoutType = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.ConsumerIdentity] = "tests.messaging-testing.dual-lane-bus",
+        };
+        var crossLaneTypeHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageName] = "shared.orders",
+            [Headers.Type] = nameof(QueueOrderContract),
+        };
+
+        // when / then: exact (name, lane, type) in consumers beats wrong-lane metadata fallback
+        ObservedPayloadResolver
+            .ResolveType(busHeadersWithType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
+            .Should()
+            .Be(typeof(BusOrderContract));
+
+        // when / then: exact (name, lane) in consumers beats wrong-lane metadata fallback when type header is absent
+        ObservedPayloadResolver
+            .ResolveType(busHeadersWithoutType, MessageLane.Bus, metadata, consumers, direction: MessageType.Subscribe)
+            .Should()
+            .Be(typeof(BusOrderContract));
+
+        // when / then: exact type match on another lane beats a mismatched type on the same lane
+        ObservedPayloadResolver
+            .ResolveType(crossLaneTypeHeaders, MessageLane.Bus, metadata, consumers, direction: MessageType.Publish)
+            .Should()
+            .Be(typeof(QueueOrderContract));
+    }
+
+    internal sealed record QueueOrderContract(string OrderId);
+
+    internal sealed record BusOrderContract(string OrderId);
+
+    internal sealed class DualLaneBusOrderConsumer : IConsume<BusOrderContract>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<BusOrderContract> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     // ─── helpers ─────────────────────────────────────────────────────────────

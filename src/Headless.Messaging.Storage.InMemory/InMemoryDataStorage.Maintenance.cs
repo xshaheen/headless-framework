@@ -350,19 +350,52 @@ internal sealed partial class InMemoryDataStorage
         var batchSize = messagingOptions.Value.SchedulerBatchSize;
         var claimed = new List<MediumMessage>(batchSize);
 
-        var candidates = PublishedMessages
-            .Values.Where(message =>
-                _IsSupportedLane(message.Lane)
-                && message.ExpiresAt is not null
-                && (
-                    (message.StatusName == StatusName.Delayed && message.ExpiresAt < delayedBefore)
-                    || (message.StatusName == StatusName.Queued && message.ExpiresAt < queuedBefore)
-                )
-            )
-            .OrderBy(message => message.ExpiresAt)
-            .ThenBy(message => message.StorageId);
+        List<(MemoryMessage Row, DateTimeOffset ExpiresAt)> candidates = [];
+        foreach (var message in PublishedMessages.Values)
+        {
+            var lockTaken = false;
+            try
+            {
+                Monitor.TryEnter(message, ref lockTaken);
+                if (lockTaken)
+                {
+                    if (
+                        _IsSupportedLane(message.Lane)
+                        && message.ExpiresAt is { } expiresAt
+                        && (
+                            (message.StatusName == StatusName.Delayed && expiresAt < delayedBefore)
+                            || (message.StatusName == StatusName.Queued && expiresAt < queuedBefore)
+                        )
+                    )
+                    {
+                        candidates.Add((message, expiresAt));
+                    }
+                }
+                else
+                {
+                    // Avoid reading mutable multi-word fields unlocked or blocking during pre-scan; the claiming loop
+                    // acquires the row lock and re-checks eligibility.
+                    candidates.Add((message, DateTimeOffset.MinValue));
+                }
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    Monitor.Exit(message);
+                }
+            }
+        }
 
-        foreach (var candidate in candidates)
+        candidates.Sort(
+            static (left, right) =>
+            {
+                var cmp = left.ExpiresAt.CompareTo(right.ExpiresAt);
+                return cmp != 0 ? cmp : left.Row.StorageId.CompareTo(right.Row.StorageId);
+            }
+        );
+
+        foreach (var (candidate, _) in candidates)
         {
             if (cancellationToken.IsCancellationRequested)
             {

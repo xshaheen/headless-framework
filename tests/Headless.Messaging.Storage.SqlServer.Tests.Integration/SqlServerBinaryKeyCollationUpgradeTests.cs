@@ -18,12 +18,20 @@ namespace Tests;
 public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture fixture) : TestBase
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_upgrade_key_columns_to_binary_collation_and_remain_idempotent(bool outbox)
+    [InlineData(false, 512)]
+    [InlineData(true, 512)]
+    [InlineData(false, 850)]
+    public async Task should_upgrade_key_columns_to_binary_collation_and_remain_idempotent(
+        bool outbox,
+        int leaseHolderMaxLength
+    )
     {
         var schema = $"msg_bin2_{Guid.NewGuid():N}"[..24];
-        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions
+        {
+            ConnectionString = fixture.ConnectionString,
+            LeaseHolderMaxLength = leaseHolderMaxLength,
+        };
         var latest = outbox
             ? SqlServerMessagingSchemaContribution.CreateOutbox(
                 options,
@@ -47,19 +55,31 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         try
         {
             await new SchemaRunner([prior]).ApplyAsync(AbortToken);
-            var indexesBefore = await _IndexesAsync(schema);
+            await _SeedPopulatedRowsAsync(schema, outbox);
+            var indexesBefore = await _IndexDefinitionsAsync(schema);
+            var columnsBefore = await _TargetColumnsAsync(schema, outbox);
 
-            // when: provisioning applies the binary-collation step
+            // when: provisioning applies the binary-collation step on populated tables
             var provisioned = await new SchemaRunner([latest]).ApplyAsync(AbortToken);
 
-            // then: only the new step ran, indexes remain intact, and every target column uses Latin1_General_100_BIN2
+            // then: only the new step ran, index definitions and column metadata remain intact, and every target
+            // column uses Latin1_General_100_BIN2
             provisioned.Mismatches.Should().BeEmpty();
             provisioned.AppliedSteps.Should().Equal(new SchemaAppliedStep(schema, latest.Feature, step.Version));
-            (await _IndexesAsync(schema)).Should().BeEquivalentTo(indexesBefore);
+            (await _IndexDefinitionsAsync(schema)).Should().BeEquivalentTo(indexesBefore);
 
-            var collations = await _TargetCollationsAsync(schema, outbox);
-            collations.Should().NotBeEmpty();
-            collations.Values.Should().AllBe("Latin1_General_100_BIN2");
+            var columnsAfter = await _TargetColumnsAsync(schema, outbox);
+            columnsAfter.Should().NotBeEmpty();
+            columnsAfter.Values.Select(static c => c.Collation).Should().AllBe("Latin1_General_100_BIN2");
+            columnsAfter
+                .ToDictionary(static kv => kv.Key, static kv => (kv.Value.MaxLength, kv.Value.IsNullable))
+                .Should()
+                .BeEquivalentTo(
+                    columnsBefore.ToDictionary(
+                        static kv => kv.Key,
+                        static kv => (kv.Value.MaxLength, kv.Value.IsNullable)
+                    )
+                );
 
             // when: the step SQL executes a second time
             await using (var connection = new SqlConnection(fixture.ConnectionString))
@@ -68,9 +88,12 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
                 await connection.ExecuteAsync(step.Sql);
             }
 
-            // then: indexes and collations are unchanged
-            (await _IndexesAsync(schema)).Should().BeEquivalentTo(indexesBefore);
-            (await _TargetCollationsAsync(schema, outbox)).Values.Should().AllBe("Latin1_General_100_BIN2");
+            // then: index definitions and collations are unchanged
+            (await _IndexDefinitionsAsync(schema)).Should().BeEquivalentTo(indexesBefore);
+            (await _TargetColumnsAsync(schema, outbox))
+                .Values.Select(static c => c.Collation)
+                .Should()
+                .AllBe("Latin1_General_100_BIN2");
         }
         finally
         {
@@ -80,7 +103,42 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         }
     }
 
-    private async Task<IReadOnlyList<string>> _IndexesAsync(string schema)
+    private async Task _SeedPopulatedRowsAsync(string schema, bool outbox)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await connection.ExecuteAsync(
+            $$"""
+            INSERT INTO [{{schema}}].[MessagingPublished] (
+                [Id], [Version], [Name], [Content], [Retries], [Added], [ExpiresAt], [StatusName],
+                [Lane], [LeaseHolder], [MessageId], [FailureFingerprint]
+            )
+            VALUES (
+                NEWID(), N'v1', N'orders.placed', N'{}', 0, SYSUTCDATETIME(), DATEADD(HOUR, 1, SYSUTCDATETIME()),
+                N'Failed', N'Bus', N'node-a:holder', N'msg-a', N'fp-a'
+            );
+            """
+        );
+
+        if (!outbox)
+        {
+            await connection.ExecuteAsync(
+                $$"""
+                INSERT INTO [{{schema}}].[MessagingReceived] (
+                    [Id], [Version], [Name], [Group], [Content], [Retries], [Added], [ExpiresAt], [StatusName],
+                    [Lane], [LeaseHolder], [MessageId], [FailureFingerprint]
+                )
+                VALUES (
+                    NEWID(), N'v1', N'orders.placed', N'orders.group', N'{}', 0, SYSUTCDATETIME(),
+                    DATEADD(HOUR, 1, SYSUTCDATETIME()), N'Failed', N'Bus', N'node-a:holder', N'msg-a', N'fp-a'
+                );
+                """
+            );
+        }
+    }
+
+    private async Task<IReadOnlyList<string>> _IndexDefinitionsAsync(string schema)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -89,7 +147,23 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         [
             .. await connection.QueryAsync<string>(
                 """
-                SELECT OBJECT_NAME(i.object_id) + N'.' + i.name
+                SELECT
+                    OBJECT_NAME(i.object_id) + N'.' + i.name
+                    + N'|' + CAST(i.is_unique AS NVARCHAR(1))
+                    + N'|' + COALESCE(i.filter_definition, N'')
+                    + N'|' + COALESCE(
+                        (
+                            SELECT STRING_AGG(
+                                CAST(ic.is_included_column AS NVARCHAR(1))
+                                + N':' + COL_NAME(ic.object_id, ic.column_id)
+                                + N':' + CAST(ic.is_descending_key AS NVARCHAR(1)),
+                                N','
+                            ) WITHIN GROUP (ORDER BY ic.is_included_column, ic.key_ordinal, ic.index_column_id)
+                            FROM sys.index_columns ic
+                            WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+                        ),
+                        N''
+                    )
                 FROM sys.indexes i JOIN sys.tables t ON t.object_id = i.object_id
                 WHERE t.schema_id = SCHEMA_ID(@Schema) AND i.name IS NOT NULL
                 ORDER BY OBJECT_NAME(i.object_id), i.name;
@@ -99,14 +173,21 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
         ];
     }
 
-    private async Task<Dictionary<string, string>> _TargetCollationsAsync(string schema, bool outbox)
+    private async Task<Dictionary<string, (string Collation, short MaxLength, bool IsNullable)>> _TargetColumnsAsync(
+        string schema,
+        bool outbox
+    )
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        var rows = await connection.QueryAsync<(string Target, string Collation)>(
+        var rows = await connection.QueryAsync<(string Target, string Collation, short MaxLength, bool IsNullable)>(
             """
-            SELECT OBJECT_NAME(c.object_id) + N'.' + c.name AS Target, c.collation_name AS Collation
+            SELECT
+                OBJECT_NAME(c.object_id) + N'.' + c.name AS Target,
+                c.collation_name AS Collation,
+                c.max_length AS MaxLength,
+                c.is_nullable AS IsNullable
             FROM sys.columns c
             JOIN sys.tables t ON t.object_id = c.object_id
             WHERE t.schema_id = SCHEMA_ID(@Schema)
@@ -118,6 +199,10 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
             new { Schema = schema, IncludeReceived = outbox ? 0 : 1 }
         );
 
-        return rows.ToDictionary(static r => r.Target, static r => r.Collation, StringComparer.Ordinal);
+        return rows.ToDictionary(
+            static r => r.Target,
+            static r => (r.Collation, r.MaxLength, r.IsNullable),
+            StringComparer.Ordinal
+        );
     }
 }

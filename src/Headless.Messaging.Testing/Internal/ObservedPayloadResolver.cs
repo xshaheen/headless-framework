@@ -45,7 +45,24 @@ internal static class ObservedPayloadResolver
                 ? rawName
                 : null;
 
-        if (_TryResolveFromHostRegistries(metadata, consumers, messageName, lane, typeName) is { } hostType)
+        var consumerIdentity =
+            headers.TryGetValue(MsgHeaders.ConsumerIdentity, out var rawConsumer)
+            && !string.IsNullOrWhiteSpace(rawConsumer)
+                ? rawConsumer
+                : null;
+
+        if (
+            _TryResolveFromHostRegistries(
+                metadata,
+                consumers,
+                messageName,
+                lane,
+                typeName,
+                direction,
+                consumerIdentity
+            ) is
+            { } hostType
+        )
         {
             return hostType;
         }
@@ -161,126 +178,132 @@ internal static class ObservedPayloadResolver
         IConsumerRegistry? consumers,
         string? messageName,
         MessageLane lane,
-        string? typeName
+        string? typeName,
+        MessageType? direction,
+        string? consumerIdentity
     )
     {
-        if (metadata is not null)
+        var routes = metadata?.GetAll();
+        var allConsumers = consumers?.GetAll();
+
+        Type? exactConsumerMatch = null;
+        Type? exactLaneTypeMatch = null;
+        Type? anyLaneTypeMatch = null;
+        Type? sameLaneConsumerIdentityMatch = null;
+        Type? sameLaneConsumerMatch = null;
+        Type? sameLaneMetadataMatch = null;
+        Type? typeOnlyMatch = null;
+        Type? anyLaneNameMatch = null;
+
+        if (routes is not null)
         {
-            var routes = metadata.GetAll();
-            if (messageName is not null)
+            foreach (var route in routes)
             {
-                Type? laneNameMatch = null;
-                Type? anyLaneNameMatch = null;
-
-                foreach (var route in routes)
+                var matchesType = typeName is not null && _MatchesTypeName(route.MessageType, typeName);
+                if (matchesType)
                 {
-                    if (!string.Equals(route.Route.MessageName, messageName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var matchesType = typeName is not null && _MatchesTypeName(route.MessageType, typeName);
-                    if (route.Route.Lane == lane)
-                    {
-                        if (matchesType)
-                        {
-                            return route.MessageType;
-                        }
-
-                        laneNameMatch ??= route.MessageType;
-                    }
-                    else if (matchesType)
-                    {
-                        anyLaneNameMatch = route.MessageType;
-                    }
-                    else
-                    {
-                        anyLaneNameMatch ??= route.MessageType;
-                    }
+                    typeOnlyMatch ??= route.MessageType;
                 }
 
-                if (laneNameMatch is not null)
+                if (
+                    messageName is null
+                    || !string.Equals(route.Route.MessageName, messageName, StringComparison.OrdinalIgnoreCase)
+                )
                 {
-                    return laneNameMatch;
+                    continue;
                 }
 
-                if (anyLaneNameMatch is not null)
+                if (route.Route.Lane == lane)
                 {
-                    return anyLaneNameMatch;
-                }
-            }
-
-            if (typeName is not null)
-            {
-                foreach (var route in routes)
-                {
-                    if (_MatchesTypeName(route.MessageType, typeName))
+                    if (matchesType)
                     {
-                        return route.MessageType;
+                        exactLaneTypeMatch ??= route.MessageType;
                     }
+
+                    sameLaneMetadataMatch ??= route.MessageType;
+                }
+                else
+                {
+                    if (matchesType)
+                    {
+                        anyLaneTypeMatch ??= route.MessageType;
+                    }
+
+                    anyLaneNameMatch ??= route.MessageType;
                 }
             }
         }
 
-        if (consumers is not null)
+        if (allConsumers is not null)
         {
-            var allConsumers = consumers.GetAll();
-            if (messageName is not null)
+            foreach (var consumer in allConsumers)
             {
-                Type? laneNameMatch = null;
-                Type? anyLaneNameMatch = null;
+                var matchesType = typeName is not null && _MatchesTypeName(consumer.MessageType, typeName);
+                var matchesConsumerIdentity =
+                    consumerIdentity is not null
+                    && string.Equals(consumer.ConsumerIdentity, consumerIdentity, StringComparison.Ordinal);
 
-                foreach (var consumer in allConsumers)
+                if (matchesType)
                 {
-                    if (!string.Equals(consumer.MessageName, messageName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
+                    typeOnlyMatch ??= consumer.MessageType;
+                }
 
-                    var matchesType = typeName is not null && _MatchesTypeName(consumer.MessageType, typeName);
-                    if (consumer.Lane == lane)
+                if (
+                    messageName is null
+                    || !string.Equals(consumer.MessageName, messageName, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    continue;
+                }
+
+                if (consumer.Lane == lane)
+                {
+                    if (matchesType)
                     {
-                        if (matchesType)
+                        if (matchesConsumerIdentity)
                         {
-                            return consumer.MessageType;
+                            exactConsumerMatch ??= consumer.MessageType;
                         }
 
-                        laneNameMatch ??= consumer.MessageType;
+                        exactLaneTypeMatch ??= consumer.MessageType;
                     }
-                    else if (matchesType)
-                    {
-                        anyLaneNameMatch = consumer.MessageType;
-                    }
-                    else
-                    {
-                        anyLaneNameMatch ??= consumer.MessageType;
-                    }
-                }
 
-                if (laneNameMatch is not null)
-                {
-                    return laneNameMatch;
-                }
-
-                if (anyLaneNameMatch is not null)
-                {
-                    return anyLaneNameMatch;
-                }
-            }
-
-            if (typeName is not null)
-            {
-                foreach (var consumer in allConsumers)
-                {
-                    if (_MatchesTypeName(consumer.MessageType, typeName))
+                    if (matchesConsumerIdentity)
                     {
-                        return consumer.MessageType;
+                        sameLaneConsumerIdentityMatch ??= consumer.MessageType;
                     }
+
+                    sameLaneConsumerMatch ??= consumer.MessageType;
+                }
+                else
+                {
+                    if (matchesType)
+                    {
+                        anyLaneTypeMatch ??= consumer.MessageType;
+                    }
+
+                    anyLaneNameMatch ??= consumer.MessageType;
                 }
             }
         }
 
-        return null;
+        // Precedence across both registries:
+        // 1. Exact (messageName, lane, typeName) match (preferring matching ConsumerIdentity when present)
+        // 2. (messageName, anyLane, typeName) match
+        // 3. (messageName, lane) match (preferring consumers on Subscribe and matching ConsumerIdentity when present)
+        // 4. typeName-only match across host registrations
+        // 5. (messageName, anyLane) fallback
+        var sameLaneNameMatch =
+            direction == MessageType.Subscribe
+                ? sameLaneConsumerIdentityMatch ?? sameLaneConsumerMatch ?? sameLaneMetadataMatch
+                : sameLaneMetadataMatch ?? sameLaneConsumerIdentityMatch ?? sameLaneConsumerMatch;
+
+        return exactConsumerMatch
+            ?? exactLaneTypeMatch
+            ?? anyLaneTypeMatch
+            ?? sameLaneNameMatch
+            ?? typeOnlyMatch
+            ?? anyLaneNameMatch;
     }
 
     private static bool _MatchesTypeName(Type type, string typeName) =>

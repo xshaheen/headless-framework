@@ -117,23 +117,38 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
             return new MessagingTestHarness(sp, store, ownsSp: true);
         }
-        catch
+        catch (Exception bootstrapException)
         {
-            try
+            List<Exception>? cleanupExceptions = null;
+
+            if (bootstrapper is not null)
             {
-                if (bootstrapper is not null)
+                try
                 {
-                    try
-                    {
-                        await bootstrapper.DisposeAsync().ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (ObjectDisposedException) { }
+                    await bootstrapper.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (Exception disposeException)
+                {
+                    cleanupExceptions ??= [bootstrapException];
+                    cleanupExceptions.Add(disposeException);
                 }
             }
-            finally
+
+            try
             {
                 await sp.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception disposeException)
+            {
+                cleanupExceptions ??= [bootstrapException];
+                cleanupExceptions.Add(disposeException);
+            }
+
+            if (cleanupExceptions is not null)
+            {
+                throw new AggregateException(cleanupExceptions);
             }
 
             throw;
@@ -1801,7 +1816,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                         info.Message.Headers,
                         info.Lane,
                         metadata,
-                        consumers
+                        consumers,
+                        direction: info.MessageType
                     );
                     var (payload, payloadType) = ObservedPayloadResolver.ResolvePayload(
                         info.Message.Value,
