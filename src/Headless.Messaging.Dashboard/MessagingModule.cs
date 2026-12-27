@@ -302,7 +302,13 @@ internal sealed class MessagingModule
 
         // A dashboard-only host has no figures of its own: it shows the node it opens on.
         return await _forwarding!
-            .ReadFromDefaultAsync<DashboardOverviewAnswer>("/peer/overview", cancellationToken)
+            .ReadFromDefaultAsync<DashboardOverviewAnswer>("/peer/overview", cancellationToken, static answer =>
+                answer.Figures.All(static figure => figure is not null)
+                && answer.Tracks.All(static track =>
+                    track is not null && track.Ticks.All(static tick => tick is not null)
+                )
+                && answer.UnavailableSources.All(static source => source is not null)
+            )
             .ConfigureAwait(false)
             ?? new DashboardOverviewAnswer
             {
@@ -323,7 +329,14 @@ internal sealed class MessagingModule
         }
 
         return await _forwarding!
-            .ReadFromDefaultAsync<Dictionary<string, DashboardCount>>("/peer/counts", cancellationToken)
+            .ReadFromDefaultAsync<Dictionary<string, DashboardCount>>(
+                "/peer/counts",
+                cancellationToken,
+                static counts =>
+                    counts.Values.All(static count =>
+                        count is not null && count.UnavailableSources.All(static source => source is not null)
+                    )
+            )
             .ConfigureAwait(false)
             ?? [with(StringComparer.Ordinal)];
     }

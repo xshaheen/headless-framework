@@ -213,8 +213,7 @@ internal sealed class MessagingModuleApi(
         CancellationToken cancellationToken
     )
     {
-        // Received rows live in the main store alone.
-        return _ListAsync(MessageType.Subscribe, _stores.Primary.Name, request, search, cancellationToken);
+        return _ListAsync(MessageType.Subscribe, request.Store, request, search, cancellationToken);
     }
 
     private async Task<Results<JsonHttpResult<MessagingRowList>, ValidationProblem, NotFound>> _ListAsync(
@@ -240,10 +239,19 @@ internal sealed class MessagingModuleApi(
 
         if (string.IsNullOrEmpty(storeName))
         {
-            targets = _stores.All;
+            targets = type == MessageType.Subscribe ? [_stores.Primary] : _stores.All;
         }
         else if (_stores.Find(storeName) is { } named)
         {
+            if (type == MessageType.Subscribe && !named.HoldsReceived)
+            {
+                return DashboardValidation.Problem(
+                    "store",
+                    DashboardValidation.InvalidRule,
+                    $"Store '{named.Name}' is an additional outbox and holds no received messages."
+                );
+            }
+
             targets = [named];
         }
         else
@@ -694,7 +702,7 @@ internal sealed class MessagingModuleApi(
                     new ScheduledDeliveryQuery
                     {
                         MessageName = string.IsNullOrEmpty(name) ? null : name,
-                        CurrentPage = Math.Max((page ?? 1) - 1, 0),
+                        CurrentPage = Math.Max(page ?? 1, 1) - 1,
                         PageSize = Math.Clamp(perPage ?? 20, 1, _MaxScheduledPageSize),
                     },
                     new OperatorAuthorizationContext(Reader(context.User)),

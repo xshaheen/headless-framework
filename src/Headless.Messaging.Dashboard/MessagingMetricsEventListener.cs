@@ -16,17 +16,22 @@ internal sealed class MessagingMetricsEventListener(TimeProvider? timeProvider =
 
     // The EventListener constructor calls OnEventSourceCreated for each source that already exists, so everything that
     // callback reads must be set by an initializer: initializers run before the base constructor, a body after it.
+    private readonly Lock _lock = new();
     private readonly bool _subscribe = subscribe;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-
-    public CircularBuffer<int?> PublishedPerSec { get; } = _Unmeasured();
-    public CircularBuffer<int?> InvokeSubscriberPerSec { get; } = _Unmeasured();
-    public CircularBuffer<int?> InvokeSubscriberElapsedMs { get; } = _Unmeasured();
+    private readonly CircularBuffer<int?> _publishedPerSec = _Unmeasured();
+    private readonly CircularBuffer<int?> _invokeSubscriberPerSec = _Unmeasured();
+    private readonly CircularBuffer<int?> _invokeSubscriberElapsedMs = _Unmeasured();
 
     /// <summary>Returns the consumed-per-second values of the last <paramref name="seconds"/> seconds, oldest first.</summary>
     public IReadOnlyList<int?> LastSeconds(int seconds)
     {
-        var values = InvokeSubscriberPerSec.ToArray();
+        int?[] values;
+
+        lock (_lock)
+        {
+            values = [.. _invokeSubscriberPerSec];
+        }
 
         return values[Math.Max(0, values.Length - seconds)..];
     }
@@ -45,33 +50,15 @@ internal sealed class MessagingMetricsEventListener(TimeProvider? timeProvider =
             seconds[i] = end - HistorySize + i;
         }
 
-        return (
-            seconds,
-            PublishedPerSec.ToArray(),
-            InvokeSubscriberPerSec.ToArray(),
-            InvokeSubscriberElapsedMs.ToArray()
-        );
-    }
-
-    public CircularBuffer<int?>[] GetRealTimeMetrics()
-    {
-        var warpArr = new CircularBuffer<int?>[4];
-
-        var startTime = (int)_timeProvider.GetUtcNow().AddSeconds(-300).ToUnixTimeSeconds();
-        var endTime = startTime + 300;
-
-        var timeSerials = new CircularBuffer<int?>(HistorySize);
-        for (var j = startTime; j < endTime; j++)
+        lock (_lock)
         {
-            timeSerials.Add(j);
+            return (
+                seconds,
+                _publishedPerSec.ToArray(),
+                _invokeSubscriberPerSec.ToArray(),
+                _invokeSubscriberElapsedMs.ToArray()
+            );
         }
-
-        warpArr[0] = timeSerials;
-        warpArr[1] = PublishedPerSec;
-        warpArr[2] = InvokeSubscriberPerSec;
-        warpArr[3] = InvokeSubscriberElapsedMs;
-
-        return warpArr;
     }
 
     protected override void OnEventSourceCreated(EventSource source)
@@ -100,39 +87,60 @@ internal sealed class MessagingMetricsEventListener(TimeProvider? timeProvider =
     {
         // The runtime sends counters as self-describing events, which reach every listener in the process once any one of
         // them enables the source, so not subscribing is not enough to receive none.
-        if (!_subscribe || !eventData.EventName!.Equals("EventCounters", StringComparison.Ordinal))
+        if (
+            !_subscribe
+            || !string.Equals(
+                eventData.EventSource.Name,
+                MessageDiagnosticListenerNames.MetricListenerName,
+                StringComparison.Ordinal
+            )
+            || !string.Equals(eventData.EventName, "EventCounters", StringComparison.Ordinal)
+            || eventData.Payload is not [IDictionary<string, object> payload, ..]
+            || !payload.TryGetValue("Name", out var nameObj)
+            || nameObj is not string name
+        )
         {
             return;
         }
 
-        var payload = (IDictionary<string, object>)eventData.Payload![0]!;
-
-        var val = payload.Values.ToArray();
-
-        if (string.Equals((string)val[0], MessageDiagnosticListenerNames.PublishedPerSec, StringComparison.Ordinal))
+        if (string.Equals(name, MessageDiagnosticListenerNames.PublishedPerSec, StringComparison.Ordinal))
         {
-            PublishedPerSec.Add(Convert.ToInt32(val[3], CultureInfo.InvariantCulture));
+            if (payload.TryGetValue("Increment", out var increment))
+            {
+                var value = Convert.ToInt32(increment, CultureInfo.InvariantCulture);
+
+                lock (_lock)
+                {
+                    _publishedPerSec.Add(value);
+                }
+            }
+        }
+        else if (string.Equals(name, MessageDiagnosticListenerNames.InvokeSubscriberPerSec, StringComparison.Ordinal))
+        {
+            if (payload.TryGetValue("Increment", out var increment))
+            {
+                var value = Convert.ToInt32(increment, CultureInfo.InvariantCulture);
+
+                lock (_lock)
+                {
+                    _invokeSubscriberPerSec.Add(value);
+                }
+            }
         }
         else if (
-            string.Equals(
-                (string)val[0],
-                MessageDiagnosticListenerNames.InvokeSubscriberPerSec,
-                StringComparison.Ordinal
-            )
+            string.Equals(name, MessageDiagnosticListenerNames.InvokeSubscriberElapsedMs, StringComparison.Ordinal)
         )
         {
-            InvokeSubscriberPerSec.Add(Convert.ToInt32(val[3], CultureInfo.InvariantCulture));
-        }
-        else if (
-            string.Equals(
-                (string)val[0],
-                MessageDiagnosticListenerNames.InvokeSubscriberElapsedMs,
-                StringComparison.Ordinal
-            )
-        )
-        {
-            var v = Convert.ToInt32(val[2], CultureInfo.InvariantCulture);
-            InvokeSubscriberElapsedMs.Add(v == 0 ? null : v);
+            if (payload.TryGetValue("Count", out var countObj) && payload.TryGetValue("Mean", out var meanObj))
+            {
+                var count = Convert.ToInt32(countObj, CultureInfo.InvariantCulture);
+                int? value = count == 0 ? null : Convert.ToInt32(meanObj, CultureInfo.InvariantCulture);
+
+                lock (_lock)
+                {
+                    _invokeSubscriberElapsedMs.Add(value);
+                }
+            }
         }
     }
 

@@ -40,13 +40,14 @@ internal sealed class MessagingForwarding(
 
     internal static readonly JsonSerializerOptions JsonOptions = CommandEndpoints.JsonOptions;
 
-    // Lookup text is the caller's, so the reused answers are bounded: past this many, expired ones are dropped.
+    // Lookup text is the caller's, so the reused answers are bounded to at most this many entries.
     private const int _MaxResolveEntries = 1_024;
 
     private readonly ConcurrentDictionary<string, (DashboardAttentionAnswer Answer, DateTimeOffset At)> _attention =
         new(StringComparer.Ordinal);
 
     private readonly ConcurrentDictionary<ResolveKey, ResolveEntry> _resolved = new();
+    private long _resolveSequence;
 
     public PeerDirectory Directory => directory;
 
@@ -326,7 +327,9 @@ internal sealed class MessagingForwarding(
             };
         }
 
-        return _Read<DashboardOperationScope>(peer, response);
+        return _Read<DashboardOperationScope>(peer, response, static scope =>
+            scope.Sample.All(static item => item is not null)
+        );
     }
 
     public async Task<DashboardOperationChunk> RunChunkOnPeerAsync(
@@ -356,7 +359,9 @@ internal sealed class MessagingForwarding(
         // Whatever the answer, the chunk may have changed rows the peer's reused lookups show.
         ForgetResolved(peer.Name);
 
-        var chunk = _Read<DashboardOperationChunk>(peer, response);
+        var chunk = _Read<DashboardOperationChunk>(peer, response, static chunk =>
+            chunk.Rows.All(static row => row is { Id.Length: > 0 })
+        );
         _PublishRemoved(peer, request.CommandId, chunk.Rows);
 
         return chunk;
@@ -380,8 +385,18 @@ internal sealed class MessagingForwarding(
 
         if (peers.Count == 0)
         {
-            return local;
+            _attention.Clear();
+
+            return standalone
+                ? new DashboardAttentionAnswer
+                {
+                    Items = [],
+                    UnavailableSources = ["No Messaging node reachable. " + directory.DiscoveryState],
+                }
+                : local;
         }
+
+        _ForgetDepartedAttention(peers);
 
         var items = new List<DashboardAttentionItem>(
             local.Items.Select(item => _Label(item, options.EffectiveNodeName, peer: false))
@@ -389,14 +404,22 @@ internal sealed class MessagingForwarding(
         var unavailable = new List<string>(local.UnavailableSources);
         var answers = await Task.WhenAll(peers.Select(peer => _PeerAttentionAsync(peer, cancellationToken)))
             .ConfigureAwait(false);
+        var anyAnswered = false;
 
         for (var i = 0; i < peers.Count; i++)
         {
             var peer = peers[i];
+            var (answer, unreadable) = answers[i];
 
-            if (answers[i] is { } answer)
+            if (answer is not null)
             {
+                anyAnswered = true;
                 items.AddRange(answer.Items.Select(item => _Label(item, peer.Name, peer: true)));
+                unavailable.AddRange(answer.UnavailableSources.Select(source => $"{source} on node {peer.Name}"));
+            }
+            else if (unreadable is not null)
+            {
+                unavailable.Add(unreadable);
             }
 
             if (directory.StatusOf(peer.Name) is { State: not (PeerState.Answering or PeerState.ViewOnly) } status)
@@ -414,6 +437,11 @@ internal sealed class MessagingForwarding(
                     }
                 );
             }
+        }
+
+        if (standalone && !anyAnswered)
+        {
+            unavailable.Add("No Messaging node reachable. " + directory.DiscoveryState);
         }
 
         return new DashboardAttentionAnswer { Items = items, UnavailableSources = unavailable };
@@ -498,6 +526,13 @@ internal sealed class MessagingForwarding(
         }
     }
 
+    internal Task WaitPendingResolvesAsync() =>
+        Task.WhenAll(
+            _resolved.Values.Select(static entry =>
+                entry.Answer.IsValueCreated ? entry.Answer.Value : Task.CompletedTask
+            )
+        );
+
     public async Task<DashboardPayload?> GetPayloadAsync(
         DiscoveredPeer peer,
         ObjectRef target,
@@ -522,7 +557,9 @@ internal sealed class MessagingForwarding(
             return null;
         }
 
-        return _Read<DashboardPayload>(peer, response);
+        return _Read<DashboardPayload>(peer, response, static payload =>
+            payload.Headers.Values.All(static value => value is not null)
+        );
     }
 
     /// <summary>
@@ -551,11 +588,15 @@ internal sealed class MessagingForwarding(
             )
             .ConfigureAwait(false);
 
-        return response.IsSuccess ? JsonSerializer.Deserialize<PeerIntakeHold>(response.Body, JsonOptions) : null;
+        return response.IsSuccess ? PeerResponseReader.ReadJson<PeerIntakeHold>(response.Body) : null;
     }
 
     /// <summary>Reads a dashboard-only host's sidebar counts or Overview from the node it opens on.</summary>
-    public async Task<T?> ReadFromDefaultAsync<T>(string path, CancellationToken cancellationToken)
+    public async Task<T?> ReadFromDefaultAsync<T>(
+        string path,
+        CancellationToken cancellationToken,
+        Func<T, bool>? isValid = null
+    )
         where T : class
     {
         if (await DefaultPeerAsync(cancellationToken).ConfigureAwait(false) is not { } peer)
@@ -575,7 +616,12 @@ internal sealed class MessagingForwarding(
             )
             .ConfigureAwait(false);
 
-        return response.IsSuccess ? JsonSerializer.Deserialize<T>(response.Body, JsonOptions) : null;
+        if (!response.IsSuccess || PeerResponseReader.ReadJson<T>(response.Body) is not { } value)
+        {
+            return null;
+        }
+
+        return isValid is null || isValid(value) ? value : null;
     }
 
     private async Task<IReadOnlyList<DashboardObject>> _ResolveOnPeerAsync(
@@ -584,46 +630,38 @@ internal sealed class MessagingForwarding(
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var key = new ResolveKey(peer.Name, query);
         var now = timeProvider.GetUtcNow();
         var entry = _resolved.AddOrUpdate(
             key,
-            static (_, state) => state.Self._NewResolveEntry(state.Peer, state.Query, state.Now),
-            static (_, existing, state) =>
+            static (k, state) => state.Self._NewResolveEntry(k, state.Peer, state.Query, state.Now),
+            static (k, existing, state) =>
                 state.Now - existing.At < ResolveLifetime
                     ? existing
-                    : state.Self._NewResolveEntry(state.Peer, state.Query, state.Now),
+                    : state.Self._NewResolveEntry(k, state.Peer, state.Query, state.Now),
             (Self: this, Peer: peer, Query: query, Now: now)
         );
 
         if (_resolved.Count > _MaxResolveEntries)
         {
-            _ForgetExpiredResolved(now);
+            _TrimResolved(key, now);
         }
 
-        IReadOnlyList<DashboardObject>? answer;
+        // The call is shared by every lookup waiting on it, so one caller leaving does not cancel it; the read
+        // timeout bounds it. The shared task itself removes a failed or empty slot before it completes.
+        var task = entry.Answer.Value;
 
         try
         {
-            // The call is shared by every lookup waiting on it, so one caller leaving does not cancel it; the read
-            // timeout bounds it.
-            answer = await entry.Answer.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false) ?? [];
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _resolved.TryRemove(new KeyValuePair<ResolveKey, ResolveEntry>(key, entry));
+            ModuleFanOut.ObserveLateFailure(task);
             throw;
         }
-
-        if (answer is null)
-        {
-            // The peer did not answer; the next lookup asks it again.
-            _resolved.TryRemove(new KeyValuePair<ResolveKey, ResolveEntry>(key, entry));
-
-            return [];
-        }
-
-        return answer;
     }
 
     /// <summary>
@@ -680,9 +718,13 @@ internal sealed class MessagingForwarding(
             );
         }
 
-        if (JsonSerializer.Deserialize<MessagingTracePart>(response.Body, JsonOptions) is not { } part)
+        if (
+            PeerResponseReader.ReadJson<MessagingTracePart>(response.Body) is not { } part
+            || part.Rows.Any(static row => row is null)
+            || part.UnavailableSources.Any(static source => source is null)
+        )
         {
-            return MessagingTracePart.Unavailable(PeerState.NotAnswering.Describe(peer.Name));
+            return MessagingTracePart.Unavailable($"Node {peer.Name} sent an answer this node cannot read.");
         }
 
         // A store the peer could not read is that peer's store, which may share its name with one of this node's.
@@ -692,12 +734,42 @@ internal sealed class MessagingForwarding(
         };
     }
 
-    private ResolveEntry _NewResolveEntry(DiscoveredPeer peer, string query, DateTimeOffset now)
+    private ResolveEntry _NewResolveEntry(ResolveKey key, DiscoveredPeer peer, string query, DateTimeOffset now)
     {
-        return new ResolveEntry(
-            new Lazy<Task<IReadOnlyList<DashboardObject>?>>(() => _AskResolveAsync(peer, query)),
-            now
+        var sequence = Interlocked.Increment(ref _resolveSequence);
+        ResolveEntry? entry = null;
+        entry = new ResolveEntry(
+            new Lazy<Task<IReadOnlyList<DashboardObject>?>>(() => _RunResolveAsync(key, entry!, peer, query)),
+            now,
+            sequence
         );
+
+        return entry;
+    }
+
+    private async Task<IReadOnlyList<DashboardObject>?> _RunResolveAsync(
+        ResolveKey key,
+        ResolveEntry entry,
+        DiscoveredPeer peer,
+        string query
+    )
+    {
+        try
+        {
+            var answer = await _AskResolveAsync(peer, query).ConfigureAwait(false);
+
+            if (answer is null)
+            {
+                _resolved.TryRemove(new KeyValuePair<ResolveKey, ResolveEntry>(key, entry));
+            }
+
+            return answer;
+        }
+        catch
+        {
+            _resolved.TryRemove(new KeyValuePair<ResolveKey, ResolveEntry>(key, entry));
+            throw;
+        }
     }
 
     // Sent without the operator: the peer's matches do not depend on who asks, so every lookup can share them. The text
@@ -729,9 +801,38 @@ internal sealed class MessagingForwarding(
             return null;
         }
 
-        return response.IsSuccess
-            ? JsonSerializer.Deserialize<List<DashboardObject>>(response.Body, JsonOptions) ?? []
-            : null;
+        if (
+            !response.IsSuccess
+            || PeerResponseReader.ReadJson<List<DashboardObject>>(response.Body) is not { } items
+            || items.Exists(static item => item is null)
+        )
+        {
+            return null;
+        }
+
+        return items;
+    }
+
+    private void _TrimResolved(ResolveKey keepKey, DateTimeOffset now)
+    {
+        _ForgetExpiredResolved(now);
+
+        var excess = _resolved.Count - _MaxResolveEntries;
+
+        if (excess <= 0)
+        {
+            return;
+        }
+
+        var toRemove = _resolved
+            .Where(pair => pair.Key != keepKey)
+            .OrderBy(static pair => pair.Value.Sequence)
+            .Take(Math.Max(excess, _MaxResolveEntries / 8));
+
+        foreach (var pair in toRemove)
+        {
+            _resolved.TryRemove(pair);
+        }
     }
 
     private void _ForgetExpiredResolved(DateTimeOffset now)
@@ -745,7 +846,25 @@ internal sealed class MessagingForwarding(
         }
     }
 
-    private async Task<DashboardAttentionAnswer?> _PeerAttentionAsync(
+    private void _ForgetDepartedAttention(IReadOnlyList<DiscoveredPeer> peers)
+    {
+        if (_attention.IsEmpty)
+        {
+            return;
+        }
+
+        var active = new HashSet<string>(peers.Select(static peer => peer.Name), StringComparer.Ordinal);
+
+        foreach (var cachedPeer in _attention.Keys)
+        {
+            if (!active.Contains(cachedPeer))
+            {
+                _attention.TryRemove(cachedPeer, out _);
+            }
+        }
+    }
+
+    private async Task<(DashboardAttentionAnswer? Answer, string? Unreadable)> _PeerAttentionAsync(
         DiscoveredPeer peer,
         CancellationToken cancellationToken
     )
@@ -754,7 +873,7 @@ internal sealed class MessagingForwarding(
 
         if (_attention.TryGetValue(peer.Name, out var cached) && now - cached.At < AttentionLifetime)
         {
-            return cached.Answer;
+            return (cached.Answer, null);
         }
 
         var response = await _SendAsync(
@@ -772,17 +891,30 @@ internal sealed class MessagingForwarding(
         if (!response.IsSuccess)
         {
             // The last answer stays visible while the peer is away; the node-state item says it is stale.
-            return _attention.TryGetValue(peer.Name, out var last) ? last.Answer : null;
+            return (_attention.TryGetValue(peer.Name, out var last) ? last.Answer : null, null);
         }
 
-        var answer = JsonSerializer.Deserialize<DashboardAttentionAnswer>(response.Body, JsonOptions);
+        var answer = PeerResponseReader.ReadJson<DashboardAttentionAnswer>(response.Body);
 
-        if (answer is not null)
+        if (
+            answer is null
+            || answer.Items.Any(static item => item is null)
+            || answer.UnavailableSources.Any(static source => source is null)
+        )
+        {
+            return (null, $"Node {peer.Name} sent an answer this node cannot read.");
+        }
+
+        if (answer.UnavailableSources.Count == 0)
         {
             _attention[peer.Name] = (answer, now);
         }
+        else
+        {
+            _attention.TryRemove(peer.Name, out _);
+        }
 
-        return answer;
+        return (answer, null);
     }
 
     private static DashboardAttentionItem _Label(DashboardAttentionItem item, string node, bool peer)
@@ -820,6 +952,7 @@ internal sealed class MessagingForwarding(
                 type = MessageType.Subscribe;
                 break;
             case MessagingCommands.DeleteId:
+            case MessagingCommands.RevokeId:
                 type = MessageType.Publish;
                 break;
             default:
@@ -867,22 +1000,33 @@ internal sealed class MessagingForwarding(
 
         if (response.IsSuccess)
         {
-            var rows = JsonSerializer.Deserialize<PeerRows>(response.Body, JsonOptions)?.Rows ?? [];
-            _PublishRemoved(peer, request.CommandId, rows);
+            var rows = PeerResponseReader.ReadJson<PeerRows>(response.Body);
 
-            return new DashboardCommandResult { Rows = rows };
+            if (rows?.Rows is { Count: > 0 } peerRows && peerRows.All(static row => row is { Id.Length: > 0 }))
+            {
+                _PublishRemoved(peer, request.CommandId, peerRows);
+
+                return new DashboardCommandResult { Rows = peerRows };
+            }
+
+            var unreadableReason =
+                $"Node {peer.Name} took the command, but its answer cannot be read. Check the node before you send it again.";
+
+            return new DashboardCommandResult
+            {
+                Rows =
+                [
+                    .. ids.Select(id => new DashboardRowResult
+                    {
+                        Id = id,
+                        Outcome = DashboardRowOutcome.Failed,
+                        Reason = unreadableReason,
+                    }),
+                ],
+            };
         }
 
-        var reason = response.Answered
-            ? _Detail(response)
-                ?? (
-                    "Node "
-                    + peer.Name
-                    + " refused the command ("
-                    + response.Status.ToString(CultureInfo.InvariantCulture)
-                    + ")."
-                )
-            : response.State.Describe(peer.Name);
+        var reason = PeerResponseReader.CommandFailureReason(peer.Name, response);
 
         if (response.Answered && response.Status == (int)HttpStatusCode.Conflict)
         {
@@ -901,6 +1045,9 @@ internal sealed class MessagingForwarding(
             };
         }
 
+        // A lost reply or a 5xx may mean the peer already ran the command, so report a failed row, not a refusal.
+        var refused = ids.Count == 1 && PeerResponseReader.IsPreMutationRefusal(response);
+
         return new DashboardCommandResult
         {
             Rows =
@@ -912,7 +1059,7 @@ internal sealed class MessagingForwarding(
                     Reason = reason,
                 }),
             ],
-            Refusal = ids.Count == 1 ? reason : null,
+            Refusal = refused ? reason : null,
         };
     }
 
@@ -947,16 +1094,21 @@ internal sealed class MessagingForwarding(
                 .ConfigureAwait(false);
 
             var peerAnswers = response.IsSuccess
-                ? JsonSerializer.Deserialize<List<DashboardCommandAvailability>>(response.Body, JsonOptions)
+                ? PeerResponseReader.ReadJson<List<DashboardCommandAvailability>>(response.Body)
                 : null;
 
-            if (peerAnswers is not null)
+            if (peerAnswers is not null && peerAnswers.TrueForAll(static answer => answer is not null))
             {
                 answers.AddRange(peerAnswers);
                 continue;
             }
 
-            var reason = response.State.Describe(peer.Name);
+            var reason =
+                response.IsSuccess ? $"Node {peer.Name} sent an answer this node cannot read."
+                : response.Answered
+                    ? PeerResponseReader.Detail(response)
+                        ?? $"Node {peer.Name} answered {response.Status.ToString(CultureInfo.InvariantCulture)}"
+                : response.State.Describe(peer.Name);
 
             foreach (var target in kind)
             {
@@ -977,18 +1129,26 @@ internal sealed class MessagingForwarding(
         return answers;
     }
 
-    private static T _Read<T>(DiscoveredPeer peer, ForwardResponse response)
+    private static T _Read<T>(DiscoveredPeer peer, ForwardResponse response, Func<T, bool>? isValid = null)
         where T : class
     {
-        if (response.IsSuccess && JsonSerializer.Deserialize<T>(response.Body, JsonOptions) is { } value)
+        if (response.IsSuccess)
         {
-            return value;
+            if (PeerResponseReader.ReadJson<T>(response.Body) is { } value && (isValid is null || isValid(value)))
+            {
+                return value;
+            }
+
+            throw new PeerUnavailableException($"Node {peer.Name} sent an answer this node cannot read.");
         }
 
         if (response.Answered && response.Status == (int)HttpStatusCode.BadRequest)
         {
-#pragma warning disable MA0015 // False positive: the peer refused the caller's request, not an argument of this method; the shell shows only the message.
-            throw new ArgumentException(_Detail(response) ?? $"Node {peer.Name} refused the request as invalid.");
+#pragma warning disable MA0015 // False positive: the peer refused the caller's request; "request" is the OperationEndpoints contract name, not a parameter of this helper.
+            throw new ArgumentException(
+                PeerResponseReader.Detail(response) ?? $"Node {peer.Name} refused the request as invalid.",
+                "request"
+            );
 #pragma warning restore MA0015
         }
 
@@ -999,28 +1159,14 @@ internal sealed class MessagingForwarding(
         );
     }
 
-    private static string? _Detail(ForwardResponse response)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(response.Body);
-
-            return
-                document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("detail", out var detail)
-                && detail.ValueKind == JsonValueKind.String
-                ? detail.GetString()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
     // The rule a peer's validation problem names for field, or null when the answer is not one.
     private static string? _Rule(ForwardResponse response, string field)
     {
+        if (response.Body.Length == 0)
+        {
+            return null;
+        }
+
         try
         {
             using var document = JsonDocument.Parse(response.Body);
@@ -1044,7 +1190,11 @@ internal sealed class MessagingForwarding(
 
     private readonly record struct ResolveKey(string Node, string Query);
 
-    private sealed record ResolveEntry(Lazy<Task<IReadOnlyList<DashboardObject>?>> Answer, DateTimeOffset At);
+    private sealed record ResolveEntry(
+        Lazy<Task<IReadOnlyList<DashboardObject>?>> Answer,
+        DateTimeOffset At,
+        long Sequence
+    );
 
     private sealed record PeerCommandBody(
         IReadOnlyList<string> Ids,

@@ -15,9 +15,10 @@ internal sealed class PeerNetwork
     private readonly ConcurrentDictionary<string, TestServer> _nodes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<SentCall> _calls = new();
 
-    private readonly ConcurrentDictionary<string, Func<HttpRequestMessage, HttpResponseMessage?>> _answers = new(
-        StringComparer.OrdinalIgnoreCase
-    );
+    private readonly ConcurrentDictionary<
+        string,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>
+    > _answers = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, bool> _hanging = new(StringComparer.OrdinalIgnoreCase);
 
@@ -52,6 +53,25 @@ internal sealed class PeerNetwork
     /// a <see langword="null"/> answer lets the call through. Pass <see langword="null"/> to stop.
     /// </summary>
     public void Answer(string host, Func<HttpRequestMessage, HttpResponseMessage?>? answer)
+    {
+        if (answer is null)
+        {
+            _answers.TryRemove(host, out _);
+        }
+        else
+        {
+            _answers[host] = (request, _) => Task.FromResult(answer(request));
+        }
+    }
+
+    /// <summary>
+    /// Answers calls to <paramref name="host"/> asynchronously before the node sees them; a <see langword="null"/>
+    /// answer lets the call through. Pass <see langword="null"/> to stop.
+    /// </summary>
+    public void AnswerAsync(
+        string host,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? answer
+    )
     {
         if (answer is null)
         {
@@ -139,7 +159,7 @@ internal sealed class PeerNetwork
 
             if (
                 network._answers.TryGetValue(request.RequestUri!.Host, out var answer)
-                && answer(request) is { } answered
+                && await answer(request, cancellationToken).ConfigureAwait(false) is { } answered
             )
             {
                 return answered;

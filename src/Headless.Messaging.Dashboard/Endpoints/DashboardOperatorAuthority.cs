@@ -20,37 +20,29 @@ internal static class DashboardOperatorAuthority
             return OperatorAuthorityResult.Unauthenticated();
         }
 
-        string? candidateActor = null;
+        static bool isPlaceholder(string? value) =>
+            string.IsNullOrWhiteSpace(value)
+            || string.Equals(value.Trim(), "anonymous", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value.Trim(), "host-user", StringComparison.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrWhiteSpace(identity.Name))
-        {
-            candidateActor = identity.Name;
-        }
-        else if (identity is ClaimsIdentity claimsIdentity)
-        {
-            candidateActor = claimsIdentity
-                .FindFirst(claim =>
-                    string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
-                    && !string.IsNullOrWhiteSpace(claim.Value)
-                )
-                ?.Value
-                ?? claimsIdentity
-                    .FindFirst(claim =>
-                        string.Equals(claim.Type, "sub", StringComparison.Ordinal)
-                        && !string.IsNullOrWhiteSpace(claim.Value)
-                    )
-                    ?.Value;
-        }
+        // Prefer the display name unless it collides with a host placeholder, in which case fall back to a verified
+        // NameIdentifier or sub claim across authenticated identities before refusing unidentified principals.
+        var candidateActor = !isPlaceholder(identity.Name)
+            ? identity.Name
+            : user.FindFirst(claim =>
+                string.Equals(claim.Type, ClaimTypes.NameIdentifier, StringComparison.Ordinal)
+                && !isPlaceholder(claim.Value)
+            )?.Value
+                ?? user.FindFirst(claim =>
+                    string.Equals(claim.Type, "sub", StringComparison.Ordinal) && !isPlaceholder(claim.Value)
+                )?.Value;
 
-        if (
-            string.IsNullOrWhiteSpace(candidateActor)
-            || string.Equals(candidateActor, "anonymous", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(candidateActor, "host-user", StringComparison.OrdinalIgnoreCase)
-        )
+        if (isPlaceholder(candidateActor))
         {
             return OperatorAuthorityResult.PlaceholderActor();
         }
 
+        var actor = candidateActor!.Trim();
         var principal = new ClaimsPrincipal(user.Identities.Select(static id => id.Clone()));
         var auditIdentity = (ClaimsIdentity)principal.Identity!;
         foreach (var claim in auditIdentity.FindAll(auditIdentity.NameClaimType).ToArray())
@@ -58,7 +50,7 @@ internal static class DashboardOperatorAuthority
             auditIdentity.RemoveClaim(claim);
         }
 
-        auditIdentity.AddClaim(new Claim(auditIdentity.NameClaimType, candidateActor));
+        auditIdentity.AddClaim(new Claim(auditIdentity.NameClaimType, actor));
 
         return OperatorAuthorityResult.Success(new OperatorAuthorizationContext(principal));
     }

@@ -599,6 +599,48 @@ public sealed class MessagingCommandTests : TestBase
             .BeEquivalentTo(ids);
     }
 
+    [Fact]
+    public async Task should_publish_the_row_as_gone_when_a_scheduled_message_is_revoked()
+    {
+        // given
+        var published = new RecordingEventPublisher();
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(published)
+        );
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        var scheduled = await storage.StoreScheduledMessageAsync(
+            MessagingRows.Name,
+            MessagingRows.Medium("invoice-revoke-1"),
+            _time.GetUtcNow().AddHours(1),
+            cancellationToken: AbortToken
+        );
+        var id = $"node-a~primary~{scheduled.StorageId:D}";
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var revoke = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.RevokeId}",
+            new { ids = new[] { id }, confirmed = true },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        revoke.StatusCode.Should().Be(HttpStatusCode.OK);
+        _Done(await MessagingCommandHost.ReadAsync(revoke, AbortToken)).Should().Equal(id);
+        published
+            .Changes.Should()
+            .ContainSingle(change =>
+                change.Projection == null
+                && change.AffectsAttention
+                && change.Target.Node == null
+                && change.Target.Kind == MessagingViews.PublishedKind
+                && change.Target.Id == id
+            );
+    }
+
     private static string _ReceivedId(MediumMessage row) => $"node-a~primary~{row.StorageId:D}";
 
     private static string _StorageIdOf(string id) => id[(id.LastIndexOf('~', StringComparison.Ordinal) + 1)..];

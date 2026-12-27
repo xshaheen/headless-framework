@@ -581,8 +581,11 @@ public sealed class JobsSchedulerControlTests : TestBase
     [Theory]
     [InlineData("<html><body>Proxy page</body></html>", "text/html")]
     [InlineData("{}", "application/json")]
+    [InlineData("{\"rows\":null}", "application/json")]
     [InlineData("{\"rows\":[]}", "application/json")]
     [InlineData("{\"rows\":[null]}", "application/json")]
+    [InlineData("{\"rows\":[{\"id\":null,\"outcome\":\"done\"}]}", "application/json")]
+    [InlineData("{\"rows\":[{\"id\":\"\",\"outcome\":\"done\"}]}", "application/json")]
     public async Task peer_returning_unreadable_or_empty_200_reports_failed_row_without_refusal(
         string responseBody,
         string mediaType
@@ -693,6 +696,70 @@ public sealed class JobsSchedulerControlTests : TestBase
         );
         stopPeer.StatusCode.Should().Be(HttpStatusCode.Conflict);
         logA.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("{\"detail\":\"Internal error after stop.\"}", "Internal error after stop.")]
+    [InlineData("", "Node node-b failed to run the command (500).")]
+    public async Task peer_returning_500_reports_failed_row_and_logs_operator_entry(
+        string responseBody,
+        string expectedReason
+    )
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero));
+        var logA = new RecordingOperatorLog();
+        var schedulerA = new FakeHostScheduler(isRunning: true);
+
+        var idA = new NodeIdentity(new NodeId("node-a"), new NodeIncarnation(1));
+        var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
+        var membershipA = _CreateMembership(idA, [idA, idB]);
+        var peerDiscovery = new StaticDiscoveryProvider([
+            new DashboardNode
+            {
+                Id = "node-b",
+                Name = "node-b",
+                Address = "https://node-b.local",
+                Port = 443,
+                Tags = string.Empty,
+            },
+        ]);
+
+        using var errorHandler = new StaticResponseHttpMessageHandler(
+            HttpStatusCode.InternalServerError,
+            responseBody,
+            "application/problem+json"
+        );
+        await using var appA = await _StartForwardingNodeAsync(
+            time,
+            logA,
+            schedulerA,
+            membershipA,
+            discovery: peerDiscovery,
+            peerHandler: errorHandler,
+            AbortToken
+        );
+
+        using var clientA = JobsDashboardHttpHost.Client(appA);
+        var cookieA = await JobsDashboardHttpHost.SignInAsync(clientA, "ops", AbortToken);
+
+        using var stopPeer = await JobsDashboardHttpHost.PostAsync(
+            clientA,
+            $"{JobsDashboardHttpHost.Commands}/jobs.stop-scheduler",
+            new
+            {
+                ids = new[] { idB.ToString() },
+                reason = "stop peer returning 500",
+                confirmed = true,
+            },
+            cookieA,
+            AbortToken
+        );
+        stopPeer.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await JobsDashboardHttpHost.ReadAsync(stopPeer, AbortToken);
+        var row = body.GetProperty("rows").EnumerateArray().Single();
+        row.GetProperty("outcome").GetString().Should().Be("failed");
+        row.GetProperty("reason").GetString().Should().Be(expectedReason);
+        logA.Entries.Should().ContainSingle(e => e.CommandId == "jobs.stop-scheduler");
     }
 
     private static async Task<IReadOnlyList<JsonElement>> _GetNodesAsync(
