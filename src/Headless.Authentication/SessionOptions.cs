@@ -135,15 +135,20 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
 {
     public SessionOptionsValidator()
     {
-        RuleFor(x => x.StandardIdleLifetime).GreaterThan(TimeSpan.Zero);
+        var minDuration = TimeSpan.FromMicroseconds(1);
+        RuleFor(x => x.StandardIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.StandardAbsoluteLifetime).GreaterThanOrEqualTo(x => x.StandardIdleLifetime);
-        RuleFor(x => x.PersistentIdleLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.PersistentIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.PersistentAbsoluteLifetime).GreaterThanOrEqualTo(x => x.PersistentIdleLifetime);
-        RuleFor(x => x.ShortLivedIdleLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.ShortLivedIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.ShortLivedAbsoluteLifetime).GreaterThanOrEqualTo(x => x.ShortLivedIdleLifetime);
-        RuleFor(x => x.DefaultImpersonationLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.DefaultImpersonationLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.MaxImpersonationLifetime).GreaterThanOrEqualTo(x => x.DefaultImpersonationLifetime);
-        RuleFor(x => x.GraceWindow).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(5));
+        RuleFor(x => x.GraceWindow)
+            .Must(static window =>
+                window == TimeSpan.Zero || (window >= TimeSpan.FromMicroseconds(1) && window <= TimeSpan.FromMinutes(5))
+            )
+            .WithMessage("SessionOptions.GraceWindow must be zero or between 1 microsecond and 5 minutes.");
         RuleFor(x => x.GracePolicy).IsInEnum();
         RuleFor(x => x.RevokedRetention)
             .GreaterThanOrEqualTo(TimeSpan.Zero)
@@ -178,9 +183,13 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
                 !string.IsNullOrWhiteSpace(kvp.Key)
                 && kvp.Value is not null
                 && kvp.Value.Values.All(static p =>
-                    p is not null && p.IdleLifetime > TimeSpan.Zero && p.AbsoluteLifetime >= p.IdleLifetime
+                    p is not null
+                    && p.IdleLifetime >= TimeSpan.FromMicroseconds(1)
+                    && p.AbsoluteLifetime >= p.IdleLifetime
                 )
             )
-            .WithMessage("Each AccountTypeLifetimes entry must specify positive idle and absolute >= idle lifetimes.");
+            .WithMessage(
+                "Each AccountTypeLifetimes entry must specify idle lifetime of at least 1 microsecond and absolute >= idle."
+            );
     }
 }

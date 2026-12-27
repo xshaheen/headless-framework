@@ -168,7 +168,7 @@ public static class HeadlessAuthenticationPrincipalExtensions
         {
             Argument.IsNotNull(principal);
 
-            var raw = principal.FindFirst(JwtClaimTypes.SessionId)?.Value;
+            var raw = FindAuthenticatedFirstValue(principal, JwtClaimTypes.SessionId);
             return Guid.TryParse(raw, out sessionId) && sessionId != Guid.Empty;
         }
 
@@ -176,7 +176,8 @@ public static class HeadlessAuthenticationPrincipalExtensions
         public bool IsImpersonating()
         {
             Argument.IsNotNull(principal);
-            return !string.IsNullOrWhiteSpace(principal.FindFirst(JwtClaimTypes.Actor)?.Value);
+            return FindAuthenticatedAllValues(principal, JwtClaimTypes.Actor)
+                .Any(static value => !string.IsNullOrWhiteSpace(value));
         }
 
         /// <summary>Parses the RFC 8693 <c>act</c> claim on <paramref name="principal"/>, or returns <see langword="null"/>.</summary>
@@ -184,7 +185,8 @@ public static class HeadlessAuthenticationPrincipalExtensions
         {
             Argument.IsNotNull(principal);
 
-            var raw = principal.FindFirst(JwtClaimTypes.Actor)?.Value;
+            var raw = FindAuthenticatedAllValues(principal, JwtClaimTypes.Actor)
+                .FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value));
 
             if (string.IsNullOrWhiteSpace(raw))
             {
@@ -202,6 +204,77 @@ public static class HeadlessAuthenticationPrincipalExtensions
             catch (FormatException)
             {
                 return null;
+            }
+        }
+    }
+
+    internal static bool HasAuthenticatedIdentity(ClaimsPrincipal principal)
+    {
+        foreach (var identity in principal.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static string? FindAuthenticatedFirstValue(ClaimsPrincipal principal, string claimType)
+    {
+        var primary = principal.Identity as ClaimsIdentity;
+
+        if (primary is { IsAuthenticated: true })
+        {
+            var value = primary.FindFirst(claimType)?.Value;
+
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated || ReferenceEquals(identity, primary))
+            {
+                continue;
+            }
+
+            var value = identity.FindFirst(claimType)?.Value;
+
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    internal static IEnumerable<string> FindAuthenticatedAllValues(ClaimsPrincipal principal, string claimType)
+    {
+        var primary = principal.Identity as ClaimsIdentity;
+
+        if (primary is { IsAuthenticated: true })
+        {
+            foreach (var claim in primary.FindAll(claimType))
+            {
+                yield return claim.Value;
+            }
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated || ReferenceEquals(identity, primary))
+            {
+                continue;
+            }
+
+            foreach (var claim in identity.FindAll(claimType))
+            {
+                yield return claim.Value;
             }
         }
     }

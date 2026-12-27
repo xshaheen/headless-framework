@@ -53,19 +53,16 @@ internal sealed class JwtAccessTokenIssuer(
         var now = _timeProvider.GetUtcNow();
 
         var lifetime = _ResolveLifetime(options, session, request.AccessTokenLifetime);
-        var expiresAt = now + lifetime;
 
         // Clamp access token expiry so it never outlives the session's absolute deadline, and refuse already-expired
-        // sessions rather than extending them.
+        // sessions rather than extending them. Compare against remaining time before adding to avoid overflow.
         if (session.AbsoluteExpiresAt <= now)
         {
             throw new InvalidOperationException("Cannot issue an access token for an already-expired session.");
         }
 
-        if (expiresAt > session.AbsoluteExpiresAt)
-        {
-            expiresAt = session.AbsoluteExpiresAt;
-        }
+        var remaining = session.AbsoluteExpiresAt - now;
+        var expiresAt = lifetime >= remaining ? session.AbsoluteExpiresAt : now + lifetime;
 
         var tokenId = _guidGenerator.Create().ToString("N");
         var customClaims = new List<Claim>();

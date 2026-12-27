@@ -55,7 +55,9 @@ internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOpt
 {
     public ChallengeOptionsValidator()
     {
-        RuleFor(x => x.DefaultTimeToLive).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.DefaultTimeToLive)
+            .GreaterThanOrEqualTo(TimeSpan.FromMicroseconds(1))
+            .LessThanOrEqualTo(TimeSpan.FromDays(30));
         RuleFor(x => x.DefaultMaxAttempts).InclusiveBetween(1, 100);
         RuleFor(x => x.DefaultNumericCodeLength).InclusiveBetween(4, 12);
         RuleFor(x => x.DefaultOpaqueTokenByteLength).InclusiveBetween(16, 64);

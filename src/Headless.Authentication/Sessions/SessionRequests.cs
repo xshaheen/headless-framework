@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Authentication;
 
@@ -120,7 +121,7 @@ internal static class SessionRequests
     /// signature, realm, and session permit it.
     /// </summary>
     public static SessionRefreshFailureReason? CheckRefresh(
-        SessionRefreshRequest request,
+        string? requestedRealm,
         SecretKeyRing keyRing,
         SessionStoreRecord stored,
         in RefreshTokenProtector.ParsedRefreshToken parsed
@@ -133,14 +134,34 @@ internal static class SessionRequests
 
         // Enforce strict trust-domain isolation: a refresh token issued in one realm can never mint tokens or run
         // validators/rotation in another realm.
-        var requestedRealm = NormalizeRealm(request.Realm, nameof(request.Realm));
-
         if (!string.Equals(stored.Session.Realm, requestedRealm, StringComparison.Ordinal))
         {
             return SessionRefreshFailureReason.InvalidToken;
         }
 
         return stored.Session.AllowRefresh ? null : SessionRefreshFailureReason.RefreshNotAllowed;
+    }
+
+    public static async ValueTask NotifyLifecycleHooksAsync(
+        IEnumerable<ISessionLifecycleHook> hooks,
+        ILogger logger,
+        string eventName,
+        Guid sessionId,
+        Func<ISessionLifecycleHook, Task> notify
+    )
+    {
+        foreach (var hook in hooks)
+        {
+            try
+            {
+                await notify(hook).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Post-commit observer faults must not discard committed tokens or skip remaining hooks.
+                logger.LogSessionLifecycleHookFailed(hook.GetType().Name, eventName, sessionId, ex);
+            }
+        }
     }
 
     public static SessionStoreRotateRequest PrepareRotate(
@@ -176,6 +197,7 @@ internal static class SessionRequests
             IdleLifetime = idle,
             GraceWindow = graceWindow,
             GracePolicy = options.GracePolicy,
+            ActiveKeyId = options.ActiveKeyId,
             // The validators, the guard, and the idle lifetime above all depend on the scope that was read.
             ExpectedScope = new SessionStoreExpectedScope
             {

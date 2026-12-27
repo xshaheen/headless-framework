@@ -1173,6 +1173,241 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_filter_principal_claims_to_authenticated_identities_and_handle_secondary_authenticated_identities()
+    {
+        var unauthSessionId = Guid.NewGuid();
+        var primarySessionId = Guid.NewGuid();
+        var secondarySessionId = Guid.NewGuid();
+        var unauthActorJson = $$"""{"sub":"spoof-admin","sid":"{{unauthSessionId:D}}"}""";
+        var primaryActorJson = $$"""{"sub":"primary-admin","sid":"{{primarySessionId:D}}"}""";
+        var secondaryActorJson = $$"""{"sub":"secondary-admin","sid":"{{secondarySessionId:D}}"}""";
+
+        // 1. Unauthenticated identity only: TryGetSessionId, IsImpersonating, GetActorClaim ignore unauthenticated claims.
+        var unauthOnly = new ClaimsPrincipal(
+            new ClaimsIdentity([
+                new Claim(JwtClaimTypes.SessionId, unauthSessionId.ToString("D")),
+                new Claim(JwtClaimTypes.Actor, unauthActorJson),
+            ])
+        );
+        unauthOnly.TryGetSessionId(out _).Should().BeFalse();
+        unauthOnly.IsImpersonating().Should().BeFalse();
+        unauthOnly.GetActorClaim().Should().BeNull();
+
+        // 2. Unauthenticated primary + authenticated secondary: reads from authenticated secondary, ignoring unauthenticated primary.
+        var unauthPrimaryAuthSecondary = new ClaimsPrincipal([
+            new ClaimsIdentity([
+                new Claim(JwtClaimTypes.SessionId, unauthSessionId.ToString("D")),
+                new Claim(JwtClaimTypes.Actor, unauthActorJson),
+            ]),
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.SessionId, secondarySessionId.ToString("D")),
+                    new Claim(JwtClaimTypes.Actor, secondaryActorJson),
+                ],
+                authenticationType: "Bearer"
+            ),
+        ]);
+        unauthPrimaryAuthSecondary.TryGetSessionId(out var extractedSecondary).Should().BeTrue();
+        extractedSecondary.Should().Be(secondarySessionId);
+        unauthPrimaryAuthSecondary.IsImpersonating().Should().BeTrue();
+        unauthPrimaryAuthSecondary.GetActorClaim()!.SubjectId.Should().Be("secondary-admin");
+
+        // 3. Two authenticated identities: prefers primary authenticated identity.
+        var dualAuth = new ClaimsPrincipal([
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.SessionId, primarySessionId.ToString("D")),
+                    new Claim(JwtClaimTypes.Actor, primaryActorJson),
+                ],
+                authenticationType: "Primary"
+            ),
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.SessionId, secondarySessionId.ToString("D")),
+                    new Claim(JwtClaimTypes.Actor, secondaryActorJson),
+                ],
+                authenticationType: "Secondary"
+            ),
+        ]);
+        dualAuth.TryGetSessionId(out var extractedPrimary).Should().BeTrue();
+        extractedPrimary.Should().Be(primarySessionId);
+        dualAuth.GetActorClaim()!.SubjectId.Should().Be("primary-admin");
+
+        // 4. DisallowImpersonationAuthorizationHandler with unauthenticated primary + authenticated secondary.
+        var disallowHandler = new DisallowImpersonationAuthorizationHandler();
+        var disallowReq = new DisallowImpersonationRequirement();
+
+        var unauthSpoofedActWithCleanSecondary = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(JwtClaimTypes.Actor, unauthActorJson)]),
+            new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, "u1")], authenticationType: "Bearer"),
+        ]);
+        var ctxAllowed = new AuthorizationHandlerContext(
+            [disallowReq],
+            unauthSpoofedActWithCleanSecondary,
+            resource: null
+        );
+        await disallowHandler.HandleAsync(ctxAllowed);
+        ctxAllowed.HasSucceeded.Should().BeTrue();
+
+        var ctxBlocked = new AuthorizationHandlerContext([disallowReq], unauthPrimaryAuthSecondary, resource: null);
+        await disallowHandler.HandleAsync(ctxBlocked);
+        ctxBlocked.HasFailed.Should().BeTrue();
+        ctxBlocked
+            .FailureReasons.OfType<StepUpAuthorizationFailureReason>()
+            .Should()
+            .ContainSingle(r => r.ErrorCode == AuthenticationErrors.Codes.ImpersonationNotAllowed);
+
+        // 5. StepUpAuthorizationHandler ignores unauthenticated primary claims and evaluates authenticated secondary identity.
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+            auth.AddAspNetCore(o => o.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly)
+        );
+        await using var sp = services.BuildServiceProvider();
+        var stepUpHandler = new StepUpAuthorizationHandler(
+            sp,
+            clock,
+            sp.GetRequiredService<IOptionsMonitor<HeadlessAuthenticationAspNetCoreOptions>>()
+        );
+        var stepUpReq = new StepUpAuthorizationRequirement(
+            new StepUpRequirement
+            {
+                MinimumAssurance = AssuranceLevel.Aal2,
+                RequiredMethods = [AuthenticationMethodNames.Totp],
+                MaxAge = TimeSpan.FromMinutes(5),
+            }
+        );
+
+        // Unauthenticated primary spoofing aal2+totp + authenticated secondary with only aal1+pwd must FAIL.
+        var spoofedStepUpPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([
+                new Claim(JwtClaimTypes.Subject, "u1"),
+                new Claim(JwtClaimTypes.AuthenticationContextClassReference, "aal2"),
+                new Claim(JwtClaimTypes.AuthenticationMethod, AuthenticationMethodNames.Totp),
+                new Claim(
+                    JwtClaimTypes.AuthenticationTime,
+                    now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                ),
+            ]),
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.Subject, "u1"),
+                    new Claim(JwtClaimTypes.AuthenticationContextClassReference, "aal1"),
+                    new Claim(JwtClaimTypes.AuthenticationMethod, AuthenticationMethodNames.Password),
+                    new Claim(
+                        JwtClaimTypes.AuthenticationTime,
+                        now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                    ),
+                ],
+                authenticationType: "Bearer"
+            ),
+        ]);
+        var spoofCtx = new AuthorizationHandlerContext([stepUpReq], spoofedStepUpPrincipal, resource: null);
+        await stepUpHandler.HandleAsync(spoofCtx);
+        spoofCtx.HasFailed.Should().BeTrue();
+        spoofCtx.HasSucceeded.Should().BeFalse();
+
+        // Unauthenticated primary + authenticated secondary carrying valid aal2+totp must SUCCEED.
+        var validSecondaryStepUp = new ClaimsPrincipal([
+            new ClaimsIdentity(),
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.Subject, "u1"),
+                    new Claim(JwtClaimTypes.AuthenticationContextClassReference, "aal2"),
+                    new Claim(JwtClaimTypes.AuthenticationMethod, AuthenticationMethodNames.Totp),
+                    new Claim(
+                        JwtClaimTypes.AuthenticationTime,
+                        now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                    ),
+                ],
+                authenticationType: "Bearer"
+            ),
+        ]);
+        var validCtx = new AuthorizationHandlerContext([stepUpReq], validSecondaryStepUp, resource: null);
+        await stepUpHandler.HandleAsync(validCtx);
+        validCtx.HasSucceeded.Should().BeTrue();
+
+        // 6. Store-backed StepUpValidationMode.StoreWhenAvailable with unauthenticated primary + authenticated secondary.
+        var storeServices = new ServiceCollection();
+        storeServices.AddLogging();
+        storeServices.AddSingleton<TimeProvider>(clock);
+        storeServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "session-pepper-at-least-32-characters-long-001");
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://store-stepup.test";
+                j.Audiences = ["api"];
+                j.AddSymmetricKey("k1", "symmetric-signing-key-at-least-32-characters-long-001");
+            });
+            auth.AddAspNetCore(o => o.StepUpValidationMode = StepUpValidationMode.StoreWhenAvailable);
+        });
+        await using var storeSp = storeServices.BuildServiceProvider();
+        var sessionStore = storeSp.GetRequiredService<ISessionStore>();
+        var activeSessionId = Guid.NewGuid();
+        await sessionStore.CreateAsync(
+            new SessionStoreCreateRequest
+            {
+                SessionId = activeSessionId,
+                SubjectId = "u1",
+                Realm = null,
+                LifetimeClass = SessionLifetimeClass.Standard,
+                AllowRefresh = true,
+                SessionSalt = new byte[32],
+                KeyId = "v1",
+                IdleLifetime = TimeSpan.FromHours(1),
+                AbsoluteLifetime = TimeSpan.FromHours(4),
+                FactorProofs =
+                [
+                    new AuthenticationMethodProof
+                    {
+                        Method = AuthenticationMethodNames.Password,
+                        AssuranceLevel = AssuranceLevel.Aal1,
+                        ProvedAt = now,
+                    },
+                    new AuthenticationMethodProof
+                    {
+                        Method = AuthenticationMethodNames.Totp,
+                        AssuranceLevel = AssuranceLevel.Aal1,
+                        ProvedAt = now,
+                    },
+                ],
+            },
+            AbortToken
+        );
+
+        var storeStepUpHandler = new StepUpAuthorizationHandler(
+            storeSp,
+            clock,
+            storeSp.GetRequiredService<IOptionsMonitor<HeadlessAuthenticationAspNetCoreOptions>>()
+        );
+
+        // Unauthenticated primary carrying a bogus sub/sid/iss + authenticated secondary carrying the valid session must succeed.
+        var storeMultiIdentity = new ClaimsPrincipal([
+            new ClaimsIdentity([
+                new Claim(JwtClaimTypes.Subject, "spoof-user"),
+                new Claim(JwtClaimTypes.SessionId, Guid.NewGuid().ToString("D")),
+                new Claim(JwtClaimTypes.Issuer, "https://wrong-issuer.test"),
+            ]),
+            new ClaimsIdentity(
+                [
+                    new Claim(JwtClaimTypes.Subject, "u1"),
+                    new Claim(JwtClaimTypes.SessionId, activeSessionId.ToString("D")),
+                    new Claim(JwtClaimTypes.Issuer, "https://store-stepup.test"),
+                ],
+                authenticationType: "Bearer"
+            ),
+        ]);
+        var storeValidCtx = new AuthorizationHandlerContext([stepUpReq], storeMultiIdentity, resource: null);
+        await storeStepUpHandler.HandleAsync(storeValidCtx);
+        storeValidCtx.HasSucceeded.Should().BeTrue();
+    }
+
     private sealed class CapturingAuthorizationResultHandler(Action<StepUpAuthorizationFailureReason?> onFailure)
         : IAuthorizationMiddlewareResultHandler
     {
