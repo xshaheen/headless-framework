@@ -3,7 +3,11 @@
     <Description>Contracts and shared abstractions for Headless SQL data access packages.</Description>
     <PackageTags>headless;sql;dotnet</PackageTags>
     <RootNamespace>Headless.Sql</RootNamespace>
+    <DefineConstants>$(DefineConstants);HEADLESS_SQL_ABSTRACTIONS_LINK</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Headless.Extensions\Internal\AmbientTransaction.cs" Link="Internal\AmbientTransaction.cs" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.AuditLog" />
     <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql" />

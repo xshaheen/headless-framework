@@ -3,9 +3,9 @@
 using System.Data;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Transactions;
 using Headless.Checks;
 using Headless.Fencing;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork;
@@ -2247,8 +2247,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsPositive(maxBatchSize);
 
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, maxBatchSize, cancellationToken), static state =>
+                state.self._PurgeExpiredWorkflowsCoreAsync(state.maxBatchSize, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
 
+    private async Task<WorkflowPurgeResult> _PurgeExpiredWorkflowsCoreAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken
+    )
+    {
         var purgedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
         (DateTimeOffset PurgeAfter, Guid Id)? cursor = null;
         var maxScanned = (int)Math.Clamp((long)maxBatchSize * 4, 200, int.MaxValue);

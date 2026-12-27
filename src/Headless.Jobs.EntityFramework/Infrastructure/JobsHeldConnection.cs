@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Transactions;
+using Headless.Internal;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
@@ -37,25 +37,26 @@ internal static class JobsHeldConnection
             cancellationToken
         );
 
-    public static async Task<TResult> RunAsync<TResult>(
+    public static Task<TResult> RunAsync<TResult>(
         DbContext context,
         Func<CancellationToken, Task<TResult>> statements,
         CancellationToken cancellationToken
     )
     {
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-
-        // EF counts opens, so a statement that opens the same context's connection again reuses this one.
-        await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-
-        try
+        return AmbientTransaction.RunSuppressedAsync((context, statements, cancellationToken), static async state =>
         {
-            return await statements(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            await context.Database.CloseConnectionAsync().ConfigureAwait(false);
-        }
+            // EF counts opens, so a statement that opens the same context's connection again reuses this one.
+            await state.context.Database.OpenConnectionAsync(state.cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await state.statements(state.cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await state.context.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        });
     }
 }

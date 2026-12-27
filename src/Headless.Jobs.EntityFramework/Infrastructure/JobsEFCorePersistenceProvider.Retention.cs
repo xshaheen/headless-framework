@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Transactions;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -16,14 +16,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    public async Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+    public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
         FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     )
     {
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedAsync((self: this, request, cancellationToken), static state =>
+            state.self._PurgeFinishedJobsCoreAsync(state.request, state.cancellationToken)
+        );
+    }
 
+    private async Task<FinishedJobPurgeResult> _PurgeFinishedJobsCoreAsync(
+        FinishedJobPurgeRequest request,
+        CancellationToken cancellationToken
+    )
+    {
         FinishedJobRetentionRules rules;
         await using (
             var dbContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)

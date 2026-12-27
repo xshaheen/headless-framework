@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
-using System.Transactions;
+using Headless.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -42,7 +42,7 @@ internal static class JobsStoreTransaction
     /// once the commit started is rethrown and never replayed, because the commit may already be durable, and so is a
     /// statement that ran past its timeout.
     /// </summary>
-    public static async Task<TResult> ExecuteAsync<TDbContext, TResult>(
+    public static Task<TResult> ExecuteAsync<TDbContext, TResult>(
         IDbContextFactory<TDbContext> dbContextFactory,
         Func<JobsStoreTransactionAttempt<TDbContext>, CancellationToken, Task<TResult>> operation,
         CancellationToken cancellationToken
@@ -51,52 +51,61 @@ internal static class JobsStoreTransaction
     {
         // The write commits on its own. EF Core refuses to begin a transaction inside the caller's TransactionScope, and
         // a retrying strategy refuses to run at all.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-        await using var strategyContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var (result, error) = await strategyContext
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(
-                async ct =>
-                {
-                    JobsStoreTransactionAttempt<TDbContext>? attempt = null;
-                    try
-                    {
-                        await using var context = await dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                        await using var transaction = await context
-                            .Database.BeginTransactionAsync(ct)
-                            .ConfigureAwait(false);
-                        attempt = new JobsStoreTransactionAttempt<TDbContext>(context, transaction);
-                        var value = await operation(attempt, ct).ConfigureAwait(false);
-                        // The explicit nullable cast fixes the tuple's Error type; without it the lambda's two returns
-                        // infer a non-nullable ExceptionDispatchInfo and the deconstruction below fails CS8619.
-                        return (Result: value, Error: (ExceptionDispatchInfo?)null);
-                    }
-                    catch (Exception exception)
-                        when (attempt?.CommitStarted != true && SqlCancellation.IsCancellation(exception, ct))
-                    {
-                        return (
-                            Result: default!,
-                            Error: ExceptionDispatchInfo.Capture(SqlCancellation.ToOperationCanceled(exception, ct))
-                        );
-                    }
-                    catch (Exception exception)
-                        when (attempt is not null
-                            && (attempt.CommitStarted || CommandTimeoutFaults.IsDriverTimeout(exception))
-                        )
-                    {
-                        // A commit, post-commit, or disposal fault may follow a successful commit, and a statement that ran
-                        // past its timeout would only hold the caller for that long again; returning the fault as the
-                        // attempt's outcome keeps the strategy from replaying it.
-                        return (Result: default!, Error: ExceptionDispatchInfo.Capture(exception));
-                    }
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        error?.Throw();
-        return result;
+        return AmbientTransaction.RunSuppressedAsync(
+            (dbContextFactory, operation, cancellationToken),
+            static async state =>
+            {
+                await using var strategyContext = await state
+                    .dbContextFactory.CreateDbContextAsync(state.cancellationToken)
+                    .ConfigureAwait(false);
+                var (result, error) = await strategyContext
+                    .Database.CreateExecutionStrategy()
+                    .ExecuteAsync(
+                        async ct =>
+                        {
+                            JobsStoreTransactionAttempt<TDbContext>? attempt = null;
+                            try
+                            {
+                                await using var context = await state
+                                    .dbContextFactory.CreateDbContextAsync(ct)
+                                    .ConfigureAwait(false);
+                                await using var transaction = await context
+                                    .Database.BeginTransactionAsync(ct)
+                                    .ConfigureAwait(false);
+                                attempt = new JobsStoreTransactionAttempt<TDbContext>(context, transaction);
+                                var value = await state.operation(attempt, ct).ConfigureAwait(false);
+                                // The explicit nullable cast fixes the tuple's Error type; without it the lambda's two returns
+                                // infer a non-nullable ExceptionDispatchInfo and the deconstruction below fails CS8619.
+                                return (Result: value, Error: (ExceptionDispatchInfo?)null);
+                            }
+                            catch (Exception exception)
+                                when (attempt?.CommitStarted != true && SqlCancellation.IsCancellation(exception, ct))
+                            {
+                                return (
+                                    Result: default!,
+                                    Error: ExceptionDispatchInfo.Capture(
+                                        SqlCancellation.ToOperationCanceled(exception, ct)
+                                    )
+                                );
+                            }
+                            catch (Exception exception)
+                                when (attempt is not null
+                                    && (attempt.CommitStarted || CommandTimeoutFaults.IsDriverTimeout(exception))
+                                )
+                            {
+                                // A commit, post-commit, or disposal fault may follow a successful commit, and a statement that ran
+                                // past its timeout would only hold the caller for that long again; returning the fault as the
+                                // attempt's outcome keeps the strategy from replaying it.
+                                return (Result: default!, Error: ExceptionDispatchInfo.Capture(exception));
+                            }
+                        },
+                        state.cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                error?.Throw();
+                return result;
+            }
+        );
     }
 }
 

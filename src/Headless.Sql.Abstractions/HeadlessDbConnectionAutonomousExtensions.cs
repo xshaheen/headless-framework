@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Transactions;
+using Headless.Sql.Internal;
 
 namespace System.Data.Common;
 
@@ -20,11 +21,11 @@ internal static class HeadlessDbConnectionAutonomousExtensions
         /// <param name="cancellationToken">Token to cancel the open.</param>
         public async Task OpenAutonomousAsync(CancellationToken cancellationToken)
         {
-            using var _ = new TransactionScope(
-                TransactionScopeOption.Suppress,
-                TransactionScopeAsyncFlowOption.Enabled
-            );
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await AmbientTransaction
+                .RunSuppressedAsync((connection, cancellationToken), static state =>
+                    state.connection.OpenAsync(state.cancellationToken)
+                )
+                .ConfigureAwait(false);
         }
 
         /// <summary>The synchronous counterpart of <see cref="OpenAutonomousAsync" />.</summary>

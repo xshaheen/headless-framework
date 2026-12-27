@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -30,24 +30,11 @@ internal class EfAuditLogRetention<TContext>(
         var cutoff = (timeProvider.GetUtcNow() - olderThan).UtcDateTime;
 
         // The purge commits on its own, so the caller's TransactionScope must not be able to undo it.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-        await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        int deleted;
-
-        if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)
-        {
-            deleted = await PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
-            // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
-            // returns only that batch's count; the purge is repeated until nothing is left either way.
-            deleted = await context
-                .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
-                .ConfigureAwait(false);
-        }
+        var deleted = await AmbientTransaction
+            .RunSuppressedAsync((self: this, cutoff, limit, cancellationToken), static state =>
+                state.self._PurgeCoreAsync(state.cutoff, state.limit, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
 
         if (deleted > 0)
         {
@@ -59,6 +46,23 @@ internal class EfAuditLogRetention<TContext>(
         }
 
         return deleted;
+    }
+
+    private async Task<int> _PurgeCoreAsync(DateTime cutoff, int limit, CancellationToken cancellationToken)
+    {
+        await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)
+        {
+            return await PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken).ConfigureAwait(false);
+        }
+
+        // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
+        // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
+        // returns only that batch's count; the purge is repeated until nothing is left either way.
+        return await context
+            .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Purges through the function that runs with the table owner's rights.</summary>

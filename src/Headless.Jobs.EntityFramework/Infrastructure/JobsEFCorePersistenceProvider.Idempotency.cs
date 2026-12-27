@@ -2,8 +2,8 @@
 
 using System.Globalization;
 using System.Runtime.ExceptionServices;
-using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -73,11 +73,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result;
     }
 
-    public async Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
+    public Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
     {
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedAsync((self: this, cancellationToken), static state =>
+            state.self._DeleteExpiredIdempotencyReservationsCoreAsync(state.cancellationToken)
+        );
+    }
 
+    private async Task<int> _DeleteExpiredIdempotencyReservationsCoreAsync(CancellationToken cancellationToken)
+    {
         var total = 0;
 
         for (var batch = 0; batch < _IdempotencySweepMaxBatches; batch++)

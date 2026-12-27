@@ -4,9 +4,9 @@ using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
-using System.Transactions;
 using Headless.Checks;
 using Headless.Fencing;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
@@ -233,7 +233,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, maxBatchSize, cancellationToken), static state =>
+                state.self._SweepExpiredSignalKeysCoreAsync(state.maxBatchSize, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<JobSignalSweepResult> _SweepExpiredSignalKeysCoreAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken
+    )
+    {
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
