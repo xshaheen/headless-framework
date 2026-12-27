@@ -653,4 +653,110 @@ describe('cluster nodes', () => {
     expect(screen.getByRole('button', { name: /Retry/ })).toBeTruthy()
     expect(screen.queryByText('No nodes')).toBeNull()
   })
+
+  it('reads nodes, duties, agreement, summary, and the open node again when returning to the view', async () => {
+    let currentNodes = nodes
+    let currentAgreement = fake.agreement!
+    let currentDetails = fake.details!
+    let currentDuties = [
+      duty('jobs.stall-reclaim', [{ id: 'orders-api-0@14', isHolder: true, lastProgressAt: '2026-11-27T09:57:30Z' }]),
+    ]
+    let currentSummary = summary()
+
+    const view = open(
+      {
+        get summary() {
+          return currentSummary
+        },
+        get nodes() {
+          return currentNodes
+        },
+        get duties() {
+          return currentDuties
+        },
+        get agreement() {
+          return currentAgreement
+        },
+        get details() {
+          return currentDetails
+        },
+      },
+      { path: '?open=orders-worker-1%405' },
+    )
+
+    await screen.findByRole('region', { name: 'Node orders-worker-1@5' })
+    const summaryBefore = reads(view, 'cluster/summary')
+    const nodesBefore = reads(view, 'cluster/nodes')
+    const dutiesBefore = reads(view, 'cluster/duties')
+    const agreementBefore = reads(view, 'cluster/metadata-agreement')
+    const detailBefore = reads(view, 'cluster/nodes/orders-worker-1%405')
+
+    await act(() => view.navigate('health'))
+    await screen.findByRole('heading', { name: 'Health checks' })
+
+    currentSummary = summary({ host: 'orders-api-1@2' })
+    currentNodes = nodes.map((item) =>
+      item.id === 'orders-worker-1@5' ? { ...item, state: 'Alive', metadata: { 'app.version': '4.2.1' } } : item,
+    )
+    currentDuties = [
+      duty('jobs.stall-reclaim', [{ id: 'orders-api-1@2', isHolder: true, lastProgressAt: '2026-11-27T09:59:30Z' }]),
+    ]
+    currentAgreement = [
+      {
+        key: 'app.version',
+        isUnanimous: true,
+        groups: [
+          { value: '4.2.1', nodes: ['orders-api-0@14', 'orders-api-1@2', 'orders-worker-0@7', 'orders-worker-1@5'] },
+        ],
+      },
+    ]
+    currentDetails = {
+      'orders-worker-1@5': {
+        agreement: [{ key: 'app.version', isUnanimous: true, value: '4.2.1', matches: 4, compared: 4, groups: [] }],
+        events: [],
+      },
+    }
+
+    await act(() => view.navigate('?open=orders-worker-1%405'))
+
+    await waitFor(() => expect(reads(view, 'cluster/summary')).toBeGreaterThan(summaryBefore))
+    await waitFor(() => expect(reads(view, 'cluster/nodes')).toBeGreaterThan(nodesBefore))
+    await waitFor(() => expect(reads(view, 'cluster/duties')).toBeGreaterThan(dutiesBefore))
+    await waitFor(() => expect(reads(view, 'cluster/metadata-agreement')).toBeGreaterThan(agreementBefore))
+    await waitFor(() => expect(reads(view, 'cluster/nodes/orders-worker-1%405')).toBeGreaterThan(detailBefore))
+    await waitFor(() => expect(screen.getByRole('row', { name: /orders-worker-1@5/ }).textContent).toContain('Alive'))
+  })
+
+  it('refreshes nodes, duties, metadata agreement, summary, and open node details from StaleNotice Refresh', async () => {
+    const actor = user()
+    const view = open(
+      {
+        ...fake,
+        duties: [
+          duty('jobs.stall-reclaim', [
+            { id: 'orders-api-0@14', isHolder: true, lastProgressAt: '2026-11-27T09:57:30Z' },
+          ]),
+        ],
+      },
+      { path: '?open=orders-worker-1%405' },
+    )
+    await screen.findByRole('region', { name: 'Node orders-worker-1@5' })
+
+    act(() => view.stream.setStatus('stale'))
+    const refresh = await screen.findByRole('button', { name: 'Refresh' })
+
+    const summaryBefore = reads(view, 'cluster/summary')
+    const nodesBefore = reads(view, 'cluster/nodes')
+    const dutiesBefore = reads(view, 'cluster/duties')
+    const agreementBefore = reads(view, 'cluster/metadata-agreement')
+    const detailBefore = reads(view, 'cluster/nodes/orders-worker-1%405')
+
+    await actor.click(refresh)
+
+    await waitFor(() => expect(reads(view, 'cluster/nodes')).toBeGreaterThan(nodesBefore))
+    await waitFor(() => expect(reads(view, 'cluster/duties')).toBeGreaterThan(dutiesBefore))
+    await waitFor(() => expect(reads(view, 'cluster/metadata-agreement')).toBeGreaterThan(agreementBefore))
+    await waitFor(() => expect(reads(view, 'cluster/nodes/orders-worker-1%405')).toBeGreaterThan(detailBefore))
+    await waitFor(() => expect(reads(view, 'cluster/summary')).toBeGreaterThan(summaryBefore))
+  })
 })

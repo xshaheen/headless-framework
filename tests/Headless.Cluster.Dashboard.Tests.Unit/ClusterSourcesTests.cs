@@ -290,6 +290,54 @@ public sealed class ClusterSourcesTests : TestBase
             .Equal("check:jobs");
     }
 
+    [Fact]
+    public async Task should_mark_cluster_stale_on_resolve_when_the_store_does_not_answer_on_a_coordination_only_host()
+    {
+        // given: no health monitor, so nothing else can answer a lookup when the membership store is unreachable
+        await using var app = await ClusterDashboardHost.StartAsync(AbortToken, membership: _membership);
+        _membership.IsUnreachable = true;
+        using var client = ClusterDashboardHost.Client(app);
+        var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await ClusterDashboardHost.PostAsync(
+            client,
+            "/headless/api/resolve",
+            new { query = "orders-api-0@14" },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        var body = await ClusterDashboardHost.ReadAsync(response, AbortToken);
+        _Module(body).GetProperty("stale").GetBoolean().Should().BeTrue();
+        _Items(body).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_mark_cluster_stale_on_resolve_for_an_unmatched_node_query_when_the_store_does_not_answer_on_a_dual_host()
+    {
+        // given: both Coordination and Health monitor are registered, and the membership store is unreachable
+        await using var app = await _StartAsync();
+        _membership.IsUnreachable = true;
+        using var client = ClusterDashboardHost.Client(app);
+        var cookie = await ClusterDashboardHost.SignInAsync(client, "ops", AbortToken);
+
+        // when: query does not match any health check, so the store outage prevented answering
+        using var response = await ClusterDashboardHost.PostAsync(
+            client,
+            "/headless/api/resolve",
+            new { query = "orders-api-0@14" },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        var body = await ClusterDashboardHost.ReadAsync(response, AbortToken);
+        _Module(body).GetProperty("stale").GetBoolean().Should().BeTrue();
+        _Items(body).Should().BeEmpty();
+    }
+
     private Task<WebApplication> _StartAsync() =>
         ClusterDashboardHost.StartAsync(AbortToken, time: _time, membership: _membership, before: services =>
         {

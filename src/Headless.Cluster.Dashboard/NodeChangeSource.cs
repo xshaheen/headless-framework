@@ -26,6 +26,7 @@ internal sealed class NodeChangeSource(
     private readonly ClusterServices _services = Argument.IsNotNull(services);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly int _pageSize = Argument.IsPositive(pageSize);
+    private long _lastVersion;
 
     public async Task<string> GetStartCursorAsync(CancellationToken cancellationToken)
     {
@@ -44,7 +45,6 @@ internal sealed class NodeChangeSource(
         }
 
         var current = await _ReadVersionsAsync(cancellationToken).ConfigureAwait(false);
-        var version = ClusterObjects.Version(_timeProvider.GetUtcNow());
         var changed = current
             .Where(pair =>
                 !known.TryGetValue(pair.Key, out var was) || !string.Equals(was, pair.Value, StringComparison.Ordinal)
@@ -55,6 +55,7 @@ internal sealed class NodeChangeSource(
             .Select(static id => (Id: id, Version: (string?)null));
         var pending = changed.Concat(removed).OrderBy(static change => change.Id, StringComparer.Ordinal).ToList();
         var page = pending.Take(_pageSize).ToList();
+        var version = page.Count > 0 ? ClusterObjects.NextVersion(_timeProvider.GetUtcNow(), ref _lastVersion) : null;
 
         // The next cursor moves only past the changes this page emitted, so the rest come back on the next read.
         foreach (var (id, nodeVersion) in page)
@@ -76,7 +77,7 @@ internal sealed class NodeChangeSource(
                 .. page.Select(change => new DashboardChange
                 {
                     Target = ClusterObjects.Ref(_moduleId, ClusterObjects.NodeKind, change.Id),
-                    Version = version,
+                    Version = version!,
                     // A node moves in and out of Needs you with its state, so every change refreshes it.
                     AffectsAttention = true,
                 }),
