@@ -224,4 +224,48 @@ public sealed class TusUploadObserverTests : TestBase
         delete.StatusCode.Should().Be(HttpStatusCode.NoContent);
         log.Removals.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task should_propagate_cancellation_when_client_disconnects_during_delete_metadata_read()
+    {
+        // given - an endpoint with an observer, and a store whose metadata read throws OCE on a cancelled token
+        var log = new ObserverLog();
+        var store = Substitute.For<tusdotnet.Interfaces.ITusStore, tusdotnet.Interfaces.ITusCreationStore>();
+        using var cts = new CancellationTokenSource();
+        store.GetUploadLengthAsync("upload-1", Arg.Any<CancellationToken>()).Returns(100L);
+        store.GetUploadOffsetAsync("upload-1", Arg.Any<CancellationToken>()).Returns(10L);
+        ((tusdotnet.Interfaces.ITusCreationStore)store)
+            .GetUploadMetadataAsync("upload-1", Arg.Any<CancellationToken>())
+            .Returns<Task<string?>>(async ci =>
+            {
+                await cts.CancelAsync();
+                ci.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return null;
+            });
+
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureServices = services => services.AddSingleton(log),
+            ConfigureTus = (tus, _) =>
+                tus.UseStore(store)
+                    .AddUploadEndpoint(static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize)
+                    .ObserveWith<RecordingObserver>(),
+        };
+
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var authorizer = host.Services.GetRequiredService<Headless.Tus.Internal.TusUploadAuthorizer>();
+        var context = new tusdotnet.Models.Configuration.BeforeDeleteContext
+        {
+            FileId = "upload-1",
+            Store = store,
+            CancellationToken = cts.Token,
+        };
+
+        // when
+        var act = async () => await authorizer.AuthorizeDeleteAsync(context);
+
+        // then - client disconnect propagates as OperationCanceledException instead of failing with 500
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        context.HasFailed.Should().BeFalse();
+    }
 }

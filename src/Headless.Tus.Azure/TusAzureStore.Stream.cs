@@ -223,6 +223,12 @@ public sealed partial class TusAzureStore
                 {
                     // Only the bytes from the current position are staged; count them the same way.
                     var remaining = stream.Length - stream.Position;
+
+                    if (remaining <= 0)
+                    {
+                        return ([], 0);
+                    }
+
                     _AssertNotToMuchData(currentOffset, remaining, fileUploadLength);
                     await blockBlobClient
                         .StageBlockAsync(blockId, stream, cancellationToken: cancellationToken)
@@ -269,9 +275,15 @@ public sealed partial class TusAzureStore
 
         var maxChunkSize = _CalculateOptimalChunkSize(fileUploadLength);
 
-        // Pre-allocate list capacity to avoid resizing during iteration
+        // Pre-allocate list capacity to avoid resizing during iteration, bounded so a huge Upload-Length
+        // cannot overflow int or over-allocate before any bytes arrive.
         var estimatedChunkCount = fileUploadLength.HasValue
-            ? (int)Math.Ceiling((double)fileUploadLength.Value / maxChunkSize)
+            ? (int)
+                Math.Clamp(
+                    (fileUploadLength.Value / maxChunkSize) + (fileUploadLength.Value % maxChunkSize > 0 ? 1 : 0),
+                    0,
+                    1024
+                )
             : 16; // Default capacity if length unknown
 
         var chunkBlockIds = new List<string>(estimatedChunkCount);

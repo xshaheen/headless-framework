@@ -54,7 +54,7 @@ public sealed partial class TusS3Store
 
             await using var writer = await _BeginAppendAsync(keys, fileId, upload).ConfigureAwait(false);
 
-            while (true)
+            while (!writer.Halted)
             {
                 var buffer = writer.GetBuffer();
                 int read;

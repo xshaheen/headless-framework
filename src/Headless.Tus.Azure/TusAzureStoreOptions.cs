@@ -28,8 +28,8 @@ public sealed class TusAzureStoreOptions
     /// <summary>
     /// A prefix prepended to every blob name within the container, acting as a virtual folder path.
     /// </summary>
-    /// <remarks>A trailing slash is appended automatically when building blob names, so
-    /// <c>"uploads"</c> and <c>"uploads/"</c> are equivalent.</remarks>
+    /// <remarks>Must not be empty or start with <c>'/'</c>. A trailing slash is appended automatically when
+    /// building blob names, so <c>"uploads"</c> and <c>"uploads/"</c> are equivalent.</remarks>
     public string BlobPrefix { get; set; } = "uploads/";
 
     /// <summary>
@@ -107,6 +107,14 @@ internal sealed class TusAzureStoreOptionsValidator : AbstractValidator<TusAzure
     public TusAzureStoreOptionsValidator()
     {
         RuleFor(x => x.ContainerName).NotEmpty();
+
+        // The store owns every blob under its prefix and purges them; an empty prefix would claim the whole container,
+        // and a leading slash is stripped by Azure's default TrimBlobNameSlashes on write while prefix listings keep it.
+        RuleFor(x => x.BlobPrefix)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .Must(prefix => prefix is not ['/', ..])
+            .WithMessage("BlobPrefix must not start with '/'");
 
         RuleFor(x => x.BlobMaxChunkSize)
             .InclusiveBetween(1, 100 * 1024 * 1024) // 100MB

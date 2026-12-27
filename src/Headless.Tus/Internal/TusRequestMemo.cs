@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Http;
 
 namespace Headless.Tus.Internal;
@@ -18,52 +20,44 @@ namespace Headless.Tus.Internal;
 /// inside one request must never be handed the upload another tenant holds under the same id, so a store that
 /// keeps uploads per tenant puts the tenant into the key.
 /// </para>
+/// <para>
+/// Entries are keyed weakly per <see cref="HttpContext"/> in a thread-safe map rather than mutating
+/// <see cref="HttpContext.Items"/> directly, so concurrent calls within one request (such as parallel
+/// <see cref="ITusUploads"/> reads) never race on a non-concurrent dictionary.
+/// </para>
 /// </remarks>
 internal sealed class TusRequestMemo<TEntry>(IHttpContextAccessor? httpContextAccessor)
     where TEntry : class
 {
-    // One key per memo instance, so two stores sharing a request never see each other's entries.
-    private readonly object _itemsKey = new();
+    private readonly ConditionalWeakTable<HttpContext, ConcurrentDictionary<string, TEntry>> _entries = [];
 
     public bool TryGet(string key, [NotNullWhen(true)] out TEntry? entry)
     {
         entry = null;
 
-        return _GetEntries(create: false)?.TryGetValue(key, out entry) == true;
+        return httpContextAccessor?.HttpContext is { } context
+            && _entries.TryGetValue(context, out var entries)
+            && entries.TryGetValue(key, out entry);
     }
 
     public void Set(string key, TEntry entry)
     {
-        _GetEntries(create: true)?[key] = entry;
+        if (httpContextAccessor?.HttpContext is not { } context)
+        {
+            return;
+        }
+
+        var entries = _entries.GetValue(context, static _ => new ConcurrentDictionary<string, TEntry>(
+            StringComparer.Ordinal
+        ));
+        entries[key] = entry;
     }
 
     public void Remove(string key)
     {
-        _GetEntries(create: false)?.Remove(key);
-    }
-
-    private Dictionary<string, TEntry>? _GetEntries(bool create)
-    {
-        var items = httpContextAccessor?.HttpContext?.Items;
-
-        if (items is null)
+        if (httpContextAccessor?.HttpContext is { } context && _entries.TryGetValue(context, out var entries))
         {
-            return null;
+            entries.TryRemove(key, out _);
         }
-
-        if (items.TryGetValue(_itemsKey, out var existing) && existing is Dictionary<string, TEntry> found)
-        {
-            return found;
-        }
-
-        if (!create)
-        {
-            return null;
-        }
-
-        var entries = new Dictionary<string, TEntry>(StringComparer.Ordinal);
-        items[_itemsKey] = entries;
-
-        return entries;
     }
 }

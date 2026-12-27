@@ -65,6 +65,13 @@ public sealed partial class TusAzureStore : ITusExpirationStore
 
                     break;
                 }
+                catch (RequestFailedException e) when (e.Status == 404)
+                {
+                    // The blob was deleted concurrently between the read and this metadata write.
+                    _logger.CannotSetExpirationForMissingFile(fileId);
+
+                    return;
+                }
                 catch (RequestFailedException e) when (e.Status == 412 && attempt < _MaxExpirationWriteAttempts)
                 {
                     // Lost the race to another writer; retry against the blob's current metadata.
@@ -165,6 +172,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
     {
         var uploads = new List<ListedBlob>();
         var now = _timeProvider.GetUtcNow();
+        var prefix = TusBlobName.NormalizePrefix(_options.BlobPrefix);
 
         try
         {
@@ -173,7 +181,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     traits: BlobTraits.Metadata,
                     states: BlobStates.None,
                     // Normalized like TusBlobName, so "uploads" does not also list "uploads-other/".
-                    prefix: _options.BlobPrefix.EnsureEndsWith('/'),
+                    prefix: prefix.Length == 0 ? null : prefix,
                     cancellationToken: cancellationToken
                 )
             )
@@ -278,6 +286,11 @@ public sealed partial class TusAzureStore : ITusExpirationStore
 
         foreach (var (tenant, fileId, etag, metadata, isFinished, isDue) in uploads)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             var blobClient = _containerClient.GetBlobClient(TusBlobName.Build(_options.BlobPrefix, fileId, tenant));
 
             if (!isDue)
@@ -312,6 +325,7 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                     }
 #pragma warning disable CA1031 // Whatever the callback threw, the contract is the same: keep the upload, go on.
                     catch (Exception e)
+                        when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
                     {
                         _logger.ExpiredFileKeptByCallback(e, fileId);
@@ -321,14 +335,19 @@ public sealed partial class TusAzureStore : ITusExpirationStore
                 }
 
                 var conditions = new BlobRequestConditions { IfMatch = etag };
-                await _DeleteBlobAsync(blobClient, fileId, conditions, CancellationToken.None).ConfigureAwait(false);
-                removedCount++;
+
+                if (
+                    await _DeleteBlobAsync(blobClient, fileId, conditions, CancellationToken.None).ConfigureAwait(false)
+                )
+                {
+                    removedCount++;
+                }
             }
             catch (RequestFailedException e) when (e.Status == 412)
             {
                 _logger.ExpiredFileChangedBeforeRemoval(fileId);
             }
-            catch (Exception e)
+            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _logger.RemoveExpiredFileFailed(e, fileId);
             }

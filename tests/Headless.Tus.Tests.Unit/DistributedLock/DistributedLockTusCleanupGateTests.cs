@@ -25,10 +25,10 @@ public sealed class DistributedLockTusCleanupGateTests : TestBase
         var sut = new DistributedLockTusCleanupGate(_distributedLock, "uploads");
 
         // when
-        var claimed = await sut.TryClaimPassAsync(TimeSpan.FromMinutes(4), AbortToken);
+        await using var claim = await sut.TryClaimPassAsync(TimeSpan.FromMinutes(4), AbortToken);
 
         // then
-        claimed.Should().BeTrue();
+        claim.Should().NotBeNull();
         await _distributedLock
             .Received(1)
             .TryAcquireAsync(
@@ -53,10 +53,61 @@ public sealed class DistributedLockTusCleanupGateTests : TestBase
         var sut = new DistributedLockTusCleanupGate(_distributedLock, "uploads");
 
         // when
-        var claimed = await sut.TryClaimPassAsync(TimeSpan.FromMinutes(4), AbortToken);
+        await using var claim = await sut.TryClaimPassAsync(TimeSpan.FromMinutes(4), AbortToken);
 
         // then
-        claimed.Should().BeFalse();
+        claim.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_not_abandon_a_connection_scoped_lock_without_releasing_it()
+    {
+        // given - PostgreSQL and SQL Server locks have no TTL (DefaultTimeUntilExpires == InfiniteTimeSpan)
+        var lease = Substitute.For<IDistributedLease>();
+        DistributedLockAcquireOptions? captured = null;
+        _distributedLock.DefaultTimeUntilExpires.Returns(Timeout.InfiniteTimeSpan);
+        _distributedLock
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease)
+            .AndDoes(call => captured = call.ArgAt<DistributedLockAcquireOptions?>(1));
+        var sut = new DistributedLockTusCleanupGate(_distributedLock, "uploads");
+
+        // when
+        var claim = await sut.TryClaimPassAsync(TimeSpan.FromMinutes(4), AbortToken);
+
+        // then - must NOT use ReleaseOnDispose = false on a non-expiring connection-scoped lock;
+        // the returned claim holds the lease until the cleanup pass disposes it.
+        claim.Should().BeSameAs(lease);
+        captured.Should().NotBeNull();
+        captured!.AcquireTimeout.Should().Be(TimeSpan.Zero);
+        captured.TimeUntilExpires.Should().BeNull();
+        captured.ReleaseOnDispose.Should().BeTrue();
+        await lease.DidNotReceive().DisposeAsync();
+
+        await claim!.DisposeAsync();
+        await lease.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_clamp_hold_window_below_distributed_lock_ttl_limit()
+    {
+        // given - PeriodicTimer accepts ~49.7-day intervals whose 90% hold window (~44.7 days) exceeds
+        // DistributedLockCoreHelpers' int.MaxValue ms (~24.8-day) lease TTL limit
+        var lease = Substitute.For<IDistributedLease>();
+        DistributedLockAcquireOptions? captured = null;
+        _distributedLock
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease)
+            .AndDoes(call => captured = call.ArgAt<DistributedLockAcquireOptions?>(1));
+        var sut = new DistributedLockTusCleanupGate(_distributedLock, "uploads");
+
+        // when
+        await using var claim = await sut.TryClaimPassAsync(TimeSpan.FromDays(40), AbortToken);
+
+        // then
+        claim.Should().NotBeNull();
+        captured.Should().NotBeNull();
+        captured!.TimeUntilExpires.Should().Be(TimeSpan.FromMilliseconds(int.MaxValue - 1));
     }
 
     [Fact]

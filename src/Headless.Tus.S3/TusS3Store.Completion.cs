@@ -276,7 +276,7 @@ public sealed partial class TusS3Store
             // part failed and its bytes were kept as tail instead, or when a declared length ended the upload.
             if (state.Segments.Count > 0)
             {
-                etags.AddRange(await _UploadSegmentsAsPartsAsync(keys, fileId, state).ConfigureAwait(false));
+                etags.AddRange(await _UploadSegmentsAsPartsAsync(keys, fileId, upload).ConfigureAwait(false));
             }
 
             var request = new CompleteMultipartUploadRequest
@@ -323,15 +323,19 @@ public sealed partial class TusS3Store
     private async Task<List<PartETag>> _UploadSegmentsAsPartsAsync(
         TusS3Keys keys,
         string fileId,
-        TusS3UploadState state
+        TusS3LoadedUpload upload
     )
     {
+        var state = upload.State!;
         var partSize = state.PartSize;
         var tailLength = state.Segments.Sum(segment => segment.Length);
         var partCount = (int)((tailLength + partSize - 1) / partSize);
 
         if (state.NextPartNumber + partCount - 1 > TusS3PartSize.MaxPartCount)
         {
+            _logger.LogS3PartNumbersExhausted(fileId);
+            await _stateStore.TryMarkGoneAsync(keys, fileId, upload, CancellationToken.None).ConfigureAwait(false);
+
             throw new TusStoreException($"File {fileId} has used every part number and can no longer be completed");
         }
 

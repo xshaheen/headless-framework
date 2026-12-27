@@ -770,6 +770,34 @@ public sealed class TusContentCheckTests : TestBase
         head.Headers.GetValues("Upload-Offset").Should().ContainSingle().Which.Should().Be("0");
     }
 
+    [Fact]
+    public async Task should_refuse_deferred_length_patch_declaring_zero_length_for_signature_bearing_type()
+    {
+        // given - deferred-length upload declaring image/png on an endpoint with VerifyFileSignature enabled
+        await using var host = await TusEndpointTestHost.StartAsync(_Images(), AbortToken);
+        using var created = await host.SendAsync(HttpMethod.Post, "/files", req =>
+        {
+            req.Headers.Add("Tus-Resumable", "1.0.0");
+            req.Headers.Add("Upload-Defer-Length", "1");
+            req.Headers.Add("Upload-Metadata", _Metadata("cat.png", "image/png"));
+        });
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var location = created.Headers.Location!.ToString();
+
+        // when - PATCH declares Upload-Length: 0 with an empty body
+        using var response = await host.SendAsync(HttpMethod.Patch, location, req =>
+        {
+            req.Content = _Body([]);
+            req.Headers.Add("Tus-Resumable", "1.0.0");
+            req.Headers.Add("Upload-Offset", "0");
+            req.Headers.Add("Upload-Length", "0");
+        });
+
+        // then - refused with 415 because 0 bytes does not match image/png's signature, and upload is deleted
+        await _ShouldBeRefusedAsync(response, HttpStatusCode.UnsupportedMediaType);
+        Directory.EnumerateFileSystemEntries(host.Directory).Should().BeEmpty();
+    }
+
     /// <summary>A request body that has sent what its pipe holds and sends nothing more.</summary>
     private sealed class StalledBody(PipeReader reader) : IRequestBodyPipeFeature
     {

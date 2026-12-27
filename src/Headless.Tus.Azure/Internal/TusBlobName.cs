@@ -20,6 +20,23 @@ internal static class TusBlobName
     /// <summary>The folder under the blob prefix that holds one folder per tenant.</summary>
     public const string TenantsFolder = ".tenants/";
 
+    /// <summary>
+    /// Normalizes a blob prefix so writes, listings, and splits agree on the exact same form: leading slashes are
+    /// stripped (matching Azure's default <c>TrimBlobNameSlashes</c> behavior), an empty result stays empty, and any
+    /// non-empty prefix ends with <c>'/'</c>.
+    /// </summary>
+    public static string NormalizePrefix(string? blobPrefix)
+    {
+        if (string.IsNullOrEmpty(blobPrefix))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = blobPrefix.TrimStart('/');
+
+        return trimmed.Length == 0 ? string.Empty : trimmed.EnsureEndsWith('/');
+    }
+
     /// <summary>Builds the name of the blob that holds an upload.</summary>
     /// <param name="blobPrefix">The store's blob prefix, with or without its trailing slash.</param>
     /// <param name="fileId">The TUS file identifier.</param>
@@ -38,7 +55,7 @@ internal static class TusBlobName
             throw new TusStoreException($"Invalid TUS file id: '{fileId}'.");
         }
 
-        var root = blobPrefix.EnsureEndsWith('/');
+        var root = NormalizePrefix(blobPrefix);
 
         return tenant is null ? root + fileId : root + TenantsFolder + tenant + "/" + fileId;
     }
@@ -67,7 +84,7 @@ internal static class TusBlobName
         tenant = null;
         fileId = null;
 
-        var root = blobPrefix.EnsureEndsWith('/');
+        var root = NormalizePrefix(blobPrefix);
 
         if (!blobName.StartsWith(root, StringComparison.Ordinal))
         {

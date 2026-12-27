@@ -434,6 +434,50 @@ public sealed class TusFileSystemCapacityTests : TestBase
         store.OwedScanCount.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_measure_reconcile_cooldown_on_monotonic_clock_when_wall_clock_steps_backward()
+    {
+        // given - wall clock jumps backward after initial scan while monotonic clock advances past the 1s cooldown
+        var clock = new SkewableTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var store = _Store(timeProvider: clock);
+
+        var ctx = new DefaultHttpContext();
+        _accessor.HttpContext = ctx;
+        (await _ReserveAsync(store, ctx, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+
+        // Simulate another host deleting the upload on a shared volume
+        File.Delete(Path.Combine(_root.FullName, fileId));
+        File.Delete(Path.Combine(_root.FullName, fileId + ".uploadlength"));
+
+        // Wall clock steps backward by 10 seconds (NTP jump), while monotonic time advances 2 seconds
+        clock.UtcNow -= TimeSpan.FromSeconds(10);
+        clock.AdvanceMonotonic(TimeSpan.FromSeconds(2));
+
+        // when - creating a 600-byte upload hits tracked refusal and should reconcile using monotonic elapsed time
+        var refusal = await _ReserveAsync(store, new DefaultHttpContext(), 600);
+
+        // then
+        refusal.Should().BeNull();
+        store.OwedScanCount.Should().Be(2);
+    }
+
+    private sealed class SkewableTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private long _timestamp = 1_000_000;
+
+        public DateTimeOffset UtcNow { get; set; } = start;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void AdvanceMonotonic(TimeSpan delta) => _timestamp += delta.Ticks;
+    }
+
     private sealed class FailingAfterBytesStream(int bytesBeforeThrow) : Stream
     {
         private int _sent;
