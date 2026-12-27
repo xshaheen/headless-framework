@@ -641,7 +641,7 @@ internal sealed class RelationalMonitoringApi(
         Argument.IsNotNullOrEmpty(query.CorrelationId);
         Argument.IsInclusiveBetween(query.Limit, 1, int.MaxValue - 1);
 
-        if (query.CorrelationId.Length > StoredCorrelation.MaxLength)
+        if (!StoredCorrelation.CanStore(query.CorrelationId))
         {
             return new MessageTraceResult { Published = [], Received = [] };
         }

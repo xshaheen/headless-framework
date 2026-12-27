@@ -63,11 +63,15 @@ internal static class RelationalMessageFilter
             where += ExactText(t.MessageId, "FilterMessageId");
         }
 
-        var correlationId = string.IsNullOrEmpty(query.CorrelationId) ? null : query.CorrelationId;
+        var rawCorrelationId = string.IsNullOrEmpty(query.CorrelationId) ? null : query.CorrelationId;
+        var correlationId =
+            rawCorrelationId is not null && StoredCorrelation.CanStore(rawCorrelationId) ? rawCorrelationId : null;
 
-        if (correlationId is not null)
+        if (rawCorrelationId is not null)
         {
-            where += ExactText(t.CorrelationId, "FilterCorrelation");
+            // An id no column can hold (too long, NUL, or unpaired surrogate) matches nothing without reaching the
+            // database as a parameter that PostgreSQL would reject or SQL Server would rewrite.
+            where += correlationId is not null ? ExactText(t.CorrelationId, "FilterCorrelation") : " AND 1 = 0";
         }
 
         if (query.FailureFingerprint is not null)

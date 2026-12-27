@@ -61,7 +61,7 @@ public sealed record MessageTraceRow
 
     /// <summary>
     /// Gets the causation id the message carries (<see cref="Headers.CausationId"/>), or <see langword="null"/> when it
-    /// has none or one longer than the store keeps.
+    /// has none or one the store cannot keep in its column.
     /// </summary>
     public string? CausationId { get; init; }
 

@@ -92,8 +92,8 @@ public sealed record MessageListQuery
     /// </summary>
     /// <remarks>
     /// A store keeps the id in a column of its own, indexed, so the match seeks instead of reading every row. It keeps
-    /// an id of at most 200 characters: a row whose id was longer, and a row written before the store kept the column,
-    /// is never found by this filter.
+    /// an id of at most 200 characters with no NUL character or unpaired UTF-16 surrogate: a row whose id does not
+    /// qualify, and a row written before the store kept the column, is never found by this filter.
     /// </remarks>
     public string? CorrelationId { get; init; }
 

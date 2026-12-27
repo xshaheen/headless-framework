@@ -955,13 +955,13 @@ internal sealed class BatchSubscribeExecutor(
             var succeeded = new List<MediumMessage>(results.Count);
             for (var i = 0; i < results.Count; i++)
             {
-                _RecordLease(run, results[i].IsApplied, keepLease: false);
                 if (results[i].IsApplied)
                 {
                     succeeded.Add(settlement.Completed[i]);
                 }
                 else
                 {
+                    _RecordLease(run, affected: false, keepLease: false);
                     logger.SkippingSuccessfulAlreadyTerminal(settlement.Completed[i].StorageId);
                 }
             }
