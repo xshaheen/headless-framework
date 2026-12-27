@@ -30,6 +30,7 @@ internal sealed class RequestSizeLimitMatcherPolicy : MatcherPolicy, IEndpointSe
 {
     // One guarded endpoint per routed endpoint, built on first match; weak, so a rebuilt data source frees the old ones.
     private readonly ConditionalWeakTable<Endpoint, Endpoint> _guarded = [];
+    private static readonly object _StreamFallbackLimitKey = new();
 
     // After every policy that chooses or wraps an endpoint, so the size check is the outermost one.
     public override int Order => 10_002;
@@ -55,8 +56,6 @@ internal sealed class RequestSizeLimitMatcherPolicy : MatcherPolicy, IEndpointSe
 
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
     {
-        var bodyBounded = false;
-
         for (var index = 0; index < candidates.Count; index++)
         {
             if (!candidates.IsValidCandidate(index))
@@ -66,30 +65,20 @@ internal sealed class RequestSizeLimitMatcherPolicy : MatcherPolicy, IEndpointSe
 
             var candidate = candidates[index];
 
-            if (candidate.Endpoint is not RouteEndpoint { RequestDelegate: not null } route)
+            if (candidate.Endpoint is RouteEndpoint { RequestDelegate: not null } route && _Limit(route) is { } limit)
             {
-                continue;
+                candidates.ReplaceEndpoint(index, _guarded.GetValue(route, _Guard), candidate.Values);
+
+                if (httpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is null or { IsReadOnly: true })
+                {
+                    httpContext.Request.Body = new RequestSizeLimitStream(httpContext.Request.Body, limit);
+                    httpContext.Items[_StreamFallbackLimitKey] = limit;
+                }
             }
 
-            if (_Limit(route) is not { } limit)
-            {
-                continue;
-            }
-
-            candidates.ReplaceEndpoint(index, _guarded.GetValue(route, _Guard), candidate.Values);
-
-            // More than one valid candidate ends as an ambiguous match, so the first one decides.
-            if (bodyBounded)
-            {
-                continue;
-            }
-
-            bodyBounded = true;
-
-            if (httpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is null or { IsReadOnly: true })
-            {
-                httpContext.Request.Body = new RequestSizeLimitStream(httpContext.Request.Body, limit);
-            }
+            // Routing picks the first valid candidate (tied best scores fail as ambiguous without running any
+            // candidate). A lower-priority candidate behind it must never wrap Request.Body for the winning endpoint.
+            break;
         }
 
         return Task.CompletedTask;
@@ -109,10 +98,25 @@ internal sealed class RequestSizeLimitMatcherPolicy : MatcherPolicy, IEndpointSe
         return new RouteEndpoint(
             context =>
             {
-                // The server's value wins when it has one: middleware may have changed it for this request.
-                var effective = context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { } feature
-                    ? feature.MaxRequestBodySize
-                    : limit;
+                var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+
+                long? effective;
+                if (
+                    context.Items.TryGetValue(_StreamFallbackLimitKey, out var fallback)
+                    && fallback is long fallbackLimit
+                )
+                {
+                    // Routing could not apply the endpoint's limit to the feature (absent or read-only); enforce the
+                    // stricter of the server's pre-routing limit and the endpoint's metadata limit.
+                    effective = feature?.MaxRequestBodySize is { } serverLimit
+                        ? Math.Min(serverLimit, fallbackLimit)
+                        : fallbackLimit;
+                }
+                else
+                {
+                    // The server's value wins when it has one: middleware may have changed it for this request.
+                    effective = feature is not null ? feature.MaxRequestBodySize : limit;
+                }
 
                 return context.Request.ContentLength > effective
                     ? Task.FromException(RequestSizeLimitStream.TooLarge(effective.Value))

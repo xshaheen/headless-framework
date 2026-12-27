@@ -30,6 +30,8 @@ public sealed class RequestSizeLimitTests : TestBase
     [InlineData("/raw", false)]
     [InlineData("/group/json", false)]
     [InlineData("/locked-feature", false)]
+    [InlineData("/locked-unread", true)]
+    [InlineData("/items/other", false)]
     [InlineData("/read-early", false)]
     public async Task should_answer_413_for_a_body_over_the_limit(string url, bool declaresLength)
     {
@@ -47,6 +49,11 @@ public sealed class RequestSizeLimitTests : TestBase
     // The endpoint's own metadata wins over its group's.
     [InlineData("/group/unlimited", true)]
     [InlineData("/group/unlimited", false)]
+    // A lower-priority limited fallback route must not wrap a higher-priority unlimited route.
+    [InlineData("/items/unlimited", true)]
+    [InlineData("/items/unlimited", false)]
+    [InlineData("/items/disabled", true)]
+    [InlineData("/items/disabled", false)]
     public async Task should_run_the_handler_for_a_body_the_limit_allows(string url, bool declaresLength)
     {
         await using var app = await _StartAsync();
@@ -109,7 +116,10 @@ public sealed class RequestSizeLimitTests : TestBase
         app.Use(
             (context, next) =>
             {
-                if (context.Request.Path.Equals("/locked-feature", StringComparison.Ordinal))
+                if (
+                    context.Request.Path.Equals("/locked-feature", StringComparison.Ordinal)
+                    || context.Request.Path.Equals("/locked-unread", StringComparison.Ordinal)
+                )
                 {
                     context.Features.Set<IHttpMaxRequestBodySizeFeature>(new LockedBodySizeFeature());
                 }
@@ -136,6 +146,10 @@ public sealed class RequestSizeLimitTests : TestBase
         var limit = new RequestSizeLimitAttribute(_Limit);
         app.MapPost("/json", (Item item) => item.Name).WithMetadata(limit);
         app.MapPost("/locked-feature", (Item item) => item.Name).WithMetadata(limit);
+        app.MapPost("/locked-unread", () => "ran").WithMetadata(limit);
+        app.MapPost("/items/unlimited", (Item item) => item.Name);
+        app.MapPost("/items/disabled", (Item item) => item.Name).WithMetadata(new DisableRequestSizeLimitAttribute());
+        app.MapPost("/items/{id}", (string id, Item item) => $"{id}:{item.Name}").WithMetadata(limit);
         app.MapPost("/raw", async (HttpRequest request, CancellationToken cancellationToken) =>
             {
                 using var reader = new StreamReader(request.Body);
