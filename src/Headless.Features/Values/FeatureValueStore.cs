@@ -105,7 +105,7 @@ internal sealed class FeatureValueStore(
     }
 
     /// <inheritdoc/>
-    public async Task SetAsync(
+    public Task SetAsync(
         string name,
         string value,
         string providerName,
@@ -113,26 +113,15 @@ internal sealed class FeatureValueStore(
         CancellationToken cancellationToken = default
     )
     {
-        _EnsureKey(providerName, providerKey, name);
+        Argument.IsNotNull(name);
+        Argument.IsNotNull(value);
 
-        var featureValue = await _repository
-            .FindAsync(name, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (featureValue is null)
-        {
-            featureValue = new FeatureValueRecord(guidGenerator.Create(), name, value, providerName, providerKey);
-            await _repository.InsertAsync(featureValue, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            featureValue.Value = value;
-            await _repository.UpdateAsync(featureValue, cancellationToken).ConfigureAwait(false);
-        }
-
-        await FeatureValueCacheInvalidation
-            .SyncOrRemoveThenThrowAsync(cache, _repository, [name], providerName, providerKey, logger)
-            .ConfigureAwait(false);
+        return SetAllAsync(
+            new Dictionary<string, string?>(1, StringComparer.Ordinal) { [name] = value },
+            providerName,
+            providerKey,
+            cancellationToken
+        );
     }
 
     /// <inheritdoc/>

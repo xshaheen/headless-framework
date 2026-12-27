@@ -93,13 +93,13 @@ Three built-in providers resolve a value, from lowest to highest priority: `Defa
 Place a custom provider with one of two calls. Both work whether they run before or after `AddHeadlessFeatures`:
 
 - `services.AddFeatureValueProvider<T>()` adds `T` above `Tenant`, so it has the highest priority of all. Among several such calls, the last one wins.
-- `services.AddFeatureValueProviderBelow<T, THigher>()` adds `T` directly below `THigher`. A read at `THigher` falls back to `T`, and a read at `T` falls back to the providers below it. For example, `AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>()` gives `Tenant`, `Plan`, `Edition`, `DefaultValue`. It moves a provider already in the chain, and throws `InvalidOperationException` when the feature options are first resolved if `THigher` is not in the chain.
+- `services.AddFeatureValueProviderBelow<T, THigher>()` adds `T` directly below `THigher`. A read at `THigher` falls back to `T`, and a read at `T` falls back to the providers below it. For example, `AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>()` gives `Tenant`, `Plan`, `Edition`, `DefaultValue`. It resolves chained placements regardless of registration order, moves a provider already in the chain, and throws `InvalidOperationException` when the feature options are first resolved if `THigher` is not in the chain or the placements form a cycle.
 
-`Tenant` and `Edition` resolve their key as the explicit provider key when you pass one (`GetForTenantAsync(name, tenantId)`), else the ambient tenant or its edition. Reads and writes use the same rule, so a value written for one tenant reads back for that tenant only.
+`Tenant` and `Edition` resolve their key as the explicit provider key when you pass one (`GetForTenantAsync(name, tenantId)`), else the ambient tenant or its edition. Reads with no resolved key return `null` (or empty) without querying storage and fall back. Writes, clears, and deletes with no resolved key throw `MissingTenantContextException` (`Tenant`) or `InvalidOperationException` (`Edition`).
 
 ### Edition resolution outside a request
 
-The `Edition` provider reads the edition of the ambient tenant. It takes the edition claim (`UserClaimTypes.EditionId`) from the current principal only when that principal belongs to the tenant: its `tenant_id` claim matches `ICurrentTenant.Id` or is absent (which also lets a host-only or single-tenant app carry per-user editions without a tenant), and the manager has not switched to another tenant for the call.
+The `Edition` provider reads the edition of the ambient tenant. It takes the edition claim (`UserClaimTypes.EditionId`) from an authenticated identity on the current principal only when that identity belongs to the tenant: its `tenant_id` claim matches `ICurrentTenant.Id` or is absent (which also lets a host-only or single-tenant app carry per-user editions without a tenant), and the manager has not switched to another tenant for the call. Unauthenticated identities are ignored.
 
 Otherwise, and whenever no principal exists (a job or a message consumer restores the tenant, not the principal, and a worker host registers no `ICurrentPrincipalAccessor`), the provider calls your `ITenantEditionResolver`, if you registered one:
 
@@ -663,7 +663,7 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 - Reads use a fresh context from `IDbContextFactory<TContext>` with `AsNoTracking()`. Writes commit through their own context, so they do not enlist in your outer transaction. Use `unit.Features` for that.
 - **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a feature read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - **SQLite.** Run `PRAGMA journal_mode=WAL;` once on the database file. Without it, every write, including the definitions `seed` saves, waits for the reads in progress on the file. See [SQLite in the kit](sql.md#sqlite-in-the-kit).
-- `CreatedAt` and `UpdatedAt` on each value row are stamped by the Headless audit save-processor on `SaveChanges`.
+- `CreatedAt` and `UpdatedAt` on each value row are stamped by the Headless audit save-processor on `HeadlessDbContext`, or from `TimeProvider` on a plain `DbContext`; detached updates preserve the stored `CreatedAt` on both.
 - Value uniqueness uses two filtered unique indexes, `(Name, ProviderName, ProviderKey)` where `ProviderKey` is not null and `(Name, ProviderName)` where it is null, so values without a key stay unique on databases that treat NULLs as distinct (PostgreSQL, SQLite).
 
 ---

@@ -59,10 +59,15 @@ public sealed class FeatureValueStoreConcurrentWriteTests : TestBase
         // given a first writer whose commit lets a second writer commit and update the cache before it returns
         var updates = 0;
         _repository
-            .UpdateAsync(Arg.Any<FeatureValueRecord>(), Arg.Any<CancellationToken>())
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(async call =>
             {
-                _storedValue = call.Arg<FeatureValueRecord>().Value;
+                _storedValue = call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(1).Single().Value;
 
                 if (Interlocked.Increment(ref updates) == 1)
                 {

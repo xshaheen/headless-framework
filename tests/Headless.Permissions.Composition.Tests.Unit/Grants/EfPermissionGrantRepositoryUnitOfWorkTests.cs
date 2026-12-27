@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Grants;
 
@@ -26,6 +27,7 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
     >
 {
     private readonly ICache<PermissionGrantCacheItem> _cache = Substitute.For<ICache<PermissionGrantCacheItem>>();
+    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
 
     private IPermissionGrantRepository Repository => Services.GetRequiredService<IPermissionGrantRepository>();
 
@@ -42,6 +44,7 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
             )
             .Returns(call => call.ArgAt<IDictionary<string, PermissionGrantCacheItem>>(0).Count);
 
+        services.AddSingleton<TimeProvider>(_clock);
         services.AddHeadlessPermissions(setup => setup.UseEntityFramework<GrantsDbContext>());
         services.AddSingleton(_cache);
     }
@@ -661,6 +664,47 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
             names,
             await Repository.GetListAsync(names, "Role", "admin", AbortToken)
         );
+    }
+
+    [Fact]
+    public async Task should_stamp_created_at_on_plain_db_context_inserts()
+    {
+        // given
+        await using var _ = await CreateOwnerAsync();
+        var t0 = _clock.GetUtcNow();
+        var grant = new PermissionGrantRecord(Guid.NewGuid(), "Orders.Edit", "Role", "admin", isGranted: true);
+
+        // when
+        await Repository.InsertAsync(grant, AbortToken);
+        var stored = await Repository.FindAsync("Orders.Edit", "Role", "admin", AbortToken);
+
+        // then
+        stored.Should().NotBeNull();
+        stored!.CreatedAt.Should().Be(t0);
+    }
+
+    [Theory]
+    [InlineData("Orders.Edit ")]
+    [InlineData("Orders\0Edit")]
+    public async Task should_reject_non_portable_permission_name_across_reads_and_writes(string invalidName)
+    {
+        // given
+        var badGrant = new PermissionGrantRecord(Guid.NewGuid(), invalidName, "Role", "admin", isGranted: true);
+
+        Func<Task>[] calls =
+        [
+            () => Repository.FindAsync(invalidName, "Role", "admin", AbortToken),
+            () => Repository.GetListAsync([invalidName], "Role", "admin", AbortToken),
+            () => Repository.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
+            () => Repository.InsertAsync(badGrant, AbortToken),
+            () => Repository.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentException>();
+        }
     }
 
     private PermissionGrantStore _Store()
