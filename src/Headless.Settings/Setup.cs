@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Settings;
 
@@ -288,9 +289,20 @@ public static class SetupSettings
         /*
          * You need to provide a storage implementation for `ISettingValueRecordRepository`
          */
-        services.TryAddSingleton<ISettingValueStore, SettingValueStore>();
+        // One resolution of the value cache, shared by the store and by storage providers that evict entries on a
+        // direct repository write; resolving it twice could hand them different instances.
+        services.TryAddSingleton(SettingValueCache.Create);
+        services.TryAddSingleton<ISettingValueStore>(static sp => new SettingValueStore(
+            sp.GetRequiredService<ISettingValueRecordRepository>(),
+            sp.GetRequiredService<ISettingDefinitionManager>(),
+            sp.GetRequiredService<IGuidGenerator>(),
+            sp.GetRequiredService<SettingValueCache>().Cache,
+            sp.GetRequiredService<IOptions<SettingManagementOptions>>(),
+            sp.GetRequiredService<ILogger<SettingValueStore>>()
+        ));
 
-        // SettingValueStore reads through ICache<SettingValueCacheItem>, and this package references only
+        // SettingValueStore reads through ICache<SettingValueCacheItem> (or, when SettingValueCacheName is set, a named
+        // cache from the same provider's ICacheProvider). This package references only
         // Headless.Caching.Abstractions — the open-generic ICache<> behind it ships in a provider package
         // the host installs. Without one the host starts clean and the first setting read throws.
         services.RequireRegisteredService<ICache<SettingValueCacheItem>>(

@@ -124,7 +124,7 @@ A non-generic scoped `Get*` helper returns the raw `string?`. A generic `Get*<T>
 
 ### Value caching
 
-Resolved values are cached in the registered `ICache` for `ValueCacheExpiration` (5 hours by default).
+Resolved values are cached in the registered `ICache`, or in the named cache `SettingManagementOptions.SettingValueCacheName` selects, for `ValueCacheExpiration` (5 hours by default).
 
 - A write through `ISettingManager`, the EF `ISettingValueRecordRepository`, or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
 - When a `unit.Settings` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `ISettingValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
@@ -470,6 +470,7 @@ Set them with `setup.ConfigureOptions()` (binding `Headless:Settings`), `setup.C
 | Option | Default | Notes |
 | --- | --- | --- |
 | `ValueCacheExpiration` | 5 hours | Lifetime of a cached value. Bounds how long a write that bypasses the cache stays invisible |
+| `SettingValueCacheName` | `null` | Named cache instance or role key that holds setting values. `null` or empty uses the default `ICache`, which stays required either way |
 | `IsDynamicSettingStoreEnabled` | `false` | Read definitions from the database. See [Static and dynamic definition stores](#static-and-dynamic-definition-stores) |
 | `SaveStaticSettingsToDatabase` | `true` | The `SettingDefinitions` seeder saves static definitions when the host seeds |
 | `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |

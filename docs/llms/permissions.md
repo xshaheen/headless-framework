@@ -123,7 +123,7 @@ Each provider returns one state per permission:
 
 ### Grant Store and Caching
 
-The grant store caches each grant status in the registered `ICache`, keyed by the current tenant id. A check for tenant A never returns a cached result for tenant B.
+The grant store caches each grant status in the registered `ICache`, or in the named cache `PermissionManagementOptions.PermissionGrantCacheName` selects, keyed by the current tenant id. A check for tenant A never returns a cached result for tenant B.
 
 - **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
 - **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
@@ -535,6 +535,7 @@ Configure with `setup.ConfigureOptions(...)` (also an `(options, IServiceProvide
 | Option | Default | Effect |
 | --- | --- | --- |
 | `GrantCacheExpiration` | 5 hours | How long a cached grant status lives. Bounds staleness after a write that bypasses the store |
+| `PermissionGrantCacheName` | `null` | Named cache instance or role key that holds grant statuses. `null` or empty uses the default `ICache`, which stays required either way |
 | `IsDynamicPermissionStoreEnabled` | `false` | Turns on the database-backed definition store |
 | `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |
 | `SaveStaticPermissionsToDatabase` | `true` | Whether the `PermissionDefinitions` seeder saves static definitions |
@@ -555,6 +556,9 @@ builder.Services.AddHeadlessPermissions(setup =>
     {
         options.IsDynamicPermissionStoreEnabled = true;
         options.PolicyNamePrefix = "permission:";
+
+        // Keep grant statuses in a named cache; null/empty uses the default ICache
+        options.PermissionGrantCacheName = null;
     });
     setup.UseEntityFramework<AppDbContext>();
 });

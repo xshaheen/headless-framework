@@ -201,12 +201,20 @@ public static class SetupPermissions
         /*
          * You need to provide a storage implementation for `IPermissionGrantRecordRepository`
          */
+        // This registration is the one resolution of the grant cache (the root ICache, or the named one
+        // PermissionGrantCacheName selects), shared by the store and by storage providers that evict entries on a
+        // direct repository write.
         // ICurrentTenant is a singleton over the ambient tenant, so it is resolved once rather than for every key.
         services.AddSingleton<ICache<PermissionGrantCacheItem>>(sp =>
         {
             var scope = new PermissionGrantCacheScope(sp.GetRequiredService<ICurrentTenant>());
 
-            return new ScopedCache<PermissionGrantCacheItem>(sp.GetRequiredService<ICache>(), scope.Get);
+            var options = sp.GetRequiredService<IOptions<PermissionManagementOptions>>().Value;
+            var cache = string.IsNullOrEmpty(options.PermissionGrantCacheName)
+                ? sp.GetRequiredService<ICache>()
+                : sp.GetRequiredService<ICacheProvider>().GetCache(options.PermissionGrantCacheName);
+
+            return new ScopedCache<PermissionGrantCacheItem>(cache, scope.Get);
         });
 
         // The requirement is the root ICache the tenant-scoped wrapper above delegates to, not
