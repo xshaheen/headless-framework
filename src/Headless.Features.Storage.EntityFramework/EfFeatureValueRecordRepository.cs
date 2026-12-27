@@ -423,7 +423,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
 
         var set = db.Set<FeatureValueRecord>();
         set.AddRange(inserted);
-        set.UpdateRange(updated);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
         set.RemoveRange(deleted);
 
         return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -486,7 +486,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         }
 
         set.AddRange(inserted);
-        set.UpdateRange(updated);
+        await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
         set.RemoveRange(deleted);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
