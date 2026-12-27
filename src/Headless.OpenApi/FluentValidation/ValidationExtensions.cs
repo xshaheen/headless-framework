@@ -174,27 +174,48 @@ internal static class ValidationExtensions
         return rule is { HasCondition: false, HasAsyncCondition: false };
     }
 
-    public static bool IsSupportedOpenApiNumeric(this object value)
+    public static bool IsSupportedOpenApiNumeric(this object? value)
     {
-        return value is int or long or float or double or decimal;
+        return value switch
+        {
+            byte or sbyte or short or ushort or int or uint or long or ulong or decimal => true,
+            float f => float.IsFinite(f),
+            double d => double.IsFinite(d),
+            _ => false,
+        };
     }
 
     /// <summary>
-    /// Reads a validator's bound as the decimal its rule spells: <c>GreaterThan(0.1)</c> publishes <c>0.1</c>.
+    /// Formats a validator's numeric bound in invariant JSON number text: <c>GreaterThan(0.1)</c> publishes
+    /// <c>0.1</c>, while finite floating-point bounds outside <see cref="decimal"/> range format directly without
+    /// overflowing.
     /// </summary>
-    public static decimal ToOpenApiNumber(this object value)
+    public static string ToOpenApiNumber(this object value)
     {
-        return (decimal)InvariantConvert.ChangeType(value, typeof(decimal));
+        return value switch
+        {
+            double d => _FormatFloatingPoint(d.ToString(CultureInfo.InvariantCulture), d == 0d),
+            float f => _FormatFloatingPoint(f.ToString(CultureInfo.InvariantCulture), f == 0f),
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "",
+        };
+    }
+
+    private static string _FormatFloatingPoint(string text, bool isZero)
+    {
+        return
+            decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var asDecimal)
+            && (asDecimal != 0m || isZero)
+            ? asDecimal.ToString(CultureInfo.InvariantCulture)
+            : text;
     }
 
     /// <summary>
     /// Writes a lower bound. OpenAPI 3.1 follows JSON Schema 2020-12, where <c>exclusiveMinimum</c> is itself the
     /// numeric bound, so an exclusive bound clears <c>minimum</c> rather than pairing with it.
     /// </summary>
-    public static void SetMinimum(this OpenApiSchema schema, decimal value, bool exclusive)
+    public static void SetMinimum(this OpenApiSchema schema, string bound, bool exclusive)
     {
-        var bound = value.ToString(CultureInfo.InvariantCulture);
-
         if (exclusive)
         {
             schema.Minimum = null;
@@ -208,10 +229,8 @@ internal static class ValidationExtensions
     }
 
     /// <summary>Writes an upper bound; see <see cref="SetMinimum"/> for the exclusive form.</summary>
-    public static void SetMaximum(this OpenApiSchema schema, decimal value, bool exclusive)
+    public static void SetMaximum(this OpenApiSchema schema, string bound, bool exclusive)
     {
-        var bound = value.ToString(CultureInfo.InvariantCulture);
-
         if (exclusive)
         {
             schema.Maximum = null;

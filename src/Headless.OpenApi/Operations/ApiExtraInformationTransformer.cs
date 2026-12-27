@@ -26,7 +26,7 @@ internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransfor
         foreach (var parameter in operation.Parameters?.OfType<OpenApiParameter>() ?? [])
         {
             var parameterDescription = description.ParameterDescriptions.FirstOrDefault(x =>
-                string.Equals(x.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
+                ApiParameterMatcher.Matches(x, parameter)
             );
 
             if (parameterDescription is null)

@@ -212,9 +212,24 @@ internal sealed class FormPart
 
     private static PropertyInfo? _FindProperty(Type type, string name)
     {
-        return Array.Find(type.GetProperties(BindingFlags.Public | BindingFlags.Instance), property =>
-            string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
-        );
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+
+        return Array.Find(properties, property =>
+            string.Equals(_GetModelName(property), name, StringComparison.OrdinalIgnoreCase)
+        ) ?? Array.Find(properties, property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? _GetModelName(PropertyInfo property)
+    {
+        foreach (var attribute in property.GetCustomAttributes(inherit: true))
+        {
+            if (attribute is IModelNameProvider { Name: { Length: > 0 } modelName })
+            {
+                return modelName;
+            }
+        }
+
+        return null;
     }
 
     // A JSON body lists every non-nullable member as required, an oblivious one included, so a form part does too.
