@@ -127,6 +127,224 @@ public sealed class WebPushNotificationServiceTests : TestBase
     }
 
     [Theory]
+    [InlineData(0, "0")]
+    [InlineData(1, "1")]
+    [InlineData(500, "1")]
+    [InlineData(1500, "2")]
+    public async Task should_round_positive_sub_second_time_to_live_up_to_whole_seconds(
+        int milliseconds,
+        string expectedTtl
+    )
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.Created));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        var response = await service.SendToDeviceAsync(
+            subscription.Json,
+            new PushNotificationRequest
+            {
+                Title = "Hello",
+                Body = "World",
+                TimeToLive = TimeSpan.FromMilliseconds(milliseconds),
+            },
+            AbortToken
+        );
+
+        response.IsSucceeded().Should().BeTrue();
+        handler.Requests.Should().ContainSingle().Subject.Ttl.Should().Be(expectedTtl);
+    }
+
+    [Fact]
+    public async Task should_classify_http_408_request_timeout_as_transient_rather_than_invalid_payload()
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.RequestTimeout));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        var response = await service.SendToDeviceAsync(
+            subscription.Json,
+            new PushNotificationRequest { Title = "Hello", Body = "World" },
+            AbortToken
+        );
+
+        response.IsFailed().Should().BeTrue();
+        response.FailureKind.Should().Be(PushFailureKind.Transient);
+    }
+
+    [Fact]
+    public async Task should_propagate_object_disposed_exception_when_sending_on_a_disposed_service()
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        var handler = new FakeWebPushHttpHandler(static _ => new HttpResponseMessage(HttpStatusCode.Created));
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler);
+
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        ((IDisposable)service).Dispose();
+
+        var single = async () =>
+            await service.SendToDeviceAsync(
+                subscription.Json,
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+        var multicast = async () =>
+            await service.SendMulticastAsync(
+                [subscription.Json],
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+
+        await single.Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await multicast.Should().ThrowExactlyAsync<ObjectDisposedException>();
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, PushFailureKind.RateLimited)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, PushFailureKind.Transient)]
+    public async Task should_skip_in_process_retry_when_retry_after_exceeds_max_wait(
+        HttpStatusCode statusCode,
+        PushFailureKind expectedKind
+    )
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        var handler = new FakeWebPushHttpHandler(_ =>
+        {
+            var msg = new HttpResponseMessage(statusCode);
+            msg.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(60));
+
+            return msg;
+        });
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler, configureResilience: resilience =>
+        {
+            resilience.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(100);
+            resilience.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(200);
+        });
+
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        var response = await service.SendToDeviceAsync(
+            subscription.Json,
+            new PushNotificationRequest { Title = "Hello", Body = "World" },
+            AbortToken
+        );
+
+        response.IsFailed().Should().BeTrue();
+        response.FailureKind.Should().Be(expectedKind);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_skip_in_process_retry_when_retry_after_http_date_exceeds_max_wait_or_lacks_date_header()
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        var now = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        // Long Retry-After date relative to response Date header
+        var longDateHandler = new FakeWebPushHttpHandler(_ =>
+        {
+            var msg = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            msg.Headers.Date = now;
+            msg.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(now.AddSeconds(60));
+
+            return msg;
+        });
+        await using var longDateProvider = WebPushTestRig.CreateServiceProvider(
+            longDateHandler,
+            configureResilience: resilience =>
+            {
+                resilience.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(100);
+                resilience.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(200);
+            }
+        );
+
+        var longDateResponse = await longDateProvider
+            .GetRequiredService<IPushNotificationService>()
+            .SendToDeviceAsync(
+                subscription.Json,
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+
+        longDateResponse.IsFailed().Should().BeTrue();
+        longDateResponse.FailureKind.Should().Be(PushFailureKind.RateLimited);
+        longDateHandler.Requests.Should().ContainSingle();
+
+        // Retry-After date with no Date header (unknown wait)
+        var missingDateHandler = new FakeWebPushHttpHandler(_ =>
+        {
+            var msg = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            msg.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(now.AddSeconds(60));
+
+            return msg;
+        });
+        await using var missingDateProvider = WebPushTestRig.CreateServiceProvider(
+            missingDateHandler,
+            configureResilience: resilience =>
+            {
+                resilience.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(100);
+                resilience.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(200);
+            }
+        );
+
+        var missingDateResponse = await missingDateProvider
+            .GetRequiredService<IPushNotificationService>()
+            .SendToDeviceAsync(
+                subscription.Json,
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+
+        missingDateResponse.IsFailed().Should().BeTrue();
+        missingDateResponse.FailureKind.Should().Be(PushFailureKind.Transient);
+        missingDateHandler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_honor_short_retry_after_http_date_relative_to_response_date_even_when_server_clock_is_ahead()
+    {
+        using var subscription = WebPushTestRig.CreateSubscription();
+        // Server clock is decades ahead of local UTC, but Retry-After is only 1ms after the response Date header.
+        var serverNow = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var attempts = 0;
+
+        var handler = new FakeWebPushHttpHandler(_ =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                var msg = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                msg.Headers.Date = serverNow;
+                msg.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                    serverNow.AddMilliseconds(1)
+                );
+
+                return msg;
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        });
+
+        await using var provider = WebPushTestRig.CreateServiceProvider(handler, configureResilience: resilience =>
+        {
+            resilience.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(250);
+            resilience.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(500);
+        });
+
+        var response = await provider
+            .GetRequiredService<IPushNotificationService>()
+            .SendToDeviceAsync(
+                subscription.Json,
+                new PushNotificationRequest { Title = "Hello", Body = "World" },
+                AbortToken
+            );
+
+        response.IsSucceeded().Should().BeTrue();
+        handler.Requests.Should().HaveCount(2);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.Gone)]
     public async Task should_return_unregistered_without_retry_for_404_and_410(HttpStatusCode statusCode)

@@ -526,6 +526,23 @@ public sealed class FcmMessageSenderTests : TestBase
         await action.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_refuse_sends_after_dispose_without_initializing_a_firebase_app()
+    {
+        // given a sender disposed before its first send
+        var sender = _CreateSender();
+        sender.Dispose();
+
+        // when
+        var single = async () => await sender.SendAsync(_Message, FcmTarget.Token("fid-1"), AbortToken);
+        var batch = async () => await sender.SendBatchAsync(_Message, ["fid-1"], AbortToken);
+
+        // then
+        await single.Should().ThrowExactlyAsync<ObjectDisposedException>();
+        await batch.Should().ThrowExactlyAsync<ObjectDisposedException>();
+        _http.Requests.Should().BeEmpty();
+    }
+
     private FcmMessageSender _CreateSender(Action<FirebaseOptions>? configure = null)
     {
         return _rig.CreateSender(configure);

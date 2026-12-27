@@ -214,6 +214,125 @@ public sealed class ApnsTokenSourceTests : TestBase
         await act.Should().ThrowExactlyAsync<ObjectDisposedException>();
     }
 
+    [Fact]
+    public async Task should_measure_refresh_and_remint_ages_monotonically_across_wall_clock_steps()
+    {
+        // given
+        var clock = new SteppingTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
+        using var source = new ApnsTokenSource(clock);
+        var options = _CreateOptions();
+        var first = await source.GetTokenAsync(options, AbortToken);
+
+        // when - wall clock jumps forward 60 minutes while monotonic time advances only 5 minutes
+        clock.StepWallClock(TimeSpan.FromMinutes(60));
+        clock.AdvanceMonotonic(TimeSpan.FromMinutes(5));
+        var afterForwardWallStep = await source.GetTokenAsync(options, AbortToken);
+        var afterEarlyInvalidation = await source.InvalidateAsync(options, first.Generation, AbortToken);
+
+        // then - monotonic age is still 5 minutes, so neither refresh nor re-mint fires
+        afterForwardWallStep.Should().BeSameAs(first);
+        afterEarlyInvalidation.Should().BeSameAs(first);
+
+        // when - wall clock steps backward 90 minutes while monotonic time reaches 20 minutes
+        clock.StepWallClock(TimeSpan.FromMinutes(-90));
+        clock.AdvanceMonotonic(TimeSpan.FromMinutes(15));
+        var reminted = await source.InvalidateAsync(options, first.Generation, AbortToken);
+
+        // then - monotonic age reached 20 minutes, so invalidation re-mints despite backward wall-clock jump
+        reminted.Generation.Should().BeGreaterThan(first.Generation);
+        reminted.Value.Should().NotBe(first.Value);
+
+        // when - wall clock stays behind while monotonic time reaches 50 minutes after re-mint
+        clock.StepWallClock(TimeSpan.FromMinutes(-30));
+        clock.AdvanceMonotonic(TimeSpan.FromMinutes(50));
+        var refreshed = await source.GetTokenAsync(options, AbortToken);
+
+        // then - monotonic age reached 50 minutes, so scheduled refresh fires
+        refreshed.Generation.Should().BeGreaterThan(reminted.Generation);
+        refreshed.Value.Should().NotBe(reminted.Value);
+    }
+
+    [Fact]
+    public async Task should_complete_in_flight_mint_cleanly_when_disposed_concurrently()
+    {
+        // given
+        ApnsTokenSource? source = null;
+        Task? disposeTask = null;
+        var triggered = 0;
+        var probeOptions = new ApnsOptions { BundleId = "com.example.probe" };
+
+        var clock = new SteppingTimeProvider(
+            new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero),
+            onGetUtcNow: () =>
+            {
+                if (Interlocked.Exchange(ref triggered, 1) != 0)
+                {
+                    return;
+                }
+
+                // Start Dispose on another thread once minting is in progress. Probing with incomplete options hits
+                // Ensure.NotDisposed before any key creation or mint, so it throws ArgumentException until Dispose
+                // sets _disposed and then throws ObjectDisposedException without re-entering _Mint.
+                disposeTask = Task.Run(() => source!.Dispose(), AbortToken);
+
+                while (true)
+                {
+                    AbortToken.ThrowIfCancellationRequested();
+
+                    try
+                    {
+                        _ = source!.GetTokenAsync(probeOptions, AbortToken);
+                    }
+                    catch (ArgumentException)
+                    {
+                        Thread.Yield();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                }
+
+                // Invoke idempotent Dispose on this thread so an unsynchronized implementation completes disposal of
+                // Key and Gate before SignData runs, while the synchronized one returns immediately.
+                source!.Dispose();
+            }
+        );
+
+        source = new ApnsTokenSource(clock);
+        var options = _CreateOptions();
+
+        // when
+        var minted = await source.GetTokenAsync(options, AbortToken);
+        await disposeTask!;
+
+        // then
+        minted.Value.Should().NotBeNullOrWhiteSpace();
+        var afterDispose = async () => await source.GetTokenAsync(options, AbortToken);
+        await afterDispose.Should().ThrowExactlyAsync<ObjectDisposedException>();
+    }
+
+    private sealed class SteppingTimeProvider(DateTimeOffset initialUtcNow, Action? onGetUtcNow = null) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = initialUtcNow;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            onGetUtcNow?.Invoke();
+
+            return _utcNow;
+        }
+
+        public override long GetTimestamp() => Volatile.Read(ref _timestamp);
+
+        public void StepWallClock(TimeSpan delta) => _utcNow += delta;
+
+        public void AdvanceMonotonic(TimeSpan delta) => Interlocked.Add(ref _timestamp, delta.Ticks);
+    }
+
     private ApnsOptions _CreateOptions()
     {
         return new ApnsOptions

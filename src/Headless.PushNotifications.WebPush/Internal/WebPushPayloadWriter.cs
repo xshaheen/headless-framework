@@ -21,7 +21,10 @@ internal static class WebPushPayloadWriter
         var topic = _ValidateTopic(request.CollapseKey, nameof(request));
         var urgency = _MapUrgency(request.Priority, options.DefaultUrgency);
         var ttl = request.TimeToLive ?? options.DefaultTimeToLive;
-        var ttlSeconds = ((long)ttl.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+        // RFC 8030 TTL: 0 means deliver immediately without buffering (rejected by WNS with 400); only an explicit
+        // TimeSpan.Zero emits 0, while positive sub-second durations round up to whole seconds.
+        var ttlValue = ttl == TimeSpan.Zero ? 0L : Math.Max(1L, (long)Math.Ceiling(ttl.TotalSeconds));
+        var ttlSeconds = ttlValue.ToString(CultureInfo.InvariantCulture);
 
         var buffer = new ArrayBufferWriter<byte>(256);
 

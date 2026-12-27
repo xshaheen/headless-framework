@@ -37,6 +37,13 @@ public static class SetupWebPushNotifications
 {
     internal const string HttpClientName = "Headless:WebPush";
 
+    // Longest Retry-After delay waited in-process; longer delays return RateLimited/Transient immediately so callers
+    // can schedule a later retry instead of stalling into TotalRequestTimeout and becoming Unknown.
+    internal static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(5);
+
+    // Worst case under defaults: 3 attempts of 10s plus 2 waits of at most MaxRetryAfter = 40s.
+    private static readonly TimeSpan _TotalRequestTimeout = TimeSpan.FromSeconds(45);
+
     extension(HeadlessPushNotificationsSetupBuilder setup)
     {
         /// <summary>
@@ -190,6 +197,9 @@ public static class SetupWebPushNotifications
                     ? primaryHandlerFactory(serviceProvider)
                     : CreatePrimaryHandler(serviceProvider, name)
             )
+            // PooledConnectionLifetime (15 min) already rotates DNS/connections on the primary handler; keeping the
+            // handler lifetime infinite avoids 2-minute handler churn and repeated meter instrument creation.
+            .SetHandlerLifetime(Timeout.InfiniteTimeSpan)
             // The factory's default loggers write the request URI, which is a push subscription capability URL.
             .RemoveAllLoggers()
             // Declaring Unsafe removes any host-wide default resilience handler first; _ConfigureResilience then
@@ -246,10 +256,15 @@ public static class SetupWebPushNotifications
     )
     {
         options.Retry.MaxRetryAttempts = 2;
+        options.Retry.MaxDelay = MaxRetryAfter;
         options.Retry.BackoffType = DelayBackoffType.Exponential;
         options.Retry.UseJitter = true;
-        options.Retry.ShouldRetryAfterHeader = true;
+        // Use a custom DelayGenerator instead of ShouldRetryAfterHeader so both gating and delay computation read
+        // HTTP-date Retry-After headers relative to the response's Date header and never exceed MaxRetryAfter.
+        options.Retry.ShouldRetryAfterHeader = false;
+        options.Retry.DelayGenerator = static args => ValueTask.FromResult(_GetRetryAfterDelay(args.Outcome));
         options.Retry.ShouldHandle = static args => ValueTask.FromResult(_IsTransientFault(args.Outcome));
+        options.TotalRequestTimeout.Timeout = _TotalRequestTimeout;
 
         // Web Push sends to multiple independent push-service origins (Google, Mozilla, Apple, etc.) through one
         // client, so a shared circuit breaker would trip healthy origins when one push service degrades. Disable it
@@ -271,8 +286,54 @@ public static class SetupWebPushNotifications
 
         if (outcome.Exception is null && outcome.Result is { } response)
         {
-            return response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+            return !_ExceedsMaxRetryAfter(response)
+                && (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500);
         }
+
+        return false;
+    }
+
+    private static bool _ExceedsMaxRetryAfter(HttpResponseMessage response)
+    {
+        return _TryGetRetryAfterDelay(response, out var delay) && delay > MaxRetryAfter;
+    }
+
+    private static TimeSpan? _GetRetryAfterDelay(Outcome<HttpResponseMessage> outcome)
+    {
+        if (
+            outcome.Exception is null
+            && outcome.Result is { } response
+            && _TryGetRetryAfterDelay(response, out var delay)
+            && delay > TimeSpan.Zero
+        )
+        {
+            return delay <= MaxRetryAfter ? delay : MaxRetryAfter;
+        }
+
+        return null;
+    }
+
+    private static bool _TryGetRetryAfterDelay(HttpResponseMessage response, out TimeSpan delay)
+    {
+        var header = response.Headers.RetryAfter;
+
+        if (header?.Delta is { } delta)
+        {
+            delay = delta;
+
+            return true;
+        }
+
+        if (header?.Date is { } date)
+        {
+            // Measured against the response's own Date header so a skewed local clock cannot shorten or stretch the
+            // wait. A date without a Date header is an unknown wait, which skips in-process retry.
+            delay = response.Headers.Date is { } sentAt ? date - sentAt : TimeSpan.MaxValue;
+
+            return true;
+        }
+
+        delay = default;
 
         return false;
     }
@@ -380,13 +441,24 @@ public static class SetupWebPushNotifications
     private sealed class SuppressedHttpMeterFactory : IMeterFactory
     {
         internal static readonly SuppressedHttpMeterFactory Instance = new();
+        private static readonly Meter _Meter = _CreateDisposedMeter();
 
         public Meter Create(MeterOptions options)
         {
-            return new Meter("Headless.PushNotifications.WebPush.SuppressedHttp");
+            return _Meter;
         }
 
         public void Dispose() { }
+
+        private static Meter _CreateDisposedMeter()
+        {
+            // Disposing the shared meter once causes Meter.Create* calls to no-op on Instrument.Publish, preventing
+            // both instrument accumulation across handler lifetimes and wildcard MeterListener exposure of server.address.
+            var meter = new Meter("Headless.PushNotifications.WebPush.SuppressedHttp");
+            meter.Dispose();
+
+            return meter;
+        }
     }
 }
 

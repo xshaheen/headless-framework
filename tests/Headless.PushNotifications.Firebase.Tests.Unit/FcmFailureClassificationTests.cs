@@ -234,6 +234,60 @@ public sealed class FcmFailureClassificationTests : TestBase
     }
 
     [Fact]
+    public async Task should_classify_http_408_without_rpc_status_as_retryable_server_error()
+    {
+        // given a 408 Request Timeout from an intermediary with no google.rpc payload
+        _rig.Http.Responder = static (_, _) =>
+            Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.RequestTimeout)
+                {
+                    Content = new StringContent("request timeout", Encoding.UTF8, "text/plain"),
+                }
+            );
+        var sender = _rig.CreateSender(o => o.Retry.MaxAttempts = 0);
+
+        // when
+        var single = await sender.SendAsync(_Message, FcmTarget.Token("fid-1"), AbortToken);
+        var batch = await sender.SendBatchAsync(_Message, ["fid-2"], AbortToken);
+
+        // then
+        foreach (var result in batch.Prepend(single))
+        {
+            result.Response.IsFailed().Should().BeTrue();
+            result.FailureKind.Should().Be(FcmFailureKind.ServerError);
+            result.Response.FailureKind.Should().Be(PushFailureKind.Transient);
+            result.IsRetryable.Should().BeTrue();
+        }
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MovedPermanently)]
+    [InlineData(HttpStatusCode.Found)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    public async Task should_classify_unexpected_3xx_response_as_transport_rather_than_payload(HttpStatusCode status)
+    {
+        // given an unfollowed 3xx response from an intermediary without a google.rpc payload
+        _rig.Http.Responder = (_, _) =>
+            Task.FromResult(
+                new HttpResponseMessage(status) { Content = new StringContent("redirect", Encoding.UTF8, "text/plain") }
+            );
+        var sender = _rig.CreateSender(o => o.Retry.MaxAttempts = 0);
+
+        // when
+        var single = await sender.SendAsync(_Message, FcmTarget.Token("fid-1"), AbortToken);
+        var batch = await sender.SendBatchAsync(_Message, ["fid-2"], AbortToken);
+
+        // then
+        foreach (var result in batch.Prepend(single))
+        {
+            result.Response.IsFailed().Should().BeTrue();
+            result.FailureKind.Should().Be(FcmFailureKind.Transport);
+            result.Response.FailureKind.Should().Be(PushFailureKind.Unknown);
+            result.IsRetryable.Should().BeTrue();
+        }
+    }
+
+    [Fact]
     public async Task should_classify_a_timeout_as_a_retryable_transport_failure_without_an_error_code()
     {
         // given an HttpClient timeout, which the SDK neither retries nor wraps

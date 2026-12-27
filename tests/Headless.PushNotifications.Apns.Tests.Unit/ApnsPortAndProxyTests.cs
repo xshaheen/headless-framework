@@ -175,6 +175,37 @@ public sealed class ApnsPortAndProxyTests : TestBase
         // then
         seen.Should().NotBeNull();
         seen!.Proxy.Should().BeNull();
+        seen.AllowAutoRedirect.Should().BeFalse();
+        seen.UseCookies.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_follow_http_redirects_on_send()
+    {
+        // given
+        await using var server = await FakeApnsServer.StartAsync(AbortToken);
+        server.Responder = r =>
+            string.Equals(r.Path, "/redirected", StringComparison.Ordinal)
+                ? FakeApnsReply.Ok
+                : new FakeApnsReply(
+                    307,
+                    Headers: new Dictionary<string, string>(StringComparer.Ordinal) { ["Location"] = "/redirected" }
+                );
+        await using var provider = server.CreateProvider();
+        var service = provider.GetRequiredService<IApnsPushNotificationService>();
+
+        // when
+        var result = await service.SendAsync(
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+            AbortToken
+        );
+
+        // then
+        result.Response.IsFailed().Should().BeTrue();
+        result.StatusCode.Should().Be(HttpStatusCode.TemporaryRedirect);
+        result.FailureKind.Should().Be(ApnsFailureKind.Transport);
+        server.Requests.Should().ContainSingle();
     }
 
     [Fact]
