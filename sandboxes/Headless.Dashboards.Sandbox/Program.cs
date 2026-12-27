@@ -17,6 +17,7 @@ using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.Notifications;
 using Headless.RateLimiting;
+using Headless.Reliability;
 using Headless.Sequences;
 using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
@@ -182,6 +183,8 @@ builder.Services.AddHeadlessBlobs(setup =>
 builder.Services.AddHeadlessJobs(options =>
 {
     options.AddModule<Headless.Dashboards.Sandbox.JobsModule>();
+    // The sandbox jobs fail on purpose, so a failure stays on the board instead of retrying.
+    options.DefaultFailurePolicy<NoRetryFailurePolicy>();
     options.ConfigureScheduler(scheduler =>
     {
         // Short cadences so each dashboard state shows within seconds of a scenario call.

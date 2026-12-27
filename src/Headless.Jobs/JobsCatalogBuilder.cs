@@ -120,11 +120,13 @@ public sealed class JobsCatalogBuilder
     /// <param name="runOnly">The host's <c>RunOnly</c> entries.</param>
     /// <param name="configuration">The configuration whose <c>Headless:Jobs:Jobs</c> section tunes jobs, if any.</param>
     /// <param name="defaultFailurePolicy">
-    /// The failure policy of a job that neither declares nor tunes one, or <see langword="null"/> for no retries.
+    /// The failure policy of a job that neither declares nor tunes one, or <see langword="null"/> when the host sets no
+    /// default, which makes every such job an error.
     /// </param>
     /// <exception cref="InvalidOperationException">
     /// Two modules declare one identity, argument type, or job type; tuning or configuration names an unknown job or
-    /// carries an invalid value; a declared failure policy is null or invalid; or a <c>RunOnly</c> entry matches no
+    /// carries an invalid value; a declared failure policy is null or invalid; a job has no failure policy from its
+    /// declaration, its tuning, or the host default; or a <c>RunOnly</c> entry matches no
     /// registered job.
     /// </exception>
     internal JobFunctionRegistry Build(
@@ -209,12 +211,11 @@ public sealed class JobsCatalogBuilder
             _ApplyConfiguration(configuration, functions, descriptors, policyOverrides, configuredTimeouts, errors);
         }
 
-        var hostDefaultFailurePolicy = defaultFailurePolicy ?? FailurePolicyDefinition.None;
         var failurePolicies = _ResolveFailurePolicies(
             functions,
             tunedPolicies,
             policyOverrides,
-            hostDefaultFailurePolicy,
+            defaultFailurePolicy,
             errors
         );
         var executionTimeouts = _ResolveExecutionTimeouts(
@@ -255,7 +256,7 @@ public sealed class JobsCatalogBuilder
             ClusterConcurrency = JobsClusterConcurrency.Create(frozenFunctions),
             OptionsByFunction = options.ToFrozenDictionary(StringComparer.Ordinal),
             FailurePolicies = failurePolicies.ToFrozenDictionary(StringComparer.Ordinal),
-            DefaultFailurePolicy = hostDefaultFailurePolicy,
+            DefaultFailurePolicy = defaultFailurePolicy ?? FailurePolicyDefinition.None,
             ExecutionTimeouts = executionTimeouts.ToFrozenDictionary(StringComparer.Ordinal),
             DefaultExecutionTimeout = defaultExecutionTimeout,
         };
@@ -325,28 +326,59 @@ public sealed class JobsCatalogBuilder
     /// <summary>
     /// Resolves one failure policy per job: the tuned policy, else the declared one, else the host default, then the
     /// configured numeric overrides. The declared factory runs for every job, even a tuned one, so a broken declaration
-    /// fails startup on every host instead of only on hosts that do not tune it.
+    /// fails startup on every host instead of only on hosts that do not tune it. A job with none of the three is an
+    /// error even when configuration sets its numbers: configuration adjusts a policy and cannot state one.
     /// </summary>
     private Dictionary<string, FailurePolicyDefinition> _ResolveFailurePolicies(
         Dictionary<string, JobFunctionRegistration> functions,
         Dictionary<string, FailurePolicyDefinition> tunedPolicies,
         List<ConfiguredFailurePolicy> policyOverrides,
-        FailurePolicyDefinition defaultFailurePolicy,
+        FailurePolicyDefinition? defaultFailurePolicy,
         List<string> errors
     )
     {
         var resolved = new Dictionary<string, FailurePolicyDefinition>(StringComparer.Ordinal);
+        List<string>? undecided = null;
         foreach (var (identity, registration) in functions)
         {
             var declared = _BuildDeclaredFailurePolicy(identity, registration, errors);
-            resolved[identity] = tunedPolicies.GetValueOrDefault(identity) ?? declared ?? defaultFailurePolicy;
+            var policy = tunedPolicies.GetValueOrDefault(identity) ?? declared ?? defaultFailurePolicy;
+
+            if (policy is not null)
+            {
+                resolved[identity] = policy;
+            }
+            else if (registration.FailurePolicy is null)
+            {
+                // A declared policy that did not build has its own error already.
+                (undecided ??= []).Add(identity);
+            }
+        }
+
+        if (undecided is not null)
+        {
+            undecided.Sort(StringComparer.Ordinal);
+            var jobs = string.Join(", ", undecided.Select(identity => $"'{identity}' in '{_SourceOf(identity)}'"));
+            errors.Add(
+                $"These jobs have no failure policy: {jobs}. State one with [Job(..., FailurePolicy = typeof(TPolicy))] "
+                    + "on the job, with Tune(identity, job => job.FailurePolicy<TPolicy>()) on the host, or for every "
+                    + "such job with options.DefaultFailurePolicy<TPolicy>() in AddHeadlessJobs. For a job that must "
+                    + $"not retry, TPolicy is {nameof(NoRetryFailurePolicy)}. {TuningConfigurationSection} "
+                    + "configuration only adjusts a policy."
+            );
         }
 
         foreach (var (identity, path, overrides) in policyOverrides)
         {
+            // Whether the numbers are valid depends on the policy they adjust, and a job without one has its error above.
+            if (!resolved.TryGetValue(identity, out var policy))
+            {
+                continue;
+            }
+
             try
             {
-                resolved[identity] = resolved[identity].With(overrides);
+                resolved[identity] = policy.With(overrides);
             }
             catch (ArgumentException exception)
             {

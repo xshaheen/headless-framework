@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -368,6 +369,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                 [TimeoutFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     ExecutionTimeout = TimeSpan.FromMilliseconds(400),
@@ -445,6 +447,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                 [FailFastFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     ExecutionTimeout = TimeSpan.FromMilliseconds(400),
@@ -465,6 +468,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                 [LongStepFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     ExecutionTimeout = TimeSpan.FromSeconds(1),
@@ -485,6 +489,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                 [ClusteredFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     ClusterMaxConcurrency = 1,
@@ -509,6 +514,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                 [NoTimeoutFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(NoTimeoutJob),

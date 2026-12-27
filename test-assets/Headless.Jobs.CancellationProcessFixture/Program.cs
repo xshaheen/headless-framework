@@ -3,6 +3,7 @@
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Hosting;
+using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -100,7 +101,7 @@ internal static class Program
     }
 }
 
-[Job(Program.FunctionName)]
+[Job(Program.FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class CancellationProcessJob : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)

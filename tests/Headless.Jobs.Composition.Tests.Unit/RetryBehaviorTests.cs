@@ -455,6 +455,7 @@ public sealed class RetryBehaviorTests : TestBase
                 [descriptor.FunctionName] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (_, _, _) => Task.CompletedTask,
                     MaxConcurrency = 0,
