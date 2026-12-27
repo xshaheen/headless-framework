@@ -330,41 +330,28 @@ internal sealed class RetentionCommand : IHostCommand
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            var probe = probesForNames.First(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (probe.ActivationFailed && probe.Error is not null)
+            {
+                namedOutcomes.Add(runner.RecordFailure(probe.Name, probe.Error, TimeSpan.Zero));
+                continue;
+            }
+
             if (budget.Token.IsCancellationRequested)
             {
                 namedOutcomes.Add(
-                    new RetentionTargetOutcome
-                    {
-                        Name = name,
-                        Status = RetentionTargetStatus.Failed,
-                        Duration = TimeSpan.Zero,
-                        Error = new TimeoutException("The timeout elapsed before this retention target started."),
-                    }
+                    runner.RecordFailure(
+                        probe.Name,
+                        new TimeoutException("The timeout elapsed before this retention target started."),
+                        TimeSpan.Zero
+                    )
                 );
                 continue;
             }
 
-            var started = Stopwatch.GetTimestamp();
-            try
-            {
-                namedOutcomes.Add(await runner.RunAsync(name, budget.Token).ConfigureAwait(false));
-            }
-            catch (OperationCanceledException ex)
-                when (!cancellationToken.IsCancellationRequested && budget.Token.IsCancellationRequested)
-            {
-                namedOutcomes.Add(
-                    new RetentionTargetOutcome
-                    {
-                        Name = name,
-                        Status = RetentionTargetStatus.Failed,
-                        Duration = Stopwatch.GetElapsedTime(started),
-                        Error = new TimeoutException(
-                            "The timeout elapsed while this retention target was running.",
-                            ex
-                        ),
-                    }
-                );
-            }
+            namedOutcomes.Add(
+                await runner.RunWithBudgetAsync(probe.Name, budget.Token, cancellationToken).ConfigureAwait(false)
+            );
         }
 
         await context

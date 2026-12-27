@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -283,6 +284,135 @@ public sealed class RunHeadlessRetentionTests : TestBase
         list.ExitCode.Should().Be(HostCommandExitCodes.Failure);
         list.StandardOutput.Should().Contain("broken.enabled").And.Contain("Error");
         list.StandardOutput.Should().Contain("enabled.store").And.Contain("Enabled");
+    }
+
+    [Fact]
+    public async Task should_report_failed_row_instead_of_throwing_when_named_target_fails_di_activation()
+    {
+        // when — target both a healthy target and a target whose constructor throws
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddRetentionTarget<EnabledTarget>();
+                builder.Services.AddRetentionTarget<ThrowingConstructorTarget>();
+            },
+            ["retention", "run", "--target", "enabled.store", "--target", nameof(ThrowingConstructorTarget)],
+            AbortToken
+        );
+
+        // then — healthy target row is preserved and broken target reports Failed with its activation exception
+        run.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        run.StandardOutput.Should().Contain("enabled.store").And.Contain("Succeeded").And.Contain("12");
+        run.StandardOutput.Should()
+            .Contain(nameof(ThrowingConstructorTarget))
+            .And.Contain("Failed")
+            .And.Contain("InvalidOperationException");
+    }
+
+    [Fact]
+    public async Task should_emit_failure_metrics_when_named_target_times_out()
+    {
+        // given
+        var failureMeasurements = new List<(long Value, string? Target)>();
+        var durationOutcomes = new List<(string? Target, string? Outcome)>();
+
+        using var meterFactory = new TestMeterFactory();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (
+                string.Equals(instrument.Meter.Name, RetentionDiagnostics.MeterName, StringComparison.Ordinal)
+                && meterFactory.Owns(instrument.Meter)
+            )
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (instrument, measurement, tags, _) =>
+            {
+                if (string.Equals(instrument.Name, RetentionMetrics.FailuresName, StringComparison.Ordinal))
+                {
+                    var target = tags.ToArray()
+                        .FirstOrDefault(static t =>
+                            string.Equals(t.Key, RetentionMetrics.TagTarget, StringComparison.Ordinal)
+                        )
+                        .Value?.ToString();
+                    failureMeasurements.Add((measurement, target));
+                }
+            }
+        );
+        listener.SetMeasurementEventCallback<double>(
+            (instrument, _, tags, _) =>
+            {
+                if (string.Equals(instrument.Name, RetentionMetrics.DurationName, StringComparison.Ordinal))
+                {
+                    var array = tags.ToArray();
+                    var target = array
+                        .FirstOrDefault(static t =>
+                            string.Equals(t.Key, RetentionMetrics.TagTarget, StringComparison.Ordinal)
+                        )
+                        .Value?.ToString();
+                    var outcome = array
+                        .FirstOrDefault(static t =>
+                            string.Equals(t.Key, RetentionMetrics.TagOutcome, StringComparison.Ordinal)
+                        )
+                        .Value?.ToString();
+                    durationOutcomes.Add((target, outcome));
+                }
+            }
+        );
+        listener.Start();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddSingleton<IMeterFactory>(meterFactory);
+                builder.Services.AddRetentionTarget<SlowTarget>();
+            },
+            ["retention", "run", "--target", "slow.store", "--timeout", "1"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Failure);
+        run.StandardOutput.Should().Contain("slow.store").And.Contain("Failed").And.Contain("TimeoutException");
+        failureMeasurements.Should().ContainSingle().Which.Should().Be((1L, "slow.store"));
+        durationOutcomes.Should().ContainSingle().Which.Should().Be(("slow.store", RetentionMetrics.OutcomeFailed));
+    }
+
+    private sealed class ThrowingConstructorTarget : IRetentionTarget
+    {
+        public ThrowingConstructorTarget() => throw new InvalidOperationException("Target DI activation failed.");
+
+        public string Name => "broken.ctor";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty);
+    }
+
+    private sealed class TestMeterFactory : IMeterFactory
+    {
+        private readonly List<Meter> _meters = [];
+
+        public Meter Create(MeterOptions options)
+        {
+            var meter = new Meter(options);
+            _meters.Add(meter);
+            return meter;
+        }
+
+        public bool Owns(Meter meter) => _meters.Contains(meter);
+
+        public void Dispose()
+        {
+            foreach (var meter in _meters)
+            {
+                meter.Dispose();
+            }
+        }
     }
 
     private sealed class ThrowingIsEnabledTarget : IRetentionTarget

@@ -301,6 +301,53 @@ public sealed class RetentionRunnerTests : TestBase
         named.DeletedCount.Should().Be(42);
     }
 
+    [Fact]
+    public async Task should_include_directly_registered_targets_alongside_add_retention_target_registrations()
+    {
+        // given — mix AddRetentionTarget<T> with direct instance and factory IRetentionTarget registrations
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddRetentionTarget<HealthyTarget>();
+        services.AddSingleton<IRetentionTarget>(new DirectTarget("direct.instance", deletedCount: 9));
+        services.AddTransient<IRetentionTarget>(_ => new DirectTarget("direct.factory", deletedCount: 3));
+
+        await using var provider = services.BuildServiceProvider();
+        var runner = provider.GetRequiredService<IRetentionRunner>();
+
+        // when
+        var listed = await runner.ListTargetsAsync(AbortToken);
+        var summary = await runner.RunAllAsync(AbortToken);
+        var named = await runner.RunAsync("direct.instance", AbortToken);
+
+        // then — all three targets are discovered once and executed
+        listed.Select(static t => t.Name).Should().Equal("healthy.store", "direct.instance", "direct.factory");
+        summary.HasFailures.Should().BeFalse();
+        summary
+            .Outcomes.Select(static o => o.Name)
+            .Should()
+            .Equal("healthy.store", "direct.instance", "direct.factory");
+        summary.TotalDeletedCount.Should().Be(54);
+        named.Status.Should().Be(RetentionTargetStatus.Succeeded);
+        named.DeletedCount.Should().Be(9);
+    }
+
+    private sealed class DirectTarget(string name, int deletedCount) : IRetentionTarget
+    {
+        public string Name => name;
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(
+                new RetentionTargetResult
+                {
+                    DeletedCount = deletedCount,
+                    BatchesExecuted = 1,
+                    HasMore = false,
+                }
+            );
+    }
+
     private sealed class ThrowingConstructorTarget : IRetentionTarget
     {
         public ThrowingConstructorTarget() => throw new InvalidOperationException("Target DI activation failed.");
