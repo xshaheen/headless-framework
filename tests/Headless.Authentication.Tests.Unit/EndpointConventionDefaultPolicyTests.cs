@@ -58,6 +58,8 @@ public sealed class EndpointConventionDefaultPolicyTests : TestBase
     [InlineData("named policy inside the group")]
     [InlineData("named policy on the group")]
     [InlineData("named policy on the controller")]
+    [InlineData("inline policy first")]
+    [InlineData("inline policy last")]
     public async Task should_accept_only_the_credentials_of_the_policy_the_endpoint_names(string shape)
     {
         // The default policy would let a customer's token reach an endpoint for staff.
@@ -75,6 +77,12 @@ public sealed class EndpointConventionDefaultPolicyTests : TestBase
                     .RequireAuthorization(_Staff)
                     .MapGet("/", () => "ok")
                     .RequireStepUp(),
+                "inline policy first" => app.MapGet("/", () => "ok")
+                    .RequireAuthorization(_ConfigureStaff)
+                    .RequireStepUp(),
+                "inline policy last" => app.MapGet("/", () => "ok")
+                    .RequireStepUp()
+                    .RequireAuthorization(_ConfigureStaff),
                 _ => (IEndpointConventionBuilder)app.MapControllers().RequireStepUp(),
             };
         });
@@ -83,6 +91,9 @@ public sealed class EndpointConventionDefaultPolicyTests : TestBase
         _ClaimsOf(policy).Should().Equal("staff_id");
         policy.AuthenticationSchemes.Should().Equal("Staff");
     }
+
+    private static void _ConfigureStaff(AuthorizationPolicyBuilder policy) =>
+        policy.AddAuthenticationSchemes("Staff").RequireClaim("staff_id");
 
     private static IEnumerable<string> _ClaimsOf(AuthorizationPolicy policy) =>
         policy.Requirements.OfType<ClaimsAuthorizationRequirement>().Select(x => x.ClaimType);
@@ -97,7 +108,7 @@ public sealed class EndpointConventionDefaultPolicyTests : TestBase
         builder
             .Services.AddAuthorizationBuilder()
             .SetDefaultPolicy(new AuthorizationPolicyBuilder("Customer").RequireClaim("tenant_id").Build())
-            .AddPolicy(_Staff, policy => policy.AddAuthenticationSchemes("Staff").RequireClaim("staff_id"));
+            .AddPolicy(_Staff, _ConfigureStaff);
         builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler>(recorder);
         builder
             .Services.AddControllers()
