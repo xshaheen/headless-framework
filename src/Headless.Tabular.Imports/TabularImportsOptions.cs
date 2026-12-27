@@ -24,7 +24,7 @@ public sealed class TabularImportsOptions
     /// <summary>Default lifetime of a staged or previewed import before the sweep expires it. Default: 24 hours.</summary>
     public TimeSpan DefaultPreviewTtl { get; set; } = TimeSpan.FromHours(24);
 
-    /// <summary>Maximum allowed preview TTL a caller may request. Default: 7 days.</summary>
+    /// <summary>Maximum allowed preview TTL a caller may request (at most 3,650 days). Default: 7 days.</summary>
     public TimeSpan MaxPreviewTtl { get; set; } = TimeSpan.FromDays(7);
 
     /// <summary>Number of rows classified and committed per chunk during preview and confirm. Default: 500.</summary>
@@ -40,8 +40,9 @@ public sealed class TabularImportsOptions
     public TabularConfirmMode DefaultConfirmMode { get; set; } = TabularConfirmMode.Inline;
 
     /// <summary>
-    /// Optional background sweep cadence for the in-process hosted service. Set to <see langword="null" /> when a
-    /// recurring Jobs schedule or external caller drives <see cref="ITabularImportSweeper" />. Default: 15 minutes.
+    /// Optional background sweep cadence for the in-process hosted service (at most <c>uint.MaxValue - 1</c> ms, about
+    /// 49.7 days). Set to <see langword="null" /> when a recurring Jobs schedule or external caller drives
+    /// <see cref="ITabularImportSweeper" />. Default: 15 minutes.
     /// </summary>
     public TimeSpan? SweepInterval { get; set; } = TimeSpan.FromMinutes(15);
 
@@ -51,7 +52,11 @@ public sealed class TabularImportsOptions
     /// <summary>Optional named <c>IBlobStorage</c> store key. When <see langword="null" />, uses the default <c>IBlobStorage</c>.</summary>
     public string? BlobStoreName { get; set; }
 
-    /// <summary>Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: <see langword="false" />.</summary>
+    /// <summary>
+    /// Whether to delete the staged blob automatically after a confirmed import completes. When enabled,
+    /// <see cref="ITabularImportSweeper" /> also deletes staged blobs of completed runs whose blobs have not yet been
+    /// deleted, including imports that completed before this option was turned on. Default: <see langword="false" />.
+    /// </summary>
     public bool DeleteStagedBlobOnComplete { get; set; }
 
     /// <summary>
@@ -66,6 +71,12 @@ public sealed class TabularImportsOptions
 
 internal sealed class TabularImportsOptionsValidator : AbstractValidator<TabularImportsOptions>
 {
+    // Adding an unbounded TTL to the current time overflows DateTimeOffset and SQL date arithmetic at StageAsync.
+    private static readonly TimeSpan _MaxPreviewTtl = TimeSpan.FromDays(3650);
+
+    // The longest delay Task.Delay accepts. A longer interval would throw on the first sweep wait.
+    private static readonly TimeSpan _MaxSweepInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     public TabularImportsOptionsValidator()
     {
         RuleFor(x => x.StagingContainer)
@@ -80,14 +91,18 @@ internal sealed class TabularImportsOptionsValidator : AbstractValidator<Tabular
             .WithMessage("StagingPrefix must not have leading or trailing whitespace.");
 
         RuleFor(x => x.DefaultPreviewTtl).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.MaxPreviewTtl).GreaterThanOrEqualTo(x => x.DefaultPreviewTtl);
+        RuleFor(x => x.MaxPreviewTtl).GreaterThanOrEqualTo(x => x.DefaultPreviewTtl).LessThanOrEqualTo(_MaxPreviewTtl);
         RuleFor(x => x.ChunkSize).InclusiveBetween(1, 50_000);
         RuleFor(x => x.DefaultMaxPreviewErrors).InclusiveBetween(1, 100_000);
         RuleFor(x => x.ConfirmLeaseDuration).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(24));
         RuleFor(x => x.DefaultConfirmMode).IsInEnum();
         RuleFor(x => x.SweepInterval)
-            .Must(static interval => interval is null || interval.Value > TimeSpan.Zero)
-            .WithMessage("SweepInterval must be positive when set.");
+            .Must(static interval =>
+                interval is null || (interval.Value > TimeSpan.Zero && interval.Value <= _MaxSweepInterval)
+            )
+            .WithMessage(
+                "SweepInterval must be positive and must not exceed the maximum .NET timer interval when set."
+            );
         RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 5_000);
         RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
     }

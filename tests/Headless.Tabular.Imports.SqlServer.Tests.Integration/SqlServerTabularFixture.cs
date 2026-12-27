@@ -28,6 +28,7 @@ public sealed class SqlServerRcsiTabularFixture
 public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, ITabularImportFixture
 {
     private const string _Table = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRuns]";
+    private const string _RowResultsTable = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRowResults]";
 
     public abstract bool ReadCommittedSnapshot { get; }
 
@@ -53,6 +54,14 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
     public void ConfigureTabular(HeadlessTabularImportsSetupBuilder setup)
     {
         setup.UseSqlServer(PooledConnectionString);
+    }
+
+    public async Task ResetAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand($"DELETE FROM {_RowResultsTable}; DELETE FROM {_Table};", connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task AdvanceStoreClockAsync(

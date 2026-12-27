@@ -38,7 +38,8 @@ public sealed class TabularZipLimitsOptions
 
     /// <summary>
     /// Maximum allowed overall or per-entry compression ratio (declared uncompressed bytes / compressed bytes).
-    /// Checked once uncompressed size exceeds <see cref="RatioThresholdBytes" />. Default: 100.
+    /// Must be a finite number greater than 1. Checked once uncompressed size exceeds
+    /// <see cref="RatioThresholdBytes" />. Default: 100.
     /// </summary>
     public double MaxCompressionRatio { get; set; } = 100.0;
 

@@ -101,9 +101,6 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
         var retention = hostSp.GetRequiredService<ITabularImportRetention>();
         var currentTenant = hostSp.GetRequiredService<ICurrentTenant>();
 
-        // Clear any aged terminal runs left by sibling tests sharing the SQL Server fixture database.
-        while ((await retention.PurgeAsync(AbortToken)).HasMore) { }
-
         var tenantId = $"rcsi-{Guid.NewGuid():N}";
         using var __ = currentTenant.Change(tenantId);
 

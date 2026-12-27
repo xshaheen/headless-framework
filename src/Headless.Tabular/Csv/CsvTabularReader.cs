@@ -67,13 +67,31 @@ internal sealed class CsvTabularReader : ITabularRowReader
         CancellationToken cancellationToken
     )
     {
+        var headerRowIndex = options.HeaderRowIndex;
+        if (options.HasHeaderRow && headerRowIndex < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "HeaderRowIndex must be at least 1.");
+        }
+
+        var startRow = options.StartRow ?? (options.HasHeaderRow ? headerRowIndex + 1 : 1);
+        if (startRow < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be at least 1.");
+        }
+
+        if (options.HasHeaderRow && startRow <= headerRowIndex)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be greater than HeaderRowIndex.");
+        }
+
+        var separator = CsvDelimiter.ParseOptional(options.Delimiter, nameof(options.Delimiter));
+
         var input = await TabularEncodingGuard
             .PrepareAsync(stream, options, limits.MaxBytes, cancellationToken)
             .ConfigureAwait(false);
 
         var errors = new List<TabularRowError>();
-        var rowCounter = new RowCounter();
-        var headerPending = options.HasHeaderRow;
+        var rowCounter = new RowCounter(options.HasHeaderRow);
         CsvReader? reader = null;
 
         try
@@ -81,39 +99,79 @@ internal sealed class CsvTabularReader : ITabularRowReader
             var csvOptions = new CsvReaderOptions
             {
                 FormatProvider = options.Culture,
-                // The header is read as the first record, so the callbacks below also see the lines above it.
+                // The header is read as the first non-skipped record, so the callbacks below also see rows above it.
                 HasHeader = false,
                 TrimWhitespace = options.TrimWhitespace,
                 MaxRecordSize = limits.MaxRecordLength,
                 TrackLineNumbers = true,
-                // The parser drops empty lines without a trace, so they are skipped here, where they can be counted.
+                // The parser drops empty lines without a trace, so they are handled here, where they can be counted or yielded.
                 SkipEmptyLines = false,
                 ShouldSkipRecord = record =>
                 {
-                    if (!_IsBlankLine(record.RawRecord, options))
+                    var nextFileRow = rowCounter.FileRow + 1;
+                    var isBlank = _IsBlankLine(record.RawRecord, options, separator);
+
+                    if (rowCounter.HeaderPending)
                     {
+                        if (nextFileRow < headerRowIndex || isBlank)
+                        {
+                            rowCounter.SkipBeforeHeader();
+                            return true;
+                        }
+
                         return false;
                     }
 
-                    if (!headerPending)
+                    if (nextFileRow < startRow)
                     {
-                        rowCounter.SkipBlankLine();
+                        rowCounter.SkipDataRow();
+                        return true;
                     }
 
-                    return true;
+                    if (isBlank)
+                    {
+                        if (options.SkipEmptyRows)
+                        {
+                            rowCounter.SkipDataRow();
+                            return true;
+                        }
+
+                        rowCounter.LastRecordWasBlank = true;
+                        return false;
+                    }
+
+                    return false;
                 },
-                Separator = string.IsNullOrEmpty(options.Delimiter) ? null : options.Delimiter[0],
+                Separator = separator,
                 MalformedData = CsvMalformedDataHandling.Skip,
                 OnMalformedRecord = malformed =>
                 {
-                    if (headerPending)
+                    var nextFileRow = rowCounter.FileRow + 1;
+
+                    if (rowCounter.HeaderPending)
                     {
-                        // Skipping it would turn the first data row into the header.
-                        throw new TabularException(TabularErrors.TabularMalformedRecord(1), rowNumber: 1);
+                        if (nextFileRow < headerRowIndex)
+                        {
+                            rowCounter.SkipBeforeHeader();
+                            return;
+                        }
+
+                        // Skipping a malformed header would turn the first data row into the header.
+                        var headerFileRow = rowCounter.SkipBeforeHeader();
+                        throw new TabularException(
+                            TabularErrors.TabularMalformedRecord(headerFileRow),
+                            rowNumber: headerFileRow
+                        );
+                    }
+
+                    if (nextFileRow < startRow)
+                    {
+                        rowCounter.SkipDataRow();
+                        return;
                     }
 
                     // The parser's record number does not count skipped records, so the next good row would repeat it.
-                    var rowNumber = rowCounter.Next();
+                    var rowNumber = rowCounter.NextDataRow();
                     if (rowCounter.RecordCount > limits.MaxRows)
                     {
                         // Checked here because the parser returns only at the next good record, which may never come.
@@ -148,41 +206,70 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
             catch (Exception ex) when (_IsRecordTooLarge(ex))
             {
+                var oversizedRowNumber = rowCounter.FileRow + 1;
                 throw new TabularException(
-                    TabularErrors.TabularRecordLengthExceeded(1, limits.MaxRecordLength),
+                    TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, limits.MaxRecordLength),
                     ex,
-                    rowNumber: 1
+                    rowNumber: oversizedRowNumber
                 );
             }
 
-            var count = hasFirst ? reader.FieldCount : 0;
-            if (count > limits.MaxColumns)
-            {
-                throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
-            }
-
-            var headers = new string[count];
+            string[] headers;
             string?[]? firstRow = null;
             var firstRowNumber = 0;
 
             if (options.HasHeaderRow)
             {
-                for (var i = 0; i < count; i++)
+                if (hasFirst)
                 {
-                    headers[i] = _ReadCell(reader, i, options.TrimWhitespace) ?? "";
-                }
+                    rowCounter.ConsumeHeader();
+                    var count = reader.FieldCount;
+                    if (count > limits.MaxColumns)
+                    {
+                        throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
+                    }
 
-                headerPending = false;
+                    headers = new string[count];
+                    for (var i = 0; i < count; i++)
+                    {
+                        headers[i] = _ReadCell(reader, i, options.TrimWhitespace) ?? "";
+                    }
+                }
+                else
+                {
+                    headers = [];
+                }
             }
             else if (hasFirst)
             {
-                firstRowNumber = rowCounter.Next();
-                firstRow = new string?[count];
-                for (var i = 0; i < count; i++)
+                var isBlank = rowCounter.TakeLastRecordWasBlank();
+                firstRowNumber = rowCounter.NextDataRow();
+
+                if (isBlank)
                 {
-                    headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
-                    firstRow[i] = _ReadCell(reader, i, options.TrimWhitespace);
+                    headers = [];
+                    firstRow = [];
                 }
+                else
+                {
+                    var count = reader.FieldCount;
+                    if (count > limits.MaxColumns)
+                    {
+                        throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
+                    }
+
+                    headers = new string[count];
+                    firstRow = new string?[count];
+                    for (var i = 0; i < count; i++)
+                    {
+                        headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
+                        firstRow[i] = _ReadCell(reader, i, options.TrimWhitespace);
+                    }
+                }
+            }
+            else
+            {
+                headers = [];
             }
 
             var headerIndex = _BuildHeaderIndex(headers);
@@ -247,7 +334,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
             catch (Exception ex) when (_IsRecordTooLarge(ex))
             {
-                var oversizedRowNumber = _rowCounter.Next();
+                var oversizedRowNumber = _rowCounter.NextDataRow();
                 throw new TabularException(
                     TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, _limits.MaxRecordLength),
                     ex,
@@ -260,10 +347,17 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 yield break;
             }
 
-            var dataRowNumber = _rowCounter.Next();
+            var isBlank = _rowCounter.TakeLastRecordWasBlank();
+            var dataRowNumber = _rowCounter.NextDataRow();
             if (_rowCounter.RecordCount > _limits.MaxRows)
             {
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
+            }
+
+            if (isBlank)
+            {
+                yield return new TabularRow(dataRowNumber, _headers, new string?[_headers.Length], _headerIndex);
+                continue;
             }
 
             var fieldCount = _reader.FieldCount;
@@ -313,12 +407,16 @@ internal sealed class CsvTabularReader : ITabularRowReader
     }
 
     // A line of only tabs is a record of empty cells in a tab-separated file.
-    private static bool _IsBlankLine(ReadOnlySpan<byte> line, TabularReadOptions options)
+    private static bool _IsBlankLine(ReadOnlySpan<byte> line, TabularReadOptions options, char? separator)
     {
-        var separator = string.IsNullOrEmpty(options.Delimiter) ? '\t' : options.Delimiter[0];
+        var effectiveSeparator = separator ?? '\t';
 
         return line.IsEmpty
-            || (options.TrimWhitespace && !line.ContainsAnyExcept(" \t\v\f\r"u8) && !line.Contains((byte)separator));
+            || (
+                options.TrimWhitespace
+                && !line.ContainsAnyExcept(" \t\v\f\r"u8)
+                && (effectiveSeparator > 0x7F || !line.Contains((byte)effectiveSeparator))
+            );
     }
 
     private static string? _ReadCell(CsvReader reader, int index, bool trim)
@@ -347,23 +445,49 @@ internal sealed class CsvTabularReader : ITabularRowReader
     }
 
     /// <summary>
-    /// Numbers good records, malformed records, and blank lines in one sequence, so a row number names the row a
-    /// spreadsheet shows and no two records share one.
+    /// Tracks both the 1-based file row number (for <c>HeaderRowIndex</c> and <c>StartRow</c>) and the 1-based data row
+    /// number after the header, counting good records, malformed records, and blank lines in one sequence.
     /// </summary>
-    private sealed class RowCounter
+    private sealed class RowCounter(bool headerPending)
     {
-        private int _last;
+        private int _lastDataRow;
 
-        /// <summary>Gets the number of records so far, without blank lines, which do not count toward the row limit.</summary>
+        public bool HeaderPending { get; private set; } = headerPending;
+
+        public int FileRow { get; private set; }
+
+        public bool LastRecordWasBlank { get; set; }
+
+        /// <summary>Gets the number of data records so far that count toward <see cref="TabularLimitsOptions.MaxRows" />.</summary>
         public int RecordCount { get; private set; }
 
-        public int Next()
+        public int SkipBeforeHeader() => ++FileRow;
+
+        public void ConsumeHeader()
         {
-            RecordCount++;
-            return ++_last;
+            FileRow++;
+            HeaderPending = false;
         }
 
-        public void SkipBlankLine() => _last++;
+        public int NextDataRow()
+        {
+            FileRow++;
+            RecordCount++;
+            return ++_lastDataRow;
+        }
+
+        public void SkipDataRow()
+        {
+            FileRow++;
+            _lastDataRow++;
+        }
+
+        public bool TakeLastRecordWasBlank()
+        {
+            var wasBlank = LastRecordWasBlank;
+            LastRecordWasBlank = false;
+            return wasBlank;
+        }
     }
 
     private static bool _IsRecordTooLarge(Exception ex)

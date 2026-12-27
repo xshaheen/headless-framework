@@ -8,8 +8,10 @@ namespace Headless.Tabular.Guards;
 
 /// <summary>
 /// Pre-scans an <c>.xlsx</c> stream before Sylvan opens it: enforces maximum archive byte size, rejects legacy OLE2
-/// <c>.xls</c> files, validates zip structure, enforces central-directory size, entry count, declared uncompressed size, and compression ratio
-/// limits, and streams every entry through an actual inflated-byte budget so forged zip headers cannot bypass
+/// <c>.xls</c> files, validates zip structure (refusing entries whose declared compressed size is negative or exceeds
+/// the archive length, individually or in total), enforces central-directory size, entry count, declared uncompressed
+/// size, and compression ratio limits, and streams every entry through an actual inflated-byte budget so forged zip
+/// headers cannot bypass
 /// decompression caps.
 /// </summary>
 internal static class TabularZipGuard
@@ -85,7 +87,9 @@ internal static class TabularZipGuard
     )
     {
         var magic = new byte[8];
-        var read = await seekable.ReadAsync(magic, cancellationToken).ConfigureAwait(false);
+        var read = await seekable
+            .ReadAtLeastAsync(magic, magic.Length, throwOnEndOfStream: false, cancellationToken)
+            .ConfigureAwait(false);
 
         if (read >= Ole2Magic.Length && magic.AsSpan(0, Ole2Magic.Length).SequenceEqual(Ole2Magic))
         {
@@ -108,6 +112,7 @@ internal static class TabularZipGuard
             throw new TabularException(TabularErrors.TabularZipEntryLimitExceeded(zipLimits.MaxEntries));
         }
 
+        var archiveLength = seekable.Length;
         long totalDeclaredUncompressed = 0;
         long totalCompressed = 0;
         var hasContentTypes = false;
@@ -130,7 +135,12 @@ internal static class TabularZipGuard
             var uncompressed = entry.Length;
             var compressed = entry.CompressedLength;
 
-            if (uncompressed < 0 || compressed < 0)
+            if (
+                uncompressed < 0
+                || compressed < 0
+                || compressed > archiveLength
+                || totalCompressed > archiveLength - compressed
+            )
             {
                 throw new TabularException(TabularErrors.TabularInvalidArchive());
             }
