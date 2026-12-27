@@ -1480,12 +1480,46 @@ public sealed class DispatcherTests : TestBase
             var act = async () => await dispatcher.StartAsync(cts.Token);
 
             await act.Should()
-                .ThrowAsync<InvalidOperationException>()
+                .ThrowAsync<ProcessorStoppingException>()
                 .WithMessage("Dispatcher shutdown is still in progress.");
 
             release.TrySetResult();
             await dispose;
         }
+    }
+
+    [Fact]
+    public async Task should_refuse_a_start_that_lands_between_the_quiesce_and_the_shutdown()
+    {
+        await using var dispatcher = _CreateDispatcher();
+        ((IProcessingServerShutdown)dispatcher).Quiesce();
+
+        var act = async () => await dispatcher.StartAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<ProcessorStoppingException>()
+            .WithMessage("Dispatcher shutdown is still in progress.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_a_start_after_a_completed_shutdown(bool startedBefore)
+    {
+        await using var dispatcher = _CreateDispatcher();
+
+        if (startedBefore)
+        {
+            await dispatcher.StartAsync(AbortToken);
+        }
+
+        await dispatcher.DisposeAsync();
+
+        var act = async () => await dispatcher.StartAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<ProcessorStoppingException>()
+            .WithMessage("Dispatcher was shut down and cannot start again.");
     }
 
     [Fact]

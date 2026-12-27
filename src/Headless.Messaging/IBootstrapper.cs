@@ -34,6 +34,8 @@ public interface IBootstrapper : IAsyncDisposable
     /// <remarks>
     /// Concurrent callers await the same in-flight bootstrap operation.
     /// Canceling a later caller's wait does not cancel shared startup unless that caller owns the bootstrap operation.
+    /// A host stopped while this runs is not a start failure: the task completes with <see cref="IsStarted"/> still
+    /// <see langword="false"/> or is canceled. A processor that fails to start still faults it.
     /// </remarks>
     Task BootstrapAsync(CancellationToken cancellationToken = default);
 }

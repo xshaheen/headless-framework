@@ -219,6 +219,13 @@ internal sealed partial class ConsumerRegister(
                 }
             }
         }
+        // A shutdown does not wait for a start still opening its clients, so it can dispose the sources that start reads
+        // next. That is the stop cutting the start off, not a start failure.
+        catch (ObjectDisposedException e)
+            when ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+        {
+            throw new ProcessorStoppingException("Consumer register was shut down while it was starting.", e);
+        }
         catch
         {
             // Host cancellation can race this failure path with DisposeAsync. Only the startup
@@ -1325,20 +1332,33 @@ internal sealed partial class ConsumerRegister(
         TransportConnectivity connectivity
     )
     {
-        var groupCts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token);
-        var handle = new SubscriptionHandle
-        {
-            Logger = _logger,
-            Cts = groupCts,
-            SubscriptionName = handleName,
-            Shape = _GetGroupShape(subscriptionKey, descriptors),
-            Connectivity = connectivity,
-            CircuitKeys = everyInstance
-                ? []
-                : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal),
-        };
+        var shape = _GetGroupShape(subscriptionKey, descriptors);
+        FrozenSet<string> circuitKeys = everyInstance
+            ? []
+            : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal);
+        SubscriptionHandle handle;
 
-        _subscriptionHandles[handleName] = handle;
+        lock (_shutdownLock)
+        {
+            // The shutdown sets this state and then lists the handles to retire. A client can finish connecting after
+            // that, and nothing would retire a handle added then, so the caller keeps the client and disposes it.
+            if ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+            {
+                throw new OperationCanceledException("Consumer register was shut down while it was starting.");
+            }
+
+            handle = new SubscriptionHandle
+            {
+                Logger = _logger,
+                Cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token),
+                SubscriptionName = handleName,
+                Shape = shape,
+                Connectivity = connectivity,
+                CircuitKeys = circuitKeys,
+            };
+
+            _subscriptionHandles[handleName] = handle;
+        }
 
         if (_circuitBreakerStateManager is not null)
         {

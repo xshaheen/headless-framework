@@ -508,6 +508,35 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task should_dispose_a_client_that_connects_after_the_shutdown_listed_the_subscriptions_to_retire()
+    {
+        // given: one subscription consuming, and one whose transport is still connecting and ignores the start token
+        var running = new StartupControlledConsumerClient();
+        var late = new StartupControlledConsumerClient();
+        var factory = new LateConnectingConsumerClientFactory(running);
+        await using var provider = _CreateReadyConsumerProvider(factory: factory, configureMessaging: setup =>
+            setup.AddConsumer<PlainQueueConsumer>()
+        );
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        var start = register.StartAsync(AbortToken).AsTask();
+        await running.WaitUntilListeningEnteredAsync(AbortToken).Bounded();
+        await factory.Connecting.WaitAsync(AbortToken).Bounded();
+
+        // when: the connect returns while the shutdown retires the running client, so its list is already taken
+        running.HoldDisposal();
+        var shutdown = register.DisposeAsync().AsTask();
+        await running.WaitUntilDisposalEnteredAsync(AbortToken).Bounded();
+        factory.Connect(late);
+
+        // then
+        var act = async () => await start.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        running.ReleaseDisposal();
+        await shutdown.Bounded();
+        late.IsDisposed.Should().BeTrue("the shutdown retires only the subscriptions it listed");
+    }
+
+    [Fact]
     public async Task repeated_disposal_keeps_the_register_disposed()
     {
         // given
@@ -2852,6 +2881,34 @@ public sealed class ConsumerRegisterTests : TestBase
             _clients.Count == 0
                 ? throw new InvalidOperationException("No consumer clients left in the factory sequence.")
                 : Task.FromResult(_clients.Dequeue());
+    }
+
+    /// <summary>Connects the first client at once and every later one only when the test hands it over.</summary>
+    private sealed class LateConnectingConsumerClientFactory(IConsumerClient first) : IConsumerClientFactory
+    {
+        private readonly TaskCompletionSource _connecting = _Signal();
+        private readonly TaskCompletionSource<IConsumerClient> _late = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private int _creations;
+
+        public Task Connecting => _connecting.Task;
+
+        public void Connect(IConsumerClient client) => _late.TrySetResult(client);
+
+        public Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Interlocked.Increment(ref _creations) == 1)
+            {
+                return Task.FromResult(first);
+            }
+
+            _connecting.TrySetResult();
+            return _late.Task;
+        }
     }
 
     private abstract class StubConsumerClient(string addressName) : IConsumerClient

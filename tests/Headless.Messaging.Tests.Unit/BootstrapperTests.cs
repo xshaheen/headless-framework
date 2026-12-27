@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,11 +15,198 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
+using Tests.Simulation;
 
 namespace Tests;
 
 public sealed class BootstrapperTests : TestBase
 {
+    [Fact]
+    public async Task should_stop_the_host_without_a_fault_when_the_stop_lands_before_a_processor_start()
+    {
+        // given: a host whose bootstrap has passed its cancellation check and is about to start the message processor
+        await using var started = new TrackingProcessingServer();
+        await using var never = new PhasedProcessingServer();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { DisableDefaults = true, EnvironmentName = Environments.Development }
+        );
+        builder.Services.AddSingleton<IProcessingServer>(started);
+        builder.Services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        _StartMessageProcessorAfterStopBegins(builder.Services);
+        builder.Services.AddSingleton<IProcessingServer>(never);
+        using var host = builder.Build();
+        await host.StartAsync(AbortToken);
+        var processor = host.Services.GetRequiredService<StartAfterQuiesceProcessingServer>();
+        await processor.WaitUntilStartingAsync(AbortToken);
+
+        // when
+        var stop = () => host.StopAsync(AbortToken);
+
+        // then
+        await stop.Should().NotThrowAsync();
+        started.DisposeCount.Should().Be(1);
+        never.StartCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_cancel_an_explicit_bootstrap_when_the_stop_lands_before_a_processor_start()
+    {
+        await using var provider = _CreateProvider(extraSetup: _StartMessageProcessorAfterStopBegins);
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        var processor = provider.GetRequiredService<StartAfterQuiesceProcessingServer>();
+        var bootstrap = bootstrapper.BootstrapAsync(AbortToken);
+        await processor.WaitUntilStartingAsync(AbortToken);
+
+        await ((IHostedService)bootstrapper).StopAsync(AbortToken);
+
+        var act = async () => await bootstrap;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        bootstrapper.IsStarted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_a_start_failure_when_a_stop_follows_it()
+    {
+        // given: a processor that fails for its own reason once the stop has canceled the start
+        var failure = new InvalidOperationException("processor boom");
+        await using var failing = new FailingAfterCancellationProcessingServer(failure);
+        await using var provider = _CreateProvider(beforeMessaging: failing);
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        var bootstrap = bootstrapper.BootstrapAsync(AbortToken);
+        await failing.WaitUntilStartingAsync(AbortToken);
+
+        // when
+        await ((IHostedService)bootstrapper).StopAsync(AbortToken);
+
+        // then
+        var act = async () => await bootstrap;
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("processor boom");
+    }
+
+    [Fact]
+    public async Task should_keep_an_earlier_start_failure_when_the_stop_lands_before_a_later_processor_start()
+    {
+        var failure = new InvalidOperationException("processor boom");
+        await using var failing = new FailingProcessingServer(failure);
+        await using var provider = _CreateProvider(
+            beforeMessaging: failing,
+            extraSetup: _StartMessageProcessorAfterStopBegins
+        );
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        var processor = provider.GetRequiredService<StartAfterQuiesceProcessingServer>();
+        var bootstrap = bootstrapper.BootstrapAsync(AbortToken);
+        await processor.WaitUntilStartingAsync(AbortToken);
+
+        await ((IHostedService)bootstrapper).StopAsync(AbortToken);
+
+        var act = async () => await bootstrap;
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("processor boom");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_start_a_later_processor_when_a_stop_lands_during_an_earlier_start(
+        bool earlierProcessorFailed
+    )
+    {
+        // given: a processor whose start finishes inside its own quiesce, so before the stop cancels the start token
+        var failure = new InvalidOperationException("processor boom");
+        await using var failing = new FailingProcessingServer(failure);
+        await using var finishing = new FinishesStartInQuiesceProcessingServer();
+        await using var never = new PhasedProcessingServer();
+        await using var provider = _CreateProvider(
+            beforeMessaging: earlierProcessorFailed ? failing : null,
+            extraSetup: services =>
+            {
+                services.AddSingleton<IProcessingServer>(finishing);
+                services.AddSingleton<IProcessingServer>(never);
+            }
+        );
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        var bootstrap = bootstrapper.BootstrapAsync(AbortToken);
+        await finishing.WaitUntilStartingAsync(AbortToken);
+
+        // when: on a pool thread, because a synchronization context here would move the start's continuation off the stop
+        await Task.Run(() => ((IHostedService)bootstrapper).StopAsync(AbortToken), AbortToken);
+
+        // then
+        var act = async () => await bootstrap;
+
+        if (earlierProcessorFailed)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("processor boom");
+        }
+        else
+        {
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        never.StartCount.Should().Be(0);
+        bootstrapper.IsStarted.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_cancel_the_bootstrap_when_the_register_shuts_down_while_a_client_is_being_created(
+        bool stopTheBootstrapper
+    )
+    {
+        // given: a transport still connecting, which does not observe the start token
+        var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connected = new TaskCompletionSource<IConsumerClient>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factory = Substitute.For<IConsumerClientFactory>();
+        factory
+            .CreateAsync(Arg.Any<ConsumerClientRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                creating.TrySetResult();
+                return connected.Task;
+            });
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<PipelineOrderConsumer>();
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.ConfigureMessaging(static x => x.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Queue));
+        services.AddSingleton(factory);
+        await using var provider = services.BuildServiceProvider();
+        var bootstrapper = provider.GetRequiredService<IBootstrapper>();
+        using var owner = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var bootstrap = bootstrapper.BootstrapAsync(owner.Token);
+        await creating.Task.WaitAsync(AbortToken);
+
+        // when: a stop, or the caller's canceled token alone, shuts the consumer register down before the connect returns
+        var stop = Task.CompletedTask;
+
+        if (stopTheBootstrapper)
+        {
+            stop = ((IHostedService)bootstrapper).StopAsync(AbortToken);
+        }
+        else
+        {
+            await owner.CancelAsync();
+        }
+
+        await provider.GetRequiredService<IConsumerRegister>().DisposeAsync();
+        var client = Substitute.For<IConsumerClient>();
+        connected.SetResult(client);
+        await stop;
+
+        // then
+        var act = async () => await bootstrap;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await client.Received(1).DisposeAsync();
+    }
+
     [Fact]
     public async Task should_report_started_only_after_bootstrap_completes()
     {
@@ -749,6 +937,127 @@ public sealed class BootstrapperTests : TestBase
         }
 
         return services.BuildServiceProvider();
+    }
+
+    private static void _StartMessageProcessorAfterStopBegins(IServiceCollection services)
+    {
+        services.Remove(
+            services.Single(static x =>
+                x.ServiceType == typeof(IProcessingServer) && x.ImplementationType == typeof(MessageProcessingServer)
+            )
+        );
+        services.AddSingleton<MessageProcessingServer>();
+        services.AddSingleton<StartAfterQuiesceProcessingServer>();
+        services.AddSingleton<IProcessingServer>(static provider =>
+            provider.GetRequiredService<StartAfterQuiesceProcessingServer>()
+        );
+    }
+
+    // Calls the real start only once the stop has quiesced the processor, and holds the real drain until that start was
+    // tried, so the start always lands between the two.
+    private sealed class StartAfterQuiesceProcessingServer(MessageProcessingServer inner)
+        : IProcessingServer,
+            IProcessingServerShutdown
+    {
+        private readonly TaskCompletionSource _starting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _quiesced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _tried = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WaitUntilStartingAsync(CancellationToken cancellationToken)
+        {
+            return _starting.Task.WaitAsync(cancellationToken);
+        }
+
+        public async ValueTask StartAsync(CancellationToken stoppingToken)
+        {
+            _starting.TrySetResult();
+            await _quiesced.Task;
+
+            try
+            {
+                await inner.StartAsync(stoppingToken);
+            }
+            finally
+            {
+                _tried.TrySetResult();
+            }
+        }
+
+        public void Quiesce()
+        {
+            ((IProcessingServerShutdown)inner).Quiesce();
+            _quiesced.TrySetResult();
+        }
+
+        public async ValueTask StopAsync(TimeSpan timeout)
+        {
+            await _tried.Task;
+            await ((IProcessingServerShutdown)inner).StopAsync(timeout);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return inner.DisposeAsync();
+        }
+    }
+
+    // Finishes its start on the thread that quiesces it. Neither the source nor the await moves to another thread, so the
+    // bootstrap goes on to its next processor before the stop reaches the token cancellation that follows the quiesce.
+    private sealed class FinishesStartInQuiesceProcessingServer : IProcessingServer, IProcessingServerShutdown
+    {
+        private readonly TaskCompletionSource _starting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _quiesced = new();
+
+        public Task WaitUntilStartingAsync(CancellationToken cancellationToken)
+        {
+            return _starting.Task.WaitAsync(cancellationToken);
+        }
+
+        public async ValueTask StartAsync(CancellationToken stoppingToken)
+        {
+            _starting.TrySetResult();
+            await _quiesced.Task.ConfigureAwait(false);
+        }
+
+        public void Quiesce()
+        {
+            _quiesced.TrySetResult();
+        }
+
+        public ValueTask StopAsync(TimeSpan timeout)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FailingAfterCancellationProcessingServer(Exception exception) : IProcessingServer
+    {
+        private readonly TaskCompletionSource _starting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WaitUntilStartingAsync(CancellationToken cancellationToken)
+        {
+            return _starting.Task.WaitAsync(cancellationToken);
+        }
+
+        public async ValueTask StartAsync(CancellationToken stoppingToken)
+        {
+            var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var registration = stoppingToken.Register(() => canceled.TrySetResult());
+            _starting.TrySetResult();
+            await canceled.Task;
+
+            throw exception;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class BlockingProcessingServer : IProcessingServer
