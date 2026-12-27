@@ -195,6 +195,31 @@ public sealed class JobsSqliteInstantTests : TestBase
     }
 
     [Fact]
+    public async Task an_edited_job_is_claimed_at_its_new_instant()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            ScheduledAt = FixedInstants.FarFuture,
+        };
+        await host.Store.AddTimeJobsAsync([job], AbortToken);
+        var copy = await host.Store.GetTimeJobByIdAsync(job.Id, AbortToken);
+        copy!.ScheduledAt = FixedInstants.LongPast;
+
+        // when
+        var edited = await host.Store.UpdateTimeJobsAsync([copy], AbortToken);
+
+        // then
+        edited.Should().Be(1);
+        var claimed = await host.Store.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
+        claimed.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        claimed[0].ScheduledAt.Should().Be(FixedInstants.LongPast);
+    }
+
+    [Fact]
     public async Task the_sweep_claims_a_run_again_after_the_node_that_claimed_it_died()
     {
         // given
