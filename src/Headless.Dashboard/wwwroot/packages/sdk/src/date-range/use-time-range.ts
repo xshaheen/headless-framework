@@ -1,3 +1,7 @@
+// React Compiler drops dependencies that are not read in a memo body; this hook intentionally recomputes `Date.now()`
+// when an explicit preset re-pick increments `pick`.
+'use no memo'
+
 import { useMemo, useState } from 'react'
 import type { ListRange } from '../data/keyset.ts'
 import { useLocale } from '../locale/locale.tsx'
@@ -12,6 +16,8 @@ import {
   type TimeRangeSearchOptions,
 } from './time-range.ts'
 
+const presetPicks = new WeakMap<TimeRange, number>()
+
 /**
  * Keeps a view's time range in the URL, so a filtered list can be linked, reloaded, and gone back to: `?range=7d` for
  * a preset, `?from=2026-11-01&to=2026-11-11` for custom days. A value nobody recognises reads as `defaultRange`, and
@@ -20,8 +26,6 @@ import {
  * Pass `presets` and `defaultRange` from module scope rather than as inline literals: the returned range keeps its
  * identity while they and the three params stay the same.
  */
-const presetPicks = new WeakMap<TimeRange, number>()
-
 export function useTimeRangeSearch({
   presets = timeRangePresets,
   defaultRange,
@@ -84,7 +88,7 @@ export function useListRange(
   const end = range?.kind === 'custom' ? range.end : undefined
 
   return useMemo(() => {
-    if (preset !== undefined) {
+    if (preset !== undefined && pick >= 0) {
       return toListRange({ kind: 'preset', preset }, { timeZone, presets })
     }
 

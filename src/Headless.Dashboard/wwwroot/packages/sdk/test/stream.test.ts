@@ -384,14 +384,14 @@ describe('stream client', () => {
     liveSource.emit('module.stale', { module: 'messaging', stale: true, unavailable: ['outbox-2'] }, 'e1:2')
     liveSource.emit('node.stale', { module: 'messaging', node: 'node-b', stale: true }, 'e1:3')
 
+    // Simulate the leader advancing to e1:50 before a brand-new follower joins with no live events yet.
+    liveSource.emit('heartbeat', {}, 'e1:50')
+
     const follower = openTab()
     const seen: string[] = []
     follower.on('subscribed', (event) => seen.push(`subscribed:${event.topics.join(',')}`))
     follower.on('module.stale', (event) => seen.push(`module.stale:${event.module}:${event.stale}:${(event.unavailable ?? []).join(',')}`))
     follower.on('node.stale', (event) => seen.push(`node.stale:${event.module}:${event.node}:${event.stale}`))
-
-    // Simulate the follower receiving a newer live event before targeted snapshot replay arrives.
-    liveSource.emit('heartbeat', {}, 'e1:50')
     follower.subscribe(['messaging.received@node-b'])
 
     await vi.advanceTimersByTimeAsync(300)
@@ -404,7 +404,7 @@ describe('stream client', () => {
       'node.stale:messaging:node-b:true',
     ])
 
-    // If the leader hands off now, the follower must resume from e1:50, not the older replayed e1:1..e1:3 snapshot ids.
+    // If the leader hands off immediately, the new follower resumes from e1:50 rather than missing events or regressing to e1:1.
     leader.close()
     await vi.advanceTimersByTimeAsync(300)
     expect(sources.opened).toHaveLength(2)
