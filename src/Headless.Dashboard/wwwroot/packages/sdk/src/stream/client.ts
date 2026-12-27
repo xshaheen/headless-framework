@@ -33,11 +33,11 @@ export interface StreamClientOptions {
    */
   sessionChannel: string
   /**
-   * Called in every tab of the session once any tab signs out (`signed-out`), or once the stream's reconnect is
-   * refused with `401` because the session expired or was revoked (`session-ended`); the shell routes to its sign-in
-   * page.
+   * Called in every tab of the session once any tab signs out (`signed-out`), once the stream's reconnect is refused
+   * with `401` because the session expired or was revoked (`session-ended`), or once it is refused with `403` because
+   * dashboard view access was revoked (`forbidden`); the shell routes to its sign-in page.
    */
-  onSignedOut?: (reason: 'signed-out' | 'session-ended') => void
+  onSignedOut?: (reason: 'signed-out' | 'session-ended' | 'forbidden') => void
   locks?: StreamLockManager
   createChannel?: (name: string) => StreamChannel
   createSource?: (url: string) => StreamSource
@@ -94,10 +94,11 @@ async function probeStatus(url: string) {
 }
 
 type RelayMessage =
+  | { type: 'hello'; tab: string }
   | { type: 'topics'; tab: string; topics: string[] }
   | { type: 'bye'; tab: string }
   | { type: 'leader'; tab: string }
-  | { type: 'event'; name: WireEventName; data: unknown; id: string }
+  | { type: 'event'; name: WireEventName; data: unknown; id: string; to?: string }
   | { type: 'reconnect' }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,13 +115,18 @@ function isRelayMessage(value: unknown): value is RelayMessage {
   }
 
   switch (value.type) {
-    case 'topics':
-      return typeof value.tab === 'string' && isStringArray(value.topics)
+    case 'hello':
     case 'bye':
     case 'leader':
       return typeof value.tab === 'string'
+    case 'topics':
+      return typeof value.tab === 'string' && isStringArray(value.topics)
     case 'event':
-      return (eventNames as readonly unknown[]).includes(value.name) && typeof value.id === 'string'
+      return (
+        (eventNames as readonly unknown[]).includes(value.name) &&
+        typeof value.id === 'string' &&
+        (value.to === undefined || typeof value.to === 'string')
+      )
     case 'reconnect':
       return true
     default:
@@ -208,11 +214,17 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
   let openKey: string | undefined
   let lastEventId: string | undefined
   let live = new Set<string>()
+  let lastSubscribed: { data: unknown; id: string } | undefined
+  const moduleStale = new Map<string, { data: unknown; id: string }>()
+  const nodeStale = new Map<string, { data: unknown; id: string }>()
+  const syncedPeers = new Set<string>()
   let status: StreamStatus = 'connecting'
   let staleSince: number | null = null
   let staleTimer: ReturnType<typeof setTimeout> | undefined
   let reopenTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryGeneration = 0
+  let retrying = false
   let retryMs = 1_000
 
   function post(message: RelayMessage) {
@@ -277,6 +289,13 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         const topics = isRecord(data) && isStringArray(data.topics) ? data.topics : []
         const added = topics.filter((topic) => !live.has(topic))
         live = new Set(topics)
+
+        if (leader) {
+          lastSubscribed = { data: raw, id }
+          moduleStale.clear()
+          nodeStale.clear()
+        }
+
         emit('subscribed', { topics, added })
         return
       }
@@ -304,14 +323,48 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
           (name === 'node.reset' || typeof data.stale === 'boolean') &&
           (data.unavailable === undefined || isStringArray(data.unavailable))
         ) {
+          if (leader) {
+            if (name === 'module.stale') {
+              moduleStale.set(data.module, { data: raw, id })
+            } else if (name === 'node.stale') {
+              const key = `${data.module}\0${data.node}`
+
+              if (data.stale) {
+                nodeStale.set(key, { data: raw, id })
+              } else {
+                nodeStale.delete(key)
+              }
+            }
+          }
+
           emit(name, data as never)
         }
         return
     }
   }
 
+  function replaySnapshot(targetTab: string) {
+    if (!leader || !source || !lastSubscribed || syncedPeers.has(targetTab)) {
+      return
+    }
+
+    syncedPeers.add(targetTab)
+    post({ type: 'event', name: 'subscribed', data: lastSubscribed.data, id: lastSubscribed.id, to: targetTab })
+
+    for (const entry of moduleStale.values()) {
+      post({ type: 'event', name: 'module.stale', data: entry.data, id: entry.id, to: targetTab })
+    }
+
+    for (const entry of nodeStale.values()) {
+      post({ type: 'event', name: 'node.stale', data: entry.data, id: entry.id, to: targetTab })
+    }
+  }
+
   function closeSource() {
     clearTimeout(retryTimer)
+    retryTimer = undefined
+    retryGeneration += 1
+    retrying = false
     source?.close()
     source = undefined
     openKey = undefined
@@ -319,6 +372,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
 
   function open(topics: string[]) {
     closeSource()
+    syncedPeers.clear()
     openKey = topics.join(',')
 
     const query = new URLSearchParams()
@@ -352,16 +406,27 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
       }
 
       // A refused connection is not retried by the browser. After the back-off, a probe asks why: an expired session
-      // is refused for good, so it ends the session, and anything else reopens from the last event id. The wait is
-      // drawn from the upper half of the back-off, so the tabs of many browsers a node restart dropped neither probe
-      // nor come back in the same second.
+      // (401) or revoked access (403) is refused for good, and anything else reopens from the last event id. The wait
+      // is drawn from the upper half of the back-off, so the tabs of many browsers a node restart dropped neither
+      // probe nor come back in the same second.
       opened.close()
       source = undefined
       openKey = undefined
+      retrying = true
+      const generation = ++retryGeneration
       retryTimer = setTimeout(
         async () => {
-          if ((await probe(options.url)) === 401) {
+          retryTimer = undefined
+          const status = await probe(options.url)
+
+          if (closed || retryGeneration !== generation) {
+            return
+          }
+
+          if (status === 401) {
             endSession('session-ended')
+          } else if (status === 403) {
+            endSession('forbidden')
           } else if (!source) {
             reopen(true)
           }
@@ -374,6 +439,10 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
 
   function reopen(force: boolean) {
     if (!leader || closed) {
+      return
+    }
+
+    if (!force && retrying) {
       return
     }
 
@@ -424,7 +493,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
   }
 
   /** Closes the stream in every tab of the session, each routing to sign-in for `reason`. */
-  function endSession(reason: 'signed-out' | 'session-ended') {
+  function endSession(reason: 'signed-out' | 'session-ended' | 'forbidden') {
     if (!closed) {
       session.postMessage({ type: 'signed-out', reason })
     }
@@ -432,7 +501,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
     signedOut(reason)
   }
 
-  function signedOut(reason: 'signed-out' | 'session-ended') {
+  function signedOut(reason: 'signed-out' | 'session-ended' | 'forbidden') {
     if (closed) {
       return
     }
@@ -449,15 +518,25 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
     }
 
     switch (message.type) {
+      case 'hello':
+        if (leader && source && openKey === union().join(',')) {
+          replaySnapshot(message.tab)
+        }
+        return
       case 'topics':
         peerTopics.set(message.tab, message.topics)
 
         if (leader) {
-          scheduleReopen()
+          if (source && openKey === union().join(',')) {
+            replaySnapshot(message.tab)
+          } else {
+            scheduleReopen()
+          }
         }
         return
       case 'bye':
         peerTopics.delete(message.tab)
+        syncedPeers.delete(message.tab)
 
         if (leader) {
           scheduleReopen()
@@ -469,7 +548,7 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
         }
         return
       case 'event':
-        if (!leader) {
+        if (!leader && (message.to === undefined || message.to === tab)) {
           receive(message.name, message.data, message.id)
         }
         return
@@ -481,9 +560,15 @@ export function createStreamClient(options: StreamClientOptions): StreamClient {
 
   session.addEventListener('message', (event) => {
     if (isRecord(event.data) && event.data.type === 'signed-out') {
-      signedOut(event.data.reason === 'session-ended' ? 'session-ended' : 'signed-out')
+      const reason =
+        event.data.reason === 'session-ended' || event.data.reason === 'forbidden'
+          ? event.data.reason
+          : 'signed-out'
+      signedOut(reason)
     }
   })
+
+  post({ type: 'hello', tab })
 
   locks
     .request(

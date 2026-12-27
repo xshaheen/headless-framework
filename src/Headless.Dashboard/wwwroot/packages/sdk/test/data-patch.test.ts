@@ -124,6 +124,7 @@ describe('data patching', () => {
 
   it('keeps a fetched row with no version over a cached patched one, since the server answered it now', async () => {
     const stream = createFakeStream()
+    stream.subscribe(['diag.run'])
     stops.push(bindStreamToClient(stream, client))
     let status = 'Queued'
     const fetchList = vi.fn(async (): Promise<DashboardListPage<Run>> => ({ items: [{ id: 'r1', status }] }))
@@ -225,5 +226,44 @@ describe('data patching', () => {
   it('formats a capped count with a plus', () => {
     expect(formatCount(capCount(12_345, 10_000), 'en')).toBe('10,000+')
     expect(formatCount(capCount(312, 10_000), 'en')).toBe('312')
+  })
+
+  it('records a live arrival for an active filtered list even when an inactive list or object cache holds the id', async () => {
+    // Inactive All runs list and object detail cache already hold r1 as Running.
+    client.setQueryData(listKey('diag.run', { status: 'all' }), {
+      items: [{ id: 'r1', version: '1', status: 'Running' }],
+    })
+    client.setQueryData(objectKey('diag.run', 'r1'), { id: 'r1', version: '1', status: 'Running' })
+
+    // Active Failed runs list does not contain r1.
+    await watch(listKey('diag.run', { status: 'Failed' }), async (): Promise<DashboardListPage<Run>> => ({ items: [] }))
+
+    expect(applyChange(client, change('r1', '2', { status: 'Failed' }))).toBe('patched')
+
+    // Inactive caches were still patched AND the arrival was recorded for the active Failed list.
+    expect(client.getQueryData(objectKey('diag.run', 'r1'))).toEqual({ id: 'r1', version: '2', status: 'Failed' })
+    expect(getNewRows(client, 'diag.run').get('r1')).toEqual({ status: 'Failed' })
+  })
+
+  it('does not file unheld removals into newRows, does not cap arrivals, and allows same-id recreation', async () => {
+    const removedVersion = '9223372036854775807'
+    await watch(listKey('diag.run'), async (): Promise<DashboardListPage<Run>> => ({ items: [] }))
+
+    for (let index = 0; index <= maxNewRows; index++) {
+      applyChange(client, change(`gone-${index}`, removedVersion, null))
+    }
+
+    expect(getNewRows(client, 'diag.run').size).toBe(0)
+    expect(isNewRowsCapped(client, 'diag.run')).toBe(false)
+
+    // Removing a row that was waiting in newRows clears it from newRows.
+    applyChange(client, change('r1', '2', { status: 'Failed' }))
+    expect(getNewRows(client, 'diag.run').has('r1')).toBe(true)
+    applyChange(client, change('r1', removedVersion, null))
+    expect(getNewRows(client, 'diag.run').has('r1')).toBe(false)
+
+    // A later recreation under the same id with a lower version is accepted as a new arrival.
+    applyChange(client, change('r1', '1', { status: 'Queued' }))
+    expect(getNewRows(client, 'diag.run').get('r1')).toEqual({ status: 'Queued' })
   })
 })

@@ -149,4 +149,16 @@ describe('Timestamp', () => {
     expect(onSelectionChange).not.toHaveBeenCalled()
     expect(screen.getByRole('row', { name: /r1/ }).getAttribute('aria-selected')).toBe('false')
   })
+
+  it('falls back to the display time zone instead of throwing when zone is a Windows or unknown id', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(
+      <LocaleProvider>
+        <Timestamp value="2026-11-10T11:55:00Z" zone="Eastern Standard Time" />
+      </LocaleProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: '5 min. ago' }))
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Nov 10, 2026, 11:55:00 UTC')
+  })
 })

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { ListRange } from '../data/keyset.ts'
 import { useLocale } from '../locale/locale.tsx'
 import { useSearchParams } from '../router/index.ts'
@@ -25,15 +25,22 @@ export function useTimeRangeSearch({
   defaultRange,
 }: TimeRangeSearchOptions = {}): [TimeRange | undefined, (range: TimeRange | undefined) => void] {
   const [params, setParams] = useSearchParams()
+  const [pick, setPick] = useState(0)
   const range = params.get('range')
   const from = params.get('from')
   const to = params.get('to')
-  const value = useMemo(
-    () => timeRangeFromSearch({ range, from, to }, { presets, defaultRange }),
-    [range, from, to, presets, defaultRange],
-  )
+  const value = useMemo(() => {
+    const resolved = timeRangeFromSearch({ range, from, to }, { presets, defaultRange })
+
+    // A fresh object per explicit pick lets `useListRange` advance a rolling preset to now when re-picked.
+    return resolved?.kind === 'preset' ? { ...resolved } : resolved
+  }, [range, from, to, presets, defaultRange, pick])
 
   function change(next: TimeRange | undefined) {
+    if (next?.kind === 'preset') {
+      setPick((count) => count + 1)
+    }
+
     setParams((current) => {
       const merged = new URLSearchParams(current)
 
@@ -45,7 +52,7 @@ export function useTimeRangeSearch({
         }
       }
 
-      return merged
+      return merged.toString() === current.toString() ? current : merged
     })
   }
 
@@ -63,17 +70,17 @@ export function useListRange(
   presets: readonly TimeRangePreset[] = timeRangePresets,
 ): ListRange | undefined {
   const { timeZone } = useLocale()
-  const preset = range?.kind === 'preset' ? range.preset : undefined
+  const presetRange = range?.kind === 'preset' ? range : undefined
   const start = range?.kind === 'custom' ? range.start : undefined
   const end = range?.kind === 'custom' ? range.end : undefined
 
   return useMemo(() => {
-    if (preset !== undefined) {
-      return toListRange({ kind: 'preset', preset }, { timeZone, presets })
+    if (presetRange !== undefined) {
+      return toListRange(presetRange, { timeZone, presets })
     }
 
     return start !== undefined && end !== undefined
       ? toListRange({ kind: 'custom', start, end }, { timeZone, presets })
       : undefined
-  }, [preset, start, end, timeZone, presets])
+  }, [presetRange, start, end, timeZone, presets])
 }

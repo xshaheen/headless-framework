@@ -17,6 +17,7 @@ export interface OperationRequest {
 }
 
 interface ConfirmStep {
+  id: number
   request: OperationRequest
   /** Absent until the operator gave the reason and arguments and the server counted the scope. */
   scope?: { scope: OperationScope; reason?: string }
@@ -54,6 +55,7 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
   const [confirm, setConfirm] = useState<ConfirmStep | null>(null)
   const [active, setActive] = useState<ActiveOperation[]>([])
   const [nextKey, setNextKey] = useState(1)
+  const confirmIdRef = useRef(0)
   const activeRef = useRef(active)
   activeRef.current = active
 
@@ -65,15 +67,25 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
   }, [active.length, onActiveChange])
 
   useEffect(() => {
-    return () => onActiveChange?.({ count: 0, stopAll: () => undefined })
+    return () => {
+      confirmIdRef.current += 1
+      onActiveChange?.({ count: 0, stopAll: () => undefined })
+    }
   }, [onActiveChange])
 
   function start(request: OperationRequest) {
-    setConfirm({ request, busy: false })
+    const id = ++confirmIdRef.current
+    setConfirm({ id, request, busy: false })
+  }
+
+  function cancelConfirm() {
+    confirmIdRef.current += 1
+    setConfirm(null)
   }
 
   async function countScope(step: ConfirmStep, action: ConfirmedAction) {
-    setConfirm({ ...step, busy: true, error: undefined })
+    const { id } = step
+    setConfirm((current) => (current?.id === id ? { ...current, busy: true, error: undefined } : current))
 
     try {
       const scope = await createCommandsApi(api, step.request.module).confirm(step.request.command.id, {
@@ -81,8 +93,17 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
         arguments: action.arguments,
         reason: action.reason,
       })
+
+      if (confirmIdRef.current !== id) {
+        return
+      }
+
       setConfirm({ ...step, busy: false, scope: { scope, reason: action.reason } })
     } catch (error) {
+      if (confirmIdRef.current !== id) {
+        return
+      }
+
       setConfirm({ ...step, busy: false, error: error instanceof DashboardApiError ? error.message : 'Counting the rows failed. Try again.' })
     }
   }
@@ -97,7 +118,7 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
 
     setActive((current) => [...current, { key: nextKey, request: step.request, run: operation }])
     setNextKey((key) => key + 1)
-    setConfirm(null)
+    cancelConfirm()
   }
 
   const { command, noun } = confirm?.request ?? { command: undefined, noun: '' }
@@ -126,6 +147,7 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
       {confirm && command ? (
         scope ? (
           <ActionConfirm
+            key={`${confirm.id}:run`}
             isOpen
             title={`${command.label} ${scope.count} ${noun}`}
             reach={`Runs in chunks of ${scope.chunkSize} from this tab. Rows that arrive after now are not touched.`}
@@ -135,11 +157,12 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
             sample={scope.sample}
             isBusy={confirm.busy}
             error={confirm.error}
-            onCancel={() => setConfirm(null)}
+            onCancel={cancelConfirm}
             onConfirm={() => run({ ...confirm, scope: confirm.scope! })}
           />
         ) : (
           <ActionConfirm
+            key={`${confirm.id}:count`}
             isOpen
             title={`${command.label} ${noun}`}
             reach="The next step counts the rows the filter matches now, and shows a sample, before anything runs."
@@ -149,7 +172,7 @@ export function OperationHost({ children, chunkDelayMs, onActiveChange }: Operat
             schema={command.arguments}
             isBusy={confirm.busy}
             error={confirm.error}
-            onCancel={() => setConfirm(null)}
+            onCancel={cancelConfirm}
             onConfirm={(action) => void countScope(confirm, action)}
           />
         )

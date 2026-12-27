@@ -95,4 +95,41 @@ describe('renderModule', () => {
     view.stream.setPaused(false)
     expect(view.stream.isPaused?.()).toBe(false)
   })
+
+  it('drops unsubscribed topic changes and queues held events while paused until resume', async () => {
+    const view = renderModule(diagnostics, { path: 'runs', api: () => runs })
+    await screen.findByRole('row', { name: /billing.charge #1/ })
+
+    // Change for an unsubscribed topic must not reach handlers.
+    const seenOther: unknown[] = []
+    view.stream.on('change', (change) => {
+      if (change.topic === 'other.item') {
+        seenOther.push(change)
+      }
+    })
+    view.stream.push('change', {
+      module: 'other',
+      kind: 'item',
+      id: 'x1',
+      topic: 'other.item',
+      version: '1',
+      projection: { status: 'Failed' },
+    })
+    expect(seenOther).toEqual([])
+
+    // While paused, a change on a subscribed topic waits until setPaused(false).
+    view.stream.setPaused(true)
+    view.stream.push('change', {
+      module: 'diag',
+      kind: 'run',
+      id: 'r1',
+      topic: 'diag.run',
+      version: '2',
+      projection: { status: 'Failed' },
+    })
+    expect(within(screen.getByRole('row', { name: /billing.charge #1/ })).getByText('Queued')).toBeTruthy()
+
+    view.stream.setPaused(false)
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /billing.charge #1/ })).getByText('Failed')).toBeTruthy())
+  })
 })

@@ -49,6 +49,7 @@ export function isTimeZone(timeZone: string) {
 
 /** Builds the formatters for one locale and display time zone, creating each `Intl` formatter once. */
 export function createFormatters(locale: string, timeZone: string): Formatters {
+  const displayZone = isTimeZone(timeZone) ? timeZone : 'UTC'
   const numbers = new Map<string, Intl.NumberFormat>()
   const exacts = new Map<string, Intl.DateTimeFormat>()
   let lists: Intl.ListFormat | undefined
@@ -82,7 +83,8 @@ export function createFormatters(locale: string, timeZone: string): Formatters {
       return String(at)
     }
 
-    let format = exacts.get(zone)
+    const safeZone = isTimeZone(zone) ? zone : displayZone
+    let format = exacts.get(safeZone)
 
     if (!format) {
       // UTC reads as itself; any other zone shows its offset, and its name follows so the operator knows which zone.
@@ -94,20 +96,20 @@ export function createFormatters(locale: string, timeZone: string): Formatters {
         minute: '2-digit',
         second: '2-digit',
         hourCycle: 'h23',
-        timeZone: zone,
-        timeZoneName: zone === 'UTC' ? 'short' : 'longOffset',
+        timeZone: safeZone,
+        timeZoneName: safeZone === 'UTC' ? 'short' : 'longOffset',
       })
-      exacts.set(zone, format)
+      exacts.set(safeZone, format)
     }
 
     const text = format.format(time)
 
-    return zone === 'UTC' ? text : `${text} ${zone}`
+    return safeZone === 'UTC' ? text : `${text} ${safeZone}`
   }
 
   return {
     locale,
-    timeZone,
+    timeZone: displayZone,
     number: (value, options) => numberFormat(options).format(value),
     count: (count) => {
       const text = numberFormat().format(count.value)
@@ -156,7 +158,7 @@ export function createFormatters(locale: string, timeZone: string): Formatters {
 
       return (lists ??= new Intl.ListFormat(locale, { style: 'narrow', type: 'unit' })).format(parts)
     },
-    exactTime: (at) => zonedTime(at, timeZone),
+    exactTime: (at) => zonedTime(at, displayZone),
     zonedTime,
   }
 }

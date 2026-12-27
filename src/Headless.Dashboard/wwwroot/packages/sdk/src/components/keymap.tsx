@@ -72,9 +72,19 @@ interface Keymap {
 
 const KeymapContext = createContext<Keymap | null>(null)
 
-// A select is not a text field: a view's filter is often one, and the `G` chords must still work there.
+const nonTextInputTypes = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'])
+
+// A select or a non-text input (such as a row checkbox) is not a text field: shortcuts must still work there.
 function isTextField(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+
+  if (target.isContentEditable || target.tagName === 'TEXTAREA') {
+    return true
+  }
+
+  return target.tagName === 'INPUT' && !nonTextInputTypes.has((target as HTMLInputElement).type.toLowerCase())
 }
 
 /** A popover, menu, or dialog above the view keeps its own keys; the view's shortcuts would act behind it. */

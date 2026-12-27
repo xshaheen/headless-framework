@@ -1,6 +1,6 @@
 import type { CappedCount } from '../data/counts.ts'
 import type { DashboardStateRole } from '../define-module.ts'
-import { toEpoch, type Formatters, type TimeInput } from '../locale/formatters.ts'
+import { isTimeZone, toEpoch, type Formatters, type TimeInput } from '../locale/formatters.ts'
 
 /** A series colour: one of the six state roles, the brand accent, or the muted text tone. */
 export type ChartTone = DashboardStateRole | 'accent' | 'muted'
@@ -100,6 +100,7 @@ function cached<T>(cache: Map<string, T>, locale: string, options: object, creat
  * date once the chart spans more than a day.
  */
 export function bucketFormat(locale: string, zone: string, intervalSeconds: number, spanSeconds: number) {
+  const safeZone = isTimeZone(zone) ? zone : 'UTC'
   const options: Intl.DateTimeFormatOptions = {
     month: spanSeconds >= 86_400 ? 'short' : undefined,
     day: spanSeconds >= 86_400 ? 'numeric' : undefined,
@@ -107,7 +108,7 @@ export function bucketFormat(locale: string, zone: string, intervalSeconds: numb
     minute: intervalSeconds < 86_400 ? '2-digit' : undefined,
     second: intervalSeconds < 60 ? '2-digit' : undefined,
     hourCycle: 'h23',
-    timeZone: zone,
+    timeZone: safeZone,
   }
   const format = cached(dateFormats, locale, options, () => new Intl.DateTimeFormat(locale, options))
 
@@ -158,7 +159,8 @@ export function unitFor(value: number, unit: Pick<ChartBase, 'unit' | 'unitOne'>
 export function bucketRows(props: TimeSeriesChartProps, format: Formatters): BucketRow[] {
   const count = Math.max(0, ...props.series.map((item) => item.points.length))
   const start = toEpoch(props.start)
-  const label = bucketFormat(format.locale, props.zone, props.intervalSeconds, count * props.intervalSeconds)
+  const zone = isTimeZone(props.zone) ? props.zone : format.timeZone
+  const label = bucketFormat(format.locale, zone, props.intervalSeconds, count * props.intervalSeconds)
 
   const present = props.present
 
@@ -183,7 +185,8 @@ function names(locale: string, items: readonly { name: string }[]) {
 
 /** The image's spoken sentence: what it shows, which series, the buckets' range and zone, and when it was read. */
 export function timeSeriesSentence(props: TimeSeriesChartProps, rows: readonly BucketRow[], format: Formatters) {
-  const range = rows.length > 0 ? `from ${rows[0]!.label} to ${rows.at(-1)!.label} ${props.zone}` : 'with no buckets'
+  const zone = isTimeZone(props.zone) ? props.zone : format.timeZone
+  const range = rows.length > 0 ? `from ${rows[0]!.label} to ${rows.at(-1)!.label} ${zone}` : 'with no buckets'
   const gaps = props.series.some((item) => item.points.some((point) => point === null))
     ? '; unmeasured buckets are gaps'
     : ''
@@ -225,9 +228,10 @@ export function donutRange(props: DonutChartProps, format: Formatters) {
 
   const start = toEpoch(props.start)
   const end = toEpoch(props.end)
-  const label = bucketFormat(format.locale, props.zone, 60, (end - start) / 1_000)
+  const zone = isTimeZone(props.zone) ? props.zone : format.timeZone
+  const label = bucketFormat(format.locale, zone, 60, (end - start) / 1_000)
 
-  return `from ${label(start)} to ${label(end)} ${props.zone}`
+  return `from ${label(start)} to ${label(end)} ${zone}`
 }
 
 export function donutSentence(props: DonutChartProps, rows: readonly PartRow[], format: Formatters) {

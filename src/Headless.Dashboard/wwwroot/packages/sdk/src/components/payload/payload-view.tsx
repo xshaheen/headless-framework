@@ -13,6 +13,19 @@ import { Text } from '../display/text.tsx'
 /** The most of a payload the view renders, in UTF-8 bytes; the rest is one `Copy all` away. */
 export const payloadDisplayLimit = 64 * 1024
 
+const maxFormatDepth = 64
+const maxFormattedLength = payloadDisplayLimit * 4
+
+function isJsonMediaType(contentType: string | undefined) {
+  if (contentType === undefined) {
+    return true
+  }
+
+  const essence = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+
+  return essence === 'application/json' || essence === 'text/json' || essence.endsWith('+json')
+}
+
 /**
  * The longest start of `bytes` that fits in `limit` bytes and ends on a whole character: a UTF-8 continuation byte
  * (`10xxxxxx`) at the cut means the character began before it, so the cut moves back to that character's first byte.
@@ -48,61 +61,74 @@ export function formatJson(text: string): string | null {
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!
 
-    if (inString) {
-      out += char
-
-      if (escaped) {
-        escaped = false
-      } else if (char === '\\') {
-        escaped = true
-      } else if (char === '"') {
-        inString = false
-      }
-
-      continue
-    }
-
-    if (/\s/.test(char)) {
-      continue
-    }
-
-    switch (char) {
-      case '"':
-        inString = true
+      if (inString) {
         out += char
-        break
-      case '{':
-      case '[': {
-        const close = char === '{' ? '}' : ']'
-        let next = at + 1
 
-        while (next < text.length && /\s/.test(text[next]!)) {
-          next++
+        if (out.length > maxFormattedLength) {
+          return null
         }
 
-        if (text[next] === close) {
-          out += char + close
-          at = next
-        } else {
-          depth++
+        if (escaped) {
+          escaped = false
+        } else if (char === '\\') {
+          escaped = true
+        } else if (char === '"') {
+          inString = false
+        }
+
+        continue
+      }
+
+      if (/\s/.test(char)) {
+        continue
+      }
+
+      switch (char) {
+        case '"':
+          inString = true
+          out += char
+          break
+        case '{':
+        case '[': {
+          const close = char === '{' ? '}' : ']'
+          let next = at + 1
+
+          while (next < text.length && /\s/.test(text[next]!)) {
+            next++
+          }
+
+          if (text[next] === close) {
+            out += char + close
+            at = next
+          } else {
+            depth++
+
+            if (depth > maxFormatDepth) {
+              return null
+            }
+
+            out += char + newline()
+          }
+          break
+        }
+        case '}':
+        case ']':
+          depth--
+          out += newline() + char
+          break
+        case ',':
           out += char + newline()
-        }
-        break
+          break
+        case ':':
+          out += ': '
+          break
+        default:
+          out += char
       }
-      case '}':
-      case ']':
-        depth--
-        out += newline() + char
-        break
-      case ',':
-        out += char + newline()
-        break
-      case ':':
-        out += ': '
-        break
-      default:
-        out += char
-    }
+
+      if (out.length > maxFormattedLength) {
+        return null
+      }
   }
 
   return out
@@ -183,7 +209,7 @@ export interface PayloadViewProps {
  */
 export function PayloadView({ content, contentType, unsupportedVersion }: PayloadViewProps) {
   const format = useFormat()
-  const isJsonType = contentType === undefined || contentType.includes('json')
+  const isJsonType = isJsonMediaType(contentType)
   const { bytes, truncated, formatted, shown } = useMemo(() => {
     const encoded = new TextEncoder().encode(content)
     const truncated = encoded.length > payloadDisplayLimit

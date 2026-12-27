@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -59,6 +59,125 @@ describe('FieldGrid', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('Tenant bad does not exist.')
     expect(field.getAttribute('aria-invalid')).toBe('true')
+  })
+
+  it('clears stale errors on live updates, preserves active typing, retries on Enter, and ignores stale concurrent commits', async () => {
+    const user = userEvent.setup()
+    let failNext = true
+    const save = vi.fn(async () => {
+      if (failNext) {
+        failNext = false
+        throw new Error('Temporary outage')
+      }
+    })
+
+    const { rerender } = render(
+      <FieldGrid>
+        <GridField label="Cron" edit={{ value: '0 * * * *', onCommit: save }} />
+      </FieldGrid>,
+    )
+
+    const field = screen.getByRole('textbox', { name: 'Cron' }) as HTMLInputElement
+    await user.clear(field)
+    await user.type(field, '*/5 * * * *{Enter}')
+    expect(screen.getByRole('alert').textContent).toBe('Temporary outage')
+
+    // Pressing Enter again retries the same value after a transient error.
+    await user.type(field, '{Enter}')
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Live update clears an error when unfocused, but does not overwrite unsaved typing while focused.
+    failNext = true
+    await user.clear(field)
+    await user.type(field, 'bad-expr{Enter}')
+    expect(screen.getByRole('alert').textContent).toBe('Temporary outage')
+
+    await user.tab()
+    rerender(
+      <FieldGrid>
+        <GridField label="Cron" edit={{ value: '0 0 * * *', onCommit: save }} />
+      </FieldGrid>,
+    )
+    expect(field.value).toBe('0 0 * * *')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(field.getAttribute('aria-invalid')).toBeNull()
+
+    await user.click(field)
+    await user.type(field, ' draft')
+    rerender(
+      <FieldGrid>
+        <GridField label="Cron" edit={{ value: '0 1 * * *', onCommit: save }} />
+      </FieldGrid>,
+    )
+    expect(field.value).toBe('0 0 * * * draft')
+
+    // Concurrent select commits: a slower earlier failure must not overwrite a newer commit or revert to a stale value.
+    let rejectFirst!: (reason: Error) => void
+    let resolveSecond!: () => void
+    let calls = 0
+    const saveZone = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          calls += 1
+
+          if (calls === 1) {
+            rejectFirst = reject
+          } else {
+            resolveSecond = resolve
+          }
+        }),
+    )
+
+    const zoneView = render(
+      <FieldGrid>
+        <GridField
+          label="Zone"
+          edit={{
+            value: 'UTC',
+            options: [
+              { value: 'UTC', label: 'UTC' },
+              { value: 'Africa/Cairo', label: 'Africa/Cairo' },
+              { value: 'Europe/Berlin', label: 'Europe/Berlin' },
+            ],
+            onCommit: saveZone,
+          }}
+        />
+      </FieldGrid>,
+    )
+
+    const select = zoneView.getByRole('combobox', { name: 'Zone' }) as HTMLSelectElement
+    await user.selectOptions(select, 'Africa/Cairo')
+    await user.selectOptions(select, 'Europe/Berlin')
+
+    await act(async () => {
+      resolveSecond()
+      await Promise.resolve()
+    })
+    zoneView.rerender(
+      <FieldGrid>
+        <GridField
+          label="Zone"
+          edit={{
+            value: 'Europe/Berlin',
+            options: [
+              { value: 'UTC', label: 'UTC' },
+              { value: 'Africa/Cairo', label: 'Africa/Cairo' },
+              { value: 'Europe/Berlin', label: 'Europe/Berlin' },
+            ],
+            onCommit: saveZone,
+          }}
+        />
+      </FieldGrid>,
+    )
+
+    await act(async () => {
+      rejectFirst(new Error('Stale Cairo error'))
+      await Promise.resolve()
+    })
+
+    expect(select.value).toBe('Europe/Berlin')
+    expect(zoneView.queryByRole('alert')).toBeNull()
   })
 })
 

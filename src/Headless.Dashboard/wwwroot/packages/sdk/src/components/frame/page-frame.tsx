@@ -65,6 +65,26 @@ export interface PageFrameState {
 
 const none: ReadonlySet<string> = new Set()
 
+const frameFocusers = new WeakMap<RefObject<HTMLDivElement | null>, Set<(id: string) => boolean>>()
+
+/** Lets a virtualized list inside a `PageFrame` scroll an offscreen row into view before focusing it. */
+export function registerFrameFocuser(
+  listRef: RefObject<HTMLDivElement | null>,
+  focusRow: (id: string) => boolean,
+): () => void {
+  const focusers = frameFocusers.get(listRef) ?? new Set<(id: string) => boolean>()
+  focusers.add(focusRow)
+  frameFocusers.set(listRef, focusers)
+
+  return () => {
+    focusers.delete(focusRow)
+
+    if (focusers.size === 0) {
+      frameFocusers.delete(listRef)
+    }
+  }
+}
+
 /**
  * The open row and the checked rows of a list view, for `PageFrame`. Only the open row is in the URL (`?open=<id>`).
  * `J`/`K` move the cursor and an open panel follows it, replacing the history entry; `X` checks the cursor row
@@ -83,6 +103,21 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
   const cursorId = cursor ?? openId
   const openRow = rows.find((row) => row.id === openId)
 
+  // Drop checked ids that left `rows` (deleted or replaced by a new query) so no invisible ghost id stays checked.
+  const rowIds = checked.size > 0 ? new Set(rows.map((row) => row.id)) : undefined
+  const activeChecked =
+    rowIds === undefined || [...checked].every((id) => rowIds.has(id))
+      ? checked
+      : new Set([...checked].filter((id) => rowIds.has(id)))
+
+  if (activeChecked !== checked) {
+    setCheckedState(activeChecked.size === 0 ? none : activeChecked)
+    setRefusedState(new Map())
+    setRevealed(0)
+  }
+
+  const shownRows = matches ? rows.filter((row) => row.id === openId || activeChecked.has(row.id) || matches(row)) : rows
+
   function show(id: string | null, replace?: boolean) {
     setParams(
       (next) => {
@@ -99,6 +134,16 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
   }
 
   function focusRow(id: string) {
+    const registered = frameFocusers.get(listRef)
+
+    if (registered) {
+      for (const focus of registered) {
+        if (focus(id)) {
+          return
+        }
+      }
+    }
+
     listRef.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(id)}"]`)?.focus()
   }
 
@@ -113,10 +158,8 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
   }
 
   function move(step: number) {
-    // The rows the list shows: a row that stopped matching is hidden unless it is the open one.
-    const shown = matches ? rows.filter((row) => row.id === openId || matches(row)) : rows
-    const index = shown.findIndex((row) => row.id === cursorId)
-    const row = shown[index === -1 ? 0 : index + step]
+    const index = shownRows.findIndex((row) => row.id === cursorId)
+    const row = shownRows[index === -1 ? 0 : index + step]
 
     if (!row) {
       return
@@ -143,7 +186,7 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
     close: () => show(null),
     cursorId,
     setCursor,
-    checked,
+    checked: activeChecked,
     setChecked,
     refused,
     setRefused,
@@ -158,8 +201,8 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
     next: () => move(1),
     previous: () => move(-1),
     toggle: () => {
-      if (cursorId) {
-        const next = new Set(checked)
+      if (cursorId && shownRows.some((row) => row.id === cursorId)) {
+        const next = new Set(activeChecked)
 
         if (!next.delete(cursorId)) {
           next.add(cursorId)
@@ -174,7 +217,7 @@ export function usePageFrame<T extends { id: string }>({ viewId, rows, matches }
   escape.current = () => {
     if (openId) {
       show(null)
-    } else if (checked.size > 0) {
+    } else if (activeChecked.size > 0) {
       setChecked(none)
     } else {
       return false
@@ -405,6 +448,8 @@ export function PageFrame({ frame, switcher, stats, header, children, panel, for
             }}
             onPointerMove={onPointerMove}
             onPointerUp={() => (drag.current = null)}
+            onPointerCancel={() => (drag.current = null)}
+            onLostPointerCapture={() => (drag.current = null)}
           />
         ) : null}
         {open ? (

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -291,5 +291,54 @@ describe('commands', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toMatch(/may have applied/i)
     expect(alert.textContent).toMatch(/refresh/i)
+  })
+
+  it('ignores a stale Operation confirm response after another Operation starts and resets dialog form state', async () => {
+    const user = userEvent.setup()
+    let resolveFirst!: (value: unknown) => void
+    let confirmCalls = 0
+    let startOperation!: ReturnType<typeof useOperations>['start']
+    const first = command({ id: 'requeue', label: 'Requeue' })
+    const second = command({ id: 'cancel', label: 'Cancel' })
+
+    function Starters() {
+      const { start } = useOperations()
+      startOperation = start
+
+      return <Button onPress={() => start({ module: 'diag', command: first, filter: { a: 1 }, noun: 'failed runs' })}>Start first</Button>
+    }
+
+    renderWithDashboard(<Starters />, (request) => {
+      if (request.path.endsWith('/confirm')) {
+        confirmCalls++
+
+        if (confirmCalls === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+      }
+
+      return { operationId: 'op2', count: 5, confirmation: 'confirm', sample: [], token: 't2', expiresAt: '', chunkSize: 500 }
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Start first' }))
+    await user.type(screen.getByRole('textbox', { name: /Reason/ }), 'first reason')
+    await user.click(screen.getByRole('button', { name: 'Count rows' }))
+
+    // Trigger a second Operation (e.g. from the command palette) while the first confirm is in flight.
+    act(() => startOperation({ module: 'diag', command: second, filter: { b: 2 }, noun: 'queued runs' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('Cancel queued runs')
+    expect((within(dialog).getByRole('textbox', { name: /Reason/ }) as HTMLTextAreaElement).value).toBe('')
+
+    await act(async () => {
+      resolveFirst({ operationId: 'op1', count: 99, confirmation: 'confirm', sample: [], token: 't1', expiresAt: '', chunkSize: 500 })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByRole('alertdialog').textContent).toContain('Cancel queued runs')
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('Requeue 99 failed runs')
   })
 })

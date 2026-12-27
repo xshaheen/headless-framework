@@ -126,6 +126,14 @@ export function ToastRegion() {
           role="group"
           aria-label={toast.message}
           className="pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl bg-foreground py-1.5 ps-3 pe-1.5 text-background shadow-lg [&_.hd-btn]:h-auto [&_.hd-btn]:px-1 [&_.hd-btn]:font-semibold [&_.hd-btn]:text-inherit"
+          onMouseEnter={() => toasts.pause?.(toast.id)}
+          onMouseLeave={() => toasts.resume?.(toast.id)}
+          onFocus={() => toasts.pause?.(toast.id)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              toasts.resume?.(toast.id)
+            }
+          }}
         >
           <span>{toast.message}</span>
           {toast.action ? (

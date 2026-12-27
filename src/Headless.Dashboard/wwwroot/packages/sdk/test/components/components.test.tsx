@@ -11,6 +11,7 @@ import { CommandPalette } from '../../src/components/palette/command-palette.tsx
 import { DashboardProvider, useDashboard } from '../../src/context.tsx'
 import { createDashboardClient } from '../../src/data/client.tsx'
 import { createFakeStream, type FakeStream } from '../../src/testing/fake-stream.ts'
+import { createToastStore } from '../../src/toast-store.ts'
 
 function withDashboard(children: ReactNode, stream: FakeStream = createFakeStream()) {
   return (
@@ -114,6 +115,31 @@ describe('toasts and buttons', () => {
 
     expect(undo).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Held 3 generations')).toBeNull()
+  })
+
+  it('caps the toast queue and auto-dismisses non-action toasts', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const store = createToastStore()
+
+      for (let index = 1; index <= 8; index++) {
+        store.show({ message: `Toast ${index}` })
+      }
+
+      expect(store.getToasts().map((toast) => toast.message)).toEqual([
+        'Toast 4',
+        'Toast 5',
+        'Toast 6',
+        'Toast 7',
+        'Toast 8',
+      ])
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(store.getToasts()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps a disabled action focusable, explains why, and ignores presses', async () => {
