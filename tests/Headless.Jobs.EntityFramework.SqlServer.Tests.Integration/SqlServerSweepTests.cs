@@ -162,11 +162,13 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
             jobId,
             lockRow: "[RetryCount] = [RetryCount]",
             moveIndexEntry: "[Status] = 'Succeeded'",
-            async () =>
-            {
-                await LeavePooledConnectionAtAsync(host, IsolationLevel.Snapshot, ct);
-                return await host.Persistence.GetActiveOwnerIdsAsync(ct);
-            },
+            () =>
+                RunOnConnectionLeftAtAsync(
+                    host,
+                    IsolationLevel.Snapshot,
+                    () => host.Persistence.GetActiveOwnerIdsAsync(ct),
+                    ct
+                ),
             ct
         );
         var deleted = await SweepWhileLockedAsync(
@@ -174,11 +176,13 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
             reservationId,
             lockRow: "[UpdatedAt] = [UpdatedAt]",
             moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
-            async () =>
-            {
-                await LeavePooledConnectionAtAsync(host, IsolationLevel.Snapshot, ct);
-                return await host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct);
-            },
+            () =>
+                RunOnConnectionLeftAtAsync(
+                    host,
+                    IsolationLevel.Snapshot,
+                    () => host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct),
+                    ct
+                ),
             ct,
             key: "JobId"
         );
@@ -289,26 +293,45 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         await AllowSnapshotIsolationAsync(ct);
 
         await SeedExpiredWorkflowAsync(host, Past, ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.PurgeExpiredWorkflowsAsync(50, ct)).PurgedCount.Should().Be(1);
+        var workflows = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.PurgeExpiredWorkflowsAsync(50, ct),
+            ct
+        );
+        workflows.PurgedCount.Should().Be(1);
 
         // One kind of run at a time: deleting the first kind ends a transaction, which changes the connection's level.
         await SeedFinishedJobAsync(Past, ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.PurgeFinishedJobsAsync(FinishedRuns, ct)).PurgedTimeJobs.Should().Be(1);
+        var jobs = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.PurgeFinishedJobsAsync(FinishedRuns, ct),
+            ct
+        );
+        jobs.PurgedTimeJobs.Should().Be(1);
 
         await SeedFinishedOccurrencesAsync(ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.PurgeFinishedJobsAsync(FinishedRuns, ct)).PurgedCronJobOccurrences.Should().Be(1);
+        var occurrences = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.PurgeFinishedJobsAsync(FinishedRuns, ct),
+            ct
+        );
+        occurrences.PurgedCronJobOccurrences.Should().Be(1);
 
         await SeedExpiredReservationAsync(host, ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.DeleteExpiredIdempotencyReservationsAsync(ct)).Should().Be(1);
+        var reservations = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.DeleteExpiredIdempotencyReservationsAsync(ct),
+            ct
+        );
+        reservations.Should().Be(1);
 
         await _SeedExpiredReplyAsync(host, ct);
         await _SeedExpiredTombstoneAsync(host, ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        var swept = await store.SweepExpiredSignalKeysAsync(10, ct);
+        var swept = await RunOnConnectionLeftAtAsync(host, level, () => store.SweepExpiredSignalKeysAsync(10, ct), ct);
         swept.ExpiredUnmatchedReplies.Should().ContainSingle();
         swept.DeletedTombstones.Should().Be(1);
     }
@@ -346,18 +369,23 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
             lockedUntil: Future
         );
 
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.GetEarliestTimeJobsAsync(ct)).Jobs.Select(x => x.Id).Should().Equal(jobId);
+        var earliest = await RunOnConnectionLeftAtAsync(host, level, () => store.GetEarliestTimeJobsAsync(ct), ct);
+        earliest.Jobs.Select(x => x.Id).Should().Equal(jobId);
 
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.GetEarliestAvailableCronOccurrenceAsync([definitionId], ct))!.Id.Should().Be(occurrenceId);
+        var occurrence = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.GetEarliestAvailableCronOccurrenceAsync([definitionId], ct),
+            ct
+        );
+        occurrence!.Id.Should().Be(occurrenceId);
 
         await _EnqueueWorkflowAsync(host, Future, ct);
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.GetNextWorkflowDeadlineAsync(ct)).NextWakeAt.Should().Be(Future);
+        var deadline = await RunOnConnectionLeftAtAsync(host, level, () => store.GetNextWorkflowDeadlineAsync(ct), ct);
+        deadline.NextWakeAt.Should().Be(Future);
 
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.GetActiveOwnerIdsAsync(ct)).Should().Equal("job-owner");
+        var owners = await RunOnConnectionLeftAtAsync(host, level, () => store.GetActiveOwnerIdsAsync(ct), ct);
+        owners.Should().Equal("job-owner");
     }
 
     [Theory]
@@ -385,13 +413,21 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
             ct
         );
 
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.QueueTimedOutTimeJobsAsync(ct).Select(x => x.Id).ToArrayAsync(ct)).Should().Equal(jobId);
+        var jobs = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.QueueTimedOutTimeJobsAsync(ct).Select(x => x.Id).ToArrayAsync(ct).AsTask(),
+            ct
+        );
+        jobs.Should().Equal(jobId);
 
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.QueueTimedOutCronJobOccurrencesAsync(ct).Select(x => x.Id).ToArrayAsync(ct))
-            .Should()
-            .Equal(occurrenceId);
+        var occurrences = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.QueueTimedOutCronJobOccurrencesAsync(ct).Select(x => x.Id).ToArrayAsync(ct).AsTask(),
+            ct
+        );
+        occurrences.Should().Equal(occurrenceId);
 
         var workflowId = await _EnqueueWorkflowAsync(host, Future, ct);
         await fixture.ExecuteSqlAsync(
@@ -400,8 +436,13 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
             ("@past", Past),
             ("@id", workflowId)
         );
-        await LeavePooledConnectionAtAsync(host, level, ct);
-        (await store.ClaimExpiredWorkflowCompletionsAsync(10, ct).ToArrayAsync(ct)).Should().ContainSingle();
+        var completions = await RunOnConnectionLeftAtAsync(
+            host,
+            level,
+            () => store.ClaimExpiredWorkflowCompletionsAsync(10, ct).ToArrayAsync(ct).AsTask(),
+            ct
+        );
+        completions.Should().ContainSingle();
     }
 
     protected Task<StartedJobsHost> StartHostAsync(string nodeId, CancellationToken ct) =>
@@ -630,26 +671,43 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         fixture.ExecuteSqlAsync("ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON;", ct);
 
     // The pool hands the connection it got back last to the next statement, and keeps the session's isolation level. The
-    // transaction runs through the store's context, because EF Core's connections have a pool of their own.
-    protected static async Task LeavePooledConnectionAtAsync(
+    // transaction runs through the store's context, because EF Core's connections have a pool of their own. Every context
+    // here is disposed before the statement runs: a pooled context can keep its connection open, and the statement would
+    // get another one.
+    protected static async Task<TResult> RunOnConnectionLeftAtAsync<TResult>(
         StartedJobsHost host,
         IsolationLevel level,
+        Func<Task<TResult>> run,
         CancellationToken ct
     )
     {
-        await using (var db = await _CreateDbContextAsync(host, ct))
+        try
         {
-            await using var transaction = await db.Database.BeginTransactionAsync(level, ct);
-            await transaction.CommitAsync(ct);
-        }
+            await using (var db = await _CreateDbContextAsync(host, ct))
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(level, ct);
+                await transaction.CommitAsync(ct);
+            }
 
-        await using var next = await _CreateDbContextAsync(host, ct);
-        var left = await next
-            .Database.SqlQueryRaw<short>(
-                "SELECT transaction_isolation_level AS [Value] FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
-            )
-            .SingleAsync(ct);
-        left.Should().Be((short)(level is IsolationLevel.Snapshot ? 5 : 4), "the next statement must meet this level");
+            await using (var db = await _CreateDbContextAsync(host, ct))
+            {
+                var left = await db
+                    .Database.SqlQueryRaw<short>(
+                        "SELECT transaction_isolation_level AS [Value] FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+                    )
+                    .SingleAsync(ct);
+                left.Should()
+                    .Be((short)(level is IsolationLevel.Snapshot ? 5 : 4), "the next statement must meet this level");
+            }
+
+            return await run();
+        }
+        finally
+        {
+            // Every host of the collection shares the pool, so no later test may get a connection left at this level.
+            await using var db = await _CreateDbContextAsync(host, CancellationToken.None);
+            SqlConnection.ClearPool((SqlConnection)db.Database.GetDbConnection());
+        }
     }
 
     private static Task<JobsDbContext> _CreateDbContextAsync(StartedJobsHost host, CancellationToken ct) =>
