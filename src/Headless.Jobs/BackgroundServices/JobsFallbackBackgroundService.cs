@@ -467,14 +467,22 @@ internal sealed class JobsFallbackBackgroundService(
         {
             var purged = await internalJobsManager
                 .PurgeFinishedJobsAsync(
-                    _retention.Succeeded,
-                    _retention.Failed,
-                    _retention.CronOccurrenceSucceeded,
-                    _retention.CronOccurrenceFailed,
+                    new FinishedJobPurgeRequest
+                    {
+                        SucceededRetention = _retention.Succeeded,
+                        FailedRetention = _retention.Failed,
+                        CronOccurrenceSucceededRetention = _retention.CronOccurrenceSucceeded,
+                        CronOccurrenceFailedRetention = _retention.CronOccurrenceFailed,
+                        MaxBatchSize = _retention.BatchSize,
+                        MaxBatches = _retention.MaxBatchesPerRun,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
             _retentionDuty?.RecordProgress();
+
+            _metrics.RetentionDeleted(JobsMetrics.RetentionKindTimeJob, purged.PurgedTimeJobs);
+            _metrics.RetentionDeleted(JobsMetrics.RetentionKindCronOccurrence, purged.PurgedCronJobOccurrences);
 
             if (purged.PurgedTimeJobs + purged.PurgedCronJobOccurrences > 0)
             {
@@ -537,6 +545,7 @@ internal sealed class JobsFallbackBackgroundService(
         {
             if (totalPurged > 0)
             {
+                _metrics.RetentionDeleted(JobsMetrics.RetentionKindWorkflow, totalPurged);
                 logger.LogJobsWorkflowRetentionSwept(totalPurged);
             }
         }

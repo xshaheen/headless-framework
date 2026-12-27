@@ -374,10 +374,7 @@ internal interface IInternalJobManager
     /// keeps the runs it covers, except that a <see langword="null"/> cron occurrence window applies the general one.
     /// </summary>
     Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
-        TimeSpan? succeededRetention,
-        TimeSpan? failedRetention,
-        TimeSpan? cronOccurrenceSucceededRetention,
-        TimeSpan? cronOccurrenceFailedRetention,
+        FinishedJobPurgeRequest request,
         CancellationToken cancellationToken = default
     );
 

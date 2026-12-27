@@ -830,10 +830,15 @@ public sealed class InternalJobsManagerTests : TestBase
             .Returns(Task.FromResult(purged));
 
         var result = await sut.Manager.PurgeFinishedJobsAsync(
-            succeededRetention: TimeSpan.FromHours(24),
-            failedRetention: TimeSpan.FromDays(15),
-            cronOccurrenceSucceededRetention: TimeSpan.FromDays(20),
-            cronOccurrenceFailedRetention: TimeSpan.FromDays(30),
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = TimeSpan.FromHours(24),
+                FailedRetention = TimeSpan.FromDays(15),
+                CronOccurrenceSucceededRetention = TimeSpan.FromDays(20),
+                CronOccurrenceFailedRetention = TimeSpan.FromDays(30),
+                MaxBatchSize = 250,
+                MaxBatches = 10,
+            },
             AbortToken
         );
 
@@ -843,8 +848,8 @@ public sealed class InternalJobsManagerTests : TestBase
         request.FailedRetention.Should().Be(TimeSpan.FromDays(15));
         request.CronOccurrenceSucceededRetention.Should().Be(TimeSpan.FromDays(20));
         request.CronOccurrenceFailedRetention.Should().Be(TimeSpan.FromDays(30));
-        request.MaxBatchSize.Should().Be(500);
-        request.MaxBatches.Should().Be(20);
+        request.MaxBatchSize.Should().Be(250);
+        request.MaxBatches.Should().Be(10);
     }
 
     [Fact]

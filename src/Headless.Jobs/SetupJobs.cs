@@ -22,6 +22,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs;
 
@@ -458,7 +459,9 @@ public static class SetupJobs
                 runOnly,
                 provider.GetService<IConfiguration>(),
                 defaultFailurePolicy,
-                defaultTimeout
+                defaultTimeout,
+                hasRetentionRunner: provider.GetService<IRetentionRunner>() is not null,
+                retentionOptions: provider.GetService<IOptions<JobsRetentionOptions>>()?.Value
             )
         );
         services.TryAddSingleton(provider => new JobsFunctionTagBound(
@@ -583,13 +586,30 @@ public static class SetupJobs
         await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
+    private static readonly JobFunctionDelegate _RetentionJobDispatch = static async (
+        serviceProvider,
+        _,
+        cancellationToken
+    ) =>
+    {
+        var runner = serviceProvider.GetService<IRetentionRunner>();
+        if (runner is null)
+        {
+            return;
+        }
+
+        await runner.RunAllAsync(cancellationToken).ConfigureAwait(false);
+    };
+
     private static JobFunctionRegistry _BuildRegistry(
         IEnumerable<JobsModuleContribution> modules,
         IEnumerable<JobsTuningContribution> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
         FailurePolicyDefinition? defaultFailurePolicy,
-        TimeSpan? defaultExecutionTimeout
+        TimeSpan? defaultExecutionTimeout,
+        bool hasRetentionRunner,
+        JobsRetentionOptions? retentionOptions
     )
     {
         var catalog = new JobsCatalogBuilder();
@@ -601,6 +621,25 @@ public static class SetupJobs
             {
                 catalog.AddModule(module.ModuleType, module.Register);
             }
+        }
+
+        if (hasRetentionRunner && retentionOptions is not { EnableRetentionJob: false })
+        {
+            var scheduleCron = retentionOptions?.ScheduleCron ?? JobsRetentionOptions.DefaultScheduleCron;
+            catalog.AddFunctions(
+                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+                {
+                    [JobsRetentionOptions.RetentionJobName] = new()
+                    {
+                        CronExpression = scheduleCron,
+                        Priority = JobPriority.Low,
+                        Delegate = _RetentionJobDispatch,
+                        MaxConcurrency = 1,
+                        ClusterMaxConcurrency = 1,
+                        OnOverlap = CronOverlapPolicy.Skip,
+                    },
+                }
+            );
         }
 
         _AddTenancyMiddleware(catalog);

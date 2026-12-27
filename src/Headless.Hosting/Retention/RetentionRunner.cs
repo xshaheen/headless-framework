@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Headless.Hosting;
 
@@ -13,10 +14,13 @@ namespace Headless.Hosting;
 internal sealed class RetentionRunner(
     IServiceScopeFactory scopeFactory,
     RetentionMetrics metrics,
-    TimeProvider timeProvider,
-    ILogger<RetentionRunner> logger
+    TimeProvider? timeProvider = null,
+    ILogger<RetentionRunner>? logger = null
 ) : IRetentionRunner
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly ILogger<RetentionRunner> _logger = logger ?? NullLogger<RetentionRunner>.Instance;
+
     public async ValueTask<IReadOnlyList<RetentionTargetInfo>> ListTargetsAsync(
         CancellationToken cancellationToken = default
     )
@@ -31,7 +35,7 @@ internal sealed class RetentionRunner(
 
     public async ValueTask<RetentionRunSummary> RunAllAsync(CancellationToken cancellationToken = default)
     {
-        var runStarted = timeProvider.GetTimestamp();
+        var runStarted = _timeProvider.GetTimestamp();
         var outcomes = new List<RetentionTargetOutcome>();
 
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -58,7 +62,11 @@ internal sealed class RetentionRunner(
             outcomes.Add(outcome);
         }
 
-        return new RetentionRunSummary { Outcomes = outcomes, TotalDuration = timeProvider.GetElapsedTime(runStarted) };
+        return new RetentionRunSummary
+        {
+            Outcomes = outcomes,
+            TotalDuration = _timeProvider.GetElapsedTime(runStarted),
+        };
     }
 
     public async ValueTask<RetentionTargetOutcome> RunAsync(
@@ -83,22 +91,22 @@ internal sealed class RetentionRunner(
         CancellationToken cancellationToken
     )
     {
-        var started = timeProvider.GetTimestamp();
+        var started = _timeProvider.GetTimestamp();
 
         try
         {
             var result = await target.RunAsync(cancellationToken).ConfigureAwait(false);
-            var duration = timeProvider.GetElapsedTime(started);
+            var duration = _timeProvider.GetElapsedTime(started);
 
             metrics.RecordCompleted(target.Name, result.DeletedCount, duration);
 
             if (result.DeletedCount > 0)
             {
-                logger.LogRetentionDeleted(target.Name, result.DeletedCount, result.BatchesExecuted, result.HasMore);
+                _logger.LogRetentionDeleted(target.Name, result.DeletedCount, result.BatchesExecuted, result.HasMore);
             }
             else
             {
-                logger.LogRetentionEmpty(target.Name, result.BatchesExecuted);
+                _logger.LogRetentionEmpty(target.Name, result.BatchesExecuted);
             }
 
             return new RetentionTargetOutcome
@@ -120,9 +128,9 @@ internal sealed class RetentionRunner(
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            var duration = timeProvider.GetElapsedTime(started);
+            var duration = _timeProvider.GetElapsedTime(started);
             metrics.RecordFailed(target.Name, duration);
-            logger.LogRetentionFailed(target.Name, ex);
+            _logger.LogRetentionFailed(target.Name, ex);
 
             return new RetentionTargetOutcome
             {
