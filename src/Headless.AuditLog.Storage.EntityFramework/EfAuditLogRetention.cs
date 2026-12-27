@@ -3,6 +3,8 @@
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.AuditLog;
@@ -13,7 +15,9 @@ namespace Headless.AuditLog;
 internal class EfAuditLogRetention<TContext>(
     IDbContextFactory<TContext> dbFactory,
     IOptions<AuditLogStorageOptions> storageOptions,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    AuditLogMetrics metrics,
+    ILogger<EfAuditLogRetention<TContext>>? logger = null
 ) : IAuditLogRetention<TContext>
     where TContext : DbContext
 {
@@ -26,17 +30,32 @@ internal class EfAuditLogRetention<TContext>(
 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
+        int deleted;
+
         if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)
         {
-            return await PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken).ConfigureAwait(false);
+            deleted = await PurgeAsOwnerAsync(context, cutoff, limit, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
+            // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
+            // returns only that batch's count; the purge is repeated until nothing is left either way.
+            deleted = await context
+                .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        // A retrying execution strategy refuses a transaction it did not start, so the whole purge is one retriable
-        // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
-        // returns only that batch's count; the purge is repeated until nothing is left either way.
-        return await context
-            .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
-            .ConfigureAwait(false);
+        if (deleted > 0)
+        {
+            metrics.RowsPurged(AuditLogMetrics.StorageEntityFramework, deleted);
+            (logger ?? NullLogger<EfAuditLogRetention<TContext>>.Instance).PurgedEntries(
+                deleted,
+                AuditLogMetrics.StorageEntityFramework
+            );
+        }
+
+        return deleted;
     }
 
     /// <summary>Purges through the function that runs with the table owner's rights.</summary>

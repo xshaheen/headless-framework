@@ -158,6 +158,10 @@ public static class SetupAuditLogEntityFramework
                 typeof(IAuditLogRetention<>).MakeGenericType(dbContextType),
                 typeof(EfAuditLogRetention<>).MakeGenericType(dbContextType)
             );
+            services.TryAddSingleton(
+                typeof(IAuditLogRetentionExecutor),
+                typeof(AuditLogRetentionExecutor<>).MakeGenericType(dbContextType)
+            );
         }
     }
 

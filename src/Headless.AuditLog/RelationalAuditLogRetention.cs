@@ -3,6 +3,8 @@
 using System.Globalization;
 using Headless.Checks;
 using Headless.Sql;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Headless.AuditLog;
 
@@ -15,7 +17,10 @@ namespace Headless.AuditLog;
 internal sealed class RelationalAuditLogRetention<TContext>(
     RelationalAuditLogTable table,
     AuditLogPurgeStatements statements,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    AuditLogMetrics metrics,
+    RelationalAuditLogStorageKind storageKind,
+    ILogger<RelationalAuditLogRetention<TContext>>? logger = null
 ) : IAuditLogRetention<TContext>
 {
     public async Task<int> PurgeAsync(TimeSpan olderThan, int limit, CancellationToken cancellationToken = default)
@@ -62,6 +67,15 @@ internal sealed class RelationalAuditLogRetention<TContext>(
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
+        if (deleted > 0)
+        {
+            metrics.RowsPurged(storageKind.Tag, deleted);
+            (logger ?? NullLogger<RelationalAuditLogRetention<TContext>>.Instance).PurgedEntries(
+                deleted,
+                storageKind.Tag
+            );
+        }
+
         return deleted;
     }
 }
@@ -73,3 +87,5 @@ internal sealed class RelationalAuditLogRetention<TContext>(
 /// setting, and <see cref="Disable"/> when the setting ends with the transaction.
 /// </summary>
 internal sealed record AuditLogPurgeStatements(string? Enable, string Delete, string? Disable);
+
+internal sealed record RelationalAuditLogStorageKind(string Tag);
