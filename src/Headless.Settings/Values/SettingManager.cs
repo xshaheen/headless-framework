@@ -661,6 +661,11 @@ internal sealed class SettingManager(
 
         if (values.Count == 0)
         {
+            if (unitOfWork is not null)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting write");
+            }
+
             return string.Empty;
         }
 

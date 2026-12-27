@@ -678,6 +678,8 @@ internal sealed class SettingValueStore(
 
         if (values.Count == 0)
         {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted setting write");
+
             return;
         }
 

@@ -585,6 +585,11 @@ internal sealed class FeatureManager(
 
         if (values.Count == 0)
         {
+            if (unitOfWork is not null)
+            {
+                UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature write");
+            }
+
             return string.Empty;
         }
 

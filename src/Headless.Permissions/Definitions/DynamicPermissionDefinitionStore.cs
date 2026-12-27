@@ -325,7 +325,7 @@ internal sealed class DynamicPermissionDefinitionStore(
         var elapsedSinceLastCheck = timeProvider.GetElapsedTime(lastCheckTimestamp);
 
         return elapsedSinceLastCheck < TimeSpan.Zero
-            || elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
+            || elapsedSinceLastCheck >= _options.DynamicDefinitionsMemoryCacheExpiration;
     }
 
     public void Dispose()

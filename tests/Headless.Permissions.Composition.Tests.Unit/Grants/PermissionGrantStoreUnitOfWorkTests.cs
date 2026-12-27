@@ -525,6 +525,42 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
         await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*cannot run inside a unit of work*");
     }
 
+    [Fact]
+    public async Task should_skip_repository_and_callbacks_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given — even when the repository returns an empty list, it must never be called
+        _repository
+            .GetListEnlistedAsync(_unit, _ProviderName, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteEnlistedAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given
+        _repository
+            .GetListEnlistedAsync(_unit, _ProviderName, Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .Returns([]);
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteEnlistedAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
     /// <summary>The status each cache key was inserted with, read from the calls the cache received.</summary>
     private Dictionary<string, bool?> _InsertedStatuses()
     {

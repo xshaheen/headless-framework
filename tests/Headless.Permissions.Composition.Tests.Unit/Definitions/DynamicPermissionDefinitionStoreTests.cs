@@ -211,6 +211,32 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_recheck_stamp_on_every_read_when_memory_cache_expiration_is_zero()
+    {
+        // given — zero expiration must re-check even when two reads observe the same clock reading
+        const string permissionName = "Dynamic.Permission";
+        _options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero;
+        _SetupCacheForExistingStamp("stamp-1");
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([_CreateGroupRecord("TestGroup")]);
+        _repository
+            .GetPermissionsListAsync(Arg.Any<CancellationToken>())
+            .Returns([_CreatePermissionRecord(permissionName, "TestGroup")]);
+
+        // when
+        var first = await _sut.GetOrDefaultAsync(permissionName, AbortToken);
+        var second = await _sut.GetOrDefaultAsync(permissionName, AbortToken);
+
+        // then
+        first.Should().NotBeNull();
+        first!.Name.Should().Be(permissionName);
+        second.Should().NotBeNull();
+        second!.Name.Should().Be(permissionName);
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonPermissionsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task should_deserialize_permission_properties_correctly()
     {
         // given

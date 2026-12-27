@@ -115,7 +115,7 @@ builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
 
 By default, definitions come only from code, built once and held in memory.
 
-Set `IsDynamicFeatureStoreEnabled = true` only when definitions must change at runtime without a redeploy. The dynamic store then reads definitions from the database and caches them in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), coordinating instances through a distributed cache stamp and a distributed lock. The `FeatureDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With the dynamic store off, the warm-up does nothing and does not hold readiness.
+Set `IsDynamicFeatureStoreEnabled = true` only when definitions must change at runtime without a redeploy. The dynamic store then reads definitions from the database and caches them in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds; `TimeSpan.Zero` re-checks the stamp on every read, and a negative value is refused at startup), coordinating instances through a distributed cache stamp and a distributed lock. The `FeatureDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With the dynamic store off, the warm-up does nothing and does not hold readiness.
 
 ### Value caching
 
@@ -443,14 +443,14 @@ services.AddHeadlessFeatures(setup =>
         // Enable the dynamic definition store (default: false)
         options.IsDynamicFeatureStoreEnabled = false;
 
-        // How long dynamic definitions stay in the in-process cache before the distributed stamp is re-checked (default: 30 seconds)
+        // How long dynamic definitions stay in the in-process cache before the distributed stamp is re-checked (default: 30 seconds; TimeSpan.Zero re-checks on every read, negative refused at startup)
         options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.FromSeconds(30);
     });
     setup.UseEntityFramework<AppDbContext>();
 });
 ```
 
-The validator rejects an empty lock key, a zero or negative expiry, and a white-space-only `FeatureValueCacheName`.
+The validator rejects an empty lock key, a negative `DynamicDefinitionsMemoryCacheExpiration`, a zero or negative value for every other expiry, and a white-space-only `FeatureValueCacheName`.
 
 #### FeaturesStorageOptions
 
@@ -714,7 +714,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | PostgreSQL connection string (required). |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
@@ -771,7 +771,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | SQL Server connection string (required). |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 

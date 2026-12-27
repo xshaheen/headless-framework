@@ -814,6 +814,57 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         restored.Should().Be(current.Version);
     }
 
+    [Fact]
+    public async Task should_seed_ambient_tenant_role_and_refresh_cached_status()
+    {
+        // given — a role checked inside an active tenant scope caches "undefined" before seeding runs
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        var dynamicStore = Substitute.For<IDynamicPermissionDefinitionStore>();
+        dynamicStore.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+        {
+            services.AddSingleton<ICurrentTenant>(tenant);
+            services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
+            services.AddSingleton(dynamicStore);
+            services.AddPermissionDefinitionProvider<SeedConformancePermissionDefinitionProvider>();
+        });
+        await host.StartAsync(AbortToken);
+        var store = host.Services.GetRequiredService<IPermissionGrantStore>();
+        var seeder = host.Services.GetRequiredService<IGrantPermissionsSeedHelper>();
+        (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Undefined);
+
+        // when — seeding without a tenantId uses the ambient tenant and refreshes the cached statuses
+        await seeder.GrantAllPermissionsToRoleAsync("admin", tenantId: null, AbortToken);
+
+        // then — the ambient tenant's role is granted immediately, while the host's role remains undefined
+        (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+        (await store.IsGrantedAsync("Orders.Edit", "Role", "admin", AbortToken))
+            .Should()
+            .Be(PermissionGrantStatus.Granted);
+
+        using (tenant.Change(null))
+        {
+            (await store.IsGrantedAsync("Orders.View", "Role", "admin", AbortToken))
+                .Should()
+                .Be(PermissionGrantStatus.Undefined);
+        }
+    }
+
+    private sealed class SeedConformancePermissionDefinitionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var group = context.AddGroup("Orders", "Orders");
+            group.AddChild("Orders.View", "View");
+            group.AddChild("Orders.Edit", "Edit");
+        }
+    }
+
     private IHost _CreateTenantHost(TestCurrentTenant tenant)
     {
         return fixture.CreateHost(_Schema, configureServices: services =>

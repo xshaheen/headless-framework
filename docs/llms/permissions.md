@@ -519,10 +519,10 @@ public sealed class UserConfigFactory(
 
 ```csharp
 // In a data seeder or IHostedService:
-await seedHelper.GrantAllPermissionsToRoleAsync("admin", tenantId: null, ct);
+await seedHelper.GrantAllPermissionsToRoleAsync("admin", cancellationToken: ct);
 ```
 
-`IGrantPermissionsSeedHelper.GrantAllPermissionsToRoleAsync` grants a role every permission that allows the `Role` provider. It skips permissions that already have a grant record, so it is idempotent.
+`IGrantPermissionsSeedHelper.GrantAllPermissionsToRoleAsync` grants a role every permission that allows the `Role` provider. It leaves permissions that already have a grant or explicit denial record untouched, so a stored denial stays a denial and repeated runs are idempotent. A run also refreshes the role's cached grant statuses. When `tenantId` is `null`, it runs under the ambient tenant; a caller inside a tenant scope that wants to seed the host role calls it inside `currentTenant.Change(null)`. A blank `roleName` or `tenantId` throws `ArgumentException`. Concurrent writes to the same role are retried up to three attempts before throwing `DBConcurrencyException`.
 
 **Verify:** after the seeder runs, `IsGrantedAsync` for a user in the role returns `true`.
 
@@ -536,7 +536,7 @@ Configure with `setup.ConfigureOptions(...)` (also an `(options, IServiceProvide
 | --- | --- | --- |
 | `GrantCacheExpiration` | 5 hours | How long a cached grant status lives. Bounds staleness after a write that bypasses the store |
 | `IsDynamicPermissionStoreEnabled` | `false` | Turns on the database-backed definition store |
-| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |
+| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked. `TimeSpan.Zero` re-checks the stamp on every read; a negative value is refused at startup |
 | `SaveStaticPermissionsToDatabase` | `true` | Whether the `PermissionDefinitions` seeder saves static definitions |
 | `PolicyNamePrefix` | `null` | Only names with this prefix (ordinal) resolve as permissions. `null` resolves any defined name. Empty or white space fails validation |
 | `CrossApplicationsCommonLockKey` | `permissions:common_update_lock` | Distributed-lock key for definition saves across applications |
@@ -754,7 +754,7 @@ Run `dotnet app.dll resources provision` (or `deploy`) on every release. It appl
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | Npgsql connection string. Required. |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Configure schema and table names through `PermissionsStorageOptions` with `setup.ConfigureStorage(...)`. Table names are checked against PostgreSQL identifier rules.
 
@@ -809,7 +809,7 @@ Run `dotnet app.dll resources provision` (or `deploy`) on every release. It appl
 | Option | Default | Description |
 |---|---|---|
 | `ConnectionString` | `""` | SQL Server connection string. Required. |
-| `CommandTimeout` | 30 seconds | Timeout for each command. |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds. |
 
 Configure schema and table names through `PermissionsStorageOptions` with `setup.ConfigureStorage(...)`. Table names are checked against SQL Server identifier rules.
 

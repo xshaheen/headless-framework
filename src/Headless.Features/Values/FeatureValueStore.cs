@@ -624,6 +624,8 @@ internal sealed class FeatureValueStore(
 
         if (values.Count == 0)
         {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted feature write");
+
             return;
         }
 

@@ -315,7 +315,7 @@ internal sealed class DynamicFeatureDefinitionStore(
         var elapsedSinceLastCheck = timeProvider.GetElapsedTime(lastCheckTimestamp);
 
         return elapsedSinceLastCheck < TimeSpan.Zero
-            || elapsedSinceLastCheck > _options.DynamicDefinitionsMemoryCacheExpiration;
+            || elapsedSinceLastCheck >= _options.DynamicDefinitionsMemoryCacheExpiration;
     }
 
     /// <summary>Releases the internal semaphore used to synchronize in-process cache refreshes.</summary>

@@ -305,6 +305,45 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_recheck_stamp_on_every_read_when_memory_cache_expiration_is_zero()
+    {
+        // given — zero expiration must re-check even when two reads observe the same clock reading
+        const string settingName = "App.Theme";
+        _options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero;
+        var record = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            settingName,
+            settingName,
+            null,
+            "dark",
+            null,
+            false,
+            true,
+            false
+        );
+        _cache
+            .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true));
+        _repository.GetListAsync(Arg.Any<CancellationToken>()).Returns([record]);
+        _serializer.Deserialize(record).Returns(new SettingDefinition(settingName, defaultValue: "dark"));
+
+        using var sut = _CreateStore();
+
+        // when
+        var first = await sut.GetOrDefaultAsync(settingName, AbortToken);
+        var second = await sut.GetOrDefaultAsync(settingName, AbortToken);
+
+        // then
+        first.Should().NotBeNull();
+        first!.Name.Should().Be(settingName);
+        second.Should().NotBeNull();
+        second!.Name.Should().Be(settingName);
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
     private DynamicSettingDefinitionStore _CreateStore(
         TimeProvider? clock = null,
         SettingManagementProvidersOptions? providers = null

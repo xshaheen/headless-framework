@@ -392,6 +392,49 @@ public sealed class FeatureValueStoreUnitOfWorkTests : TestBase
         _repository.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_set_all_receives_empty_values()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () =>
+            _sut.SetAllEnlistedAsync(
+                _unit,
+                new Dictionary<string, string?>(StringComparer.Ordinal),
+                _Provider,
+                _Key,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_repository_and_callbacks_when_enlisted_set_all_receives_empty_values_on_active_unit()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.SetAllEnlistedAsync(
+            _unit,
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            _Provider,
+            _Key,
+            AbortToken
+        );
+
+        // then
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _cache.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
     /// <summary>The value each cache key was inserted with, read from the calls the cache received.</summary>
     private Dictionary<string, string?> _InsertedValues()
     {

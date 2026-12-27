@@ -254,6 +254,34 @@ public sealed class DynamicFeatureDefinitionStoreTests : TestBase
             .GetAsync<string>(_options.CommonFeaturesUpdatedStampCacheKey, Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_recheck_stamp_on_every_read_when_memory_cache_expiration_is_zero()
+    {
+        // given — zero expiration must re-check even when two reads observe the same clock reading
+        const string featureName = "Billing.Export";
+        _options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero;
+        _cache
+            .GetAsync<string>(_options.CommonFeaturesUpdatedStampCacheKey, Arg.Any<CancellationToken>())
+            .Returns(new CacheValue<string>("stamp-1", true));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([_Group("Billing")]);
+        _repository.GetFeaturesListAsync(Arg.Any<CancellationToken>()).Returns([_Feature("Billing", featureName)]);
+
+        using var sut = _CreateStore();
+
+        // when
+        var first = await sut.GetOrDefaultAsync(featureName, AbortToken);
+        var second = await sut.GetOrDefaultAsync(featureName, AbortToken);
+
+        // then
+        first.Should().NotBeNull();
+        first!.Name.Should().Be(featureName);
+        second.Should().NotBeNull();
+        second!.Name.Should().Be(featureName);
+        await _cache
+            .Received(2)
+            .GetAsync<string>(_options.CommonFeaturesUpdatedStampCacheKey, Arg.Any<CancellationToken>());
+    }
+
     private void _SetupSave(
         List<FeatureGroupDefinitionRecord> declaredGroups,
         List<FeatureDefinitionRecord> declaredFeatures,

@@ -493,6 +493,13 @@ internal sealed class PermissionManager(
             Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
         }
 
+        if (providerKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted permission delete");
+
+            return;
+        }
+
         var provider = _FindProviderOrDefault(providerName);
 
         var removedByKey = provider is null

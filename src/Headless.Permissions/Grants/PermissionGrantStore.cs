@@ -777,6 +777,13 @@ internal sealed class PermissionGrantStore(
         Argument.IsNotNull(unitOfWork);
         var distinctKeys = _EnsureProviderKeys(providerName, providerKeys);
 
+        if (distinctKeys.Count == 0)
+        {
+            UnitOfWorkEnlistment.RequireActive(unitOfWork, "enlisted permission delete");
+
+            return new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        }
+
         var grants = await _repository
             .GetListEnlistedAsync(unitOfWork, providerName, distinctKeys, cancellationToken)
             .ConfigureAwait(false);

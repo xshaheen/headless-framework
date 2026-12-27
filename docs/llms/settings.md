@@ -472,12 +472,12 @@ Set them with `setup.ConfigureOptions()` (binding `Headless:Settings`), `setup.C
 | `ValueCacheExpiration` | 5 hours | Lifetime of a cached value. Bounds how long a write that bypasses the cache stays invisible |
 | `IsDynamicSettingStoreEnabled` | `false` | Read definitions from the database. See [Static and dynamic definition stores](#static-and-dynamic-definition-stores) |
 | `SaveStaticSettingsToDatabase` | `true` | The `SettingDefinitions` seeder saves static definitions when the host seeds |
-| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked |
+| `DynamicDefinitionsMemoryCacheExpiration` | 30 seconds | How long dynamic definitions stay in process before the distributed stamp is re-checked. `TimeSpan.Zero` re-checks the stamp on every read; a negative value is refused at startup |
 | `CrossApplicationsCommonLockKey` | `settings:common_update_lock` | Distributed lock key for definition saves shared across applications |
 | `CrossApplicationsCommonLockExpiration`, `ApplicationSaveLockExpiration` | 10 minutes | Lock lifetimes for definition saves |
 | `CrossApplicationsCommonLockAcquireTimeout`, `ApplicationSaveLockAcquireTimeout` | 5 minutes | How long a definition save waits for its lock |
 
-The validator rejects an empty lock key and a zero or negative expiry.
+The validator rejects an empty lock key, a negative `DynamicDefinitionsMemoryCacheExpiration`, and a zero or negative value for every other expiry.
 
 #### SettingsStorageOptions
 
@@ -652,7 +652,7 @@ builder.Services.AddHeadlessSettings(setup =>
 | Option | Default | Description |
 | --- | --- | --- |
 | `ConnectionString` | `""` | PostgreSQL connection string. Required |
-| `CommandTimeout` | 30 seconds | Timeout for each command |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 
@@ -708,7 +708,7 @@ builder.Services.AddHeadlessSettings(setup =>
 | Option | Default | Description |
 | --- | --- | --- |
 | `ConnectionString` | `""` | SQL Server connection string. Required |
-| `CommandTimeout` | 30 seconds | Timeout for each command |
+| `CommandTimeout` | 30 seconds | Timeout for each command, rounded up to whole seconds |
 
 Set schema and table names through `setup.ConfigureStorage(...)`.
 

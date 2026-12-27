@@ -577,6 +577,72 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _grantStore.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_skip_provider_store_and_announcement_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // when — empty batch for both a registered enlistable provider and an unregistered provider
+        await _sut.DeleteAsync(_unit, _ProviderName, [], AbortToken);
+        await _sut.DeleteAsync(_unit, "RetiredProvider", [], AbortToken);
+
+        // then
+        _provider.ReceivedCalls().Should().BeEmpty();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_not_throw_for_non_enlistable_provider_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given — a provider that cannot join a unit of work
+        var nonEnlistable = new AutonomousOnlyProvider();
+        _grantProviderManager.ValueProviders.Returns([_provider, nonEnlistable]);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, nonEnlistable.Name, [], AbortToken);
+
+        // then
+        await act.Should().NotThrowAsync();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_delete_receives_empty_provider_keys()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, _ProviderName, [], AbortToken);
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _provider.ReceivedCalls().Should().BeEmpty();
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_non_enlistable_provider_with_not_supported_for_non_empty_keys_even_when_unit_completed()
+    {
+        // given — a provider that cannot join a unit of work and a completed unit
+        var nonEnlistable = new AutonomousOnlyProvider();
+        _grantProviderManager.ValueProviders.Returns([_provider, nonEnlistable]);
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, nonEnlistable.Name, [_ProviderKey], AbortToken);
+
+        // then — non-empty batch keeps the provider capability failure rather than preempting it with unit state
+        await act.Should()
+            .ThrowExactlyAsync<NotSupportedException>()
+            .WithMessage("*'Custom'*IEnlistablePermissionGrantProvider*");
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
     private static Dictionary<string, bool?> _States(bool? isGranted)
     {
         return new(StringComparer.Ordinal) { ["Users.Create"] = isGranted };
