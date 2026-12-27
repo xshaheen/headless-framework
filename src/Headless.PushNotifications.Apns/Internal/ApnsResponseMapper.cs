@@ -115,12 +115,15 @@ internal static class ApnsResponseMapper
         }
 
         var classified = apnsFailureKind ?? ApnsFailureClassifier.Classify(status, reason);
+        // Unexpected sub-400 responses (redirects or non-200 2xx) are ambiguous intermediary outcomes, matching
+        // Firebase and Web Push on the shared PushFailureKind contract, while explicit HTTP 408 and APNs IdleTimeout
+        // rejections stay Transient.
+        var pushFailureKind =
+            classified == ApnsFailureKind.Transport && (int)status < 400
+                ? PushFailureKind.Unknown
+                : ToPushFailureKind(classified);
 
-        return PushNotificationResponse.Failed(
-            deviceToken,
-            DescribeRejection(status, reason),
-            ToPushFailureKind(classified)
-        );
+        return PushNotificationResponse.Failed(deviceToken, DescribeRejection(status, reason), pushFailureKind);
     }
 
     public static PushFailureKind ToPushFailureKind(ApnsFailureKind? kind)

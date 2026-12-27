@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Headless.Checks;
 using Headless.PushNotifications.Apns.Internal;
@@ -123,9 +124,39 @@ internal sealed class ApnsPushNotificationService(
 
         try
         {
-            EnsureSecureEndpoint(client.BaseAddress);
+            ApnsCredential credential;
 
-            var credential = await authenticator.GetCredentialAsync(options, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                EnsureSecureEndpoint(client.BaseAddress);
+                credential = await authenticator.GetCredentialAsync(options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
+                throw;
+            }
+            catch (Exception e) when (e is InvalidOperationException or CryptographicException)
+            {
+                if (logger.IsEnabled(LogLevel.Error))
+                {
+                    logger.LogBroadcastFailed(e, requestId);
+                }
+
+                result = new ApnsBroadcastResult
+                {
+                    IsSucceeded = false,
+                    FailureError = ApnsResponseMapper.DescribeException(e),
+                    RequestId = requestId,
+                    FailureKind = ApnsFailureKind.Configuration,
+                };
+
+                return _CompleteBroadcast(activity, result, options.Environment);
+            }
+
             var answer = await _PostBroadcastAsync(
                     client,
                     options.BundleId,
@@ -186,6 +217,10 @@ internal sealed class ApnsPushNotificationService(
         {
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
         catch (Exception e)
         {
             // A broadcast is one request, so a transport fault is its whole outcome; returning it keeps the contract
@@ -204,6 +239,15 @@ internal sealed class ApnsPushNotificationService(
             };
         }
 
+        return _CompleteBroadcast(activity, result, options.Environment);
+    }
+
+    private static ApnsBroadcastResult _CompleteBroadcast(
+        Activity? activity,
+        ApnsBroadcastResult result,
+        ApnsEnvironment environment
+    )
+    {
         activity?.SetTag(ApnsTags.Outcome, result.IsSucceeded ? "succeeded" : "failed");
         activity?.SetTag(ApnsTags.FailureKind, result.FailureKind is { } kind ? ApnsMetrics.ToTagValue(kind) : null);
         activity?.SetTag(ApnsTags.Reason, result.Reason);
@@ -212,7 +256,7 @@ internal sealed class ApnsPushNotificationService(
             result.IsSucceeded ? null : result.FailureError
         );
 
-        ApnsMetrics.RecordBroadcast(result, options.Environment);
+        ApnsMetrics.RecordBroadcast(result, environment);
 
         return result;
     }
@@ -370,7 +414,12 @@ internal sealed class ApnsPushNotificationService(
         {
             null => null,
             { } ttl when ttl == TimeSpan.Zero => ApnsExpiration.DeliverOnce,
-            { } ttl => ApnsExpiration.At(timeProvider.GetUtcNow() + ttl),
+            // Round positive sub-second durations up so a short positive TTL never truncates to the current second.
+            { } ttl => ApnsExpiration.At(
+                DateTimeOffset.FromUnixTimeSeconds(
+                    timeProvider.GetUtcNow().ToUnixTimeSeconds() + (long)Math.Ceiling(ttl.TotalSeconds)
+                )
+            ),
         };
 
         ApnsPriority? priority = request.Priority switch
@@ -516,9 +565,42 @@ internal sealed class ApnsPushNotificationService(
 
         try
         {
-            EnsureSecureEndpoint(client.BaseAddress);
+            ApnsCredential credential;
 
-            var credential = await authenticator.GetCredentialAsync(options, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                EnsureSecureEndpoint(client.BaseAddress);
+                credential = await authenticator.GetCredentialAsync(options, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
+                throw;
+            }
+            catch (Exception e) when (e is InvalidOperationException or CryptographicException)
+            {
+                if (logger.IsEnabled(LogLevel.Error))
+                {
+                    logger.LogSendFailed(e, deviceToken.MaskEnd(visibleLength: 8));
+                }
+
+                result = new ApnsSendResult
+                {
+                    Response = PushNotificationResponse.Failed(
+                        deviceToken,
+                        ApnsResponseMapper.DescribeException(e),
+                        PushFailureKind.Configuration
+                    ),
+                    FailureKind = ApnsFailureKind.Configuration,
+                    ApnsId = callerApnsId is null ? null : apnsId,
+                };
+
+                return _CompleteSend(activity, result, prepared.Headers.PushType, options.Environment, startedAt);
+            }
+
             var answer = await _PostAsync(client, deviceToken, prepared, apnsId, credential, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -581,11 +663,14 @@ internal sealed class ApnsPushNotificationService(
         {
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
         catch (Exception e)
         {
             // Everything else (transport faults left after retries, an open circuit, a rate-limiter rejection, a
-            // timeout, a misconfigured endpoint) is this token's failure; throwing would discard the results a
-            // multicast already has.
+            // timeout) is this token's failure; throwing would discard the results a multicast already has.
             if (logger.IsEnabled(LogLevel.Error))
             {
                 logger.LogSendFailed(e, deviceToken.MaskEnd(visibleLength: 8));
@@ -607,6 +692,17 @@ internal sealed class ApnsPushNotificationService(
             };
         }
 
+        return _CompleteSend(activity, result, prepared.Headers.PushType, options.Environment, startedAt);
+    }
+
+    private ApnsSendResult _CompleteSend(
+        Activity? activity,
+        ApnsSendResult result,
+        string pushType,
+        ApnsEnvironment environment,
+        long startedAt
+    )
+    {
         if (result.Response.IsSucceeded())
         {
             activity?.SetStatus(ActivityStatusCode.Ok);
@@ -628,12 +724,8 @@ internal sealed class ApnsPushNotificationService(
 
         if (ApnsMetrics.AnyEnabled)
         {
-            ApnsMetrics.RecordSend(result, prepared.Headers.PushType, options.Environment);
-            ApnsMetrics.RecordSendDuration(
-                timeProvider.GetElapsedTime(startedAt),
-                prepared.Headers.PushType,
-                options.Environment
-            );
+            ApnsMetrics.RecordSend(result, pushType, environment);
+            ApnsMetrics.RecordSendDuration(timeProvider.GetElapsedTime(startedAt), pushType, environment);
         }
 
         return result;

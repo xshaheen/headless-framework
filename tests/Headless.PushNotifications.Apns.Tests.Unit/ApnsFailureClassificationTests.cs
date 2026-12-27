@@ -207,6 +207,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
     [InlineData(403, ApnsFailureKind.Authentication)]
     [InlineData(404, ApnsFailureKind.Payload)]
     [InlineData(405, ApnsFailureKind.Payload)]
+    [InlineData(408, ApnsFailureKind.Transport)]
     [InlineData(409, ApnsFailureKind.Payload)]
     [InlineData(410, ApnsFailureKind.DeviceTokenInvalid)]
     [InlineData(413, ApnsFailureKind.Payload)]
@@ -231,6 +232,161 @@ public sealed class ApnsFailureClassificationTests : TestBase
         // then
         result.FailureKind.Should().Be(kind);
         result.Reason.Should().Be("SomeFutureReason");
+    }
+
+    [Theory]
+    [InlineData(301, PushFailureKind.Unknown)]
+    [InlineData(302, PushFailureKind.Unknown)]
+    [InlineData(307, PushFailureKind.Unknown)]
+    [InlineData(308, PushFailureKind.Unknown)]
+    [InlineData(408, PushFailureKind.Transient)]
+    public async Task should_classify_unexpected_redirects_and_request_timeout_as_transport(
+        int status,
+        PushFailureKind expectedSharedKind
+    )
+    {
+        // given
+        _server.Responder = _ => new FakeApnsReply(status);
+        await using var provider = _server.CreateProvider();
+        var service = provider.GetRequiredService<IApnsPushNotificationService>();
+
+        // when
+        var result = await service.SendAsync(
+            _DeviceToken,
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+            AbortToken
+        );
+
+        // then
+        result.FailureKind.Should().Be(ApnsFailureKind.Transport);
+        result.IsRetryable.Should().BeTrue();
+        result.Response.FailureKind.Should().Be(expectedSharedKind);
+    }
+
+    [Fact]
+    public async Task should_classify_a_cleartext_non_loopback_endpoint_as_configuration_failure()
+    {
+        // given
+        await using var provider = _server.CreateProvider(configureClient: c =>
+            c.BaseAddress = new Uri("http://apns.example.com")
+        );
+        var service = provider.GetRequiredService<IApnsPushNotificationService>();
+
+        // when
+        var sendResult = await service.SendAsync(
+            _DeviceToken,
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+            AbortToken
+        );
+        var broadcastResult = await service.SendBroadcastAsync(
+            "YQ==",
+            new ApnsLiveActivityNotification
+            {
+                Event = ApnsLiveActivityEvent.Update,
+                ContentState = System.Text.Json.JsonElement.Parse("""{"score":1}"""),
+            },
+            AbortToken
+        );
+
+        // then
+        sendResult.FailureKind.Should().Be(ApnsFailureKind.Configuration);
+        sendResult.IsRetryable.Should().BeFalse();
+        sendResult.Response.FailureKind.Should().Be(PushFailureKind.Configuration);
+        broadcastResult.FailureKind.Should().Be(ApnsFailureKind.Configuration);
+        broadcastResult.IsRetryable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_classify_a_conflicting_signing_key_as_configuration_failure()
+    {
+        // given
+        using var otherKey = System.Security.Cryptography.ECDsa.Create(
+            System.Security.Cryptography.ECCurve.NamedCurves.nistP256
+        );
+        var otherKeyPem = otherKey.ExportPkcs8PrivateKeyPem();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessPushNotifications(setup =>
+        {
+            setup.UseApns(o => _server.ConfigureOptions(o), configureClient: c => c.BaseAddress = _server.BaseAddress);
+            setup.AddNamed("other", i =>
+                i.UseApns(
+                    o =>
+                    {
+                        _server.ConfigureOptions(o);
+                        o.PrivateKey = otherKeyPem;
+                    },
+                    configureClient: c => c.BaseAddress = _server.BaseAddress
+                )
+            );
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var defaultService = provider.GetRequiredService<IApnsPushNotificationService>();
+        var otherService = provider.GetRequiredKeyedService<IApnsPushNotificationService>("other");
+
+        // Prime the shared token source with the default key.
+        var initial = await defaultService.SendAsync(
+            _DeviceToken,
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+            AbortToken
+        );
+        initial.Response.IsSucceeded().Should().BeTrue();
+
+        // when
+        var sendResult = await otherService.SendAsync(
+            _DeviceToken,
+            new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+            AbortToken
+        );
+        var broadcastResult = await otherService.SendBroadcastAsync(
+            "YQ==",
+            new ApnsLiveActivityNotification
+            {
+                Event = ApnsLiveActivityEvent.Update,
+                ContentState = System.Text.Json.JsonElement.Parse("""{"score":1}"""),
+            },
+            AbortToken
+        );
+
+        // then
+        sendResult.FailureKind.Should().Be(ApnsFailureKind.Configuration);
+        sendResult.IsRetryable.Should().BeFalse();
+        sendResult.Response.FailureKind.Should().Be(PushFailureKind.Configuration);
+        broadcastResult.FailureKind.Should().Be(ApnsFailureKind.Configuration);
+        broadcastResult.IsRetryable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_propagate_object_disposed_exception_when_token_source_is_disposed()
+    {
+        // given
+        await using var provider = _server.CreateProvider();
+        var service = provider.GetRequiredService<IApnsPushNotificationService>();
+        provider.GetRequiredService<ApnsTokenSource>().Dispose();
+
+        // when
+        var send = async () =>
+            await service.SendAsync(
+                _DeviceToken,
+                new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
+                AbortToken
+            );
+        var broadcast = async () =>
+            await service.SendBroadcastAsync(
+                "YQ==",
+                new ApnsLiveActivityNotification
+                {
+                    Event = ApnsLiveActivityEvent.Update,
+                    ContentState = System.Text.Json.JsonElement.Parse("""{"score":1}"""),
+                },
+                AbortToken
+            );
+
+        // then
+        await send.Should().ThrowAsync<ObjectDisposedException>();
+        await broadcast.Should().ThrowAsync<ObjectDisposedException>();
     }
 
     [Fact]

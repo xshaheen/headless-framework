@@ -122,6 +122,15 @@ internal sealed class FcmPushNotificationService(IFcmMessageSender sender, TimeP
     {
         Argument.IsNotNullOrEmpty(clientIdentifiers);
 
+        foreach (var clientIdentifier in clientIdentifiers)
+        {
+            Argument.IsNotNullOrWhiteSpace(
+                clientIdentifier,
+                "A multicast client identifier must not be blank.",
+                nameof(clientIdentifiers)
+            );
+        }
+
         var message = ToFcmMessage(request, timeProvider.GetUtcNow());
         var results = await _SendManyAsync(message, clientIdentifiers, cancellationToken).ConfigureAwait(false);
         var responses = results.Select(static r => r.Response).ToArray();
@@ -203,11 +212,14 @@ internal sealed class FcmPushNotificationService(IFcmMessageSender sender, TimeP
 
         if (request.TimeToLive is { } timeToLive)
         {
-            // APNs reads 0 as "attempt once, do not store", so a zero lifetime must not become the current time.
+            // APNs reads 0 as "attempt once, do not store", so a zero lifetime must not become the current time, and
+            // positive sub-second durations round up so they never truncate to the current second.
             headers["apns-expiration"] =
                 timeToLive == TimeSpan.Zero
                     ? "0"
-                    : (now + timeToLive).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+                    : (now.ToUnixTimeSeconds() + (long)Math.Ceiling(timeToLive.TotalSeconds)).ToString(
+                        CultureInfo.InvariantCulture
+                    );
         }
 
         var aps = _ToAps(request, dataOnly);

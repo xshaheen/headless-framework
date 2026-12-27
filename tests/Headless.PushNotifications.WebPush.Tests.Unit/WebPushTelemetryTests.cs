@@ -167,6 +167,7 @@ public sealed class WebPushTelemetryTests : TestBase
         handler.UseCookies.Should().BeFalse();
         handler.UseProxy.Should().BeFalse();
         handler.ActivityHeadersPropagator.Should().BeNull();
+        handler.ConnectCallback.Should().NotBeNull();
 
         // Intercept the socket dial so we exercise the real SocketsHttpHandler pipeline offline without any network call.
         handler.ConnectCallback = static (_, _) =>
@@ -211,5 +212,68 @@ public sealed class WebPushTelemetryTests : TestBase
         using var handler = SetupWebPushNotifications.CreatePrimaryHandler(provider, name: null);
         handler.UseProxy.Should().BeTrue();
         handler.Proxy.Should().BeSameAs(proxy);
+        handler.ConnectCallback.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_reuse_a_single_suppressed_meter_across_primary_handler_rotations()
+    {
+        var publishedSuppressedInstruments = new ConcurrentQueue<string>();
+        using var meterListener = new MeterListener();
+        meterListener.InstrumentPublished = (instrument, _) =>
+        {
+            if (
+                string.Equals(
+                    instrument.Meter.Name,
+                    "Headless.PushNotifications.WebPush.SuppressedHttp",
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                publishedSuppressedInstruments.Enqueue(instrument.Name);
+            }
+        };
+        meterListener.Start();
+
+        var keys = WebPushTestRig.CreateVapidKeyPair();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessPushNotifications(setup =>
+            setup.UseWebPush(o =>
+            {
+                o.Subject = "mailto:ops@example.com";
+                o.PublicKey = keys.PublicKey;
+                o.PrivateKey = keys.PrivateKey;
+            })
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        using var firstHandler = SetupWebPushNotifications.CreatePrimaryHandler(provider, name: null);
+        using var secondHandler = SetupWebPushNotifications.CreatePrimaryHandler(provider, name: null);
+
+        firstHandler.MeterFactory.Should().NotBeNull();
+        secondHandler.MeterFactory.Should().BeSameAs(firstHandler.MeterFactory);
+
+        var firstMeter = firstHandler.MeterFactory!.Create(new MeterOptions("System.Net.Http"));
+        var secondMeter = secondHandler.MeterFactory!.Create(new MeterOptions("System.Net.Http"));
+
+        secondMeter.Should().BeSameAs(firstMeter);
+
+        // Exercise both handlers offline so SocketsHttpHandler initializes its metrics against the factory.
+        foreach (var handler in new[] { firstHandler, secondHandler })
+        {
+            handler.ConnectCallback = static (_, _) =>
+                ValueTask.FromException<Stream>(new SocketException((int)SocketError.ConnectionRefused));
+            using var client = new HttpClient(handler, disposeHandler: false);
+            var act = async () =>
+                await client.PostAsync(
+                    new Uri("https://rotation-check.example.test/sub/abc"),
+                    new ByteArrayContent([1, 2, 3]),
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<HttpRequestException>();
+        }
+
+        publishedSuppressedInstruments.Should().BeEmpty();
     }
 }

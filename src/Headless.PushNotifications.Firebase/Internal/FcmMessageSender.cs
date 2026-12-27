@@ -40,8 +40,13 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
     private readonly string _instance;
     private readonly FirebaseRetryOptions _retry;
     private readonly bool _senderIdMismatchIsUnregistered;
-    private readonly Lazy<FirebaseMessaging> _messaging;
+    private readonly string _json;
+    private readonly string _appName;
+    private readonly HttpClientFactory? _httpClientFactory;
+    private readonly Lock _appLock = new();
     private FirebaseApp? _app;
+    private FirebaseMessaging? _messaging;
+    private bool _disposed;
 
     /// <summary>Creates a sender for the <paramref name="optionsName"/> Firebase options.</summary>
     /// <param name="options">The Firebase options monitor.</param>
@@ -66,41 +71,11 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
         _logger = Argument.IsNotNull(logger);
 
         var snapshot = options.Get(optionsName);
-        var json = snapshot.Json;
+        _json = snapshot.Json;
         _retry = snapshot.Retry;
         _senderIdMismatchIsUnregistered = snapshot.TreatSenderIdMismatchAsUnregistered;
-        var appName = "Headless.PushNotifications.Firebase." + Guid.NewGuid().ToString("N");
-
-        _messaging = new Lazy<FirebaseMessaging>(() =>
-        {
-            GoogleCredential credential;
-
-            try
-            {
-                credential = CredentialFactory.FromJson<ServiceAccountCredential>(json).ToGoogleCredential();
-            }
-            catch (Exception e)
-            {
-                // Marked so the failure classifies as an authentication problem, not by its general exception type.
-                throw new FcmCredentialException(e);
-            }
-
-            if (httpClientFactory is not null)
-            {
-                credential = credential.CreateWithHttpClientFactory(httpClientFactory);
-            }
-
-            _app = FirebaseApp.Create(
-                new AppOptions
-                {
-                    Credential = credential,
-                    HttpClientFactory = httpClientFactory ?? new HttpClientFactory(),
-                },
-                appName
-            );
-
-            return FirebaseMessaging.GetMessaging(_app);
-        });
+        _appName = "Headless.PushNotifications.Firebase." + Guid.NewGuid().ToString("N");
+        _httpClientFactory = httpClientFactory;
     }
 
     public async Task<FcmSendResult> SendAsync(
@@ -124,8 +99,8 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
 
             try
             {
-                var messageId = await _messaging
-                    .Value.SendAsync(sdkMessage, message.DryRun, cancellationToken)
+                var messageId = await _GetMessaging()
+                    .SendAsync(sdkMessage, message.DryRun, cancellationToken)
                     .ConfigureAwait(false);
 
                 FcmMetrics.RecordDuration(
@@ -142,6 +117,10 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
             {
                 activity?.SetStatus(ActivityStatusCode.Error, "cancelled");
 
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
                 throw;
             }
             catch (Exception e)
@@ -278,11 +257,15 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
         try
         {
             var messages = FcmMessageMapper.ToMessages(message, pending.Select(i => fids[i]));
-            batch = await _messaging
-                .Value.SendEachAsync(messages, message.DryRun, cancellationToken)
+            batch = await _GetMessaging()
+                .SendEachAsync(messages, message.DryRun, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException)
         {
             throw;
         }
@@ -371,9 +354,85 @@ internal sealed class FcmMessageSender : IFcmMessageSender, IDisposable
         }
     }
 
+    private FirebaseMessaging _GetMessaging()
+    {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed), this);
+
+        if (Volatile.Read(ref _messaging) is { } existing)
+        {
+            return existing;
+        }
+
+        lock (_appLock)
+        {
+            Ensure.NotDisposed(_disposed, this);
+
+            if (_messaging is not null)
+            {
+                return _messaging;
+            }
+
+            GoogleCredential credential;
+
+            try
+            {
+                credential = CredentialFactory.FromJson<ServiceAccountCredential>(_json).ToGoogleCredential();
+            }
+            catch (Exception e)
+            {
+                // Marked so the failure classifies as an authentication problem, not by its general exception type.
+                throw new FcmCredentialException(e);
+            }
+
+            if (_httpClientFactory is not null)
+            {
+                credential = credential.CreateWithHttpClientFactory(_httpClientFactory);
+            }
+
+            var app = FirebaseApp.Create(
+                new AppOptions
+                {
+                    Credential = credential,
+                    HttpClientFactory = _httpClientFactory ?? new HttpClientFactory(),
+                },
+                _appName
+            );
+
+            try
+            {
+                var messaging = FirebaseMessaging.GetMessaging(app);
+                _app = app;
+                Volatile.Write(ref _messaging, messaging);
+
+                return messaging;
+            }
+            catch
+            {
+                app.Delete();
+
+                throw;
+            }
+        }
+    }
+
     public void Dispose()
     {
+        FirebaseApp? app;
+
+        lock (_appLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            app = _app;
+            _app = null;
+            Volatile.Write(ref _messaging, null);
+        }
+
         // Idempotent: the container and a test may both dispose the sender, and the app must be deleted once.
-        Interlocked.Exchange(ref _app, value: null)?.Delete();
+        app?.Delete();
     }
 }

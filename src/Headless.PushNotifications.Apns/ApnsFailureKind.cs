@@ -55,8 +55,8 @@ public enum ApnsFailureKind
     /// <summary>
     /// The instance's APNs configuration is wrong: a bad or disallowed topic (<c>BadTopic</c>,
     /// <c>MissingTopic</c>, <c>TopicDisallowed</c>, <c>DeviceTokenNotForTopic</c>), a certificate problem
-    /// (<c>BadCertificate</c>, <c>BadCertificateEnvironment</c>), or a forbidden action. Fix the configuration;
-    /// a retry of the same request fails the same way.
+    /// (<c>BadCertificate</c>, <c>BadCertificateEnvironment</c>), a refused cleartext endpoint, a conflicting
+    /// signing key, or a forbidden action. Fix the configuration; a retry of the same request fails the same way.
     /// </summary>
     Configuration = 4,
 
@@ -70,10 +70,11 @@ public enum ApnsFailureKind
     Payload = 5,
 
     /// <summary>
-    /// No answer arrived: a transport fault left after the provider's connection retries, an open circuit breaker,
-    /// a rate-limiter rejection, a timeout, a refused endpoint, or APNs' <c>IdleTimeout</c>. Retryable, with one
-    /// caveat: a connection lost after the request was sent may have delivered the notification, and APNs does
-    /// not deduplicate, so a retry can show it twice. See <see cref="ApnsSendResult.IsRetryable"/> remarks.
+    /// A transport-level failure: a transport fault left after the provider's connection retries, an open circuit
+    /// breaker, a rate-limiter rejection, a timeout, HTTP 408, an unexpected redirect, or APNs' <c>IdleTimeout</c>.
+    /// Retryable, with one caveat: a connection lost after the request was sent may have delivered the
+    /// notification, and APNs does not deduplicate, so a retry can show it twice. See
+    /// <see cref="ApnsSendResult.IsRetryable"/> remarks.
     /// </summary>
     Transport = 6,
 }

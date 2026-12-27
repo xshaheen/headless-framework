@@ -460,6 +460,10 @@ public static class SetupApnsPushNotifications
         // holds connections for hours and pings hourly to keep idle ones alive through middleboxes.
         var handler = new SocketsHttpHandler
         {
+            // APNs POSTs are not deduplicated and carry the bearer token, so redirects must never be followed
+            // automatically and cookies are never stored.
+            AllowAutoRedirect = false,
+            UseCookies = false,
             EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromHours(6),
             PooledConnectionIdleTimeout = TimeSpan.FromHours(1),

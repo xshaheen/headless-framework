@@ -214,6 +214,28 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_round_sub_second_positive_time_to_live_up_to_one_second()
+    {
+        // given
+        var now = new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(now);
+        await using var provider = _server.CreateProvider(configureServices: s => s.AddSingleton<TimeProvider>(time));
+        var service = provider.GetRequiredService<IPushNotificationService>();
+        var request = PushNotificationRequests.Valid() with { TimeToLive = TimeSpan.FromMilliseconds(500) };
+
+        // when
+        _ = await service.SendToDeviceAsync(_DeviceToken, request, AbortToken);
+
+        // then
+        _server
+            .Requests.Should()
+            .ContainSingle()
+            .Subject.Headers["apns-expiration"]
+            .Should()
+            .Be((now.ToUnixTimeSeconds() + 1).ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public async Task should_send_no_expiration_when_time_to_live_is_not_set()
     {
         // given
