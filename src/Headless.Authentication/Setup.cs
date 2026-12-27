@@ -73,6 +73,8 @@ public static class SetupAuthentication
                 services.AddUnitOfWork();
                 services.TryAddScoped<ICredentialVerifier<OtpCredential>, OtpCredentialVerifier>();
                 services.TryAddScoped<ICredentialVerifier<MagicLinkCredential>, MagicLinkCredentialVerifier>();
+                services.TryAddScoped<IAuthenticationRetentionPurger, AuthenticationRetentionPurger>();
+                services.AddRetentionTarget<ChallengeRetentionTarget>();
             }
 
             if (setup.JwtTokensEnabled)
@@ -145,6 +147,8 @@ public static class SetupAuthentication
                 });
                 services.AddUnitOfWork();
                 services.TryAddScoped<IImpersonationManager, ImpersonationManager>();
+                services.TryAddScoped<IAuthenticationRetentionPurger, AuthenticationRetentionPurger>();
+                services.AddRetentionTarget<SessionRetentionTarget>();
             }
 
             if (setup.FlowPolicyEnabled || setup.SessionsEnabled)

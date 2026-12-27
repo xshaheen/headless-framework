@@ -2020,12 +2020,14 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
     {
         public ServiceProvider Services { get; } = services;
         public FakeTimeProvider TimeProvider { get; } = timeProvider;
+        public string ChallengesTable { get; } = challengesTable;
+        public string SessionsTable { get; } = sessionsTable;
 
         public Task AdvanceAsync(TimeSpan by, CancellationToken cancellationToken) =>
             fixture.AdvanceStoreClockAsync(
                 by,
-                challengesTable,
-                sessionsTable,
+                ChallengesTable,
+                SessionsTable,
                 authenticatorsTable,
                 recoveryCodesTable,
                 TimeProvider,

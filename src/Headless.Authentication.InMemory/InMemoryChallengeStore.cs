@@ -270,7 +270,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                 var r = entry.Record;
 
                 if (
-                    r.ExpiresAt <= cutoff
+                    (r.ConsumedAt is null && r.RevokedAt is null && r.ExpiresAt <= cutoff)
                     || (r.ConsumedAt is { } consumedAt && consumedAt <= cutoff)
                     || (r.RevokedAt is { } revokedAt && revokedAt <= cutoff)
                 )

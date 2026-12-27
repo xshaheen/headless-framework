@@ -2,6 +2,7 @@
 
 using System.Data;
 using Headless.Authentication;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -22,6 +23,95 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
         await runner.ApplyAsync(AbortToken);
         var issues = await runner.VerifyAsync(AbortToken);
         issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_seek_timestamp_indexes_for_all_session_and_challenge_retention_arms()
+    {
+        await using var host = await CreateHostAsync();
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        var schema = HeadlessStorageDefaults.Schema;
+        var sessions = $"[{schema}].[{host.SessionsTable}]";
+        var challenges = $"[{schema}].[{host.ChallengesTable}]";
+
+        var cases = new (string Table, string Filter, string ExpectedIndex)[]
+        {
+            (
+                sessions,
+                "[RevokedAt] IS NULL AND [IdleExpiresAt] <= DATEADD(day, -7, @now)",
+                $"IX_{host.SessionsTable}_IdleExpiresAt"
+            ),
+            (
+                sessions,
+                "[RevokedAt] IS NULL AND [AbsoluteExpiresAt] <= DATEADD(day, -7, @now)",
+                $"IX_{host.SessionsTable}_AbsoluteExpiresAt"
+            ),
+            (
+                sessions,
+                "[RevokedAt] IS NOT NULL AND [RevokedAt] <= DATEADD(day, -7, @now)",
+                $"IX_{host.SessionsTable}_RevokedAt"
+            ),
+            (
+                challenges,
+                "[ConsumedAt] IS NULL AND [RevokedAt] IS NULL AND [ExpiresAt] <= @now",
+                $"IX_{host.ChallengesTable}_ExpiresAt"
+            ),
+            (challenges, "[ConsumedAt] IS NOT NULL AND [ConsumedAt] <= @now", $"IX_{host.ChallengesTable}_ConsumedAt"),
+            (challenges, "[RevokedAt] IS NOT NULL AND [RevokedAt] <= @now", $"IX_{host.ChallengesTable}_RevokedAt"),
+        };
+
+        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        {
+            await xmlOn.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        try
+        {
+            foreach (var (table, filter, expectedIndex) in cases)
+            {
+#pragma warning disable CA2100 // Test-generated table names from Fixture.
+                await using var cmd = new SqlCommand(
+                    $"""
+                    DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+                    WITH doomed AS (
+                        SELECT TOP (500) *
+                        FROM {table} WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
+                        WHERE {filter}
+                    )
+                    DELETE FROM doomed;
+                    """,
+                    connection
+                );
+#pragma warning restore CA2100
+
+                string? planXml = null;
+                await using var reader = await cmd.ExecuteReaderAsync(AbortToken);
+                do
+                {
+                    while (await reader.ReadAsync(AbortToken))
+                    {
+                        if (
+                            reader.FieldCount == 1
+                            && reader.GetValue(0) is string xml
+                            && xml.Contains("ShowPlanXML", StringComparison.Ordinal)
+                        )
+                        {
+                            planXml = xml;
+                        }
+                    }
+                } while (await reader.NextResultAsync(AbortToken));
+
+                planXml.Should().NotBeNull();
+                planXml.Should().Contain(expectedIndex).And.Contain("Index Seek");
+            }
+        }
+        finally
+        {
+            await using var xmlOff = new SqlCommand("SET STATISTICS XML OFF;", connection);
+            await xmlOff.ExecuteNonQueryAsync(CancellationToken.None);
+        }
     }
 
     [Theory]

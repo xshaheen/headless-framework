@@ -307,8 +307,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 var s = stored.Session;
 
                 if (
-                    s.AbsoluteExpiresAt <= cutoff
-                    || s.IdleExpiresAt <= cutoff
+                    (s.RevokedAt is null && (s.AbsoluteExpiresAt <= cutoff || s.IdleExpiresAt <= cutoff))
                     || (s.RevokedAt is { } revokedAt && revokedAt <= cutoff)
                 )
                 {

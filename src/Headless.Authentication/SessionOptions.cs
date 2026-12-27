@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Hosting;
 
 namespace Headless.Authentication;
 
@@ -72,6 +73,12 @@ public sealed class SessionOptions
     /// </summary>
     public TimeSpan RevokedRetention { get; set; } = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// Gets the bounded-batch draining limits applied by <see cref="IAuthenticationRetentionPurger.PurgeSessionsAsync"/>
+    /// and the <c>authentication.sessions</c> retention target.
+    /// </summary>
+    public RetentionBatchOptions Retention { get; } = new();
+
     /// <summary>Identifier of the active HMAC pepper key for refresh tokens. Defaults to <c>"v1"</c>.</summary>
     public string ActiveKeyId { get; set; } = "v1";
 
@@ -140,7 +147,10 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
         RuleFor(x => x.MaxImpersonationLifetime).GreaterThanOrEqualTo(x => x.DefaultImpersonationLifetime);
         RuleFor(x => x.GraceWindow).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(5));
         RuleFor(x => x.GracePolicy).IsInEnum();
-        RuleFor(x => x.RevokedRetention).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.RevokedRetention)
+            .GreaterThanOrEqualTo(TimeSpan.Zero)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionBatchOptionsValidator());
         RuleFor(x => x.ActiveKeyId)
             .NotEmpty()
             .MaximumLength(SessionFieldLimits.KeyIdMaxLength)

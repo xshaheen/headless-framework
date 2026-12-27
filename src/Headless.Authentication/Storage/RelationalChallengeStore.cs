@@ -42,7 +42,9 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly string _isExpiredSql;
     private readonly string _findLatestByTargetWithTenantSql;
     private readonly string _findLatestByTargetAllTenantsSql;
-    private readonly string _purgeSql;
+    private readonly string _purgeExpiredSql;
+    private readonly string _purgeConsumedSql;
+    private readonly string _purgeRevokedSql;
 
     public RelationalChallengeStore(
         ISqlDialect dialect,
@@ -231,14 +233,41 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             + $"ORDER BY CASE WHEN {activePredicate} THEN 0 ELSE 1 END ASC, {c.CreatedAt} DESC "
             + $"{dialect.Limit("Limit")};";
 
+        // Three single-predicate arms so every arm seeks its own timestamp index (expires_at, consumed_at, or
+        // revoked_at), and consumed/revoked challenges inside ConsumedRetention are never deleted early by expires_at.
         var cutoff = dialect.ShiftByDuration(SqlDialectTokens.Now, "Retention", subtract: true);
-        _purgeSql = dialect.Render(
+        _purgeExpiredSql = dialect.Render(
             new SqlDeleteBatch(
                 _table,
                 [c.ChallengeId],
-                $"{c.ExpiresAt} <= {cutoff} OR ({c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}) OR ({c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff})",
+                $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL AND {c.ExpiresAt} <= {cutoff}",
                 "BatchSize"
             )
+            {
+                Seek = true,
+            }
+        );
+        _purgeConsumedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.ConsumedAt} IS NOT NULL AND {c.ConsumedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
+        );
+        _purgeRevokedSql = dialect.Render(
+            new SqlDeleteBatch(
+                _table,
+                [c.ChallengeId],
+                $"{c.RevokedAt} IS NOT NULL AND {c.RevokedAt} <= {cutoff}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
         );
     }
 
@@ -729,10 +758,23 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             "auth.challenge.purge",
             async (connection, transaction, ct) =>
             {
-                await using var command = _Command(connection, transaction, _purgeSql);
-                _dialect.AddDuration(command, "Retention", consumedRetention);
-                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                var deleted = 0;
+
+                foreach (var sql in new[] { _purgeExpiredSql, _purgeConsumedSql, _purgeRevokedSql })
+                {
+                    var remaining = batchSize - deleted;
+                    if (remaining <= 0)
+                    {
+                        break;
+                    }
+
+                    await using var command = _Command(connection, transaction, sql);
+                    _dialect.AddDuration(command, "Retention", consumedRetention);
+                    _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, remaining);
+                    deleted += await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                return deleted;
             },
             cancellationToken
         );
