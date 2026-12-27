@@ -77,6 +77,29 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
         "app.UseAuthentication(); app = other; app.UseHeadlessTenancy(); app.UseAuthentication();",
         "app.UseHeadlessTenancy()"
     )]
+    // The variable keeps its builder, or gets another one only after the call.
+    [InlineData("builder.UseHeadlessTenancy(); builder = builder.UseAuthentication();", "builder.UseHeadlessTenancy()")]
+    [InlineData(
+        "builder.UseHeadlessTenancy(); builder = builder.UseRouting(); builder.UseAuthentication();",
+        "builder.UseHeadlessTenancy()"
+    )]
+    // No request that enters a branch passes the calls of the other one.
+    [InlineData(
+        "if (flag) { app.UseAuthentication(); } else { app.UseHeadlessTenancy(); app.UseAuthentication(); }",
+        "app.UseHeadlessTenancy()"
+    )]
+    [InlineData(
+        "switch (flag) { case true: app.UseAuthentication(); break; default: app.UseHeadlessTenancy(); app.UseAuthentication(); break; }",
+        "app.UseHeadlessTenancy()"
+    )]
+    [InlineData(
+        "_ = flag switch { true => app.UseAuthentication(), _ => app.UseHeadlessTenancy().UseAuthentication() };",
+        "app.UseHeadlessTenancy()"
+    )]
+    [InlineData(
+        "if (flag) { app.UseAuthentication(); } else { app.Map(\"/x\", branch => { branch.UseHeadlessTenancy(); branch.UseAuthentication(); }); }",
+        "branch.UseHeadlessTenancy()"
+    )]
     public async Task should_compare_the_calls_of_one_pipeline(string statements, string reported)
     {
         var diagnostics = await _AnalyzeAsync(statements);
@@ -139,6 +162,7 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
     [InlineData("app.UseHeadlessTenancy(); other.UseAuthentication();")]
     [InlineData("((IApplicationBuilder)app).New().UseHeadlessTenancy(); app.UseAuthentication();")]
     [InlineData("app.UseHeadlessTenancy(); app = other; app.UseAuthentication();")]
+    [InlineData("app.UseAuthentication(); app = other; app.UseHeadlessTenancy();")]
     // Branches that exclude each other.
     [InlineData("if (flag) { app.UseHeadlessTenancy(); } else { app.UseAuthentication(); }")]
     [InlineData("if (flag) { app.UseHeadlessTenancy(); return; } app.UseAuthentication();")]
@@ -150,6 +174,20 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
     [InlineData("app.UseAuthentication(); app.UseHeadlessTenancy(); app.UseAuthentication();")]
     [InlineData(
         "if (flag) { app.UseAuthentication(); } app.UseHeadlessTenancy(); if (!flag) { app.UseAuthentication(); }"
+    )]
+    [InlineData("builder.UseAuthentication(); builder = builder.UseHeadlessTenancy(); builder.UseAuthentication();")]
+    [InlineData(
+        "builder.UseAuthentication(); builder = builder.UseRouting(); builder.UseHeadlessTenancy(); builder.UseAuthentication();"
+    )]
+    [InlineData(
+        "if (app.UseAuthentication() is null) { return; } else { app.UseHeadlessTenancy(); app.UseAuthentication(); }"
+    )]
+    // An earlier round of the loop, or the case that jumps here, may have added it.
+    [InlineData(
+        "for (var i = 0; i < 2; i++) { if (flag) { app.UseAuthentication(); } else { app.UseHeadlessTenancy(); app.UseAuthentication(); } }"
+    )]
+    [InlineData(
+        "switch (flag) { case true: app.UseAuthentication(); goto case false; case false: app.UseHeadlessTenancy(); app.UseAuthentication(); break; }"
     )]
     [InlineData(
         "app.UseAuthentication(); app.UseWhen(context => flag, branch => { branch.UseHeadlessTenancy(); branch.UseAuthentication(); });"
@@ -182,6 +220,7 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
             {
                 public static void Configure(WebApplication app, WebApplication other, bool flag)
                 {
+                    IApplicationBuilder builder = app;
                     {{statements}}
                 }
 

@@ -116,10 +116,11 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
 
         var isBroken = firsts.Exists(first =>
             rule.First.AppliesToEveryRequest(first)
+            && _IsWrittenBefore(call, first)
             && ReferenceEquals(_BodiesAround(first).Body, body)
             && SymbolEqualityComparer.Default.Equals(_PipelineOf(first, builderType), pipeline)
             && _StartsWith(_BranchesAround(first, body), branches)
-            && !_IsAssignedBetween(body, pipeline, call, first)
+            && !_IsReplacedBetween(body, pipeline, call, first, builderType)
         );
 
         if (isBroken)
@@ -156,6 +157,11 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
 
         var firstBody = _BodiesAround(first).Body;
 
+        if (_ExcludeEachOther(first, call, firstBody))
+        {
+            return false;
+        }
+
         if (!ReferenceEquals(firstBody, body))
         {
             return _IsAround(firstBody, body);
@@ -165,7 +171,7 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
         return _PipelineOf(first, builderType) is not { } other
             || (
                 SymbolEqualityComparer.Default.Equals(other, pipeline)
-                && !_IsAssignedBetween(body, pipeline, first, call)
+                && !_IsReplacedBetween(body, pipeline, first, call, builderType)
             );
     }
 
@@ -183,10 +189,11 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>The variable that holds the builder the call, or the fluent chain it is part of, starts from.</summary>
-    private static ISymbol? _PipelineOf(IInvocationOperation call, INamedTypeSymbol builderType)
-    {
-        var receiver = _ReceiverOf(call);
+    private static ISymbol? _PipelineOf(IInvocationOperation call, INamedTypeSymbol builderType) =>
+        _PipelineOf(_ReceiverOf(call), builderType);
 
+    private static ISymbol? _PipelineOf(IOperation? receiver, INamedTypeSymbol builderType)
+    {
         // An extension method that takes a builder and returns one continues the same pipeline.
         while (
             receiver is IInvocationOperation inner
@@ -214,12 +221,17 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
         var receiver = call.Instance
             ?? call.Arguments.FirstOrDefault(argument => argument.Parameter is { Ordinal: 0 })?.Value;
 
-        while (receiver is IConversionOperation conversion)
+        return _WithoutConversions(receiver);
+    }
+
+    private static IOperation? _WithoutConversions(IOperation? operation)
+    {
+        while (operation is IConversionOperation conversion)
         {
-            receiver = conversion.Operand;
+            operation = conversion.Operand;
         }
 
-        return receiver;
+        return operation;
     }
 
     private static bool _IsBuilder(ITypeSymbol? type, INamedTypeSymbol builderType) =>
@@ -282,23 +294,94 @@ public sealed class MiddlewareOrderAnalyzer : DiagnosticAnalyzer
     private static bool _StartsWith(List<IOperation> branches, List<IOperation> outer) =>
         branches.Count >= outer.Count && outer.Zip(branches, ReferenceEquals).All(same => same);
 
-    private static bool _IsAssignedBetween(IOperation body, ISymbol pipeline, IOperation start, IOperation end) =>
+    /// <summary>
+    /// Whether one run of the body reaches at most one of the two, the first in one branch of a condition or a switch and
+    /// the second, written after it, in another.
+    /// </summary>
+    private static bool _ExcludeEachOther(IOperation first, IOperation second, IOperation body)
+    {
+        var excludeEachOther = false;
+
+        for (
+            var (current, parent) = (first, first.Parent);
+            parent is not null && !ReferenceEquals(current, body);
+            (current, parent) = (parent, parent.Parent)
+        )
+        {
+            if (excludeEachOther)
+            {
+                // A later round of a loop may take the other branch.
+                if (parent is ILoopOperation)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (ReferenceEquals(parent, second))
+            {
+                return false;
+            }
+
+            if (!_IsAround(parent, second))
+            {
+                continue;
+            }
+
+            excludeEachOther = parent switch
+            {
+                IConditionalOperation conditional => !ReferenceEquals(current, conditional.Condition),
+                ISwitchOperation => current is ISwitchCaseOperation && !_JumpsToAnotherCase(current),
+                ISwitchExpressionOperation => current is ISwitchExpressionArmOperation,
+                _ => false,
+            };
+
+            if (!excludeEachOther)
+            {
+                return false;
+            }
+        }
+
+        return excludeEachOther;
+    }
+
+    private static bool _JumpsToAnotherCase(IOperation switchCase) =>
+        switchCase.Descendants().Any(operation => operation is IBranchOperation { BranchKind: BranchKind.GoTo });
+
+    /// <summary>
+    /// Whether the variable gets another builder after the first call and before the second. A call that takes the builder
+    /// and returns it, as in <c>app = app.UseRouting()</c>, continues the same pipeline. An assignment around the second
+    /// call writes the variable only after that call.
+    /// </summary>
+    private static bool _IsReplacedBetween(
+        IOperation body,
+        ISymbol pipeline,
+        IOperation start,
+        IOperation end,
+        INamedTypeSymbol builderType
+    ) =>
         body.Descendants()
             .OfType<IAssignmentOperation>()
             .Any(assignment =>
                 assignment.Syntax.SpanStart > start.Syntax.SpanStart
                 && assignment.Syntax.SpanStart < end.Syntax.Span.End
-                && assignment.Target switch
-                {
-                    ILocalReferenceOperation local => SymbolEqualityComparer.Default.Equals(local.Local, pipeline),
-                    IParameterReferenceOperation parameter => SymbolEqualityComparer.Default.Equals(
-                        parameter.Parameter,
-                        pipeline
-                    ),
-                    IMemberReferenceOperation member => SymbolEqualityComparer.Default.Equals(member.Member, pipeline),
-                    _ => false,
-                }
+                && !_IsAround(assignment, end)
+                && SymbolEqualityComparer.Default.Equals(_SymbolOf(assignment.Target), pipeline)
+                && !SymbolEqualityComparer.Default.Equals(
+                    _PipelineOf(_WithoutConversions(assignment.Value), builderType),
+                    pipeline
+                )
             );
+
+    private static ISymbol? _SymbolOf(IOperation target) =>
+        target switch
+        {
+            ILocalReferenceOperation local => local.Local,
+            IParameterReferenceOperation parameter => parameter.Parameter,
+            IMemberReferenceOperation member => member.Member,
+            _ => null,
+        };
 
     // In a fluent chain, the call that runs first is the inner one, which starts where the outer one does and ends earlier.
     private static bool _IsWrittenBefore(IOperation first, IOperation second) =>
