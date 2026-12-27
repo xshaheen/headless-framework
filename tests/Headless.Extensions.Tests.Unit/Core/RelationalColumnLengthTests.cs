@@ -46,4 +46,18 @@ public sealed class RelationalColumnLengthTests : TestBase
         value.Should().HaveLength(16);
         act.Should().NotThrow();
     }
+
+    [Fact]
+    public void should_refuse_an_argument_that_can_name_no_column()
+    {
+        // when
+        var noValue = () => RelationalColumnLength.EnsureFits(null!, 8, _Option);
+        var noLength = () => RelationalColumnLength.EnsureFits("", -1, _Option);
+        var noOption = () => RelationalColumnLength.EnsureFits("", 8, " ");
+
+        // then
+        noValue.Should().Throw<ArgumentNullException>().WithParameterName("value");
+        noLength.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxLength");
+        noOption.Should().Throw<ArgumentException>().WithParameterName("option");
+    }
 }
