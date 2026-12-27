@@ -50,7 +50,7 @@ internal static class WalkLeaves
         typeof(Task).IsAssignableFrom(type)
         || type == typeof(ValueTask)
         || _IsConstructedFrom(type, typeof(ValueTask<>))
-        || _IsConstructedFrom(type, typeof(Lazy<>))
+        || _DerivesFromGeneric(type, typeof(Lazy<>))
         || typeof(Delegate).IsAssignableFrom(type)
         || typeof(Stream).IsAssignableFrom(type)
         || typeof(CancellationTokenSource).IsAssignableFrom(type)
@@ -63,6 +63,19 @@ internal static class WalkLeaves
 
     private static bool _IsConstructedFrom(Type type, Type definition) =>
         type.IsGenericType && type.GetGenericTypeDefinition() == definition;
+
+    private static bool _DerivesFromGeneric(Type type, Type definition)
+    {
+        for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            if (_IsConstructedFrom(current, definition))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool _HasBaseNamed(Type type)
     {

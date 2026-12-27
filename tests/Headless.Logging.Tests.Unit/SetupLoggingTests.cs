@@ -179,6 +179,41 @@ public sealed partial class SetupLoggingTests : TestBase
     }
 
     [Fact]
+    public void should_isolate_nested_log_calls_triggered_from_an_enricher_when_property_names_are_classified()
+    {
+        // given: an enricher that triggers a nested log call on the same thread before adding its remaining tags
+        using var sink = new CapturingProvider();
+        var enricher = new NestedLoggingEnricher();
+        using var host = _Build(sink, configure: builder =>
+        {
+            builder.Services.AddLogEnricher(enricher);
+            builder.Services.AddHeadlessRedaction(setup =>
+                setup.ClassifyProperty("Email", HeadlessDataClassifications.Private)
+            );
+        });
+        var logger = _Logger(host);
+        enricher.Logger = logger;
+
+        // when
+        logger.LogInformation("outer");
+
+        // then: neither call throws, each entry receives only its own tags, and Email stays redacted in both
+        sink.Entries.Should().HaveCount(2);
+        var inner = sink.Entries[0];
+        var outer = sink.Entries[1];
+        inner.Message.Should().Be("inner");
+        inner.Properties["InnerTag"].Should().Be("nested");
+        inner.Properties["Email"].Should().Be(string.Empty);
+        inner.Properties.Should().NotContainKey("OuterBefore").And.NotContainKey("OuterAfter");
+
+        outer.Message.Should().Be("outer");
+        outer.Properties["OuterBefore"].Should().Be("1");
+        outer.Properties["OuterAfter"].Should().Be("2");
+        outer.Properties["Email"].Should().Be(string.Empty);
+        outer.Properties.Should().NotContainKey("InnerTag");
+    }
+
+    [Fact]
     public void should_keep_redaction_when_microsoft_enrichment_or_redaction_is_enabled_later()
     {
         // given
@@ -285,5 +320,37 @@ public sealed partial class SetupLoggingTests : TestBase
     private sealed class EmailEnricher : ILogEnricher
     {
         public void Enrich(IEnrichmentTagCollector collector) => collector.Add("Email", "jane@example.test");
+    }
+
+    private sealed class NestedLoggingEnricher : ILogEnricher
+    {
+        private bool _reentered;
+
+        public ILogger? Logger { get; set; }
+
+        public void Enrich(IEnrichmentTagCollector collector)
+        {
+            if (_reentered)
+            {
+                collector.Add("InnerTag", "nested");
+                collector.Add("Email", "inner@example.test");
+
+                return;
+            }
+
+            _reentered = true;
+
+            try
+            {
+                collector.Add("OuterBefore", "1");
+                Logger?.LogInformation("inner");
+                collector.Add("OuterAfter", "2");
+                collector.Add("Email", "outer@example.test");
+            }
+            finally
+            {
+                _reentered = false;
+            }
+        }
     }
 }

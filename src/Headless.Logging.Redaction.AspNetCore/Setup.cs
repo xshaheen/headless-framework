@@ -28,8 +28,9 @@ public static class SetupLoggingRedactionAspNetCore
         /// <summary>
         /// Replaces every path an <see cref="ILogPathRedactor"/> recognizes in each place ASP.NET Core writes the
         /// request path: the request scope and request lines (through <c>AddHeadlessRedaction</c>), the HTTP
-        /// logging record, and the server span's <c>url.path</c>, <c>http.target</c>, and <c>url.full</c> tags. Every
-        /// value in the server span's <c>url.query</c> tag becomes <c>Redacted</c>, as it does in the request lines.
+        /// logging record, and the server span's <c>url.path</c>, <c>http.target</c>, and <c>url.full</c> tags
+        /// (dropping any query and fragment on a matching value). Every value in the server span's <c>url.query</c>
+        /// tag becomes <c>Redacted</c>, as it does in the request lines.
         /// </summary>
         /// <remarks>
         /// Idempotent, and safe to call from libraries. Like <c>AddHeadlessRedaction</c>, it wraps the logger factory

@@ -94,7 +94,7 @@ public sealed class BlobSignedUrlRedactionTests : TestBase
         await _RunPipelineAsync(provider, _HttpContext(pathBase: "", "/blobs/" + _Token, serverActivity));
 
         serverActivity.GetTagItem("url.path").Should().Be("/blobs/***");
-        serverActivity.GetTagItem("http.target").Should().Be("/blobs/***?download=1");
+        serverActivity.GetTagItem("http.target").Should().Be("/blobs/***");
         serverActivity.GetTagItem("url.full").Should().Be(_DefaultBaseUrl + "/blobs/***");
         serverActivity.GetTagItem("http.request.method").Should().Be("GET");
     }
