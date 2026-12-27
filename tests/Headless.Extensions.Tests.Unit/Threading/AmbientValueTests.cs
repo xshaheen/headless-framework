@@ -225,4 +225,92 @@ public sealed class AmbientValueTests : TestBase
         // then
         second.Current.Should().BeNull();
     }
+
+    [Fact]
+    public void should_not_retain_closed_frames_across_overlapping_handoffs()
+    {
+        // given - repeated overlapping Push/Dispose handoffs where at most one or two scopes are open at a time
+        var sut = new AmbientValue<string>();
+        var current = sut.Push("0");
+
+        for (var i = 1; i <= 50; i++)
+        {
+            var next = sut.Push(i.ToString(CultureInfo.InvariantCulture));
+            current.Dispose();
+            current = next;
+        }
+
+        try
+        {
+            // then - current value is the latest open scope and the internal chain does not retain all 50 closed frames
+            sut.Current.Should().Be("50");
+
+            var frameField = typeof(AmbientValue<string>).GetField(
+                "_frame",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+            )!;
+            var asyncLocal = frameField.GetValue(sut)!;
+            var top = asyncLocal.GetType().GetProperty("Value")!.GetValue(asyncLocal);
+            var depth = 0;
+
+            while (top is not null)
+            {
+                depth++;
+                top = top.GetType().GetProperty("Parent")!.GetValue(top);
+            }
+
+            depth.Should().BeLessThanOrEqualTo(2);
+        }
+        finally
+        {
+            current.Dispose();
+        }
+
+        sut.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_not_retain_closed_frames_across_multi_open_sliding_window_handoffs()
+    {
+        // given - sliding window keeping 2 scopes open at rest while disposing the oldest
+        var sut = new AmbientValue<string>();
+        var oldest = sut.Push("0");
+        var newest = sut.Push("1");
+
+        for (var i = 2; i <= 50; i++)
+        {
+            var next = sut.Push(i.ToString(CultureInfo.InvariantCulture));
+            oldest.Dispose();
+            oldest = newest;
+            newest = next;
+        }
+
+        try
+        {
+            sut.Current.Should().Be("50");
+
+            var frameField = typeof(AmbientValue<string>).GetField(
+                "_frame",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+            )!;
+            var asyncLocal = frameField.GetValue(sut)!;
+            var top = asyncLocal.GetType().GetProperty("Value")!.GetValue(asyncLocal);
+            var depth = 0;
+
+            while (top is not null)
+            {
+                depth++;
+                top = top.GetType().GetProperty("Parent")!.GetValue(top);
+            }
+
+            depth.Should().BeLessThanOrEqualTo(3);
+        }
+        finally
+        {
+            newest.Dispose();
+            oldest.Dispose();
+        }
+
+        sut.Current.Should().BeNull();
+    }
 }

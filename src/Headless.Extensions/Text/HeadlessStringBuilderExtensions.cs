@@ -119,6 +119,8 @@ public static class HeadlessStringBuilderExtensions
 
             return;
         }
+
+        stringBuilder.Clear();
     }
 
     /// <summary>Removes all trailing occurrences of the given character from the builder in place.</summary>
@@ -143,6 +145,8 @@ public static class HeadlessStringBuilderExtensions
 
             return;
         }
+
+        stringBuilder.Clear();
     }
 
     /// <summary>Removes all leading and trailing occurrences of the given character from the builder in place.</summary>

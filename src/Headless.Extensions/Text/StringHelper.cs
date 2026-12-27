@@ -11,11 +11,11 @@ public static class StringHelper
     /// </summary>
     public static Encoding Utf8WithoutBom { get; } = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-    /// <summary>Decodes a byte array to a string, stripping a leading UTF-8 BOM if present.</summary>
+    /// <summary>Decodes a byte array to a string, stripping a leading byte order mark (BOM) for <paramref name="encoding"/> if present.</summary>
     /// <param name="bytes">The byte array to decode, or <see langword="null"/> to return <see langword="null"/>.</param>
     /// <param name="encoding">The encoding used to decode the bytes. Defaults to <see cref="Encoding.UTF8"/> when <see langword="null"/>.</param>
     /// <returns>
-    /// The decoded string with any leading UTF-8 BOM stripped, or <see langword="null"/> if
+    /// The decoded string with any leading BOM for <paramref name="encoding"/> stripped, or <see langword="null"/> if
     /// <paramref name="bytes"/> is <see langword="null"/>.
     /// </returns>
     [return: NotNullIfNotNull(nameof(bytes))]
@@ -28,8 +28,11 @@ public static class StringHelper
 
         encoding ??= Encoding.UTF8;
 
-        var hasBom = bytes is [0xEF, 0xBB, 0xBF, ..];
+        var preamble = encoding.Preamble;
+        var hasBom = !preamble.IsEmpty && bytes.AsSpan().StartsWith(preamble);
 
-        return hasBom ? encoding.GetString(bytes, 3, bytes.Length - 3) : encoding.GetString(bytes);
+        return hasBom
+            ? encoding.GetString(bytes, preamble.Length, bytes.Length - preamble.Length)
+            : encoding.GetString(bytes);
     }
 }

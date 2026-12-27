@@ -17,7 +17,7 @@ public static class LookupNormalizer
     [return: NotNullIfNotNull(nameof(name))]
     public static string? NormalizeUserName(string? name)
     {
-        return name?.NullableTrim()?.Normalize().ToUpperInvariant();
+        return name?.Trim().Normalize().ToUpperInvariant();
     }
 
     /// <summary>
@@ -42,6 +42,6 @@ public static class LookupNormalizer
     [return: NotNullIfNotNull(nameof(number))]
     public static string? NormalizePhoneNumber(string? number)
     {
-        return number?.NullableTrim()?.RemoveCharacter(' ').ToInvariantDigits();
+        return number?.Trim().RemoveCharacter(' ').ToInvariantDigits();
     }
 }

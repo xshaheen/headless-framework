@@ -45,10 +45,10 @@ public static class XmlHelper
 
     /// <summary>XML-encodes <paramref name="str"/> without first stripping hidden/control characters.</summary>
     /// <param name="str">The text to encode; may be <see langword="null"/>.</param>
-    /// <param name="settings">Optional writer settings; a sensible async default is used when <see langword="null"/>.</param>
+    /// <param name="settings">Optional writer settings; a sensible async default is used when <see langword="null"/>. Caller settings are cloned if <see cref="XmlWriterSettings.Async"/> is <see langword="false"/> or <see cref="XmlWriterSettings.ConformanceLevel"/> is <see cref="ConformanceLevel.Document"/>.</param>
     /// <param name="cancellationToken">A token to observe for cancellation.</param>
     /// <returns>The XML-encoded text, or <see langword="null"/> when <paramref name="str"/> is <see langword="null"/>.</returns>
-    /// <exception cref="System.Xml.XmlException">Thrown when <paramref name="str"/> contains characters that are not valid in XML 1.0.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="str"/> contains characters that are not valid in XML 1.0 and <see cref="XmlWriterSettings.CheckCharacters"/> is <see langword="true"/>.</exception>
     public static async Task<string?> XmlEncodeAsIsAsync(
         string? str,
         XmlWriterSettings? settings = null,
@@ -62,14 +62,34 @@ public static class XmlHelper
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        settings ??= new XmlWriterSettings { Async = true, ConformanceLevel = ConformanceLevel.Auto };
+        var effectiveSettings = settings is null
+            ? new XmlWriterSettings { Async = true, ConformanceLevel = ConformanceLevel.Auto }
+            : _PrepareWriterSettings(settings);
 
         await using var sw = new StringWriter();
-        await using var xwr = XmlWriter.Create(sw, settings);
+        await using var xwr = XmlWriter.Create(sw, effectiveSettings);
         await xwr.WriteStringAsync(str).ConfigureAwait(false);
         await xwr.FlushAsync().ConfigureAwait(false);
 
         return sw.ToString();
+    }
+
+    private static XmlWriterSettings _PrepareWriterSettings(XmlWriterSettings settings)
+    {
+        if (settings.Async && settings.ConformanceLevel != ConformanceLevel.Document)
+        {
+            return settings;
+        }
+
+        var clone = settings.Clone();
+        clone.Async = true;
+
+        if (clone.ConformanceLevel == ConformanceLevel.Document)
+        {
+            clone.ConformanceLevel = ConformanceLevel.Auto;
+        }
+
+        return clone;
     }
 
     /// <summary>Decodes XML/HTML entity references in <paramref name="input"/> back to their literal characters.</summary>
