@@ -116,6 +116,15 @@ app.MapControllers();
 
 **Verify:** the host starts. With `Headless.Api.ServiceDefaults`, a host that never called `UseHeadless()`, `UseStatusCodesRewriter()`, or `MapHeadlessEndpoints()` fails at start with an `InvalidOperationException` naming each missing call.
 
+### Request size limits
+
+`[RequestSizeLimit(n)]` and `[DisableRequestSizeLimit]` (or the same metadata through `.WithMetadata(...)`) work on Minimal API endpoints and MVC actions, and the metadata closest to the endpoint wins. ASP.NET Core applies the limit to Kestrel's `IHttpMaxRequestBodySizeFeature`. `AddHeadless()`, `ConfigureHeadlessMinimalApi()`, and `ConfigureHeadlessMvc()` add the rest, wherever you place your middleware:
+
+- A server without a writable feature, such as `TestServer` in integration tests, gets the same limit on the request body stream. Plain ASP.NET Core ignores the metadata there.
+- A declared `Content-Length` over the limit is refused after authorization and before the handler, even when the endpoint never reads the body. A request without `Content-Length` is refused when a read passes the limit.
+
+Both refusals are a 413 `payload-too-large` problem under `UseHeadless()`. The limit on a server without the feature does not add one to `IHttpMaxRequestBodySizeFeature`, so code that reads or raises the limit there still finds no feature.
+
 ### Idempotency as HTTP middleware
 
 Idempotency is HTTP middleware, not a Mediator pipeline behavior, because only the middleware sees the full HTTP response (status, allowlisted headers, body bytes) it must replay byte for byte. See [idempotency.md § Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay) for setup and the admission contract, and [mediator.md](mediator.md) for the request pipeline.
