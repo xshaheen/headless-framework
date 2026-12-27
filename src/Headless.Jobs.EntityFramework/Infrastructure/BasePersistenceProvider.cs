@@ -935,16 +935,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
             // Round the minimum scheduled time down to its second
             var minSecond = minScheduledAt.Value.TruncateToSeconds();
+            var atMaxSecond = DateTimeOffset.MaxValue - minSecond < TimeSpan.FromSeconds(1);
 
             // Read within that complete second, capped at one candidate page: the native claims discard everything past
             // that page anyway, and the (ScheduledAt, Id) order makes the page the same rows they would keep. Rows past
-            // the cap stay due, so the next peek returns them.
-            var maxScheduledAt = minSecond.AddSeconds(1);
-
-            // Load the flat roots, then rebuild the non-timed in-tree subtree to MaxChainDepth in memory (a
-            // recursive .Select projection is not EF-translatable) instead of a fixed-depth nested projection.
-            var windowedQuery = baseQuery
-                .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
+            // the cap stay due, so the next peek returns them. Omit the upper bound in the final second so
+            // DateTimeOffset.MaxValue is never transmitted as a SQL parameter (PostgreSQL timestamptz infinity risk).
+            var windowedQuery = (
+                atMaxSecond
+                    ? baseQuery.Where(x => x.ScheduledAt >= minSecond)
+                    : baseQuery.Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < minSecond.AddSeconds(1))
+            )
                 .OrderBy(x => x.ScheduledAt)
                 .ThenBy(x => x.Id)
                 .Take(JobsClaimStrategyDefaults.MaxCandidatePageSize);

@@ -144,6 +144,62 @@ public sealed class SetupJobsTenancyTests : TestBase
         validator.Validate(context).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("EntityFramework", TenantPostureStatus.Enforcing, "query-filter")]
+    [InlineData("Messaging", TenantPostureStatus.Propagating, "propagate-tenant")]
+    [InlineData("Catalog", TenantPostureStatus.Configured, "catalog-accessor")]
+    public void emits_isolated_warning_when_only_consumer_seams_are_recorded(
+        string seamName,
+        TenantPostureStatus status,
+        string capability
+    )
+    {
+        // given — consumer seams record posture without populating ICurrentTenant, so they do not satisfy strict mode.
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.AddHeadlessTenancy(tenancy =>
+        {
+            tenancy.RecordSeam(seamName, status, capability);
+            tenancy.Jobs(jobs => jobs.RequireTenantOnEnqueue());
+        });
+
+        using var provider = builder.Services.BuildServiceProvider();
+        var (validator, context) = _Resolve<JobsTenantRequiredCrossSeamValidator>(provider);
+
+        // when
+        var diagnostics = validator.Validate(context).ToArray();
+
+        // then
+        diagnostics.Should().ContainSingle();
+        diagnostics[0].Severity.Should().Be(HeadlessTenancyDiagnosticSeverity.Warning);
+        diagnostics[0].Code.Should().Be("HEADLESS_TENANCY_JOBS_REQUIRE_TENANT_ISOLATED");
+    }
+
+    [Theory]
+    [InlineData("Http", TenantPostureStatus.Configured, "resolve-from-claims")]
+    [InlineData("Catalog", TenantPostureStatus.Configured, "catalog-resolution")]
+    public void emits_no_isolated_warning_when_a_manifest_tenant_source_seam_is_recorded(
+        string seamName,
+        TenantPostureStatus status,
+        string capability
+    )
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.AddHeadlessTenancy(tenancy =>
+        {
+            tenancy.RecordSeam(seamName, status, capability);
+            tenancy.Jobs(jobs => jobs.RequireTenantOnEnqueue());
+        });
+
+        using var provider = builder.Services.BuildServiceProvider();
+        var (validator, context) = _Resolve<JobsTenantRequiredCrossSeamValidator>(provider);
+
+        validator.Validate(context).Should().BeEmpty();
+    }
+
     [Fact]
     public void emits_propagation_error_when_only_the_jobs_accessor_fallback_current_tenant_is_registered()
     {
@@ -168,6 +224,26 @@ public sealed class SetupJobsTenancyTests : TestBase
         diagnostics[0].Severity.Should().Be(HeadlessTenancyDiagnosticSeverity.Error);
         diagnostics[0].Code.Should().Be("HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT");
         diagnostics[0].Seam.Should().Be(HeadlessJobsTenancyBuilder.Seam);
+        diagnostics[0].Message.Should().NotContain("AddHeadlessDbContextServices()");
+        diagnostics[0].Message.Should().Contain("ResolveFromCatalog()");
+    }
+
+    [Fact]
+    public void emits_no_propagation_error_when_the_catalog_resolution_seam_is_recorded()
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.AddHeadlessTenancy(tenancy =>
+        {
+            tenancy.RecordSeam("Catalog", TenantPostureStatus.Configured, "catalog-resolution");
+            tenancy.Jobs(jobs => jobs.PropagateTenant());
+        });
+
+        using var provider = builder.Services.BuildServiceProvider();
+        var (validator, context) = _Resolve<JobsTenantPropagationStartupValidator>(provider);
+
+        validator.Validate(context).Should().BeEmpty();
     }
 
     [Fact]

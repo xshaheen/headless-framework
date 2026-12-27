@@ -245,8 +245,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         foreach (var kind in _RunKinds(query))
         {
             // One row past the cap proves the count is capped; the second table only needs what the first left.
-            matched += await CountJobRunRowsAsync(kind, query, (int)(cap + 1 - matched), cancellationToken)
-                .ConfigureAwait(false);
+            var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
+            matched += await CountJobRunRowsAsync(kind, query, remainingLimit, cancellationToken).ConfigureAwait(false);
 
             if (matched > cap)
             {
@@ -495,7 +495,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
         foreach (var kind in _RunKinds(scope.Query))
         {
-            matched += await CountJobOperationTargetsAsync(kind, scope, (int)(cap + 1 - matched), cancellationToken)
+            var remainingLimit = (int)Math.Min(int.MaxValue, (long)cap + 1L - matched);
+            matched += await CountJobOperationTargetsAsync(kind, scope, remainingLimit, cancellationToken)
                 .ConfigureAwait(false);
 
             if (matched > cap)

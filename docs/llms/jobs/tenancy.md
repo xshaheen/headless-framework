@@ -23,7 +23,7 @@ builder.AddHeadlessTenancy(tenancy =>
 - `RequireTenantOnEnqueue()` rejects a tenantless, non-system job.
 - `RejectCrossTenantEnqueue()` rejects an explicit tenant that differs from the ambient one.
 
-`JobsTenancyOptions` exposes the resulting flags read-only. Register a real `ICurrentTenant` source (HTTP claim resolution, `AddHeadlessDbContextServices()`, or your own) before `AddHeadlessJobs`. Without one, propagation reads the `NullCurrentTenant` fallback and captures nothing. [multi-tenancy.md](../multi-tenancy/background-work.md#background-jobs) covers registration and startup diagnostics with the other tenancy seams.
+`JobsTenancyOptions` exposes the resulting flags read-only. Register a real `ICurrentTenant` source (HTTP claim resolution, `ResolveFromCatalog()`, or a custom `ICurrentTenant` implementation) before `AddHeadlessJobs`. Without one, `AddHeadlessJobs` falls back to the accessor-backed `CurrentTenant` whose `Id` stays `null`, and startup validation rejects `PropagateTenant()` with `HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT`. [multi-tenancy.md](../multi-tenancy/background-work.md#background-jobs) covers registration and startup diagnostics with the other tenancy seams.
 
 **Verify:** schedule a job while tenant `t1` is current, and assert inside the handler (or on the stored row's `TenantId`) that the tenant is `t1`. With `RequireTenantOnEnqueue()`, a schedule with no tenant throws `MissingTenantContextException`.
 

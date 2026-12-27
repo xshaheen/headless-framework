@@ -111,6 +111,90 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_fabricate_cancelled_attempt_when_graceful_stop_releases_cancelled_member_without_opened_attempt()
+    {
+        var store = _Create();
+        var job = new FakeTimeJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "fanout.step",
+            Status = JobStatus.InProgress,
+            JoinId = Guid.NewGuid(),
+            CancelRequested = true,
+            CancelRequestedAt = _Now.AddSeconds(-5),
+            Lease = TestLeases.Held(_Owner, _Now.AddMinutes(5)),
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            ScheduledAt = _Now.AddMinutes(-1),
+        };
+        await store.AddTimeJobsAsync([job], AbortToken);
+
+        var settled = await store.ReleaseInProgressTimeJobAsync(JobsLeaseTables.TimeJob(job.Id, 1), AbortToken);
+
+        settled.Should().Be(JobStatus.Cancelled);
+        (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken))
+            .Should()
+            .BeEmpty(
+                "a graceful-stop release for a cancelled job whose handler never started must not fabricate an attempt"
+            );
+    }
+
+    [Fact]
+    public async Task should_not_fabricate_cancelled_attempt_when_reclaiming_expired_queued_cancelled_member()
+    {
+        var store = _Create();
+        var job = new FakeTimeJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "fanout.queued",
+            Status = JobStatus.Queued,
+            JoinId = Guid.NewGuid(),
+            CancelRequested = true,
+            CancelRequestedAt = _Now.AddMinutes(-2),
+            Lease = TestLeases.Held(_Owner, _Now.AddMinutes(-1)),
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            ScheduledAt = _Now.AddMinutes(-2),
+        };
+        await store.AddTimeJobsAsync([job], AbortToken);
+
+        var counts = await store.ReclaimStalledTimeJobsAsync(AbortToken);
+
+        counts.Cancelled.Should().Be(1);
+        (await store.GetTimeJobAttemptsAsync(job.Id, AbortToken))
+            .Should()
+            .BeEmpty("a Queued row never started and must not receive a fabricated attempt record");
+    }
+
+    [Fact]
+    public async Task should_insert_cancelled_attempt_when_reschedule_retry_settles_cancelled_member_without_opened_attempt()
+    {
+        var store = _Create();
+        var job = new FakeTimeJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "fanout.retry.cancelled",
+            Status = JobStatus.InProgress,
+            JoinId = Guid.NewGuid(),
+            CancelRequested = true,
+            CancelRequestedAt = _Now.AddSeconds(-5),
+            Lease = TestLeases.Held(_Owner, _Now.AddMinutes(5)),
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            ScheduledAt = _Now.AddMinutes(-1),
+        };
+        await store.AddTimeJobsAsync([job], AbortToken);
+
+        var settled = await store.RescheduleTimeJobRetryAsync(
+            JobsLeaseTables.TimeJob(job.Id, 1),
+            retryCount: 1,
+            retryAfter: TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        settled.Should().Be(JobStatus.Cancelled);
+        var attempt = await _OnlyAttemptAsync(store, job.Id);
+        attempt.Outcome.Should().Be(JobAttemptOutcome.Cancelled);
+    }
+
+    [Fact]
     public async Task should_insert_one_closed_attempt_with_the_node_and_times_it_knows_when_the_open_was_lost()
     {
         var store = _Create();

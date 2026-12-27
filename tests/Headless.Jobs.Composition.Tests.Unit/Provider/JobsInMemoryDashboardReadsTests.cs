@@ -1237,6 +1237,131 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store
     ) => store;
 
+    [Fact]
+    public async Task requeue_time_job_clears_cancel_requested_at()
+    {
+        var store = _Create();
+        var job = _TimeJob(JobStatus.Cancelled, _Base);
+        job.CancelRequested = true;
+        job.CancelRequestedAt = _Base.AddMinutes(1);
+        await store.AddTimeJobsAsync([job], AbortToken);
+
+        var outcome = await store.RequeueTimeJobAsync(job.Id, traceParent: null, AbortToken);
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        var requeued = (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!;
+        requeued.CancelRequested.Should().BeFalse();
+        requeued.CancelRequestedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task requeue_cron_occurrence_resets_disposition_to_accounted()
+    {
+        var store = _Create();
+        var cron = await _AddCronJobAsync(store, "cron.requeue");
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            CronJob = cron,
+            Function = cron.Function,
+            Status = JobStatus.Skipped,
+            SkippedReason = "Missed run",
+            Disposition = CronOccurrenceDisposition.ReplacementOwed,
+            ScheduledAt = _Base,
+            CreatedAt = _Base,
+            UpdatedAt = _Base,
+        };
+        await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var outcome = await store.RequeueCronJobOccurrenceAsync(occurrence.Id, traceParent: null, AbortToken);
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        var requeued = (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken)).Single();
+        requeued.Disposition.Should().Be(CronOccurrenceDisposition.Accounted);
+        requeued.SkippedReason.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task count_job_run_window_does_not_overflow_when_scheduled_at_is_near_max_value()
+    {
+        var store = _Create();
+        var job = _TimeJob(JobStatus.InProgress, DateTimeOffset.MaxValue.AddSeconds(-1));
+        job.Lease = TestLeases.Held(_Owner, _Now.AddMinutes(5));
+        await store.AddTimeJobsAsync([job], AbortToken);
+        (await store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(job.Id, 1), _Owner, _Now, AbortToken))
+            .Should()
+            .BeTrue();
+
+        var figures = await store.CountJobRunWindowAsync(
+            JobRunKind.TimeJob,
+            _Now.AddMinutes(-5),
+            _Now.AddMinutes(5),
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+
+        figures.Late.Should().Be(0);
+
+        var negativeThreshold = await store.CountJobRunWindowAsync(
+            JobRunKind.TimeJob,
+            _Now.AddMinutes(-5),
+            _Now.AddMinutes(5),
+            TimeSpan.FromMinutes(-5),
+            AbortToken
+        );
+
+        negativeThreshold.Late.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task count_job_run_bucket_rows_rejects_invalid_boundaries()
+    {
+        var store = _Create();
+
+        var empty = () => store.CountJobRunBucketRowsAsync(JobRunKind.TimeJob, new JobRunQuery(), [], AbortToken);
+        var single = () => store.CountJobRunBucketRowsAsync(JobRunKind.TimeJob, new JobRunQuery(), [_Base], AbortToken);
+        var equal = () =>
+            store.CountJobRunBucketRowsAsync(JobRunKind.TimeJob, new JobRunQuery(), [_Base, _Base], AbortToken);
+        var descending = () =>
+            store.CountJobRunBucketRowsAsync(
+                JobRunKind.TimeJob,
+                new JobRunQuery(),
+                [_Base.AddMinutes(1), _Base],
+                AbortToken
+            );
+
+        await empty.Should().ThrowAsync<ArgumentException>().WithParameterName("boundaries");
+        await single.Should().ThrowAsync<ArgumentException>().WithParameterName("boundaries");
+        await equal.Should().ThrowAsync<ArgumentException>().WithParameterName("boundaries");
+        await descending.Should().ThrowAsync<ArgumentException>().WithParameterName("boundaries");
+    }
+
+    [Fact]
+    public async Task count_job_runs_and_operation_scope_handle_int_max_value_cap_without_overflow()
+    {
+        var store = _Create();
+        await _AddTimeJobAsync(store, JobStatus.Failed, _Base);
+        var cron = await _AddCronJobAsync(store, "cap.cron");
+        await _AddOccurrenceAsync(store, cron, JobStatus.Failed, _Base.AddMinutes(1));
+
+        var runsCount = await _Store(store).CountJobRunsAsync(new JobRunQuery(), cap: int.MaxValue, AbortToken);
+        runsCount.Count.Should().Be(2);
+        runsCount.Capped.Should().BeFalse();
+
+        var highWater = (await store.GetLatestChangeMarkerAsync(AbortToken))!.Value;
+        var scope = new JobOperationScope
+        {
+            Kind = JobOperationKind.Requeue,
+            Query = new JobRunQuery { Statuses = [JobStatus.Failed] },
+            HighWaterMark = highWater,
+            ConfirmedAt = _Now,
+        };
+        var scopeCount = await _Store(store).CountJobOperationScopeAsync(scope, cap: int.MaxValue, AbortToken);
+        scopeCount.Count.Should().Be(2);
+        scopeCount.Capped.Should().BeFalse();
+    }
+
     private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Create()
     {
         var services = new ServiceCollection();

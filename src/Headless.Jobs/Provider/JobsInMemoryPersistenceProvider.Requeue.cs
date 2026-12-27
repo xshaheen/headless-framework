@@ -69,6 +69,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.ProgressMessage = null;
             updated.ProgressUpdatedAt = null;
             updated.CancelRequested = false;
+            updated.CancelRequestedAt = null;
             updated.ScheduledAt = now;
             updated.TraceParent = traceParent;
             updated.UpdatedAt = now;
@@ -170,6 +171,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.ExceptionMessage = null;
             updated.FailureFingerprint = null;
             updated.SkippedReason = null;
+            updated.Disposition = CronOccurrenceDisposition.Accounted;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
             updated.ElapsedMilliseconds = 0;
