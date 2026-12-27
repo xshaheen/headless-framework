@@ -10,7 +10,6 @@ namespace Headless.Permissions;
 /// Shared storage configuration for the Headless Permissions system. Applied to whichever storage
 /// provider is registered (EF Core, PostgreSQL raw-DDL, or SQL Server raw-DDL).
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PermissionsStorageOptions
 {

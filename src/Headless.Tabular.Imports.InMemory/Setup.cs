@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Tabular;
 
 /// <summary>Chooses the in-process (single-instance) tabular import ledger provider.</summary>
-[PublicAPI]
 public static class SetupTabularImportsInMemory
 {
     extension(HeadlessTabularImportsSetupBuilder setup)

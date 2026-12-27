@@ -11,7 +11,6 @@ namespace Tests;
 /// its bootstrap before it touches storage or reports ready, so a misconfigured host never creates anything it would
 /// then abandon.
 /// </summary>
-[PublicAPI]
 public static class TransportStartupRejectionConformance
 {
     /// <summary>

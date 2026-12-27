@@ -1143,7 +1143,6 @@ internal sealed class HeadlessSaveChangesPipeline(
 /// effects remain at-least-once.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHeadlessSaveChangesPipeline
 {
     /// <summary>

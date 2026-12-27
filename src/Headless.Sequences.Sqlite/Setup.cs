@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Sequences;
 
 /// <summary>Chooses SQLite as the sequences provider.</summary>
-[PublicAPI]
 public static class SetupSequencesSqlite
 {
     extension(HeadlessSequencesSetupBuilder setup)

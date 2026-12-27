@@ -11,7 +11,6 @@ using Xunit;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlTabularFixture
     : HeadlessPostgreSqlFixture,

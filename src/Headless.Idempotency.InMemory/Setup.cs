@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Idempotency;
 
 /// <summary>Chooses process memory as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencyInMemory
 {
     extension(HeadlessIdempotencySetupBuilder setup)

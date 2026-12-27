@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// Serialized step output buffered during an attempt and persisted atomically with a fresh fenced
 /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition.
 /// </summary>
-[PublicAPI]
 public sealed record JobPendingStepResult
 {
     /// <summary>Stable output key name.</summary>
@@ -24,7 +23,6 @@ public sealed record JobPendingStepResult
 /// <summary>
 /// Raw stored checkpoint row returned by <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.GetJobCheckpointAsync"/>.
 /// </summary>
-[PublicAPI]
 public sealed record JobStoredCheckpoint
 {
     /// <summary>Stored schema version compared ordinally against the requested key before deserializing.</summary>
@@ -40,7 +38,6 @@ public sealed record JobStoredCheckpoint
 /// <summary>
 /// Raw result of reading one workflow step output from storage before client-side deserialization.
 /// </summary>
-[PublicAPI]
 public sealed record JobStoredStepResult
 {
     /// <summary>
@@ -69,7 +66,6 @@ public sealed record JobStoredStepResult
 /// Raw row returned for one branch from a single bounded left join in
 /// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ReadWorkflowJoinBranchResultsAsync"/>.
 /// </summary>
-[PublicAPI]
 public sealed record JobStoredJoinBranchResult
 {
     /// <summary>Identifier of the branch's time job.</summary>

@@ -10,7 +10,6 @@ namespace Headless.Settings;
 /// Instances are minted through <see cref="ISettingDefinitionContext.Add(SettingDefinitionCreateOptions)"/>;
 /// the constructor is <see langword="internal"/> so the definition registry owns creation.
 /// </remarks>
-[PublicAPI]
 public sealed class SettingDefinition : IHasExtraProperties
 {
     /// <summary>Initializes a new <see cref="SettingDefinition"/>.</summary>

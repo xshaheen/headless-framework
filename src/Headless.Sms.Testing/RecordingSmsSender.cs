@@ -8,7 +8,6 @@ namespace Headless.Sms.Testing;
 
 /// <summary>Records SMS sends in memory and returns scripted responses without delivering messages.</summary>
 /// <remarks>Each bulk destination counts as a separate attempt, including repeated destinations. The properties dictionary is copied, but its values are shared.</remarks>
-[PublicAPI]
 public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
 {
     private readonly SendRecorder<
@@ -123,7 +122,6 @@ public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
 }
 
 /// <summary>One SMS attempt and the response returned for it.</summary>
-[PublicAPI]
 public sealed record RecordedSmsAttempt
 {
     /// <summary>Gets the request captured at send time.</summary>

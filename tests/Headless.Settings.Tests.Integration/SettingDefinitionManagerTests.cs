@@ -79,7 +79,6 @@ public sealed class SettingDefinitionManagerTests(SettingsTestFixture fixture) :
         definition.Should().BeNull();
     }
 
-    [UsedImplicitly]
     private sealed class SettingsDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs;
 
-[PublicAPI]
 public static class SetupJobsTenancy
 {
     /// <summary>Configures Jobs tenant posture through the root Headless tenancy builder.</summary>
@@ -31,7 +30,6 @@ public static class SetupJobsTenancy
 }
 
 /// <summary>Records tenant posture for Headless jobs.</summary>
-[PublicAPI]
 public sealed class HeadlessJobsTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>

@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// <c>headless.retention.failures</c> (failed runs), tagged only with low-cardinality target name and outcome.
 /// Subscribe via <see cref="MeterName"/> or <c>AddRetentionInstrumentation()</c>.
 /// </summary>
-[PublicAPI]
 public static class RetentionDiagnostics
 {
     /// <summary>The meter name emitted by the unified retention runner (<c>Headless.Retention</c>).</summary>

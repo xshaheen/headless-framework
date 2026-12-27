@@ -7,7 +7,6 @@ namespace Headless.Primitives;
 /// (<c>{"ar":"...","en":"..."}</c>) with deterministic sorted culture keys, omits blank or null values on read, and
 /// rejects duplicate or malformed culture keys.
 /// </summary>
-[PublicAPI]
 public sealed class LocalizedTextJsonConverter : JsonConverter<LocalizedText>
 {
     /// <inheritdoc/>

@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension methods for <see cref="DbContext"/>.</summary>
-[PublicAPI]
 public static class HeadlessDbContextExtensions
 {
     /// <summary>

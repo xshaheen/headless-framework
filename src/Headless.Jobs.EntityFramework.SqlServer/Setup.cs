@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Jobs;
 
 /// <summary>SQL Server-specific configuration for the Jobs Entity Framework persistence provider.</summary>
-[PublicAPI]
 public static class SetupSqlServerJobsEntityFramework
 {
     /// <summary>

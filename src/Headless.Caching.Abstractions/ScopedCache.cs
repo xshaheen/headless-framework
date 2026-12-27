@@ -18,7 +18,6 @@ namespace Headless.Caching;
 /// is <c>{scope}:{originalKey}</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ScopedCache<T> : ICache<T>
 {
     private readonly ICache _cache;

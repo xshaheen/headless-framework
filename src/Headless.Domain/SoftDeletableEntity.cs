@@ -14,7 +14,6 @@ namespace Headless.Domain;
 /// who deleted it and when.
 /// </remarks>
 /// <typeparam name="TId">The primary key type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableEntity<TId> : AuditedEntity<TId>, IDeleteAudit
     where TId : IEquatable<TId>
 {
@@ -43,7 +42,6 @@ public abstract class SoftDeletableEntity<TId> : AuditedEntity<TId>, IDeleteAudi
 /// </summary>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableEntity<TId, TAccountId> : AuditedEntity<TId, TAccountId>, IDeleteAudit<TAccountId>
     where TId : IEquatable<TId>
 {
@@ -79,7 +77,6 @@ public abstract class SoftDeletableEntity<TId, TAccountId> : AuditedEntity<TId, 
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
 /// <typeparam name="TAccount">The account entity type.</typeparam>
-[PublicAPI]
 public abstract class SoftDeletableEntity<TId, TAccountId, TAccount>
     : AuditedEntity<TId, TAccountId, TAccount>,
         IDeleteAudit<TAccountId, TAccount>

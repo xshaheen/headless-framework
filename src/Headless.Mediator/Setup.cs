@@ -12,7 +12,6 @@ namespace Headless.Mediator;
 /// <summary>
 /// Provides dependency-injection setup helpers for Headless Mediator behaviors.
 /// </summary>
-[PublicAPI]
 public static class SetupMediator
 {
     extension(IServiceCollection services)

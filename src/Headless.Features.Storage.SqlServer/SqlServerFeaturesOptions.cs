@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Features.SqlServer;
 
 /// <summary>Connection and command options for the SQL Server features storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerFeaturesOptions : RelationalFeaturesOptions
 {

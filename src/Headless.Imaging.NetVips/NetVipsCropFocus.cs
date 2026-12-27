@@ -3,7 +3,6 @@
 namespace Headless.Imaging;
 
 /// <summary>Selects the region <see cref="ImageResizeMode.Crop" /> keeps when the image is cut to the target box.</summary>
-[PublicAPI]
 public enum NetVipsCropFocus
 {
     /// <summary>Keeps the center of the image.</summary>

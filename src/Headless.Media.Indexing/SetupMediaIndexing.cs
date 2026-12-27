@@ -8,7 +8,6 @@ namespace Headless.Media.Indexing;
 /// <summary>
 /// Registration extensions for the Headless media text-indexing providers.
 /// </summary>
-[PublicAPI]
 public static class SetupMediaIndexing
 {
     extension(IServiceCollection services)

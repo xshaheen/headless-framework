@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe inline hyperlink with validated <see cref="Href"/> scheme and cascaded
 /// <see cref="EmailLayoutTheme.AccentColor"/> default styling.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailLink : ComponentBase
 {
     [CascadingParameter]

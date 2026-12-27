@@ -18,7 +18,6 @@ namespace Headless.RateLimiting;
 /// key the built-in limiter writes for the same purpose and subject. The fingerprint is stable until
 /// <see cref="AttemptLimiterOptions.SubjectKey"/> rotates, and differs across purposes for the same subject.
 /// </remarks>
-[PublicAPI]
 public sealed class AttemptSubjectFingerprinter
 {
     // Bumped when the fingerprint payload changes, so old counters are abandoned instead of misread. The limiter

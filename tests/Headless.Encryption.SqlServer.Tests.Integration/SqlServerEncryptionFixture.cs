@@ -9,7 +9,6 @@ using Microsoft.Data.SqlClient;
 namespace Tests;
 
 /// <summary>SQL Server leaf fixture for the encryption key-store conformance suite.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerEncryptionFixture
     : HeadlessSqlServerFixture,

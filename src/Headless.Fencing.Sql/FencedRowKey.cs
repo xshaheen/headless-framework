@@ -12,7 +12,6 @@ namespace Headless.Fencing;
 /// result set.
 /// </summary>
 /// <typeparam name="TKey">The row's key type: a scalar such as <see cref="Guid" /> or <see cref="long" />, or a record for a composite key.</typeparam>
-[PublicAPI]
 public sealed class FencedRowKey<TKey>
     where TKey : notnull
 {
@@ -82,6 +81,5 @@ public sealed class FencedRowKey<TKey>
 /// <param name="Type">The column's storage type, so the bound value compares with the column's collation and index.</param>
 /// <param name="Value">Takes this column's value from a key.</param>
 /// <typeparam name="TKey">The row's key type.</typeparam>
-[PublicAPI]
 public sealed record FencedRowKeyPart<TKey>(string Column, SqlColumnType Type, Func<TKey, object?> Value)
     where TKey : notnull;

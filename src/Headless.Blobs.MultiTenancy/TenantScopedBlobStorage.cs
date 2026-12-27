@@ -157,7 +157,6 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
         return Inner.ExistsAsync(Scope.Apply(location), cancellationToken);
     }
 
-    [MustDisposeResource]
     public async ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
         BlobLocation location,
         CancellationToken cancellationToken = default

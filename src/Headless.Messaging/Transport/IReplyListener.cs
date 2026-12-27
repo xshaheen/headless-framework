@@ -10,7 +10,6 @@ namespace Headless.Messaging.Transport;
 /// <b>Evolution policy:</b> this is a transport-provider extension point, so it evolves additively. New members ship as default
 /// interface methods with a behavior-preserving fallback, and existing members never gain parameters.
 /// </remarks>
-[PublicAPI]
 public interface IReplyListener : IAsyncDisposable
 {
     /// <summary>

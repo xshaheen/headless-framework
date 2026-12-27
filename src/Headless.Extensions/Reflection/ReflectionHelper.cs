@@ -10,7 +10,6 @@ namespace Headless.Reflection;
 /// Helpers for reading attributes from members and inspecting type relationships (nullable, flags enum, generic
 /// inheritance, and assignability).
 /// </summary>
-[PublicAPI]
 public static class ReflectionHelper
 {
     /// <summary>

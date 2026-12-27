@@ -21,7 +21,6 @@ namespace Tests;
 /// Builds and bootstraps the messaging host the integration suite runs against. Classes that only need a
 /// bootstrapped transport-plus-storage stack derive from this directly so they do not inherit the suite's cases.
 /// </summary>
-[PublicAPI]
 public abstract class MessagingIntegrationHostTestsBase : TestBase
 {
     private ServiceProvider? _serviceProvider;
@@ -351,7 +350,6 @@ public abstract class MessagingIntegrationHostTestsBase : TestBase
 }
 
 /// <summary>Base class for full pub-sub cycle integration tests with DI setup (transport + storage).</summary>
-[PublicAPI]
 public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrationHostTestsBase
 {
     public virtual async Task should_publish_and_consume_message_end_to_end()
@@ -1434,7 +1432,6 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
 }
 
 /// <summary>Test subscriber that always throws to test exception handling and retries.</summary>
-[PublicAPI]
 public sealed class FailingTestSubscriber : IConsume<FailingTestMessage>
 {
     private readonly Lock _lock = new();

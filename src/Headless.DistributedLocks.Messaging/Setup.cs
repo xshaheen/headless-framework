@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.DistributedLocks;
 
 /// <summary>DI registration for the messaging-backed lock release signal.</summary>
-[PublicAPI]
 public static class SetupDistributedLocksMessaging
 {
     extension(HeadlessDistributedLocksSetupBuilder setup)

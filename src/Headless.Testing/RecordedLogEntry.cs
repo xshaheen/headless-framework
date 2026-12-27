@@ -20,7 +20,6 @@ namespace Headless.Testing;
 /// </param>
 /// <param name="Exception">The exception attached to the log entry, if any.</param>
 /// <param name="OriginalFormat">The original message template (<c>{OriginalFormat}</c>), when present in state.</param>
-[PublicAPI]
 public sealed record RecordedLogEntry(
     string Category,
     LogLevel Level,

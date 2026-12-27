@@ -16,7 +16,6 @@ namespace Tests;
 /// What the consumer subscribes as: its consumer identity on the Bus lane, or the message name on the Queue lane.
 /// </param>
 /// <param name="Replica">Which process the session stands for.</param>
-[PublicAPI]
 public sealed record TransportConformanceEndpoint(
     MessageLane Lane,
     string LogicalName,
@@ -38,7 +37,6 @@ public sealed record TransportConformanceEndpoint(
 }
 
 /// <summary>Optional broker operations exposed by a provider-specific conformance driver.</summary>
-[PublicAPI]
 public sealed record TransportConformanceDriverCapabilities(
     bool SupportsRawEnvelopeInjection,
     bool SupportsTerminalStateObservation,
@@ -47,7 +45,6 @@ public sealed record TransportConformanceDriverCapabilities(
 );
 
 /// <summary>Observed provider-native terminal handling for one malformed transport delivery.</summary>
-[PublicAPI]
 public sealed record TransportMalformedEnvelopeObservation(
     string TerminalState,
     int DeliveryCount,
@@ -56,7 +53,6 @@ public sealed record TransportMalformedEnvelopeObservation(
 );
 
 /// <summary>Observed host startup state for a rejected provider configuration.</summary>
-[PublicAPI]
 public sealed record TransportStartupObservation(
     bool ReadinessAdvertised,
     int ProvisioningSideEffects,
@@ -66,7 +62,6 @@ public sealed record TransportStartupObservation(
 );
 
 /// <summary>Provider-local topology projection used only by conformance assertions.</summary>
-[PublicAPI]
 public sealed record TransportTopologyObservation(
     IReadOnlyCollection<string> BusAddresses,
     IReadOnlyCollection<string> QueueAddresses
@@ -75,7 +70,6 @@ public sealed record TransportTopologyObservation(
 /// <summary>
 /// Test-only broker adapter. Provider leaves implement broker mechanics while the shared harness owns semantics.
 /// </summary>
-[PublicAPI]
 public abstract class TransportProviderConformanceDriver
 {
     public abstract string ProviderName { get; }
@@ -175,7 +169,6 @@ public abstract class TransportProviderConformanceDriver
 }
 
 /// <summary>Shared semantic assertions executed by provider integration leaves.</summary>
-[PublicAPI]
 public static class TransportProviderConformance
 {
     /// <summary>

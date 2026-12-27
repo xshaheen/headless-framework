@@ -9,7 +9,6 @@ using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class TusAzureFixture
     : HeadlessAzuriteFixture,

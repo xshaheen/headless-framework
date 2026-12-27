@@ -10,7 +10,6 @@ namespace Headless.Tabular;
 /// <see cref="Culture" /> always defaults to <see cref="CultureInfo.InvariantCulture" /> and never reads
 /// <see cref="CultureInfo.CurrentCulture" />, so parsing does not drift with ambient request or job culture.
 /// </remarks>
-[PublicAPI]
 public sealed class TabularReadOptions
 {
     /// <summary>Explicit parse culture for numbers, dates, and booleans. Default: <see cref="CultureInfo.InvariantCulture" />.</summary>

@@ -28,7 +28,6 @@ namespace Headless.Caching;
 /// compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHybridCacheBackplane
 {
     /// <summary>

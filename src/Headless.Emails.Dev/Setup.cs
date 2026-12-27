@@ -16,7 +16,6 @@ namespace Headless.Emails;
 /// Registers the development (capturing) or no-op email providers as the default (unkeyed) email sender on
 /// <see cref="HeadlessEmailsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevEmail
 {
     extension(HeadlessEmailsSetupBuilder setup)
@@ -143,7 +142,6 @@ public static class SetupDevEmail
 /// Registers the development (capturing) or no-op email providers as a named email sender on
 /// <see cref="HeadlessEmailInstanceBuilder"/>. The instance resolves as a keyed <see cref="IEmailSender"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevEmailNamed
 {
     extension(HeadlessEmailInstanceBuilder instance)

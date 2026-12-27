@@ -5,7 +5,6 @@ using Headless.Primitives;
 namespace AwesomeAssertions.Specialized;
 
 /// <summary>AwesomeAssertions extension methods for asserting the <see cref="Error"/> an async delegate throws.</summary>
-[PublicAPI]
 public static class AsyncFunctionAssertionsExtensions
 {
     /// <summary>

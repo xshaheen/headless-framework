@@ -13,7 +13,6 @@ internal sealed class PhoneNumberRequestValidator : AbstractValidator<PhoneNumbe
     }
 }
 
-[PublicAPI]
 public static class FluentValidatorPhoneNumberExtensions
 {
     /// <summary>

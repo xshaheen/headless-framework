@@ -18,7 +18,6 @@ namespace Tests.RequestReply;
 /// Every scenario names its contracts after a fresh run id, so scenarios sharing one broker never consume each other's
 /// requests, and a destination a scenario leaves behind is never reused.
 /// </remarks>
-[PublicAPI]
 public static class TransportRequestReplyConformance
 {
     // Long enough for a request and its reply to cross any broker under test load; a call that should succeed never

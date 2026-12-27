@@ -21,7 +21,6 @@ namespace Headless.Testing.Testcontainers;
 /// concurrent runs share one long-lived Kafka container per image under a process lease and leave it running on dispose.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessKafkaFixture : IAsyncLifetime
 {
     private KafkaContainer? _container;

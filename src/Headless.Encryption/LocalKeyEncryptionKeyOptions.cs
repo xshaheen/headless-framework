@@ -14,7 +14,6 @@ namespace Headless.Encryption;
 /// and remove the old key only after the re-wrap reports 0. Whoever reads these keys can read every encrypted value,
 /// so keep them out of source control and out of the database.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class LocalKeyEncryptionKeyOptions
 {

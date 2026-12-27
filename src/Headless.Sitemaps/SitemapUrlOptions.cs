@@ -3,7 +3,6 @@
 namespace Headless.Sitemaps;
 
 /// <summary>Specifies optional metadata for a sitemap URL.</summary>
-[PublicAPI]
 public sealed class SitemapUrlOptions
 {
     /// <summary>Creates an empty set of optional sitemap URL metadata.</summary>

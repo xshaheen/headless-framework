@@ -20,7 +20,6 @@ namespace Headless.Permissions;
 /// <summary>
 /// Extension methods for registering the Headless Permissions management core and its storage provider.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissions
 {
     extension(IServiceCollection services)

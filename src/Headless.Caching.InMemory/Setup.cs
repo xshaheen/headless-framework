@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Caching;
 
-[PublicAPI]
 public static class SetupInMemoryCache
 {
     extension(HeadlessCachingSetupBuilder setup)
@@ -226,7 +225,6 @@ public static class SetupInMemoryCache
 /// Extension members for selecting the in-memory cache as a named cache instance on
 /// <see cref="HeadlessCacheInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupInMemoryCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)

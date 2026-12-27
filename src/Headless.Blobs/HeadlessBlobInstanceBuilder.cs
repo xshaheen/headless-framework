@@ -9,7 +9,6 @@ namespace Headless.Blobs;
 /// Builder for a single named blob storage instance inside <c>AddHeadlessBlobs</c>. Provider packages contribute
 /// exactly one provider per instance through <see cref="RegisterProvider"/>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessBlobInstanceBuilder
 {
     internal HeadlessBlobInstanceBuilder(string name)

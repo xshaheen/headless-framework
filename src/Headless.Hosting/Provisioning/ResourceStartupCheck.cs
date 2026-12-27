@@ -3,7 +3,6 @@
 namespace Headless.Hosting;
 
 /// <summary>What a starting host does when it finds a provisioned resource missing or changed.</summary>
-[PublicAPI]
 public enum ResourceStartupCheck
 {
     /// <summary>The host does not check the resource when it starts; only <c>resources verify</c> does.</summary>

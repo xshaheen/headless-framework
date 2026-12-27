@@ -24,7 +24,6 @@ namespace Headless.Testing;
 /// Every failure message quotes the response body, and a missing code or field lists the errors the body does carry.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class ProblemDetailsHttpAssertions
 {
     /// <summary>

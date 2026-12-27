@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
-[PublicAPI]
 public static class HeadlessOptionsServiceCollectionExtensions
 {
     extension(IServiceCollection services)

@@ -10,7 +10,6 @@ namespace Tests.Helpers;
 /// than adding its assembly's generated one, so each host registers only the consumers it needs, under the identities
 /// it needs.
 /// </summary>
-[PublicAPI]
 public static class TestConsumerDispatch
 {
     /// <summary>

@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.MultiTenancy;
 
 /// <summary>Provides the <c>UseInMemory</c> extension members on <see cref="HeadlessTenancyCatalogSetupBuilder"/>.</summary>
-[PublicAPI]
 public static class SetupInMemoryTenantCatalogStore
 {
     extension(HeadlessTenancyCatalogSetupBuilder setup)

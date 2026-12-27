@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Blobs;
 
 /// <summary>Configuration for the signed-URL endpoint that serves blob stores without native presign.</summary>
-[PublicAPI]
 public sealed class BlobSignedUrlOptions
 {
     /// <summary>

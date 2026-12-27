@@ -77,7 +77,6 @@ public sealed class DynamicPermissionDefinitionStoreTests(PermissionsTestFixture
         refund.DependsOn.Should().Equal("Orders.Manage", "Payments.View");
     }
 
-    [UsedImplicitly]
     private sealed class PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
@@ -86,7 +85,6 @@ public sealed class DynamicPermissionDefinitionStoreTests(PermissionsTestFixture
         }
     }
 
-    [UsedImplicitly]
     private sealed class AdvisoryMetadataPermissionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

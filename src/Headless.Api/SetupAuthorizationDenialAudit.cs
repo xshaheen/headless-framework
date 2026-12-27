@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Api;
 
 /// <summary>Extension members on <see cref="IServiceCollection"/> for auditing authorization denials.</summary>
-[PublicAPI]
 public static class SetupAuthorizationDenialAudit
 {
     extension(IServiceCollection services)

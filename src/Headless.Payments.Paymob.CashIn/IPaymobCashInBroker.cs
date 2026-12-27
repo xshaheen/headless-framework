@@ -29,7 +29,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// <c>GetTransactionAsync</c> shows that it did not apply. The client never retries a POST on its own.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashInBroker
 {
     /// <summary>
@@ -293,7 +292,6 @@ public interface IPaymobCashInBroker
     /// </param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(string concatenatedString, string hmac);
 
     /// <summary>
@@ -301,7 +299,6 @@ public interface IPaymobCashInBroker
     /// </summary>
     /// <param name="queryParameters">The deserialized query parameters from the Paymob callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackQueryParameters queryParameters);
 
     /// <summary>
@@ -310,7 +307,6 @@ public interface IPaymobCashInBroker
     /// <param name="transaction">The transaction object from the callback body.</param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackTransaction transaction, string hmac);
 
     /// <summary>
@@ -319,7 +315,6 @@ public interface IPaymobCashInBroker
     /// <param name="token">The token object from the callback body.</param>
     /// <param name="hmac">The HMAC value received from Paymob in the callback request.</param>
     /// <returns><see langword="true"/> if the HMAC digest matches; <see langword="false"/> otherwise.</returns>
-    [Pure]
     bool Validate(CashInCallbackToken token, string hmac);
 
     /// <summary>
@@ -328,6 +323,5 @@ public interface IPaymobCashInBroker
     /// <param name="iframeId">The iframe integration ID configured in the Paymob dashboard.</param>
     /// <param name="token">The payment key obtained from <c>RequestPaymentKeyAsync</c>.</param>
     /// <returns>The full iframe embed URL to render in the browser.</returns>
-    [Pure]
     string CreateIframeSrc(string iframeId, string token);
 }

@@ -12,7 +12,6 @@ namespace Headless.Caching;
 /// <see cref="CacheEntryOptions"/> validate them before any I/O; an invalid option set throws
 /// <see cref="ArgumentOutOfRangeException"/> or <see cref="ArgumentException"/> before anything is written.
 /// </remarks>
-[PublicAPI]
 public interface ICache
 {
     /// <summary>
@@ -576,7 +575,6 @@ public interface ICache
 /// <see cref="ICache"/>, so the marker is what disambiguates them in DI. Do not remove it for being empty: a
 /// hybrid host depends on this type to resolve the local tier.
 /// </summary>
-[PublicAPI]
 public interface IInMemoryCache : ICache;
 
 /// <summary>
@@ -585,7 +583,6 @@ public interface IInMemoryCache : ICache;
 /// marker that multi-tier composition (the hybrid cache resolving its L2 tier) selects distinctly from
 /// <see cref="IInMemoryCache"/>.
 /// </summary>
-[PublicAPI]
 public interface IRemoteCache : ICache
 {
     /// <summary>

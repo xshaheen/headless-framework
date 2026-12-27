@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.IO;
 
 /// <summary>A helper class for Directory operations.</summary>
-[PublicAPI]
 public static class DirectoryHelper
 {
     #region Invalid DirectoryName Characters

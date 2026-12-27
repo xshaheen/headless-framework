@@ -17,7 +17,6 @@ namespace Headless.Testing.Testcontainers;
 /// through the published port with the same value read inside the container, so another server of the same kind does
 /// not pass.
 /// </summary>
-[PublicAPI]
 public static partial class PublishedPortProbes
 {
     private const int _MaxHttpReply = 64 * 1024;

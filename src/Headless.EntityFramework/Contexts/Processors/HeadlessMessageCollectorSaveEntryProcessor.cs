@@ -17,7 +17,6 @@ namespace Headless.EntityFramework;
 /// events to the outbox for post-commit delivery. Event buffers are cleared after each successful
 /// save via <c>HeadlessSaveEntryContext.ClearEmitterMessages</c>.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessMessageCollectorSaveEntryProcessor : IHeadlessSaveEntryProcessor
 {
     /// <summary>

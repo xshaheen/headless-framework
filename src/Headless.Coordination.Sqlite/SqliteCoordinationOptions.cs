@@ -10,7 +10,6 @@ namespace Headless.Coordination.Sqlite;
 /// <see cref="RelationalCoordinationOptions.ConnectionString" /> is required. The schema that holds the membership
 /// tables is configured through <see cref="CoordinationStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqliteCoordinationOptions : RelationalCoordinationOptions
 {

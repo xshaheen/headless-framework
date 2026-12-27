@@ -18,7 +18,6 @@ namespace Headless.Messaging.Testing;
 /// against a real broker (RabbitMQ, Kafka, Redis, Amazon SQS, Azure Service Bus, NATS, or a custom transport) and
 /// needing deterministic post-commit storage settlement waits without polling outbox or inbox tables.
 /// </remarks>
-[PublicAPI]
 public sealed class MessageStateObserver
 {
     /// <summary>Default timeout for <c>WaitFor*</c> methods when no explicit timeout is provided.</summary>

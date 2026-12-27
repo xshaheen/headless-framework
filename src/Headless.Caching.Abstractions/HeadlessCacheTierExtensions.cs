@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// Checks that a cache is one store, for features whose state must read and write the shared tier directly: atomic
 /// counters, compare-and-swap records, and anything an operator reads or deletes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessCacheTierExtensions
 {
     extension(ICache cache)

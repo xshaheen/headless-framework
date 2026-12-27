@@ -16,7 +16,6 @@ namespace Headless.PushNotifications;
 /// Extension members for selecting the development (capturing) or no-op push notification provider as the default
 /// (unkeyed) service on <see cref="HeadlessPushNotificationsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevPushNotifications
 {
     extension(HeadlessPushNotificationsSetupBuilder setup)
@@ -126,7 +125,6 @@ public static class SetupDevPushNotifications
 /// instance on <see cref="HeadlessPushNotificationsInstanceBuilder"/>. The instance resolves as a keyed
 /// <see cref="IPushNotificationService"/> or through <see cref="IPushNotificationServiceProvider"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)

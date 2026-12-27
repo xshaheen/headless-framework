@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// Explicit numeric values are persisted and leave room for future causes (such as workflow deadlines) without
 /// renumbering.
 /// </remarks>
-[PublicAPI]
 public enum JobWorkflowEndReason
 {
     /// <summary>An unhandled step failure ended forward execution.</summary>

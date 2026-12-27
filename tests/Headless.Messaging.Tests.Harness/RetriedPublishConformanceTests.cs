@@ -24,7 +24,6 @@ namespace Tests;
 /// handler does not run again. Each delivery here is admitted and executed the way a consuming host does it, without
 /// a running host, so the test decides the order of the two deliveries.
 /// </remarks>
-[PublicAPI]
 public abstract class RetriedPublishConformanceTests : TestBase
 {
     private const string _MessageName = "tests.retried-publish";

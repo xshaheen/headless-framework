@@ -83,7 +83,7 @@ public static partial class Argument
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(argument))]
     public static IEnumerable<T>? IsNotEmpty<T>(
-        [JetBrainsNoEnumeration] IEnumerable<T>? argument,
+        IEnumerable<T>? argument,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )

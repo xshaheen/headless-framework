@@ -25,7 +25,6 @@ namespace Headless.Primitives;
 /// </param>
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public class ErrorException(Error error, string? message = null, Exception? innerException = null)
     : Exception(message, innerException),
         IHasError

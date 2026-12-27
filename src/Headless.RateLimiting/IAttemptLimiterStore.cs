@@ -9,7 +9,6 @@ namespace Headless.RateLimiting;
 /// Resolve this singleton for custom counters. The application owns their atomic updates, expiry and failure policy.
 /// Implementations must keep the cache, prefix and fingerprinter stable. New members will have defaults.
 /// </remarks>
-[PublicAPI]
 public interface IAttemptLimiterStore
 {
     /// <summary>The selected cache. Its lifetime belongs to the host.</summary>

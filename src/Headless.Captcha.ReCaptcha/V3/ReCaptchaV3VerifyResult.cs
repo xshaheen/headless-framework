@@ -3,7 +3,6 @@
 namespace Headless.Captcha;
 
 /// <summary>Represents the verification result for a reCAPTCHA v3 token.</summary>
-[PublicAPI]
 public sealed class ReCaptchaV3VerifyResult : CaptchaVerifyResult, IReCaptchaVerifyResult
 {
     /// <summary>

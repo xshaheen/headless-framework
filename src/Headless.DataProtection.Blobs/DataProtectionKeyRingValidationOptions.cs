@@ -6,7 +6,6 @@ namespace Headless.DataProtection;
 /// Options for <c>ValidateKeyRing</c>, the opt-in warm-up that reads the data-protection key ring after the host
 /// starts so a missing container or key surfaces at deploy time instead of at the first protected operation.
 /// </summary>
-[PublicAPI]
 public sealed class DataProtectionKeyRingValidationOptions
 {
     /// <summary>

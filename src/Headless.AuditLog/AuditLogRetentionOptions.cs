@@ -17,7 +17,6 @@ namespace Headless.AuditLog;
 /// <c>AddHeadlessAuditLog(setup =&gt; …)</c>. Leaving <see cref="Window"/> <see langword="null"/> keeps scheduled
 /// audit-log retention disabled so compliance data is never purged unless explicitly opted in.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class AuditLogRetentionOptions
 {

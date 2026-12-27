@@ -12,7 +12,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// <c>CashInCallbackTypes.Token</c>. Verify authenticity with
 /// <c>IPaymobCashInBroker.Validate</c> before processing.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInCallback
 {
     /// <summary>

@@ -20,7 +20,6 @@ namespace Headless.Api;
 /// metadata as an opt-out from trailing-slash appending, which requires it to be registered after
 /// <c>UseRouting()</c>.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
 public sealed class NoTrailingSlashAttribute : Attribute, IAsyncResourceFilter
 {

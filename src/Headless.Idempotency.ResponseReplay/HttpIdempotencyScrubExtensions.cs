@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// the package's own response frame, touching only response-replay records (<c>headless.idempotency.response/v2</c>)
 /// and leaving non-HTTP idempotency records intact.
 /// </summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

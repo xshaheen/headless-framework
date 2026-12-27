@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for RFC 6238 TOTP authenticator app verification.</summary>
-[PublicAPI]
 public sealed record TotpCredential
 {
     /// <summary>Subject / user identifier whose authenticator key verifies <see cref="Code"/>.</summary>

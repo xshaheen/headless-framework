@@ -28,7 +28,6 @@ namespace Headless.Dashboard;
 /// parameter, and <see cref="OperatorLogEntry"/> grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardOperatorLog
 {
     /// <summary>Records one operator-log entry.</summary>

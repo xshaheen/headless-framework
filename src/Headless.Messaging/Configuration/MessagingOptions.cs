@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// cannot leak into the runtime instance. The <c>CopyTo</c> below must propagate every public mutable
 /// property; a reflection-based test guards against drift.
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingOptions
 {
     /// <summary>

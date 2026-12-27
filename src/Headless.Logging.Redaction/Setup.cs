@@ -13,7 +13,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Logging;
 
 /// <summary>Registers the redactors for the <see cref="HeadlessDataClassifications"/> taxonomy.</summary>
-[PublicAPI]
 public static class SetupLoggingRedaction
 {
     extension(IServiceCollection services)

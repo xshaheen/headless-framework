@@ -6,7 +6,6 @@ using Headless.Validators;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for Egyptian national ID numbers.</summary>
-[PublicAPI]
 public static class HeadlessEgyptianNationalIdValidators
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability

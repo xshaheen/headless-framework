@@ -10,7 +10,6 @@ using NpgsqlTypes;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlNotificationLedgerFixture
     : HeadlessPostgreSqlFixture,

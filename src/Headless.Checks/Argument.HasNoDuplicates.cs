@@ -20,7 +20,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasNoDuplicates<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )
@@ -40,7 +40,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasNoDuplicates<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         IEqualityComparer<T>? comparer,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null

@@ -16,7 +16,6 @@ namespace Headless.Testing;
 /// assertions by a tag unique to the test, or run the test class in a collection with parallelization disabled. To
 /// count only the measurements of one host, create the recorder with <see cref="ForMeterFactory" /> instead.
 /// </summary>
-[PublicAPI]
 public sealed class TelemetryRecorder : IDisposable
 {
     private readonly string _sourceName;

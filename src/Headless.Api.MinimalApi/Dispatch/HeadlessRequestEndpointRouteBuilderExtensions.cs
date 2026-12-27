@@ -38,7 +38,6 @@ namespace Headless.Api;
 /// names on <see cref="HeadlessPlainRequestEndpointRouteBuilderExtensions"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessRequestEndpointRouteBuilderExtensions
 {
     /// <summary>Maps a GET route that binds <typeparamref name="TRequest"/> from route and query values and returns 200 OK.</summary>

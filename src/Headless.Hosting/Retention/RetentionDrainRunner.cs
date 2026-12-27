@@ -16,7 +16,6 @@ namespace Headless.Hosting;
 /// <param name="FailedSideEffects">
 /// Optional count of transient external cleanup failures (for example blob deletes) skipped during this batch.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct RetentionBatchStep(int DeletedCount, bool HasMoreCandidates, int FailedSideEffects = 0);
 
@@ -24,7 +23,6 @@ public readonly record struct RetentionBatchStep(int DeletedCount, bool HasMoreC
 /// Executes a bounded, monotonic-budgeted, fail-fast retention drain loop over a store-supplied single-batch delete
 /// delegate.
 /// </summary>
-[PublicAPI]
 public static class RetentionDrainRunner
 {
     /// <summary>

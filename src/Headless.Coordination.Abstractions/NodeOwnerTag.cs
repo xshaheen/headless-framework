@@ -16,7 +16,6 @@ namespace Headless.Coordination;
 /// cluster whose snapshot made the decision. The cluster name cannot contain <see cref="ClusterSeparator"/>, so the
 /// first separator always ends the cluster name.
 /// </remarks>
-[PublicAPI]
 public static class NodeOwnerTag
 {
     /// <summary>The character that separates the cluster name from the node identity.</summary>

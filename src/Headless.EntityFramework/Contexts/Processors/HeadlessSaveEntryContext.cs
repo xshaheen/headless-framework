@@ -12,7 +12,6 @@ namespace Headless.EntityFramework;
 /// Per-<c>SaveChanges</c> scratchpad threaded through the processor chain. Holds the active
 /// <see cref="DbContext"/> and the message-emitter snapshots collected this round.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenantId = null)
 {
     // Constructor parameters are positional — documented via the type summary and property docs.

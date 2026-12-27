@@ -27,7 +27,6 @@ namespace Headless;
 /// or a deadlock is not always reported first, so every check here reads every error.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class RelationalFaults
 {
     private const string _SqlClientExceptionTypeName = "Microsoft.Data.SqlClient.SqlException";

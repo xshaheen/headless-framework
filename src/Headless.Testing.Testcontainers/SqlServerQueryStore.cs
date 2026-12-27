@@ -24,7 +24,6 @@ namespace Headless.Testing.Testcontainers;
 /// need exclusive access to the database, but tests that share one database must not capture at the same time.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlServerQueryStore
 {
     // A store just turned on reports READ_WRITE before it captures anything, and no event says when it starts, so

@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.HtmlRendering;
 
 /// <summary>Registers Headless HTML rendering services with the dependency injection container.</summary>
-[PublicAPI]
 public static class SetupHtmlRendering
 {
     extension(IServiceCollection services)

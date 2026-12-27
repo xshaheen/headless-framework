@@ -17,7 +17,6 @@ namespace Headless.HtmlRendering;
 /// (<c>display:none</c> or <c>mso-hide:all</c>). Preserves headings, paragraphs, blockquotes, ordered and unordered
 /// lists, preformatted blocks, RTL/LTR Unicode text, and readable <c>Label (url)</c> links.
 /// </remarks>
-[PublicAPI]
 public static class HtmlPlainText
 {
     private readonly record struct BlockPrefix(string First, string Rest);
@@ -138,7 +137,6 @@ public static class HtmlPlainText
     /// <param name="options">Optional conversion settings; defaults to <see cref="HtmlPlainTextOptions.Default"/>.</param>
     /// <returns>The derived plain-text string with LF (<c>\n</c>) line endings.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="html"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static string Convert(string html, HtmlPlainTextOptions? options = null)
     {
         Argument.IsNotNull(html);

@@ -22,7 +22,6 @@ namespace Headless.Messaging;
 /// Initializes a new instance of the <see cref="MessagingBuilder"/> class with the specified service collection.
 /// </remarks>
 /// <param name="services">The <see cref="IServiceCollection"/> where messaging services are being configured.</param>
-[PublicAPI]
 public sealed class MessagingBuilder(IServiceCollection services)
 {
     /// <summary>

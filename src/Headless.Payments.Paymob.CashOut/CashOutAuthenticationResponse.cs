@@ -5,7 +5,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <summary>
 /// The OAuth 2.0 token response returned by the Paymob CashOut authentication endpoint.
 /// </summary>
-[PublicAPI]
 public sealed record CashOutAuthenticationResponse
 {
     /// <summary>The bearer access token used to authorise CashOut API requests.</summary>

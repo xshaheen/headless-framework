@@ -42,7 +42,6 @@ namespace Headless.UnitOfWork;
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class UnitOfWorkFactoryPostgreSqlExtensions
 {
     private static readonly DbConnectionUnitOfWorkDriver<NpgsqlConnection> _Driver = new(_IsTransactionCompleted);

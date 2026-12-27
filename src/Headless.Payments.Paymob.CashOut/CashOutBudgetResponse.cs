@@ -11,7 +11,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// endpoint is rate-limited to 5 requests per minute; when throttled it responds with HTTP 429,
 /// which the broker surfaces as <c>PaymobCashOutException</c> instead of this model.
 /// </remarks>
-[PublicAPI]
 public sealed class CashOutBudgetResponse
 {
     /// <summary>

@@ -17,7 +17,6 @@ namespace Headless.Jobs;
 /// live relational resource for the job store. An injected <see cref="IJobScheduler" /> or manager is the
 /// autonomous counterpart, whose rows survive the caller's rollback.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkJobs : IUnitOfWorkFeature
 {

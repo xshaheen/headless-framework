@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// The handle <see cref="JobWorkflowNodeBuilder.FanOut"/> returns. Its only continuation is the join, which runs once
 /// every branch has reached a terminal state; continue the chain from the handle <c>Join</c> returns.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowFanOutBuilder
 {
     private readonly JobWorkflowNodeBuilder _fanOut;

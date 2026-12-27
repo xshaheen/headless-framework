@@ -13,7 +13,6 @@ namespace Headless.HtmlRendering;
 /// Application callers typically use the extension methods in <see cref="HtmlRendererExtensions"/> to pass a
 /// strongly-typed model or default <see cref="HtmlRenderOptions"/> and <see cref="CancellationToken"/>.
 /// </remarks>
-[PublicAPI]
 public interface IHtmlRenderer
 {
     /// <summary>

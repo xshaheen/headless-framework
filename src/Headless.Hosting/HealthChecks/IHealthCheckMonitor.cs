@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// them as operator actions, not as a refresh. History fills only from these two methods; a request to a health
 /// endpoint or the <c>check</c> command runs the checks without recording anything here.
 /// </remarks>
-[PublicAPI]
 public interface IHealthCheckMonitor
 {
     /// <summary>Lists every health check registration the host has now, after any removal.</summary>

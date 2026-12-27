@@ -3,7 +3,6 @@
 namespace Headless.Features;
 
 /// <summary>Extension methods on <see cref="IFeatureManager"/> for the default-value provider.</summary>
-[PublicAPI]
 public static class DefaultValueFeatureManagerExtensions
 {
     /// <summary>Gets the default-provider value of the feature with the given <paramref name="name"/>.</summary>

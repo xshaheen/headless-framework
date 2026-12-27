@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// wrappers, hidden preheader text, cascaded <see cref="EmailLayoutTheme"/> tokens, and physical
 /// <c>align</c>/<c>text-align</c> attributes.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailDocumentLayout : HtmlComponentBase
 {
     /// <summary>Gets or sets the HTML <c>&lt;title&gt;</c> element text.</summary>

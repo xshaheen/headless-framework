@@ -12,7 +12,6 @@ namespace Tests;
 /// Broker delivery evidence for routing affinity keys: a native adapter where the route has one, and the key carried
 /// as an envelope header where it has none.
 /// </summary>
-[PublicAPI]
 public static class TransportRoutingAffinityConformance
 {
     /// <summary>Exercises the production publisher, real process-local outbox, and production outbox sender against a native observer.</summary>

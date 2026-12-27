@@ -6,7 +6,6 @@ namespace Headless.Caching;
 /// What <see cref="InMemoryCache"/> does with a write that needs more room than <see cref="InMemoryCacheOptions.MaxItems"/>
 /// or <see cref="InMemoryCacheOptions.MaxMemorySize"/> leaves.
 /// </summary>
-[PublicAPI]
 public enum InMemoryCacheCapacityPolicy
 {
     /// <summary>

@@ -14,7 +14,6 @@ namespace Headless.Messaging.Nats;
 /// Declare a stream when its name, subjects, or limits matter to operators, or when it is provisioned outside the
 /// application (the NATS CLI, Terraform, the NACK Kubernetes controller) and Headless must never change it.
 /// </remarks>
-[PublicAPI]
 public sealed class NatsStreamCatalog
 {
     // nats-server rejects stream names containing whitespace, '.', '*', '>', '/', or '\' (they become file names and
@@ -191,7 +190,6 @@ public sealed class NatsStreamCatalog
 }
 
 /// <summary>Configures a stream declared with <see cref="NatsStreamCatalog.Own"/>.</summary>
-[PublicAPI]
 public sealed class NatsStreamBuilder
 {
     private readonly List<string> _subjects = [];

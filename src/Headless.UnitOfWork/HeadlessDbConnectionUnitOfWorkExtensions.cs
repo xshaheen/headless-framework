@@ -13,7 +13,6 @@ namespace System.Data.Common;
 /// Dapper repository, a raw-SQL helper — reaches the unit that owns its transaction. Declared in the augmented
 /// type's namespace so the accessor is discoverable wherever a <see cref="DbConnection" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDbConnectionUnitOfWorkExtensions
 {
     extension(DbConnection connection)

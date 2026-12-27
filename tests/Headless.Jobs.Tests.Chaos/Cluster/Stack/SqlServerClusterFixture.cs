@@ -17,7 +17,6 @@ using Tests.Toxiproxy;
 
 namespace Tests.Cluster;
 
-[UsedImplicitly]
 public sealed class SqlServerClusterFixture : ClusterStoreFixture
 {
     private readonly SqlServerComponent _sqlServer = new();

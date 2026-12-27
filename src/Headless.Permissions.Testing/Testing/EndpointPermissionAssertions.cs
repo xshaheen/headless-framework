@@ -54,7 +54,6 @@ namespace Headless.Permissions.Testing;
 /// a defined permission, while retaining anonymous endpoints and authorized exemptions.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class EndpointPermissionAssertions
 {
     /// <summary>

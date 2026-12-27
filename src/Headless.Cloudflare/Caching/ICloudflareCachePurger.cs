@@ -16,7 +16,6 @@ namespace Headless.Cloudflare;
 /// <see cref="HttpRequestException"/>) and also stop any remaining batches.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ICloudflareCachePurger
 {
     /// <summary>Purges the cached copies of absolute <c>http</c> or <c>https</c> URLs.</summary>

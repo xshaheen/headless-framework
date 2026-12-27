@@ -226,7 +226,6 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         return CreateHost(b => b.Services.AddPermissionDefinitionProvider<UsersPermissionDefinitionProvider>());
     }
 
-    [UsedImplicitly]
     internal sealed class UsersPermissionDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

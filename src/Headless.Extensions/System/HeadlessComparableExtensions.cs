@@ -3,7 +3,6 @@
 namespace System;
 
 /// <summary>Range-test extensions for any <see cref="IComparable{T}"/> value.</summary>
-[PublicAPI]
 public static class HeadlessComparableExtensions
 {
     /// <summary>

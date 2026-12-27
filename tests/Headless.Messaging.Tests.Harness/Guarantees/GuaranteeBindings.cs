@@ -7,7 +7,6 @@ using Tests.Capabilities;
 namespace Tests.Guarantees;
 
 /// <summary>Where a bound test runs, which decides whether it can prove a real-system behavior.</summary>
-[PublicAPI]
 public enum GuaranteeEvidenceTier
 {
     /// <summary>A shared harness contract suite, run by every provider leaf that derives it.</summary>
@@ -22,7 +21,6 @@ public enum GuaranteeEvidenceTier
 /// <param name="TestClass">The class the method runs on: the declaring suite, or the provider leaf that inherits it.</param>
 /// <param name="Method">The method as resolved on <paramref name="TestClass"/>.</param>
 /// <param name="Tier">Where the test runs.</param>
-[PublicAPI]
 public sealed record GuaranteeBinding(
     string GuaranteeId,
     Type TestClass,
@@ -36,7 +34,6 @@ public sealed record GuaranteeBinding(
 /// the fast tier and proves each guarantee is bound; each provider's evidence test checks its own leaves and proves
 /// every guarantee it inherits actually runs there.
 /// </remarks>
-[PublicAPI]
 public static partial class GuaranteeBindings
 {
     private const BindingFlags _AllMethods =

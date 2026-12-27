@@ -7,7 +7,6 @@ namespace Headless.Imaging;
 /// This value is consumer-observable via <see cref="ImageResizeArgs.Mode"/>. Additional members may be
 /// added in future versions; callers that switch on it should handle unrecognized values defensively.
 /// </remarks>
-[PublicAPI]
 public enum ImageResizeMode
 {
     /// <summary>

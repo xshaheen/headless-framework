@@ -46,7 +46,6 @@ namespace Headless;
 /// from <see cref="ForCause"/>, one per cause, so every store groups those failures alike.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class FailureFingerprint
 {
     /// <summary>The prefix every version-1 fingerprint starts with.</summary>

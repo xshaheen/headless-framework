@@ -11,7 +11,6 @@ namespace Headless.Emails.Aws.Tracking;
 /// Deserialize the SES message body into this type, then switch on <see cref="EventType"/>
 /// (see <see cref="EmailEventTypes"/>) to read the matching event object.
 /// </remarks>
-[PublicAPI]
 public sealed record EmailTrackingNotification
 {
     /// <summary>

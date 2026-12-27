@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Caching;
 
-[PublicAPI]
 public static class SetupCachingCore
 {
     extension(IServiceCollection services)

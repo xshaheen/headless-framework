@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// Shared bounded-batching controls for operational retention passes on stores that own their own retention window
 /// property.
 /// </summary>
-[PublicAPI]
 public sealed class RetentionBatchOptions
 {
     /// <summary>Default maximum rows deleted per database batch (500).</summary>
@@ -61,7 +60,6 @@ public sealed class RetentionBatchOptions
 /// Shared opt-in retention policy options combining a nullable retention <see cref="Window"/> with bounded-batch
 /// draining limits.
 /// </summary>
-[PublicAPI]
 public sealed class RetentionPolicyOptions
 {
     /// <summary>
@@ -98,7 +96,6 @@ public sealed class RetentionPolicyOptions
 }
 
 /// <summary>Validates <see cref="RetentionBatchOptions"/>.</summary>
-[PublicAPI]
 public sealed class RetentionBatchOptionsValidator : AbstractValidator<RetentionBatchOptions>
 {
     /// <summary>Initializes a new instance of the <see cref="RetentionBatchOptionsValidator"/> class.</summary>
@@ -113,7 +110,6 @@ public sealed class RetentionBatchOptionsValidator : AbstractValidator<Retention
 }
 
 /// <summary>Validates <see cref="RetentionPolicyOptions"/>.</summary>
-[PublicAPI]
 public sealed class RetentionPolicyOptionsValidator : AbstractValidator<RetentionPolicyOptions>
 {
     /// <summary>Initializes a new instance of the <see cref="RetentionPolicyOptionsValidator"/> class.</summary>

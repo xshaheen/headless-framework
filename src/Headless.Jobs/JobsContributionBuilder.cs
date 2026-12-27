@@ -15,7 +15,6 @@ namespace Headless.Jobs;
 /// contribute without knowing which entity types its host chose. In a host that never calls <c>AddHeadlessJobs</c>,
 /// contributions stay inert.
 /// </remarks>
-[PublicAPI]
 public sealed class JobsContributionBuilder
 {
     private readonly IServiceCollection _services;
@@ -51,7 +50,7 @@ public sealed class JobsContributionBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public JobsContributionBuilder Tune(string identity, [InstantHandle] Action<JobTuningBuilder> configure)
+    public JobsContributionBuilder Tune(string identity, Action<JobTuningBuilder> configure)
     {
         _services.AddJobTuning(identity, configure);
         return this;

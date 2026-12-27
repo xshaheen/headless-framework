@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Factory for the replacement occurrence of an active schedule-changing edit. The provider supplies its clock
 /// inside the fenced transition; <see langword="null"/> for metadata/recovery-only or paused-definition edits.
 /// </param>
-[PublicAPI]
 public sealed record CronJobAtomicUpdate<TCronJob>(
     TCronJob Definition,
     long ExpectedScheduleRevision,

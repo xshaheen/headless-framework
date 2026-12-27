@@ -18,7 +18,6 @@ namespace Headless.Dashboard;
 /// </remarks>
 /// <param name="config">The authentication configuration, including mode and credentials.</param>
 /// <param name="logger">The logger used to record authentication errors.</param>
-[PublicAPI]
 public sealed class AuthService(DashboardAuthenticationOptions config, ILogger<AuthService> logger) : IAuthService
 {
     // Config is immutable for the service lifetime, so the expected credential bytes are encoded once instead

@@ -15,7 +15,6 @@ namespace Headless.PushNotifications.Apns;
 /// <see cref="SubtitleLocKey"/>, <see cref="SubtitleLocArgs"/>, or <see cref="LaunchImage"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsAlert
 {
     /// <summary>The title, written as <c>title</c>.</summary>

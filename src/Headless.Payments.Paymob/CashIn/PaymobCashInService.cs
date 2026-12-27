@@ -388,7 +388,6 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
 /// <c>IPaymobCashInBroker</c> and is itself scoped.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashInService
 {
     /// <summary>

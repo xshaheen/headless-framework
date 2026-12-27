@@ -22,7 +22,6 @@ namespace Headless.Idempotency;
 /// number format).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class IdempotencyFingerprint : IEquatable<IdempotencyFingerprint>
 {
     /// <summary>The algorithm tag of SHA-256 over the caller's canonical payload.</summary>

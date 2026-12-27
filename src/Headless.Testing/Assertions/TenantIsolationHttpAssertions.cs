@@ -24,7 +24,6 @@ namespace Headless.Testing;
 /// targets an id tenant A owns, the missing-id request targets an id no tenant owns.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class TenantIsolationHttpAssertions
 {
     // ProblemDetails members the framework fills per request; they differ between any two responses.

@@ -15,7 +15,6 @@ using tusdotnet.Interfaces;
 namespace Headless.Tus;
 
 /// <summary>Extension methods to select the Azure Blob Storage TUS store.</summary>
-[PublicAPI]
 public static class SetupTusAzure
 {
     /// <summary>

@@ -7,7 +7,6 @@ namespace Headless;
 /// violation, deadlock, serialization/snapshot conflict, lock timeout) without depending on the provider's driver
 /// assembly.
 /// </summary>
-[PublicAPI]
 public static class SqlErrorCodes
 {
     /// <summary>PostgreSQL <c>SQLSTATE</c> codes (https://www.postgresql.org/docs/current/errcodes-appendix.html).</summary>

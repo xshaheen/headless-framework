@@ -12,7 +12,6 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <see cref="DataSource"/> is used as-is and is never disposed by the provider. The prefix of the lock names is not set
 /// here but once for every provider, in <see cref="DistributedLockOptions"/>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlDistributedLockOptions
 {

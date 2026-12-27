@@ -7,7 +7,6 @@ namespace Headless.Logging;
 /// <summary>
 /// Marks a member as <see cref="HeadlessDataClassifications.Private"/>: personal data about a person (pseudonymized with an HMAC key, erased otherwise).
 /// </summary>
-[PublicAPI]
 [AttributeUsage(
     AttributeTargets.Property
         | AttributeTargets.Field

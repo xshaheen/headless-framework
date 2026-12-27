@@ -9,7 +9,6 @@ namespace Headless.PushNotifications;
 /// <summary>
 /// Extension methods on <see cref="IServiceCollection"/> for registering Headless push-notification services.
 /// </summary>
-[PublicAPI]
 public static class SetupPushNotificationsCore
 {
     extension(IServiceCollection services)

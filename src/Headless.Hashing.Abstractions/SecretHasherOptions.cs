@@ -7,7 +7,6 @@ namespace Headless.Hashing;
 /// Which algorithm writes new hashes, and its cost parameters, are chosen by the <c>Use*</c> call on the secret-hasher
 /// setup builder; each algorithm owns its own options type, so adding an algorithm never changes this class.
 /// </remarks>
-[PublicAPI]
 public sealed class SecretHasherOptions
 {
     /// <summary>
@@ -26,7 +25,6 @@ public sealed class SecretHasherOptions
 /// [<see cref="MinimumDuration" />, <see cref="MaximumDuration" />]. Too fast means test-grade parameters reached a
 /// real environment; too slow means every sign-in will stall.
 /// </remarks>
-[PublicAPI]
 public sealed class SecretHasherCostCheckOptions
 {
     /// <summary>Gets or sets what happens when the measured cost is out of range. Defaults to <see cref="SecretHasherCostCheckMode.Warn" />.</summary>
@@ -45,7 +43,6 @@ public sealed class SecretHasherCostCheckOptions
 }
 
 /// <summary>What the startup cost check does with an out-of-range measurement.</summary>
-[PublicAPI]
 public enum SecretHasherCostCheckMode
 {
     /// <summary>Skip the benchmark entirely.</summary>

@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Blobs;
 
 /// <summary>Options for tenant-scoped blob storage, configured through <c>tenancy.Blobs(b => b.ScopeByTenant(...))</c>.</summary>
-[PublicAPI]
 public sealed class TenantBlobScopingOptions
 {
     /// <summary>Gets or sets where the tenant goes. Defaults to <see cref="TenantBlobScopingStrategy.PathPrefix"/>.</summary>
@@ -27,7 +26,6 @@ public sealed class TenantBlobScopingOptions
 }
 
 /// <summary>Where tenant-scoped blob storage puts the ambient tenant.</summary>
-[PublicAPI]
 public enum TenantBlobScopingStrategy
 {
     /// <summary>

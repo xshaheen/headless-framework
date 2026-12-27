@@ -33,6 +33,5 @@ public interface ICurrentTenantAccessor
     /// A handle that ends the scope. Disposing it ends the scope in every task the scope started, so a task that
     /// outlives the scope sees the enclosing scope's tenant.
     /// </returns>
-    [MustDisposeResource]
     IDisposable Change(TenantInformation? tenant);
 }

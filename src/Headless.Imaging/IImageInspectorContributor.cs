@@ -12,7 +12,6 @@ namespace Headless.Imaging;
 /// the next contributor. Report a format as unsupported when the same provider's resizer and compressor would refuse
 /// it, so inspection and processing agree.
 /// </remarks>
-[PublicAPI]
 public interface IImageInspectorContributor
 {
     /// <summary>Attempts to inspect the image in <paramref name="stream"/>.</summary>

@@ -10,7 +10,6 @@ namespace Headless.IO;
 /// <summary>
 /// A helper class for sanitizing untrusted file names and deriving safe display and storage names from them.
 /// </summary>
-[PublicAPI]
 public static class FileNames
 {
     #region Invalid FileNames Characters

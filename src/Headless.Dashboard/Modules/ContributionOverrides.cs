@@ -22,7 +22,6 @@ namespace Headless.Dashboard;
 /// registered module fails the host's start, because a typo would otherwise leave the contribution enabled.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ContributionOverrides
 {
     /// <summary>

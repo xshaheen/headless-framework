@@ -38,7 +38,6 @@ namespace Headless.Sql.Sqlite;
 /// all read the same clock.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SqliteDialect : ISqlDialect
 {
     /// <summary>The engine clock, padded from SQLite's milliseconds to the stored microsecond shape.</summary>

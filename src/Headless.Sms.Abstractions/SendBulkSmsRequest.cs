@@ -8,7 +8,6 @@ namespace Headless.Sms;
 /// <see cref="Destinations"/>. The operation returns a <see cref="SendBulkSmsResponse"/> containing one result per
 /// recipient. Providers that cannot report per-recipient outcomes apply the aggregate result to every recipient.
 /// </remarks>
-[PublicAPI]
 public sealed class SendBulkSmsRequest
 {
     /// <summary>

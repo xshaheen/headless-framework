@@ -27,7 +27,6 @@ namespace Headless.Redis;
 /// </para>
 /// </remarks>
 // ReSharper disable InconsistentNaming
-[PublicAPI]
 public sealed class HeadlessRedisScriptsLoader(
     IConnectionMultiplexer multiplexer,
     TimeProvider? timeProvider = null,

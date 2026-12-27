@@ -3,7 +3,6 @@
 namespace Headless.Messaging.Testing;
 
 /// <summary>Controls one undispatched outbox row. The store clock supplies the default timestamps.</summary>
-[PublicAPI]
 public sealed record OutboxSeedOptions
 {
     /// <summary>The message id, generated when omitted.</summary>

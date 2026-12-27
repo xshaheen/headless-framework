@@ -28,7 +28,6 @@ namespace Headless.Dashboard;
 /// when a correct default can be written; it never gains a parameter on an existing member.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardModule
 {
     /// <summary>

@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// New members may be added in future versions; consumers that <see langword="switch"/> on this enum
 /// should include a default arm.
 /// </remarks>
-[PublicAPI]
 public enum JobType
 {
     /// <summary>A materialized occurrence row produced by a recurring cron job definition.</summary>

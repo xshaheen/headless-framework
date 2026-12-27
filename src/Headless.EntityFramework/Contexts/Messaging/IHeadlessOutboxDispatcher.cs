@@ -22,7 +22,6 @@ namespace Headless.EntityFramework;
 /// <c>Headless.EntityFramework.Messaging</c> bridge package; register it with
 /// <c>AddHeadlessDbContextServices(...).AddIntegrationEventOutbox()</c>.
 /// </remarks>
-[PublicAPI]
 public interface IHeadlessOutboxDispatcher
 {
     /// <summary>Enqueues integration events into transaction-bound storage for post-commit delivery.</summary>

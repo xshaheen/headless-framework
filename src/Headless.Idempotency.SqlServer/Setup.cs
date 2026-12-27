@@ -17,7 +17,6 @@ using Extension = Headless.Idempotency.RelationalIdempotencyProviderExtension<
 namespace Headless.Idempotency;
 
 /// <summary>Chooses SQL Server as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencySqlServer
 {
     extension(HeadlessIdempotencySetupBuilder setup)

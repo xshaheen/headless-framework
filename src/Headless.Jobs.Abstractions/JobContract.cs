@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>Storage-independent identity rules for durable Jobs contracts.</summary>
-[PublicAPI]
 public static class JobContract
 {
     /// <summary>Maximum function-name length in UTF-16 code units.</summary>

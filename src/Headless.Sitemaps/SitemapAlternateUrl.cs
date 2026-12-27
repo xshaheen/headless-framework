@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Sitemaps;
 
 /// <summary>Represents a localized alternate URL node within a sitemap URL.</summary>
-[PublicAPI]
 public sealed record SitemapAlternateUrl
 {
     /// <summary>Gets the alternate URL location.</summary>

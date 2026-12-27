@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// <see cref="MessagingOperationTargetKind.Published"/> reads them. The ledger lives in the primary store; an
 /// additional outbox's database holds none, so its writes throw <see cref="NotSupportedException"/>.
 /// </remarks>
-[PublicAPI]
 public interface IPublishedOperationsApi
 {
     /// <summary>

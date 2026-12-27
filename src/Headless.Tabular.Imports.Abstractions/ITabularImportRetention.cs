@@ -12,7 +12,6 @@ namespace Headless.Tabular;
 /// Purging terminal runs also removes their persisted <c>ContentSha256</c> history, so re-uploading a previously
 /// imported file after its run has been purged is treated as a new import.
 /// </remarks>
-[PublicAPI]
 public interface ITabularImportRetention
 {
     /// <summary>
@@ -26,7 +25,6 @@ public interface ITabularImportRetention
 }
 
 /// <summary>Summary returned by one <see cref="ITabularImportRetention.PurgeAsync"/> pass.</summary>
-[PublicAPI]
 public sealed record TabularImportRetentionResult
 {
     /// <summary>An empty pass result representing zero deletions and no remaining work.</summary>

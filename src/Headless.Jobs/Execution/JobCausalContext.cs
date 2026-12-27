@@ -10,6 +10,5 @@ internal static class JobCausalContext
 
     internal static JobContext? Current => _Current.Current;
 
-    [MustDisposeResource]
     internal static IDisposable Enter(JobContext context) => _Current.Push(context);
 }

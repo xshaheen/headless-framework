@@ -10,7 +10,6 @@ using Microsoft.AspNetCore.Routing;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class RouteBuilderExtensions
 {
     /// <summary>Requires exactly one strong <c>If-Match</c> entity tag before invoking the endpoint.</summary>

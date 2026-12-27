@@ -14,7 +14,6 @@ namespace Headless.Couchbase;
 /// <summary>
 /// Registration extensions for the Headless Couchbase integration.
 /// </summary>
-[PublicAPI]
 public static class SetupCouchbase
 {
     extension(IServiceCollection services)

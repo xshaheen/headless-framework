@@ -13,7 +13,6 @@ namespace Headless.Permissions;
 /// <see cref="DependsOn"/> implicitly grants, denies, or blocks grants. Instances are created through
 /// <see cref="AddChild"/> or <see cref="IPermissionDefinitionContext"/> rather than constructed directly.
 /// </summary>
-[PublicAPI]
 public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProperties
 {
     private readonly List<PermissionDefinition> _children;

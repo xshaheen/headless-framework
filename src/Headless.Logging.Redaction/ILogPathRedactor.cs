@@ -18,7 +18,6 @@ namespace Headless.Logging;
 /// <c>AddHeadlessRequestLogRedaction</c> and <c>AddHeadlessLogPathRedaction</c> from
 /// <c>Headless.Logging.Redaction.AspNetCore</c> cover them.
 /// </remarks>
-[PublicAPI]
 public interface ILogPathRedactor
 {
     /// <summary>Replaces the credential part of <paramref name="path"/> when the path carries one.</summary>

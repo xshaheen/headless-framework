@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// Collects the branches of a fan-out inside <see cref="JobWorkflowNodeBuilder.FanOut"/>. Each branch is a single step
 /// that runs in parallel with the others once the fan-out node succeeds; a branch cannot have its own continuations.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowBranchesBuilder
 {
     private readonly JobWorkflowBuilder _owner;
@@ -57,10 +56,7 @@ public sealed class JobWorkflowBranchesBuilder
     /// <returns>This builder, to add more branches.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="payload"/> or <paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The owning workflow has already been built.</exception>
-    public JobWorkflowBranchesBuilder Add<TRequest>(
-        TRequest payload,
-        [InstantHandle] Action<JobWorkflowBranchBuilder> configure
-    )
+    public JobWorkflowBranchesBuilder Add<TRequest>(TRequest payload, Action<JobWorkflowBranchBuilder> configure)
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
@@ -83,7 +79,7 @@ public sealed class JobWorkflowBranchesBuilder
     public JobWorkflowBranchesBuilder Add<TRequest>(
         TRequest payload,
         JobOptions? options,
-        [InstantHandle] Action<JobWorkflowBranchBuilder> configure
+        Action<JobWorkflowBranchBuilder> configure
     )
         where TRequest : notnull
     {
@@ -113,7 +109,7 @@ public sealed class JobWorkflowBranchesBuilder
     /// <returns>This builder, to add more branches.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The owning workflow has already been built.</exception>
-    public JobWorkflowBranchesBuilder Add<TJob>([InstantHandle] Action<JobWorkflowBranchBuilder> configure)
+    public JobWorkflowBranchesBuilder Add<TJob>(Action<JobWorkflowBranchBuilder> configure)
         where TJob : IJob
     {
         Argument.IsNotNull(configure);
@@ -130,10 +126,7 @@ public sealed class JobWorkflowBranchesBuilder
     /// <returns>This builder, to add more branches.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The owning workflow has already been built.</exception>
-    public JobWorkflowBranchesBuilder Add<TJob>(
-        JobOptions? options,
-        [InstantHandle] Action<JobWorkflowBranchBuilder> configure
-    )
+    public JobWorkflowBranchesBuilder Add<TJob>(JobOptions? options, Action<JobWorkflowBranchBuilder> configure)
         where TJob : IJob
     {
         Argument.IsNotNull(configure);

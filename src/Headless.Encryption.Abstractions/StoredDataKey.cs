@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>One row of the data-key store: a wrapped data key and its identity.</summary>
-[PublicAPI]
 public sealed class StoredDataKey
 {
     /// <summary>Gets the key's id, which every frame it encrypts names.</summary>

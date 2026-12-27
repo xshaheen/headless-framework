@@ -22,7 +22,6 @@ namespace Headless.PushNotifications.Apns;
 /// <see langword="false"/>: the same request sent again unchanged would be rejected the same way.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public enum ApnsFailureKind
 {
     /// <summary>

@@ -6,7 +6,6 @@ using Tests.Simulation;
 namespace Tests.Capabilities;
 
 /// <summary>Broker-observed scenarios tracked for every messaging transport provider.</summary>
-[PublicAPI]
 public enum TransportConformanceScenario
 {
     RoutingAffinityMappingOrHeader,
@@ -52,7 +51,6 @@ public enum TransportConformanceScenario
 /// Test-only snapshot of the immutable production transport descriptor expected from a provider package.
 /// The production descriptor remains runtime authority; the manifest only compares evidence against it.
 /// </summary>
-[PublicAPI]
 public sealed record TransportRuntimeCapabilityExpectation(
     string Provider,
     bool SupportsBus,
@@ -112,7 +110,6 @@ public sealed record TransportRuntimeCapabilityExpectation(
 }
 
 /// <summary>Provider-native evidence bound used to rule out delayed poison-message redelivery.</summary>
-[PublicAPI]
 public sealed record TransportMalformedEnvelopeBound(
     string TerminalInvariant,
     int MaximumDeliveryCount,
@@ -149,7 +146,6 @@ public sealed record TransportMalformedEnvelopeBound(
 }
 
 /// <summary>Conformance declarations for one provider's broker-backed integration leaf.</summary>
-[PublicAPI]
 public sealed record TransportConformanceProfile(
     string Provider,
     bool IsRealBrokerLeafEnabled,
@@ -238,7 +234,6 @@ public sealed record TransportConformanceProfile(
 }
 
 /// <summary>Authoritative provider/scenario roster for broker-backed messaging conformance tests.</summary>
-[PublicAPI]
 public static class TransportConformanceManifest
 {
     /// <summary>The open issue that builds the Azure Service Bus reply channel request/reply needs.</summary>

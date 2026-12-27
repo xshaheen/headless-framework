@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Features;
 
 /// <summary>Specifies the metadata used to create a feature definition.</summary>
-[PublicAPI]
 public sealed class FeatureDefinitionCreateOptions
 {
     /// <summary>Gets the unique feature name.</summary>

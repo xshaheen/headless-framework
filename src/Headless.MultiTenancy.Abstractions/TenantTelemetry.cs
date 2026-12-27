@@ -10,7 +10,6 @@ namespace Headless.MultiTenancy;
 /// Spans that start while a tenant is ambient are tagged by the telemetry pipeline. This is for spans that start
 /// before their tenant is known: the ASP.NET Core request span, or a messaging or job span tagged from its envelope.
 /// </remarks>
-[PublicAPI]
 public static class TenantTelemetry
 {
     /// <summary>Tags <paramref name="activity"/> with the tenant id when trace enrichment is enabled.</summary>

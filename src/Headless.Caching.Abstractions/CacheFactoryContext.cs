@@ -14,7 +14,6 @@ namespace Headless.Caching;
 /// The last-known-good cached value, or <see cref="CacheValue{T}.NoValue"/> when no physically retained entry
 /// exists. Contexts are normally created by the factory cache coordinator, one per factory execution.
 /// </param>
-[PublicAPI]
 public sealed class CacheFactoryContext<T>(CacheValue<T> staleValue)
 {
     /// <summary>Gets the cache key being populated, as seen by the underlying store (including any key scoping).</summary>

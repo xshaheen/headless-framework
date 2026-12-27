@@ -122,7 +122,6 @@ internal sealed class LeaseRequestResolver(ICurrentTenant currentTenant, IOption
     /// grant whichever provider holds it.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="duration" /> is outside the bounds.</exception>
-    [MustUseReturnValue]
     public TimeSpan ValidateDuration(TimeSpan duration)
     {
         // Read on every call so a bound changed through options reload applies to the next grant.

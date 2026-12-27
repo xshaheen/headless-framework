@@ -11,7 +11,6 @@ namespace Headless.Search.PostgreSql;
 /// Renders PostgreSQL identifier calls and idempotent <c>IMMUTABLE STRICT PARALLEL SAFE</c> SQL functions from any
 /// <see cref="SearchRuleSet" />.
 /// </summary>
-[PublicAPI]
 public static class PostgreSqlSearchFunction
 {
     /// <summary>

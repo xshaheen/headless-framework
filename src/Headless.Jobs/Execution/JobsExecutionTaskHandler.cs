@@ -2755,7 +2755,6 @@ internal sealed class JobsExecutionTaskHandler
     // run after the middleware's tenant scope has unwound, and older generated assemblies can execute without a
     // descriptor. Returns null — a no-op scope — without a tenant source, or for a tenant-free job when propagation is
     // disabled.
-    [MustDisposeResource]
     private IDisposable? _EnterTenantScope(JobExecutionState context)
     {
         // Scope symmetry with TenantRestoreExecuteMiddleware: a persisted tenant is always restored, and a
@@ -2770,7 +2769,6 @@ internal sealed class JobsExecutionTaskHandler
         return _currentTenant.Change(context.TenantId);
     }
 
-    [MustDisposeResource]
     private IDisposable? _EnterCultureScope(JobExecutionState context) =>
         JobCultureValidation.EnterCultureScope(context.Culture, context.UICulture, _logger);
 

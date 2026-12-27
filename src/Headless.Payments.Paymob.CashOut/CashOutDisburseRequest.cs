@@ -13,7 +13,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <c>Accept</c> (Aman kiosk), or <c>BankCard</c>. Each factory validates its required fields
 /// and sets the correct <c>Issuer</c> value.
 /// </remarks>
-[PublicAPI]
 public sealed record CashOutDisburseRequest
 {
     /// <summary>The disbursement channel identifier recognised by Paymob (e.g., <c>vodafone</c>, <c>bank_card</c>, <c>aman</c>).</summary>

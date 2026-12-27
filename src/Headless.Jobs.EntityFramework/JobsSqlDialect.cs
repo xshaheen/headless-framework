@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Jobs registers this service when you select a claim strategy. When building a model outside the host,
 /// register it alongside <see cref="JobsStorageOptions"/> in the context's application service provider.
 /// </remarks>
-[PublicAPI]
 public sealed class JobsSqlDialect
 {
     /// <summary>Specifies the dialect matching the Jobs context's EF Core provider.</summary>

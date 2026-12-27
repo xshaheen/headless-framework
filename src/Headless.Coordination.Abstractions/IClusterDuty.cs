@@ -6,7 +6,6 @@ namespace Headless.Coordination;
 /// One host's declaration of a maintenance duty, from <see cref="IClusterDutyElection.Declare"/>. Disposing it
 /// withdraws the host from the duty.
 /// </summary>
-[PublicAPI]
 public interface IClusterDuty : IDisposable
 {
     /// <summary>The declared duty name.</summary>

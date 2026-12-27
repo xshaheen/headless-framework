@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// RTL/LTR-aware printable HTML5 layout emitting <c>@page</c> sizing, repeating table headers, page-break guards,
 /// logical CSS alignment, and optional header/footer slots.
 /// </summary>
-[PublicAPI]
 public sealed partial class PrintDocumentLayout : HtmlComponentBase
 {
     /// <summary>Gets or sets the document <c>&lt;title&gt;</c> (also used by browsers as the default PDF filename).</summary>

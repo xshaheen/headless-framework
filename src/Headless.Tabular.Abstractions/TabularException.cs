@@ -9,7 +9,6 @@ namespace Headless.Tabular;
 /// Exception raised when a tabular format guard, parser, writer, or import pipeline refuses an operation with a
 /// localized framework <see cref="ErrorDescriptor" />.
 /// </summary>
-[PublicAPI]
 public sealed class TabularException(
     ErrorDescriptor error,
     Exception? innerException = null,

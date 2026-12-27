@@ -17,7 +17,6 @@ using Extension = Headless.Idempotency.RelationalIdempotencyProviderExtension<
 namespace Headless.Idempotency;
 
 /// <summary>Chooses PostgreSQL as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencyPostgreSql
 {
     extension(HeadlessIdempotencySetupBuilder setup)

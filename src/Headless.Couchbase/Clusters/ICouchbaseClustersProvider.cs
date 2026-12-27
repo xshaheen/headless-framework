@@ -13,7 +13,6 @@ namespace Headless.Couchbase.Clusters;
 /// Provides lazily-created, cached Couchbase cluster and transaction instances identified by a
 /// logical cluster key. Disposing this provider disposes all created clusters.
 /// </summary>
-[PublicAPI]
 public interface ICouchbaseClustersProvider : IAsyncDisposable
 {
     /// <summary>
@@ -48,7 +47,6 @@ public interface ICouchbaseClustersProvider : IAsyncDisposable
 /// that faults or is cancelled is evicted from the cache so the next caller re-creates it. Disposal
 /// iterates all connected clusters and disposes them in sequence.
 /// </remarks>
-[PublicAPI]
 public sealed class CouchbaseClustersProvider(
     ICouchbaseClusterOptionsProvider clusterOptionsProvider,
     ICouchbaseTransactionConfigProvider transactionConfigProvider,

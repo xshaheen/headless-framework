@@ -12,7 +12,6 @@ namespace Headless.HtmlRendering;
 /// padding guards (<c>mso-font-width</c> / <c>mso-text-raise</c>) so button padding renders faithfully in desktop
 /// Outlook. Inherits defaults from the enclosing <see cref="EmailDocumentLayout"/> <see cref="EmailLayoutTheme"/>.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailButton : HtmlComponentBase
 {
     private const int _MaxButtonPaddingPx = 200;

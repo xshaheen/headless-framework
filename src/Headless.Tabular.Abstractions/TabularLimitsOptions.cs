@@ -3,7 +3,6 @@
 namespace Headless.Tabular;
 
 /// <summary>Per-open resource limits enforced before and during CSV and <c>.xlsx</c> parsing.</summary>
-[PublicAPI]
 public sealed class TabularLimitsOptions
 {
     /// <summary>Maximum encoded input stream size in bytes. Default: 50 MiB.</summary>
@@ -23,7 +22,6 @@ public sealed class TabularLimitsOptions
 }
 
 /// <summary>Zip-bomb protection limits checked on every <c>.xlsx</c> archive before parsing.</summary>
-[PublicAPI]
 public sealed class TabularZipLimitsOptions
 {
     /// <summary>Maximum number of zip entries allowed in an <c>.xlsx</c> archive. Default: 1,000.</summary>

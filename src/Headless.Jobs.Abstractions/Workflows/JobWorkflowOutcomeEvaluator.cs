@@ -21,7 +21,6 @@ namespace Headless.Jobs;
 /// counts on its own when its join reached any terminal status other than <c>Skipped</c>; when its join ended
 /// <c>Skipped</c>, the join speaks for nothing and its branches count on their own.
 /// </remarks>
-[PublicAPI]
 public static class JobWorkflowOutcomeEvaluator
 {
     /// <summary>Computes the workflow's final status from <paramref name="cancelRequested"/> and its terminal members.</summary>

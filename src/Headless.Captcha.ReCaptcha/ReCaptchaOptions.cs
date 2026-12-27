@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Captcha;
 
 /// <summary>Configures settings for a Google reCAPTCHA provider instance.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ReCaptchaOptions
 {

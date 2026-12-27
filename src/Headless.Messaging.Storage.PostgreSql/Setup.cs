@@ -19,7 +19,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Extension methods for configuring PostgreSQL as the messaging storage backend.
 /// </summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

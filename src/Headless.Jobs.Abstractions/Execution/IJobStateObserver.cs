@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Observers run on the job execution and dispatch paths. Implementations must return promptly and must not throw;
 /// offload any I/O or slow work to a background queue.
 /// </remarks>
-[PublicAPI]
 public interface IJobStateObserver
 {
     /// <summary>Called after a job row's status write has committed to the persistence provider.</summary>

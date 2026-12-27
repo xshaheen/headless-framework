@@ -5,7 +5,6 @@ using System.Diagnostics;
 namespace Nito.AsyncEx;
 
 /// <summary>Timeout-aware and exception-swallowing wait helpers for Nito.AsyncEx synchronization primitives.</summary>
-[PublicAPI]
 public static class HeadlessAsyncExExtensions
 {
     /// <summary>Waits for the <paramref name="resetEvent"/> to be set, abandoning the wait after <paramref name="timeout"/> elapses.</summary>

@@ -14,7 +14,6 @@ namespace Headless;
 /// <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/> if an input exceeds the
 /// timeout.
 /// </summary>
-[PublicAPI]
 public static partial class RegexPatterns
 {
     /// <summary>Match-timeout, in milliseconds, applied to every pattern in this class to bound worst-case matching time.</summary>

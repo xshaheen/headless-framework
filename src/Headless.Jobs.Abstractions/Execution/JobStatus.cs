@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// New members may be added in future versions; consumers that <see langword="switch"/> on this enum
 /// should include a default arm.
 /// </remarks>
-[PublicAPI]
 public enum JobStatus
 {
     /// <summary>The job has been persisted but has not yet been picked up for execution.</summary>

@@ -18,7 +18,6 @@ namespace Headless.Authentication.AspNetCore;
 /// When running behind a reverse proxy, place forwarded-headers middleware ahead of routing so the request's scheme
 /// and host match the public origin.
 /// </remarks>
-[PublicAPI]
 public sealed class SameOriginOptions
 {
     /// <summary>

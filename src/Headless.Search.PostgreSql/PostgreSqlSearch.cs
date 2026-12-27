@@ -16,7 +16,6 @@ namespace Headless.Search.PostgreSql;
 /// word-similarity threshold and verifying that a database has <c>pg_trgm</c> (with a UTF-8-aware <c>LC_CTYPE</c>)
 /// and any configured search normalization functions ready.
 /// </summary>
-[PublicAPI]
 public static partial class PostgreSqlSearch
 {
     /// <summary>

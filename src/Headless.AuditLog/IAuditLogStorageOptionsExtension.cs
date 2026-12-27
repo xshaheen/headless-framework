@@ -11,7 +11,6 @@ namespace Headless.AuditLog;
 /// extension method. <c>AddServices</c> is called once by the core setup pipeline after all
 /// provider registrations have been collected.
 /// </remarks>
-[PublicAPI]
 public interface IAuditLogStorageOptionsExtension
 {
     /// <summary>

@@ -11,7 +11,6 @@ namespace Headless.Authentication;
 /// or security-stamp adoption) while preserving <see cref="SessionRecord.AbsoluteExpiresAt"/> and
 /// <see cref="SessionRecord.FactorProofs"/>.
 /// </summary>
-[PublicAPI]
 public sealed record SessionScopeUpdateRequest
 {
     public required Guid SessionId { get; init; }
@@ -48,7 +47,6 @@ public sealed record SessionScopeUpdateRequest
 }
 
 /// <summary>Result of updating scope or metadata on an active session.</summary>
-[PublicAPI]
 public sealed record SessionScopeUpdateResult
 {
     public required SessionRecord Session { get; init; }

@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// failed, and how many failed recently.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobFailureGroup
 {
     /// <summary>Gets the function the runs invoke.</summary>

@@ -14,7 +14,6 @@ namespace Headless.DistributedLocks;
 /// This provider is not distributed and does not coordinate across application instances.
 /// A release wakes the waiters in this process at once, without any release signal transport.
 /// </remarks>
-[PublicAPI]
 public static class SetupDistributedLocksInMemory
 {
     extension(HeadlessDistributedLocksSetupBuilder setup)

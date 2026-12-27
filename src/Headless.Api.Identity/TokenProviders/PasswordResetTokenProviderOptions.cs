@@ -8,7 +8,6 @@ namespace Headless.Api.Identity;
 /// Options for <see cref="PasswordResetTokenProvider{TUser}"/>.
 /// Sets default name to <c>"PasswordReset"</c> and token lifetime to 6 hours.
 /// </summary>
-[PublicAPI]
 public sealed class PasswordResetTokenProviderOptions : DataProtectionTokenProviderOptions
 {
     /// <summary>Default provider name (<c>"PasswordReset"</c>).</summary>

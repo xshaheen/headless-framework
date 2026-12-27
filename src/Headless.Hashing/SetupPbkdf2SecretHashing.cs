@@ -9,7 +9,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Hashing;
 
 /// <summary>Selects PBKDF2-SHA256 as the algorithm that writes new secret hashes.</summary>
-[PublicAPI]
 public static class SetupPbkdf2SecretHashing
 {
     extension(HeadlessSecretHasherSetupBuilder setup)

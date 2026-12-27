@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: pre-rotation validation context, result, and hook interface.
 
 /// <summary>Context passed to <see cref="ISessionRefreshValidator"/> after HMAC verification and before rotation.</summary>
-[PublicAPI]
 public sealed record SessionRefreshValidationContext
 {
     public required SessionRecord Session { get; init; }
@@ -13,7 +12,6 @@ public sealed record SessionRefreshValidationContext
 }
 
 /// <summary>Decision returned by <see cref="ISessionRefreshValidator"/>.</summary>
-[PublicAPI]
 public sealed record SessionRefreshValidationResult
 {
     public required bool Allowed { get; init; }
@@ -55,7 +53,6 @@ public sealed record SessionRefreshValidationResult
 /// The new scope carries no scoped state of the caller, and a revocation the validator asks for is part of the unit, so a
 /// rollback undoes it.
 /// </remarks>
-[PublicAPI]
 public interface ISessionRefreshValidator
 {
     Task<SessionRefreshValidationResult> ValidateAsync(

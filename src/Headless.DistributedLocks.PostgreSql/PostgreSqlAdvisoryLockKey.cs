@@ -48,7 +48,6 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// key-space variant are the same.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly struct PostgreSqlAdvisoryLockKey : IEquatable<PostgreSqlAdvisoryLockKey>
 {

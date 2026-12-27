@@ -21,7 +21,6 @@ namespace Tests;
 /// other. The tests of one collection share its virtual host, so they run one at a time. No suite stops, restarts, or
 /// cuts the shared broker: a test that needs to do so starts a broker or a proxy of its own.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqFixture>
 {

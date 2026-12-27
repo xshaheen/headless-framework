@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// neither. CORS governs browsers only: a native client, such as a React Native app on iOS or Android, sends no
 /// <c>Origin</c> header, so no policy applies to it and its requests pass through unchanged.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HeadlessCorsOptions
 {

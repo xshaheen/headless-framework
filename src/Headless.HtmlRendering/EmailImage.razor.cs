@@ -12,7 +12,6 @@ namespace Headless.HtmlRendering;
 /// <see cref="Href"/>, and required <see cref="Alt"/> attribute (pass <see cref="string.Empty"/> for purely
 /// decorative images).
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailImage : ComponentBase
 {
     /// <summary>

@@ -42,7 +42,6 @@ namespace Headless.Messaging;
 /// </code>
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IRespond<TRequest, TResponse>
     where TRequest : class
     where TResponse : class

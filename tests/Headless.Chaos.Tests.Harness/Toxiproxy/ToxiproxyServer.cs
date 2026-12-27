@@ -12,7 +12,6 @@ namespace Tests.Toxiproxy;
 /// A Toxiproxy container a test places between a client and a broker, so it can cut or degrade the connection while
 /// the broker keeps running. The control API is plain HTTP, so no client package is needed.
 /// </summary>
-[PublicAPI]
 public sealed class ToxiproxyServer : IAsyncDisposable
 {
     // Pinned by digest like every image in Headless.Testing.Testcontainers.TestImages, which the harness does not reference.
@@ -384,7 +383,6 @@ public sealed class ToxiproxyServer : IAsyncDisposable
 }
 
 /// <summary>One proxied route. Disabling it closes every open connection and refuses new ones.</summary>
-[PublicAPI]
 public sealed class ToxiproxyProxy(HttpClient http, string name, string host, int port) : INetworkLink
 {
     /// <summary>Gets the address clients connect to instead of the broker.</summary>

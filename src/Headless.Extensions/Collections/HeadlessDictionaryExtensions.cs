@@ -7,7 +7,6 @@ using Headless.Checks;
 
 namespace System.Collections.Generic;
 
-[PublicAPI]
 public static class HeadlessDictionaryExtensions
 {
     /// <summary>
@@ -24,7 +23,6 @@ public static class HeadlessDictionaryExtensions
     /// value in the other; otherwise, <see langword="false"/>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static bool DictionaryEqual<TKey, TValue>(
         this IDictionary<TKey, TValue>? first,
         IDictionary<TKey, TValue>? second,
@@ -95,7 +93,6 @@ public static class HeadlessDictionaryExtensions
     /// <typeparam name="TValue">The type of values in the <paramref name="dictionary"/>.</typeparam>
     /// <returns>The value associated with the specified key, if the key is found; otherwise, the default value for the <typeparamref name="TValue"/> type.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TValue? GetOrDefault<TKey, TValue>(this IDictionary<TKey, TValue> dictionary, TKey key)
         where TKey : notnull
     {
@@ -109,7 +106,6 @@ public static class HeadlessDictionaryExtensions
     /// <typeparam name="TValue">The type of values in the <paramref name="dictionary"/>.</typeparam>
     /// <returns>The value associated with the specified key, if the key is found; otherwise, the default value for the <typeparamref name="TValue"/> type.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TValue? GetOrDefault<TKey, TValue>(this Dictionary<TKey, TValue> dictionary, TKey key)
         where TKey : notnull
     {

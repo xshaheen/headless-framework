@@ -21,7 +21,6 @@ namespace Tests;
 /// a fixture, and so its own pair of databases on the shared server, which lets the collections in this file run
 /// beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerFencingFixture : SqlServerFencingFixtureBase, ICollectionFixture<SqlServerFencingFixture>
 {
@@ -32,7 +31,6 @@ public sealed class SqlServerFencingFixture : SqlServerFencingFixtureBase, IColl
 /// The fencing fixture over a lease database with read committed snapshot isolation on, where <c>READPAST</c> at
 /// READ COMMITTED is refused unless the read also takes locks.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerRcsiFencingFixture
     : SqlServerFencingFixtureBase,

@@ -18,7 +18,6 @@ namespace Headless.Testing.Testcontainers;
 /// when <see cref="SharedTestContainers.IsEnabled"/> is also <see langword="true"/>, concurrent runs share one
 /// long-lived NATS container per image and JetStream mode under a process lease and leave it running on dispose.
 /// </remarks>
-[PublicAPI]
 public class HeadlessNatsFixture : IAsyncLifetime
 {
     private NatsContainer? _container;

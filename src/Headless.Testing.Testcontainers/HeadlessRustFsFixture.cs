@@ -26,7 +26,6 @@ namespace Headless.Testing.Testcontainers;
 /// <c>ListBuckets</c> count) sees other runs' buckets. Keep such a test on a private fixture or filter by prefix.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRustFsFixture : IAsyncLifetime
 {
     /// <summary>The container port RustFS serves the S3 API on.</summary>

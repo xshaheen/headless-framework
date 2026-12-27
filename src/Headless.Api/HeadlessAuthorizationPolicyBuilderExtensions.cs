@@ -8,7 +8,6 @@ namespace Microsoft.AspNetCore.Authorization;
 /// <summary>
 /// Extension methods for <see cref="AuthorizationPolicyBuilder"/> providing single-claim policy requirements.
 /// </summary>
-[PublicAPI]
 public static class HeadlessAuthorizationPolicyBuilderExtensions
 {
     /// <summary>

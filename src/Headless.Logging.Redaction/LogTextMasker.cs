@@ -23,7 +23,6 @@ namespace Headless.Logging;
 /// to let a value through them.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class LogTextMasker : ILogTextMasker
 {
     private readonly ILogTextRedactor[] _redactors;

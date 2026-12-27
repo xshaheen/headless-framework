@@ -16,7 +16,6 @@ namespace Tests;
 /// the transport; a row reached in time is relayed as usual. Runs the production publisher, the provider's real
 /// storage, and the production outbox sender, so each storage proves the terminal write it persists.
 /// </summary>
-[PublicAPI]
 public abstract class DeliverWithinRelayConformanceTests : TestBase
 {
     /// <summary>Registers the storage provider under test on the messaging setup.</summary>

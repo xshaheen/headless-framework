@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Configures automatic audit capture policy on the Entity Framework model.</summary>
-[PublicAPI]
 public static class HeadlessAuditPolicyExtensions
 {
     /// <summary>Explicitly includes an entity type in automatic audit capture.</summary>

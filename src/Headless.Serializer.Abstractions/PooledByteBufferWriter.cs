@@ -21,7 +21,6 @@ namespace Headless.Serializer;
 /// over-advance instead of silently corrupting the write index. Accessing the buffer after <see cref="Dispose"/>
 /// throws <see cref="ObjectDisposedException"/>; calling <see cref="Dispose"/> more than once is a no-op.
 /// </remarks>
-[PublicAPI]
 public sealed class PooledByteBufferWriter(int initialCapacity = PooledByteBufferWriter._DefaultInitialBufferSize)
     : IBufferWriter<byte>,
         IDisposable

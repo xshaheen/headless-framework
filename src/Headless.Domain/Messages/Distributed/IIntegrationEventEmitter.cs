@@ -6,7 +6,6 @@ namespace Headless.Domain;
 /// Exposes the integration event outbox of a domain object, allowing infrastructure layers to collect
 /// and dispatch pending integration events after a transaction commits.
 /// </summary>
-[PublicAPI]
 public interface IIntegrationEventEmitter
 {
     /// <summary>Appends an integration event to the pending outbox.</summary>

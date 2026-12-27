@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Cloudflare;
 
 /// <summary>Selects the Cloudflare features <c>AddHeadlessCloudflare</c> registers.</summary>
-[PublicAPI]
 public sealed class HeadlessCloudflareSetupBuilder
 {
     private readonly HashSet<string> _zoneNames = [with(StringComparer.Ordinal)];

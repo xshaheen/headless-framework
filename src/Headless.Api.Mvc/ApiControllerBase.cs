@@ -15,7 +15,6 @@ namespace Headless.Api;
 /// action helpers that dispatch through the mediator, and pre-built problem-details action results
 /// for common error scenarios.
 /// </summary>
-[PublicAPI]
 [ApiController]
 public abstract class ApiControllerBase : ControllerBase
 {

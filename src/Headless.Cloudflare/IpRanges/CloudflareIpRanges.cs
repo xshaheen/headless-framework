@@ -7,7 +7,6 @@ using Headless.Checks;
 namespace Headless.Cloudflare;
 
 /// <summary>One immutable snapshot of the address ranges Cloudflare's edge connects to an origin from.</summary>
-[PublicAPI]
 public sealed class CloudflareIpRanges
 {
     /// <summary>The IPv4 ranges.</summary>

@@ -6,7 +6,6 @@ using Headless.Blobs;
 namespace Headless.Tabular;
 
 /// <summary>Snapshot of a persisted tabular import run.</summary>
-[PublicAPI]
 public sealed record TabularImportRun
 {
     public required string ImportId { get; init; }
@@ -55,7 +54,6 @@ public sealed record TabularImportRun
 }
 
 /// <summary>Outcome progress counts recorded for an import run during preview and chunked confirmation.</summary>
-[PublicAPI]
 public sealed record TabularImportProgress
 {
     /// <summary>Total data rows scanned during preview.</summary>
@@ -97,7 +95,6 @@ public sealed record TabularImportProgress
 }
 
 /// <summary>Request to stage a raw uploaded tabular stream into blob storage and record a new import run.</summary>
-[PublicAPI]
 public sealed record TabularImportStageRequest
 {
     /// <summary>Registered import handler name (<see cref="ITabularImportHandler.ImportType" />).</summary>
@@ -144,7 +141,6 @@ public sealed record TabularImportStageRequest
 }
 
 /// <summary>Optional overrides for a validate-only preview pass.</summary>
-[PublicAPI]
 public sealed record TabularImportPreviewRequest
 {
     /// <summary>Maximum number of row-level errors returned in <see cref="TabularImportPreview.Errors" />. When <see langword="null" />, the configured default applies.</summary>
@@ -162,7 +158,6 @@ public sealed record TabularImportPreviewRequest
 }
 
 /// <summary>A single classified row returned in a validate-only import preview.</summary>
-[PublicAPI]
 public sealed record TabularImportPreviewRow
 {
     public required int RowNumber { get; init; }
@@ -179,7 +174,6 @@ public sealed record TabularImportPreviewRow
 }
 
 /// <summary>Result of a validate-only preview pass over a staged tabular upload.</summary>
-[PublicAPI]
 public sealed record TabularImportPreview
 {
     public required TabularImportRun Run { get; init; }
@@ -194,7 +188,6 @@ public sealed record TabularImportPreview
 }
 
 /// <summary>Request to confirm a previewed import run.</summary>
-[PublicAPI]
 public sealed record TabularImportConfirmRequest
 {
     /// <summary>Expected SHA-256 hex digest of the staged file. Confirmation fails with <c>g:tabular_import_hash_mismatch</c> if it does not match.</summary>
@@ -208,7 +201,6 @@ public sealed record TabularImportConfirmRequest
 }
 
 /// <summary>Result of confirming an import run.</summary>
-[PublicAPI]
 public sealed record TabularImportConfirmResult
 {
     public required TabularImportRun Run { get; init; }
@@ -224,7 +216,6 @@ public sealed record TabularImportConfirmResult
 }
 
 /// <summary>Durable checkpoint token committed atomically with a chunk's business writes.</summary>
-[PublicAPI]
 public sealed record TabularImportCheckpoint
 {
     public required string TenantId { get; init; }
@@ -256,7 +247,6 @@ public sealed record TabularImportCheckpoint
 /// <summary>
 /// The stored outcome of one row that a confirmed import skipped or refused. It never holds a value from the file.
 /// </summary>
-[PublicAPI]
 public sealed record TabularImportRowResult
 {
     /// <summary>1-based row number, as in <see cref="TabularRow.RowNumber" />.</summary>
@@ -273,7 +263,6 @@ public sealed record TabularImportRowResult
 }
 
 /// <summary>Summary returned by <see cref="ITabularImportSweeper.SweepExpiredAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularImportSweepResult
 {
     /// <summary>Number of expired staged/previewed runs marked <see cref="TabularImportStatus.Expired" />.</summary>

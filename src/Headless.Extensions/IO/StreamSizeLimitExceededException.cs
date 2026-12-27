@@ -6,7 +6,6 @@ namespace Headless.IO;
 /// <remarks>Initializes a new instance of the <see cref="StreamSizeLimitExceededException"/> class.</remarks>
 /// <param name="maximumBytes">The maximum number of bytes the stream permits.</param>
 /// <param name="bytesRead">The number of bytes observed when the limit was exceeded.</param>
-[PublicAPI]
 public sealed class StreamSizeLimitExceededException(long maximumBytes, long bytesRead)
     : IOException(_BuildMessage(maximumBytes, bytesRead))
 {

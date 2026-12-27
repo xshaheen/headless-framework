@@ -23,7 +23,6 @@ namespace Headless.Blobs;
 /// return <see langword="null"/> rather than throwing, so private and public containers can coexist in the same store.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPublicUrlBlobStorage
 {
     /// <summary>

@@ -44,7 +44,6 @@ internal sealed class ClientVisibleFeaturesReader(
 /// <see cref="FeatureDefinition.IsVisibleToClients"/>, for example to include in the configuration an
 /// application returns to its front end.
 /// </summary>
-[PublicAPI]
 public interface IClientVisibleFeaturesReader
 {
     /// <summary>Resolves the client-visible feature values for the principal and tenant in <paramref name="context"/>.</summary>

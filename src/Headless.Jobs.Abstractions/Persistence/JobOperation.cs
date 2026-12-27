@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 namespace Headless.Jobs;
 
 /// <summary>A command an Operation applies to every run in its scope.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every Operation applies one command, so a zero member would name none.
 public enum JobOperationKind
 {
@@ -38,7 +37,6 @@ public enum JobOperationKind
 /// </para>
 /// <para>This record grows by <see langword="init"/> members.</para>
 /// </remarks>
-[PublicAPI]
 public sealed record JobOperationScope
 {
     /// <summary>Gets the command the Operation applies.</summary>
@@ -60,7 +58,6 @@ public sealed record JobOperationScope
 /// <param name="Kind">The run's kind.</param>
 /// <param name="Id">The run's identifier.</param>
 /// <param name="ChangedAt">The run's change marker when the scope read returned it.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobOperationTarget(JobRunKind Kind, Guid Id, DateTimeOffset ChangedAt);
 
@@ -74,7 +71,6 @@ public readonly record struct JobOperationTarget(JobRunKind Kind, Guid Id, DateT
 /// it. Stores order identifiers differently, so a cursor is meaningful only to the store that produced it. The cursor
 /// round-trips through <see cref="ToString"/> and <see cref="TryParse"/>.
 /// </remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobOperationCursor(JobRunKind Kind, Guid AfterId)
 {
@@ -124,7 +120,6 @@ public readonly record struct JobOperationCursor(JobRunKind Kind, Guid AfterId)
 
 /// <summary>One chunk of an Operation's scope and the cursor of the next chunk.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobOperationChunk
 {
     /// <summary>Gets the runs of this chunk.</summary>

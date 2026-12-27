@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>How to open a finished upload for a single consumer.</summary>
-[PublicAPI]
 public sealed class TusConsumeOptions
 {
     /// <summary>The endpoint that created the upload. Empty selects the default endpoint.</summary>

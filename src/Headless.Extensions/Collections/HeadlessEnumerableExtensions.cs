@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace System.Collections.Generic;
 
-[PublicAPI]
 public static partial class HeadlessEnumerableExtensions
 {
     /// <summary>Returns the elements of the specified sequence or an empty sequence if the sequence is <see langword="null"/>.</summary>
@@ -13,7 +12,6 @@ public static partial class HeadlessEnumerableExtensions
     /// <param name="source">The sequence to process.</param>
     /// <returns><paramref name="source"/> if it is not <see langword="null"/>; otherwise, <see cref="Enumerable.Empty{TSource}"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IEnumerable<T> EmptyIfNull<T>(this IEnumerable<T>? source)
     {
         return source ?? [];
@@ -28,7 +26,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="ICollection{T}"/>; or a new ICollection&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static ICollection<T> AsICollection<T>(this IEnumerable<T> source)
     {
         return source as ICollection<T> ?? [.. source];
@@ -43,7 +40,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="List{T}"/>; or a new List&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IList<T> AsIList<T>(this IEnumerable<T> source)
     {
         return source as IList<T> ?? [.. source];
@@ -58,7 +54,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="List{T}"/>; or a new List&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static List<T> AsList<T>(this IEnumerable<T> source)
     {
         return source as List<T> ?? [.. source];
@@ -73,7 +68,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="Array"/>; or a new T[] created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static T[] AsArray<T>(this IEnumerable<T> source)
     {
         return source as T[] ?? [.. source];
@@ -89,7 +83,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="ISet{T}"/>; or a new ISet&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static ISet<T> AsISet<T>(this IEnumerable<T> source, IEqualityComparer<T>? comparer = null)
     {
         return source as ISet<T> ?? source.ToHashSet(comparer);
@@ -105,7 +98,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="HashSet{T}"/>; or a new HashSet&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static HashSet<T> AsHashSet<T>(this IEnumerable<T> source, IEqualityComparer<T>? comparer = null)
     {
         return source as HashSet<T> ?? source.ToHashSet(comparer);
@@ -120,7 +112,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="IReadOnlyCollection{T}"/>; or a new IReadOnlyCollection&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IReadOnlyCollection<T> AsIReadOnlyCollection<T>(this IEnumerable<T> source)
     {
         return source as IReadOnlyCollection<T> ?? new ReadOnlyCollection<T>(source.AsList());
@@ -135,7 +126,6 @@ public static partial class HeadlessEnumerableExtensions
     /// Either <paramref name="source"/> if it can be cast to <see cref="IReadOnlyList{T}"/>; or a new IReadOnlyList&lt;T&gt; created from <c>source</c>.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IReadOnlyList<T> AsIReadOnlyList<T>(this IEnumerable<T> source)
     {
         return source as IReadOnlyList<T> ?? new ReadOnlyCollection<T>(source.AsList());
@@ -178,7 +168,6 @@ public static partial class HeadlessEnumerableExtensions
     /// If values have no members, the method returns System.String.Empty.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static string JoinAsString(this IEnumerable<string> source, string separator)
     {
         return string.Join(separator, source);
@@ -200,7 +189,6 @@ public static partial class HeadlessEnumerableExtensions
     /// If values have no members, the method returns System.String.Empty.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static string JoinAsString(this IEnumerable<string> source, char separator)
     {
         return string.Join(separator, source);
@@ -221,7 +209,6 @@ public static partial class HeadlessEnumerableExtensions
     /// If values have no members, the method returns System.String.Empty.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static string JoinAsString<T>(this IEnumerable<T> source, string separator)
     {
         return string.Join(separator, source);
@@ -242,7 +229,6 @@ public static partial class HeadlessEnumerableExtensions
     /// If values have no members, the method returns System.String.Empty.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static string JoinAsString<T>(this IEnumerable<T> source, char separator)
     {
         return string.Join(separator, source);
@@ -256,7 +242,6 @@ public static partial class HeadlessEnumerableExtensions
     /// <param name="predicate">Predicate to filter the enumerable</param>
     /// <returns>Filtered or not filtered enumerable based on <paramref name="condition"/></returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> source, bool condition, Func<T, bool> predicate)
     {
         return condition ? source.Where(predicate) : source;
@@ -270,7 +255,6 @@ public static partial class HeadlessEnumerableExtensions
     /// <param name="predicate">Predicate to filter the enumerable</param>
     /// <returns>Filtered or not filtered enumerable based on <paramref name="condition"/></returns>
     [SystemPure]
-    [JetBrainsPure]
     public static IEnumerable<T> WhereIf<T>(this IEnumerable<T> source, bool condition, Func<T, int, bool> predicate)
     {
         return condition ? source.Where(predicate) : source;
@@ -285,7 +269,6 @@ public static partial class HeadlessEnumerableExtensions
     /// <param name="selector">A function that projects each element to the key used for duplicate detection.</param>
     /// <returns><see langword="true"/> if any projected key occurs more than once; otherwise, <see langword="false"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static bool HasDuplicates<T, TProp>(this IEnumerable<T> list, Func<T, TProp> selector)
     {
         // Pre-size the set when the count is cheaply known to avoid incremental rehashing.
@@ -336,7 +319,6 @@ public static partial class HeadlessEnumerableExtensions
     {
         private bool _enumerated;
 
-        [MustDisposeResource]
         public IEnumerator<TSource> GetEnumerator()
         {
             if (_enumerated)
@@ -349,7 +331,6 @@ public static partial class HeadlessEnumerableExtensions
             return source.GetEnumerator();
         }
 
-        [MustDisposeResource]
         IEnumerator IEnumerable.GetEnumerator()
         {
             return GetEnumerator();

@@ -29,7 +29,6 @@ namespace Headless.Api;
 /// </para>
 /// <para>Register via <see cref="RouteBuilderExtensions.Validate{TArgument}"/>.</para>
 /// </remarks>
-[PublicAPI]
 public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 {
     /// <summary>

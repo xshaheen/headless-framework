@@ -7,7 +7,6 @@ namespace Headless.Logging;
 /// <summary>
 /// Marks a member as <see cref="HeadlessDataClassifications.Secret"/>: a credential or key that must never appear in a log (always erased).
 /// </summary>
-[PublicAPI]
 [AttributeUsage(
     AttributeTargets.Property
         | AttributeTargets.Field

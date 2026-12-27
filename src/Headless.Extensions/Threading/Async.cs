@@ -6,7 +6,6 @@ using Nito.AsyncEx;
 namespace Headless.Threading;
 
 /// <summary>Helpers for running asynchronous code with deterministic disposal and synchronous bridging.</summary>
-[PublicAPI]
 public static class Async
 {
     /// <summary>

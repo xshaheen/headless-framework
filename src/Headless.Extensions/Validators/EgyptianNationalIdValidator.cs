@@ -3,7 +3,6 @@
 namespace Headless.Validators;
 
 /// <summary>Validates and parses 14-digit Egyptian national identity numbers.</summary>
-[PublicAPI]
 public static class EgyptianNationalIdValidator
 {
     /// <summary>

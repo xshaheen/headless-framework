@@ -18,7 +18,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardAttentionSource
 {
     /// <summary>Returns the module's items that need attention now.</summary>
@@ -57,7 +56,6 @@ public interface IDashboardAttentionSource
 
 /// <summary>A request for a module's attention items.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardAttentionRequest
 {
     /// <summary>Gets the signed-in user the items are for.</summary>
@@ -66,7 +64,6 @@ public sealed record DashboardAttentionRequest
 
 /// <summary>A module's attention items, and the sources that did not answer.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardAttentionAnswer
 {
     /// <summary>Gets the items, most urgent first.</summary>
@@ -81,7 +78,6 @@ public sealed record DashboardAttentionAnswer
 
 /// <summary>One item in Needs you, such as "12 runs failed in the last hour".</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardAttentionItem
 {
     /// <summary>Gets the item's id, unique within the module.</summary>
@@ -141,7 +137,6 @@ public sealed record DashboardAttentionItem
 }
 
 /// <summary>How urgent a Needs-you item is.</summary>
-[PublicAPI]
 public enum DashboardAttentionSeverity
 {
     /// <summary>Needs an operator soon, such as a retry that is still pending.</summary>
@@ -152,7 +147,6 @@ public enum DashboardAttentionSeverity
 }
 
 /// <summary>What kind of Needs-you item it is, which decides the section the shell lists it in.</summary>
-[PublicAPI]
 public enum DashboardAttentionKind
 {
     /// <summary>Work in the module, such as failed runs; the shell lists it under its module.</summary>

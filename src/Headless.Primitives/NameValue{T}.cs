@@ -4,7 +4,6 @@ namespace Headless.Primitives;
 
 /// <summary>Can be used to store Name/Value (or Key/Value) pairs.</summary>
 /// <typeparam name="T">The type of the stored value.</typeparam>
-[PublicAPI]
 public class NameValue<T>
 {
     /// <summary>Initializes a new pair with both members unset; <see cref="Name"/> and <see cref="Value"/> must be set via initializers.</summary>

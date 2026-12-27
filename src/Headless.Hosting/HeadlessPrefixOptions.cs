@@ -20,7 +20,6 @@ namespace Headless.Hosting;
 /// boundary, not a security boundary; credentials still decide who can reach a store.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessPrefixOptions
 {
     /// <summary>The configuration key the prefix is read from. Value: <c>"Headless:Prefix"</c>.</summary>

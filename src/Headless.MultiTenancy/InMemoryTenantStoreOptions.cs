@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.MultiTenancy;
 
 /// <summary>Seed data for the in-memory <see cref="ITenantStore"/>.</summary>
-[PublicAPI]
 public sealed class InMemoryTenantStoreOptions
 {
     /// <summary>

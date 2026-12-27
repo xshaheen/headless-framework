@@ -45,7 +45,6 @@ internal abstract class MessageContractBuilder
 /// Headless.
 /// </remarks>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IMessageContractBuilder<TMessage>
     where TMessage : class
 {
@@ -86,17 +85,16 @@ public interface IMessageContractBuilder<TMessage>
     /// <summary>Configures settings of the message's Bus route only.</summary>
     /// <param name="configure">Changes the Bus route settings.</param>
     /// <returns>This builder, for chaining.</returns>
-    IMessageContractBuilder<TMessage> OnBus([InstantHandle] Action<IBusContractBuilder<TMessage>> configure);
+    IMessageContractBuilder<TMessage> OnBus(Action<IBusContractBuilder<TMessage>> configure);
 
     /// <summary>Configures settings of the message's Queue route only.</summary>
     /// <param name="configure">Changes the Queue route settings.</param>
     /// <returns>This builder, for chaining.</returns>
-    IMessageContractBuilder<TMessage> OnQueue([InstantHandle] Action<IQueueContractBuilder<TMessage>> configure);
+    IMessageContractBuilder<TMessage> OnQueue(Action<IQueueContractBuilder<TMessage>> configure);
 }
 
 /// <summary>Configures the Bus route of one message contract.</summary>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IBusContractBuilder<TMessage>
     where TMessage : class
 {
@@ -125,7 +123,6 @@ public interface IBusContractBuilder<TMessage>
 
 /// <summary>Configures the Queue route of one message contract.</summary>
 /// <typeparam name="TMessage">The message type the contract describes.</typeparam>
-[PublicAPI]
 public interface IQueueContractBuilder<TMessage>
     where TMessage : class
 {

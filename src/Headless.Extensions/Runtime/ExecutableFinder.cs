@@ -3,7 +3,6 @@
 namespace Headless;
 
 /// <summary>Resolves the absolute path of an executable by searching the <c>PATH</c> environment variable.</summary>
-[PublicAPI]
 public static class ExecutableFinder
 {
     /// <summary>

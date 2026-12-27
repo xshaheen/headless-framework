@@ -16,7 +16,6 @@ namespace Headless.Hosting;
 /// </remarks>
 /// <param name="logger">Logs each failed attempt.</param>
 /// <param name="retryClock">The back-off's clock; <see langword="null"/> means <see cref="TimeProvider.System"/>.</param>
-[PublicAPI]
 public abstract partial class DefinitionStoreSeeder(ILogger logger, TimeProvider? retryClock = null) : ISeeder
 {
     /// <summary>How many times a failed save is retried after the first attempt.</summary>

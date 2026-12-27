@@ -3,7 +3,6 @@
 namespace Tests.Capabilities;
 
 /// <summary>Declares whether a transport conformance scenario has executable broker-backed evidence.</summary>
-[PublicAPI]
 public enum ConformanceStatus
 {
     Supported,
@@ -12,7 +11,6 @@ public enum ConformanceStatus
 }
 
 /// <summary>Describes the evidence status for one provider conformance scenario.</summary>
-[PublicAPI]
 public sealed record ConformanceSupport(ConformanceStatus Status, string? Rationale, string? IssueUrl)
 {
     public static ConformanceSupport Supported { get; } = new(ConformanceStatus.Supported, null, null);

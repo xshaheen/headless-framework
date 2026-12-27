@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// Provides <see cref="ICache"/> extension methods that use the cache instance
 /// <see cref="ICache.DefaultEntryOptions"/> instead of per-call <see cref="CacheEntryOptions"/>.
 /// </summary>
-[PublicAPI]
 public static class CacheDefaultEntryExtensions
 {
     /// <summary>

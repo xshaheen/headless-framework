@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.DataProtection;
 
 /// <summary>Options for <c>PersistKeysToBlobStorage</c>: where the data-protection key ring is stored.</summary>
-[PublicAPI]
 public sealed class BlobStorageDataProtectionOptions
 {
     /// <summary>The container used when <see cref="ContainerName"/> is not set.</summary>

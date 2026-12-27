@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// stored row unchanged, so an operator can tell why nothing happened without parsing an exception. The zero value is
 /// a refusal, so an uninitialized outcome never reads as a successful requeue.
 /// </summary>
-[PublicAPI]
 public enum JobRequeueOutcome
 {
     /// <summary>No row has the requested identifier.</summary>

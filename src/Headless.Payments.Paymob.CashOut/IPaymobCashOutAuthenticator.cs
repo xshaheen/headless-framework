@@ -24,7 +24,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// </para>
 /// <para>Register with <c>SetupPaymobCashOut.AddPaymobCashOut</c>, which registers this as a singleton.</para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashOutAuthenticator
 {
     /// <summary>

@@ -19,7 +19,6 @@ namespace Headless.Primitives;
 /// request the same way.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public closed record Error
 {
     /// <summary>
@@ -57,7 +56,7 @@ public closed record Error
     /// <summary>Creates a conflict with the standard <c>g:conflict</c> code.</summary>
     /// <param name="message">What conflicts. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 409.</returns>
-    public static ConflictError Conflict([LocalizationRequired] string message)
+    public static ConflictError Conflict(string message)
     {
         return new ConflictError(CommonErrorCodes.Conflict, message);
     }
@@ -66,7 +65,7 @@ public closed record Error
     /// <param name="code">The machine-readable code of the broken rule.</param>
     /// <param name="message">What conflicts. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 409.</returns>
-    public static ConflictError Conflict(string code, [LocalizationRequired] string message)
+    public static ConflictError Conflict(string code, string message)
     {
         return new ConflictError(code, message);
     }
@@ -103,7 +102,7 @@ public closed record Error
     /// <summary>Creates the error for a caller who may not do this, with the standard <c>g:forbidden</c> code.</summary>
     /// <param name="message">Why it is not permitted. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 403.</returns>
-    public static ForbiddenError Forbidden([LocalizationRequired] string message)
+    public static ForbiddenError Forbidden(string message)
     {
         return new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, message));
     }
@@ -121,10 +120,7 @@ public closed record Error
     /// <param name="message">The reason. The response shows it to the client.</param>
     /// <param name="code">The machine-readable code.</param>
     /// <returns>The error, which answers HTTP 401.</returns>
-    public static UnauthenticatedError Unauthenticated(
-        [LocalizationRequired] string message,
-        string code = CommonErrorCodes.Unauthenticated
-    )
+    public static UnauthenticatedError Unauthenticated(string message, string code = CommonErrorCodes.Unauthenticated)
     {
         return new UnauthenticatedError(new ErrorDescriptor(code, message));
     }
@@ -143,7 +139,7 @@ public closed record Error
     /// <param name="code">The machine-readable code.</param>
     /// <returns>The error, which answers HTTP 412.</returns>
     public static PreconditionFailedError PreconditionFailed(
-        [LocalizationRequired] string message,
+        string message,
         string code = CommonErrorCodes.PreconditionFailed
     )
     {
@@ -263,13 +259,11 @@ public closed record Error
 /// Over HTTP a custom error answers 409 unless the application maps its type to another status through the problem
 /// details options.
 /// </remarks>
-[PublicAPI]
 public abstract record CustomError : Error;
 
 /// <summary>
 /// The requested resource was not found.
 /// </summary>
-[PublicAPI]
 public sealed record NotFoundError : Error
 {
     /// <summary>The logical name of the entity that could not be found.</summary>
@@ -300,7 +294,6 @@ public sealed record NotFoundError : Error
 /// <summary>
 /// Caller is not authenticated.
 /// </summary>
-[PublicAPI]
 public sealed record UnauthenticatedError : Error
 {
     /// <summary>
@@ -349,7 +342,6 @@ public sealed record UnauthenticatedError : Error
 /// <summary>
 /// Operation not permitted for current user/context.
 /// </summary>
-[PublicAPI]
 public sealed record ForbiddenError : Error
 {
     /// <summary>Initializes a forbidden error carrying a structured descriptor.</summary>
@@ -392,7 +384,6 @@ public sealed record ForbiddenError : Error
 /// <summary>
 /// Business rule conflict (duplicate, invalid state, etc.).
 /// </summary>
-[PublicAPI]
 public sealed record ConflictError : Error
 {
     /// <summary>Initializes a conflict from a code and message.</summary>
@@ -448,7 +439,6 @@ public sealed record ConflictError : Error
 /// A precondition the request sent evaluated to false (for example a stale <c>If-Match</c> tag or
 /// <c>If-None-Match: *</c> on an existing resource). Maps to HTTP 412 Precondition Failed.
 /// </summary>
-[PublicAPI]
 public sealed record PreconditionFailedError : Error
 {
     /// <summary>Cached singleton instance for the standard <c>g:precondition_failed</c> failure.</summary>
@@ -496,7 +486,6 @@ public sealed record PreconditionFailedError : Error
 /// The caller spent a rate or attempt budget and must wait before trying again. Maps to HTTP 429 Too Many Requests
 /// with a <c>Retry-After</c> header.
 /// </summary>
-[PublicAPI]
 public sealed record RateLimitedError : Error
 {
     /// <summary>Initializes a rate-limited error with the wait duration and an optional descriptor.</summary>
@@ -568,7 +557,6 @@ public sealed record RateLimitedError : Error
 /// A dependency the request needs cannot answer now, so the same request can succeed once it recovers. Maps to
 /// HTTP 503 Service Unavailable with <c>Cache-Control: no-store</c>.
 /// </summary>
-[PublicAPI]
 public sealed record UnavailableError : Error
 {
     /// <summary>Cached singleton instance for the generic 503 failure without a descriptor or retry delay.</summary>
@@ -622,7 +610,6 @@ public sealed record UnavailableError : Error
 /// <summary>
 /// Input validation failed. Contains field-level errors.
 /// </summary>
-[PublicAPI]
 public sealed record ValidationError : Error
 {
     /// <summary>The field-level descriptors, keyed by field name.</summary>

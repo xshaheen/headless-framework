@@ -94,7 +94,6 @@ public sealed class FeatureDefinitionManagerTests(FeaturesTestFixture fixture) :
         definition.IsVisibleToClients.Should().Be(existDefinition.IsVisibleToClients);
     }
 
-    [UsedImplicitly]
     private sealed class FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)

@@ -15,7 +15,6 @@ namespace Headless.Caching;
 /// share one copy with its replicas. Delivery is at most once, so each time the subscription is established the consumer
 /// has the listeners flush every hybrid's L1 instead of trusting entries whose invalidation may never have arrived.
 /// </remarks>
-[PublicAPI]
 [BusConsumer(Identity, EveryInstance = true)]
 public sealed class HybridCacheInvalidationConsumer(IEnumerable<IHybridCacheInvalidationListener> listeners)
     : IConsume<CacheInvalidationMessage>,

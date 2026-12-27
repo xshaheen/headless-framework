@@ -16,7 +16,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: separate static holders per extended type to satisfy CA1708.
 
 /// <summary>Authorization policy builder extensions for step-up authentication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationPolicyBuilderExtensions
 {
     extension(AuthorizationPolicyBuilder builder)
@@ -60,7 +59,6 @@ public static class HeadlessAuthenticationPolicyBuilderExtensions
 }
 
 /// <summary>Minimal API endpoint convention extensions for step-up authentication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationEndpointConventionExtensions
 {
     extension<TBuilder>(TBuilder builder)
@@ -106,7 +104,6 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
 }
 
 /// <summary>Endpoint route builder extensions for JWKS publication.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
 {
     extension(IEndpointRouteBuilder endpoints)
@@ -144,7 +141,6 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
 }
 
 /// <summary><see cref="ClaimsPrincipal"/> extensions for reading Headless session and RFC 8693 actor claims.</summary>
-[PublicAPI]
 public static class HeadlessAuthenticationPrincipalExtensions
 {
     extension(ClaimsPrincipal principal)

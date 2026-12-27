@@ -10,7 +10,6 @@ namespace Headless.Settings;
 public sealed class SettingDefinitionRecord : AggregateRoot<Guid>, IHasExtraProperties
 {
     /// <summary>Parameterless constructor for ORM/serializer use only.</summary>
-    [UsedImplicitly]
     private SettingDefinitionRecord()
     {
         Name = null!;

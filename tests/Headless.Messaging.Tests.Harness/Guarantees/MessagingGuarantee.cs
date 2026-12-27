@@ -5,7 +5,6 @@ using Tests.Capabilities;
 namespace Tests.Guarantees;
 
 /// <summary>The behavior area a guarantee belongs to.</summary>
-[PublicAPI]
 public enum GuaranteeArea
 {
     Publish,
@@ -28,7 +27,6 @@ public enum GuaranteeArea
 }
 
 /// <summary>Where a guarantee stands in its lifecycle: no test yet, bound to a passing test, or quarantined.</summary>
-[PublicAPI]
 public enum GuaranteeStatus
 {
     /// <summary>At least one bound test or supported manifest scenario proves it.</summary>
@@ -50,7 +48,6 @@ public enum GuaranteeStatus
 /// its evidence.
 /// </param>
 /// <param name="Status">The lifecycle state.</param>
-[PublicAPI]
 public sealed record MessagingGuarantee(
     string Id,
     GuaranteeArea Area,
@@ -73,7 +70,6 @@ public sealed record MessagingGuarantee(
 }
 
 /// <summary>The catalogue of critical messaging guarantees and their evidence state.</summary>
-[PublicAPI]
 public static class MessagingGuarantees
 {
     public static IReadOnlyList<MessagingGuarantee> All { get; } =

@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Search;
 
 /// <summary>Chooses PostgreSQL as the search provider.</summary>
-[PublicAPI]
 public static class SetupSearchPostgreSql
 {
     extension(HeadlessSearchSetupBuilder setup)

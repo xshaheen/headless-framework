@@ -9,7 +9,6 @@ namespace Headless.Reflection;
 /// Helpers for inspecting types: primitive detection, <see cref="Func{TResult}"/> detection, default-value
 /// construction, nullable unwrapping, and assembly type scanning.
 /// </summary>
-[PublicAPI]
 public static class TypeHelper
 {
     /// <summary>

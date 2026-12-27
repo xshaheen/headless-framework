@@ -10,7 +10,6 @@ namespace Headless.Tabular;
 /// visibility, workbook defined names, list data validations, merged cells, declarative styles, auto-estimated column
 /// widths, custom row heights, and explicit opt-in formula cells.
 /// </summary>
-[PublicAPI]
 public interface IXlsxWorkbookWriter
 {
     /// <summary>Writes <paramref name="workbook" /> into <paramref name="destination" /> (including non-seekable HTTP streams).</summary>
@@ -22,7 +21,6 @@ public interface IXlsxWorkbookWriter
 }
 
 /// <summary>Declarative description of a multi-sheet <c>.xlsx</c> workbook.</summary>
-[PublicAPI]
 public sealed record XlsxWorkbookDocument
 {
     /// <summary>Ordered worksheets to write into the workbook. Must contain at least one visible worksheet.</summary>
@@ -36,7 +34,6 @@ public sealed record XlsxWorkbookDocument
 }
 
 /// <summary>Worksheet visibility state in OOXML (<c>sheet/@state</c>).</summary>
-[PublicAPI]
 public enum XlsxWorksheetVisibility
 {
     /// <summary>Normal visible worksheet.</summary>
@@ -50,7 +47,6 @@ public enum XlsxWorksheetVisibility
 }
 
 /// <summary>Horizontal alignment in an <c>.xlsx</c> cell style.</summary>
-[PublicAPI]
 public enum XlsxHorizontalAlignment
 {
     /// <summary>Excel default alignment for the cell's data type.</summary>
@@ -67,7 +63,6 @@ public enum XlsxHorizontalAlignment
 }
 
 /// <summary>Vertical alignment in an <c>.xlsx</c> cell style.</summary>
-[PublicAPI]
 public enum XlsxVerticalAlignment
 {
     /// <summary>Bottom-aligned (Excel default).</summary>
@@ -81,7 +76,6 @@ public enum XlsxVerticalAlignment
 }
 
 /// <summary>Declarative definition of a single worksheet inside an <see cref="XlsxWorkbookDocument" />.</summary>
-[PublicAPI]
 public sealed record XlsxWorksheetDefinition
 {
     /// <summary>Worksheet tab name (1 to 31 characters, excluding <c>: \ / ? * [ ]</c>, control characters, leading/trailing apostrophes, and reserved <c>History</c>).</summary>
@@ -125,7 +119,6 @@ public sealed record XlsxWorksheetDefinition
 }
 
 /// <summary>Column formatting and width configuration for a worksheet.</summary>
-[PublicAPI]
 public sealed record XlsxColumnDefinition
 {
     /// <summary>Optional explicit Excel column width in character units, from 0.01 to 255. Overrides auto-fit when set.</summary>
@@ -145,7 +138,6 @@ public sealed record XlsxColumnDefinition
 }
 
 /// <summary>Row definition in an <see cref="XlsxWorksheetDefinition" />.</summary>
-[PublicAPI]
 public sealed record XlsxRowDefinition
 {
     /// <summary>Ordered cells in the row (column 1 = index 0).</summary>
@@ -185,7 +177,6 @@ public sealed record XlsxRowDefinition
 }
 
 /// <summary>Single cell inside an <see cref="XlsxRowDefinition" />.</summary>
-[PublicAPI]
 public sealed record XlsxCellDefinition
 {
     /// <summary>Typed value (or opt-in <see cref="TabularCellValue.Formula" />).</summary>
@@ -199,7 +190,6 @@ public sealed record XlsxCellDefinition
 }
 
 /// <summary>Declarative, value-equatable cell style deduplicated into <c>xl/styles.xml</c>.</summary>
-[PublicAPI]
 public sealed record XlsxCellStyle
 {
     /// <summary>Bold font weight.</summary>
@@ -243,12 +233,10 @@ public sealed record XlsxCellStyle
 /// A rectangular merged cell range inside a worksheet (1-based inclusive row and column indices). A range of one
 /// cell has nothing to merge and is left out of the file.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct XlsxMergedRange(int StartRow, int StartColumn, int EndRow, int EndColumn);
 
 /// <summary>Worksheet list data validation (<c>&lt;dataValidation type="list"&gt;</c>) for Excel dropdowns.</summary>
-[PublicAPI]
 public sealed record XlsxDataValidation
 {
     /// <summary>
@@ -284,7 +272,6 @@ public sealed record XlsxDataValidation
 }
 
 /// <summary>Workbook-level defined name (<c>&lt;definedNames&gt;&lt;definedName&gt;</c>).</summary>
-[PublicAPI]
 public sealed record XlsxDefinedName
 {
     /// <summary>Valid Excel defined name identifier (for example, <c>"Lookup_Categories"</c>).</summary>

@@ -7,7 +7,6 @@ using Renci.SshNet;
 namespace Headless.Blobs.SshNet;
 
 /// <summary>Configuration for the SFTP blob storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(PrivateKey)])]
 public sealed class SshBlobStorageOptions
 {

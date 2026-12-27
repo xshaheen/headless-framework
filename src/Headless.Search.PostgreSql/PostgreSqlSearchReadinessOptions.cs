@@ -9,7 +9,6 @@ namespace Headless.Search.PostgreSql;
 /// Configures what PostgreSQL search readiness checks verify: <c>pg_trgm</c> UTF-8 trigram support and any SQL
 /// normalization functions the application depends on.
 /// </summary>
-[PublicAPI]
 public sealed class PostgreSqlSearchReadinessOptions
 {
     private readonly List<PostgreSqlSearchFunctionProbe> _functions = [];

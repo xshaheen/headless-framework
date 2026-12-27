@@ -15,7 +15,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// Maps Arabic search into an EF Core model on PostgreSQL: the query function, and stored search keys with their
 /// trigram indexes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessArabicSearchModelBuilderExtensions
 {
     private const string _VersionAnnotation = "Headless:ArabicSearch:Version";

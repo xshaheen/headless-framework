@@ -6,7 +6,6 @@ namespace Headless.Jobs.Testing;
 /// One recorded execution attempt observed by <see cref="JobWorkflowTestHarness"/>, whether handled by a registered
 /// job handler or intercepted by a harness stub.
 /// </summary>
-[PublicAPI]
 public sealed record JobWorkflowInvocation
 {
     /// <summary>Identifier of the executing time job or cron occurrence row.</summary>

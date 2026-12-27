@@ -54,7 +54,6 @@ namespace Headless.Threading;
 /// </code>
 /// </remarks>
 /// <seealso href="https://stackoverflow.com/questions/31138179/asynchronous-locking-based-on-a-key"/>
-[PublicAPI]
 public sealed class KeyedAsyncLock : IDisposable
 {
     // Power-of-two near ProcessorCount, clamped to [8, 64].
@@ -104,7 +103,6 @@ public sealed class KeyedAsyncLock : IDisposable
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is empty.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled before the lock is acquired.</exception>
-    [MustDisposeResource]
     public ValueTask<Releaser> LockAsync(string key, CancellationToken cancellationToken = default)
     {
         if (!_TryGetEntry(key, out var entry, out var failure))
@@ -154,7 +152,6 @@ public sealed class KeyedAsyncLock : IDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> is empty.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
-    [MustDisposeResource]
     public Releaser? TryLock(string key)
     {
         Argument.IsNotNullOrEmpty(key);
@@ -189,7 +186,6 @@ public sealed class KeyedAsyncLock : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="timeout"/> is not positive and is not <see cref="Timeout.InfiniteTimeSpan"/>.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when this lock has already been disposed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled before the lock is acquired.</exception>
-    [MustDisposeResource]
     public ValueTask<Releaser?> LockAsync(
         string key,
         TimeSpan timeout,

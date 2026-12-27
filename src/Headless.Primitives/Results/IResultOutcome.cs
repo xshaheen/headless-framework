@@ -14,7 +14,6 @@ namespace Headless.Primitives;
 /// inside a tuple, a record, an MVC action result, or one of ASP.NET Core's own HTTP results, <c>Results&lt;...&gt;</c>
 /// included, is not seen.
 /// </remarks>
-[PublicAPI]
 public interface IResultOutcome
 {
     /// <summary><see langword="true"/> when the operation succeeded.</summary>

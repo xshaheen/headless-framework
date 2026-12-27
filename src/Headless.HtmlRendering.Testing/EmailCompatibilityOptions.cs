@@ -5,7 +5,6 @@ namespace Headless.HtmlRendering.Testing;
 /// <summary>
 /// Options controlling which checks <see cref="EmailCompatibilityValidator.Validate"/> enforces.
 /// </summary>
-[PublicAPI]
 public sealed record EmailCompatibilityOptions
 {
     /// <summary>Gets the shared default compatibility validation options.</summary>
@@ -57,7 +56,6 @@ public sealed record EmailCompatibilityOptions
 /// <summary>
 /// Severity level for an issue reported by <see cref="EmailCompatibilityValidator"/>.
 /// </summary>
-[PublicAPI]
 public enum EmailCompatibilitySeverity
 {
     /// <summary>A portability or accessibility warning that may degrade rendering in some email clients.</summary>
@@ -70,7 +68,6 @@ public enum EmailCompatibilitySeverity
 /// <summary>
 /// A single compatibility finding reported by <see cref="EmailCompatibilityValidator.Validate"/>.
 /// </summary>
-[PublicAPI]
 public sealed record EmailCompatibilityIssue
 {
     /// <summary>Gets the stable rule code (for example <c>"EMAIL001"</c>).</summary>

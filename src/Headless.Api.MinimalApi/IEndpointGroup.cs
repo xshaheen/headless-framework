@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// constructed, so a handler takes its services as parameters rather than from a constructor.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IEndpointGroup
 {
     /// <summary>Maps this group's endpoints on <paramref name="endpoints"/>.</summary>

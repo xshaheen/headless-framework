@@ -9,7 +9,6 @@ namespace OpenTelemetry.Trace;
 /// OpenTelemetry tracing registration for the Cloudflare proxy. Lives in the <c>OpenTelemetry.Trace</c> namespace so it
 /// surfaces next to the provider builder without an extra <c>using Headless.Cloudflare</c> import.
 /// </summary>
-[PublicAPI]
 public static class HeadlessCloudflareTracingExtensions
 {
     /// <summary>

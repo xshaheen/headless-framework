@@ -11,7 +11,6 @@ namespace Headless.Coordination;
 /// <see cref="CoordinationOptions"/> and select exactly one backing store provider via a
 /// <c>Use*</c> extension (for example <c>UsePostgreSql</c>, <c>UseRedis</c>, <c>UseSqlServer</c>).
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCoordinationSetupBuilder
 {
     internal HeadlessCoordinationSetupBuilder(IServiceCollection services)

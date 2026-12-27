@@ -11,7 +11,6 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerAuthenticationFixture
     : HeadlessSqlServerFixture,

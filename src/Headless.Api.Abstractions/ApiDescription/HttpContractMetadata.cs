@@ -19,7 +19,6 @@ namespace Headless.Api;
 /// response header) keeps its own description.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HttpContractMetadata
 {
     /// <summary>The request headers the endpoint reads. Default is empty.</summary>

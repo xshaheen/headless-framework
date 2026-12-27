@@ -11,7 +11,6 @@ namespace Headless.Dashboard;
 /// verify that signed calls are addressed to this node. Kubernetes discovery does not register it, because a Service
 /// spreads calls over its pods and names no single node.
 /// </summary>
-[PublicAPI]
 public sealed class CurrentNodeIdentity
 {
     private readonly Func<string?>? _nameProvider;

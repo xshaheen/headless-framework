@@ -22,7 +22,6 @@ namespace System.Linq;
 /// <c>AsNoTracking</c>, or call <c>ReloadAsync</c> on the entry after the lock, to read the locked values.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessRowLockQueryableExtensions
 {
     /// <summary>
@@ -34,7 +33,6 @@ public static class HeadlessRowLockQueryableExtensions
     /// readers, so a <c>ForShare</c> query succeeds beside it.
     /// </remarks>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.Update)]
     public static IQueryable<T> ForUpdate<T>(this IQueryable<T> source)
         where T : class
@@ -55,7 +53,6 @@ public static class HeadlessRowLockQueryableExtensions
     /// <c>Distinct</c>, <c>GroupBy</c>, an aggregate, a split query, raw SQL, a view, or an entity stored in several
     /// tables.
     /// </exception>
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.Update)]
     public static IQueryable<T> ForUpdate<T>(this IQueryable<T> source, [NotParameterized] RowLockWait wait)
         where T : class
@@ -76,7 +73,6 @@ public static class HeadlessRowLockQueryableExtensions
     /// transaction will change the row.
     /// </remarks>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.Share)]
     public static IQueryable<T> ForShare<T>(this IQueryable<T> source)
         where T : class
@@ -86,7 +82,6 @@ public static class HeadlessRowLockQueryableExtensions
 
     /// <summary>Locks the rows against change, as <see cref="ForShare{T}(IQueryable{T})" /> does.</summary>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.Share)]
     public static IQueryable<T> ForShare<T>(this IQueryable<T> source, [NotParameterized] RowLockWait wait)
         where T : class

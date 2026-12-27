@@ -17,7 +17,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Settings;
 
 /// <summary>DI registration entry points for the Headless Settings feature.</summary>
-[PublicAPI]
 public static class SetupSettings
 {
     extension(IServiceCollection services)

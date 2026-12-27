@@ -25,7 +25,6 @@ namespace Headless.Testing;
 /// advances it. Probe exceptions propagate unchanged and end the wait.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class Eventually
 {
     /// <summary>The pause between probes when no interval is given.</summary>

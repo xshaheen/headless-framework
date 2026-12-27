@@ -8,7 +8,6 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Microsoft.EntityFrameworkCore;
 
-[PublicAPI]
 public static class HeadlessMutableEntityTypeExtensions
 {
     /// <summary>

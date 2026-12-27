@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless;
 
 /// <summary>Helpers for inspecting and temporarily overriding the current thread's culture.</summary>
-[PublicAPI]
 public static class CultureHelper
 {
     /// <summary>Gets a value indicating whether the current UI culture is a right-to-left language.</summary>
@@ -23,7 +22,6 @@ public static class CultureHelper
     /// <returns>An <see cref="IDisposable"/> that restores the previously effective cultures when disposed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="culture"/> is <see langword="null"/>.</exception>
     /// <exception cref="CultureNotFoundException">Thrown when <paramref name="culture"/> or <paramref name="uiCulture"/> does not name a supported culture.</exception>
-    [MustDisposeResource]
     public static IDisposable Use(string culture, string? uiCulture = null)
     {
         Argument.IsNotNull(culture);
@@ -44,7 +42,6 @@ public static class CultureHelper
     /// </param>
     /// <returns>An <see cref="IDisposable"/> that restores the previously effective cultures when disposed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="culture"/> is <see langword="null"/>.</exception>
-    [MustDisposeResource]
     public static IDisposable Use(CultureInfo culture, CultureInfo? uiCulture = null)
     {
         Argument.IsNotNull(culture);
@@ -68,7 +65,6 @@ public static class CultureHelper
     /// <param name="culture">Optional formatting culture override; leaves <see cref="CultureInfo.CurrentCulture"/> unchanged when <see langword="null"/>.</param>
     /// <param name="uiCulture">Optional UI culture override; leaves <see cref="CultureInfo.CurrentUICulture"/> unchanged when <see langword="null"/>.</param>
     /// <returns>An <see cref="IDisposable"/> scope to dispose after the work completes, or <see langword="null"/> when no change was needed.</returns>
-    [MustDisposeResource]
     public static IDisposable? UseOverrides(CultureInfo? culture, CultureInfo? uiCulture = null)
     {
         if (culture is null && uiCulture is null)

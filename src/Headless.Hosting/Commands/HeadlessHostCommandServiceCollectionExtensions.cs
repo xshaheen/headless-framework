@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IHostCommand" />s, the verbs of <c>RunHeadlessAsync</c>.</summary>
-[PublicAPI]
 public static class HeadlessHostCommandServiceCollectionExtensions
 {
     extension(IServiceCollection services)

@@ -8,7 +8,6 @@ namespace Headless.Tabular;
 /// Streams CSV and <c>.xlsx</c> exports into <see cref="IBlobStorage" /> with optional size- or row-bounded multi-part
 /// splitting that repeats headers in every part and optionally mints presigned download URLs.
 /// </summary>
-[PublicAPI]
 public interface ITabularBlobExportService
 {
     /// <summary>Streams rows into one or more blobs in <see cref="IBlobStorage" />, repeating headers in every split part.</summary>
@@ -21,7 +20,6 @@ public interface ITabularBlobExportService
 }
 
 /// <summary>Request to stream a tabular export into <see cref="IBlobStorage" />, optionally split into bounded parts.</summary>
-[PublicAPI]
 public sealed record TabularBlobExportRequest
 {
     /// <summary>Target blob container (must already be provisioned).</summary>
@@ -61,7 +59,6 @@ public sealed record TabularBlobExportRequest
 }
 
 /// <summary>Summary of a completed <see cref="ITabularBlobExportService.ExportToBlobsAsync" /> operation.</summary>
-[PublicAPI]
 public sealed record TabularExportResult
 {
     /// <summary>Output format of the exported parts.</summary>
@@ -78,7 +75,6 @@ public sealed record TabularExportResult
 }
 
 /// <summary>One uploaded file part produced by <see cref="ITabularBlobExportService.ExportToBlobsAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularExportPart
 {
     /// <summary>One-based part sequence number.</summary>

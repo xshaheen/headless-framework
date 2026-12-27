@@ -27,7 +27,6 @@ namespace Headless.Permissions;
 /// a permission at runtime. A failure while reading definitions propagates rather than reporting the name as unknown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
 {
     private readonly DefaultAuthorizationPolicyProvider _inner;

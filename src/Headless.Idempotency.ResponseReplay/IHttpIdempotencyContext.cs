@@ -29,7 +29,6 @@ namespace Headless.Idempotency;
 /// is not cached or the handler throws.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IHttpIdempotencyContext
 {
     /// <summary>Gets the raw <c>Idempotency-Key</c> header value the client sent.</summary>

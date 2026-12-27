@@ -15,7 +15,6 @@ namespace Headless.Notifications;
 /// re-dispatching the same natural key creates a new send and late provider delivery webhooks for purged rows return
 /// <see cref="NotificationCallbackOutcome.NotFound"/>.
 /// </remarks>
-[PublicAPI]
 public interface INotificationLedgerRetention
 {
     /// <summary>
@@ -29,7 +28,6 @@ public interface INotificationLedgerRetention
 }
 
 /// <summary>Summary returned by one <see cref="INotificationLedgerRetention.PurgeAsync"/> pass.</summary>
-[PublicAPI]
 public sealed record NotificationRetentionResult
 {
     /// <summary>An empty pass result representing zero deletions and no remaining work.</summary>

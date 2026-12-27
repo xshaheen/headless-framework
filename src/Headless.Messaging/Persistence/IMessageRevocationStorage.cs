@@ -8,7 +8,6 @@ namespace Headless.Messaging.Persistence;
 /// state. A claimed but unreserved row remains revocable.
 /// Missing rows must never be resurrected by reservation or shutdown flush.
 /// </remarks>
-[PublicAPI]
 public interface IMessageRevocationStorage
 {
     /// <summary>Conditionally deletes a scheduled published row and returns the observed outcome.</summary>

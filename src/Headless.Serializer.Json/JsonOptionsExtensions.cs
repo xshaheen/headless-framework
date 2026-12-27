@@ -11,7 +11,6 @@ namespace Headless.Serializer;
 /// consistent with the serializer options, and <see cref="RoundTrip{T}"/>, which shows a value as these options read
 /// it back.
 /// </summary>
-[PublicAPI]
 public static class JsonOptionsExtensions
 {
     /// <summary>Projects the formatting and limit settings of <paramref name="options"/> onto a <see cref="JsonWriterOptions"/>.</summary>
@@ -25,7 +24,6 @@ public static class JsonOptionsExtensions
     /// </remarks>
     /// <param name="options">The serializer options to project.</param>
     /// <returns>A <see cref="JsonWriterOptions"/> mirroring the formatting and depth settings of <paramref name="options"/>.</returns>
-    [Pure]
     public static JsonWriterOptions ToJsonWriterOptions(this JsonSerializerOptions options)
     {
         return new JsonWriterOptions
@@ -48,7 +46,6 @@ public static class JsonOptionsExtensions
     /// </remarks>
     /// <param name="options">The serializer options to project.</param>
     /// <returns>A <see cref="JsonReaderOptions"/> mirroring the reading rules of <paramref name="options"/>.</returns>
-    [Pure]
     public static JsonReaderOptions ToJsonReaderOptions(this JsonSerializerOptions options)
     {
         return new JsonReaderOptions
@@ -70,7 +67,6 @@ public static class JsonOptionsExtensions
     /// <param name="value">The value to write and read back.</param>
     /// <typeparam name="T">The type the value is stored and read as.</typeparam>
     /// <returns>The value read back, or <see langword="null"/> when <paramref name="value"/> writes as JSON <see langword="null"/>.</returns>
-    [Pure]
     [RequiresUnreferencedCode(
         "JSON serialization and deserialization might require types that cannot be statically analyzed."
     )]

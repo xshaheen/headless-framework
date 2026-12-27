@@ -20,7 +20,6 @@ namespace Headless.EntityFramework.Testing;
 /// <param name="matchKinds">
 /// Command kinds eligible for <see cref="Commands"/>. Defaults to <see cref="DbCommandKinds.All"/>.
 /// </param>
-[PublicAPI]
 public sealed class DbCommandRecorderInterceptor(
     Func<DbCommand, bool>? match = null,
     DbCommandKinds matchKinds = DbCommandKinds.All

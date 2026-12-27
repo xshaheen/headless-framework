@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Caching;
 
 /// <summary>DI registration extensions for the Headless <see cref="IOutputCacheStore"/> adapter.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

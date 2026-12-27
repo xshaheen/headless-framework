@@ -20,7 +20,6 @@ namespace Tests;
 /// The EF Core outbox bridge end to end: an integration event an aggregate raises is written to the outbox in the save's
 /// transaction, and the relay sends it through the real broker to its consumer only once that save commits.
 /// </summary>
-[PublicAPI]
 public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
 {
     private static readonly TimeSpan _DeliveryTimeout = TimeSpan.FromSeconds(30);
@@ -153,11 +152,9 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
 }
 
 /// <summary>The integration event the relay suite's aggregate raises.</summary>
-[PublicAPI]
 public sealed record RelayedOrderPlaced(string Marker);
 
 /// <summary>An aggregate that raises <see cref="RelayedOrderPlaced"/> when it is placed.</summary>
-[PublicAPI]
 public sealed class RelayOrder : AggregateRoot, IEntity<Guid>
 {
     public Guid Id { get; private init; } = Guid.NewGuid();
@@ -176,7 +173,6 @@ public sealed class RelayOrder : AggregateRoot, IEntity<Guid>
 }
 
 /// <summary>The application context whose saves the outbox bridge enlists in.</summary>
-[PublicAPI]
 public sealed class RelayDbContext(DbContextOptions<RelayDbContext> options) : HeadlessDbContext(options)
 {
     public DbSet<RelayOrder> Orders => Set<RelayOrder>();

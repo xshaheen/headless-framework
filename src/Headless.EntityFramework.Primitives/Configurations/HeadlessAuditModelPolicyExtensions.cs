@@ -16,7 +16,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// db.Model.GetAuditPolicies(options).Where(p => !p.IsAudited).Should().BeEmpty();
 /// </code>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessAuditModelPolicyExtensions
 {
     /// <summary>Returns the audit policy of every entity type in <paramref name="model"/>, owned types included.</summary>

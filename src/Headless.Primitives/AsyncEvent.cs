@@ -11,7 +11,6 @@ namespace Headless.Primitives;
 /// <param name="sender">The source of the event.</param>
 /// <param name="eventArgs">The event data.</param>
 /// <param name="cancellationToken">A token observed while the handler runs.</param>
-[PublicAPI]
 public delegate ValueTask AsyncEventHandler<in TEvent>(
     object sender,
     TEvent eventArgs,
@@ -27,7 +26,6 @@ public delegate ValueTask AsyncEventHandler<in TEvent>(
 /// returned <see cref="IDisposable"/> (registration identity), so the same delegate can be added more than once and each
 /// registration removed independently. It also implements <see cref="IObservable{T}"/>.
 /// </remarks>
-[PublicAPI]
 public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     where TEvent : EventArgs
 {
@@ -153,7 +151,6 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
 /// <summary>The default <see cref="IAsyncEvent{TEvent}"/> implementation, backed by a copy-on-write registration array.</summary>
 /// <typeparam name="TEvent">The type of event arguments.</typeparam>
 /// <param name="parallelInvoke">Indicates whether <see cref="InvokeAsync"/> invokes handlers in parallel.</param>
-[PublicAPI]
 public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEvent<TEvent>
     where TEvent : EventArgs
 {

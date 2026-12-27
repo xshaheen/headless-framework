@@ -12,7 +12,6 @@ using Headless.Reflection;
 namespace System;
 
 /// <summary>Extension methods for reading metadata (display names, descriptions, and locales) from enum values.</summary>
-[PublicAPI]
 public static class HeadlessEnumExtensions
 {
     private static readonly ConditionalWeakTable<Type, ConcurrentDictionary<ulong, object>> _LocaleCache = [];
@@ -74,7 +73,7 @@ public static class HeadlessEnumExtensions
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumValue"/> is <see langword="null"/>.</exception>
     [RequiresUnreferencedCode("Uses Type.GetMember which is not compatible with trimming.")]
-    [SystemPure, JetBrainsPure, MustUseReturnValue]
+    [SystemPure]
     public static MemberInfo? GetEnumMemberInfo(this Enum enumValue)
     {
         // GetMember returns an empty array for values without a declared field (undefined casts, flag
@@ -93,7 +92,7 @@ public static class HeadlessEnumExtensions
         /// <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public T? GetFirstAttribute<T>()
             where T : Attribute
         {
@@ -108,7 +107,7 @@ public static class HeadlessEnumExtensions
         /// The resolved display name, or <see cref="string.Empty"/> if the enum value is <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string GetDisplayName()
         {
             if (enumValue is null)
@@ -148,7 +147,7 @@ public static class HeadlessEnumExtensions
         /// <see langword="null"/>.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string? GetDescription()
         {
             if (enumValue is null)
@@ -178,7 +177,7 @@ public static class HeadlessEnumExtensions
         /// or the default display name when neither locale is declared.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public string GetLocaleName(string locale, string? fallbackLocale = null)
         {
             return enumValue.GetLocale(locale, fallbackLocale).DisplayName;
@@ -190,7 +189,7 @@ public static class HeadlessEnumExtensions
         /// </summary>
         /// <returns>An <see cref="AllLocaleValue{T}"/> holding the default value and every declared locale entry.</returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public AllLocaleValue<T> GetAllLocales()
         {
             Argument.IsNotNull(enumValue);
@@ -241,7 +240,7 @@ public static class HeadlessEnumExtensions
         /// when it has a non-empty display name, or the default value when neither locale is declared.
         /// </returns>
         [RequiresUnreferencedCode("Uses reflection to get attributes which is not compatible with trimming.")]
-        [SystemPure, JetBrainsPure, MustUseReturnValue]
+        [SystemPure]
         public EnumLocale<T> GetLocale(string locale, string? fallbackLocale = null)
         {
             var (defaultValue, locales) = enumValue.GetAllLocales();

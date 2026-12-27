@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Fencing;
 
 /// <summary>Registers fenced leases.</summary>
-[PublicAPI]
 public static class SetupFencing
 {
     extension(IServiceCollection services)

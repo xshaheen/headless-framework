@@ -11,7 +11,6 @@ namespace Headless.Sms.Vodafone;
 /// <see cref="Password"/>, and a per-request HMAC-SHA256 signature derived from <see cref="SecureHash"/>.
 /// The signature covers the account id, password, sender name, recipient MSISDN, and SMS text.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class VodafoneSmsOptions
 {
@@ -40,7 +39,6 @@ public sealed class VodafoneSmsOptions
     public required string SecureHash { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed class VodafoneSmsOptionsValidator : AbstractValidator<VodafoneSmsOptions>
 {
     public VodafoneSmsOptionsValidator()

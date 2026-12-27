@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Outcome of verifying a credential. Verifiers never mint sessions or tokens.</summary>
-[PublicAPI]
 public sealed record CredentialVerificationResult
 {
     /// <summary>Gets whether credential verification succeeded.</summary>

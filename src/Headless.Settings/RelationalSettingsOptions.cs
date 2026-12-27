@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Settings;
 
 /// <summary>Connection and command options every relational settings storage provider shares.</summary>
-[PublicAPI]
 public abstract class RelationalSettingsOptions
 {
     /// <summary>Gets or sets the connection string used to open connections for DDL and DML operations. Required.</summary>

@@ -23,7 +23,6 @@ namespace Tests;
 /// caller keeps the host's own cadence, so the recovery is also held to that window at the pace an application runs.
 /// The host's <see cref="ILoggerFactory"/> must be the default one, because the scenario listens on it for the report.
 /// </remarks>
-[PublicAPI]
 public static class StartBeforeProvisioningScenario
 {
     /// <summary>The event the consumer register logs when a subscription's broker objects are missing.</summary>

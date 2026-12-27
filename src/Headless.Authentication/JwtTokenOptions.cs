@@ -10,7 +10,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Validator and nested key config live alongside JwtTokenOptions by repository convention.
 
 /// <summary>Key material kind for JWT signing and verification.</summary>
-[PublicAPI]
 public enum JwtSigningKeyKind
 {
     /// <summary>Symmetric HMAC secret (<c>HS256</c>, <c>HS384</c>, <c>HS512</c>). Never exported in JWKS.</summary>
@@ -24,7 +23,6 @@ public enum JwtSigningKeyKind
 }
 
 /// <summary>One signing/verification key entry in the JWT key ring.</summary>
-[PublicAPI]
 public sealed class JwtSigningKeyOptions
 {
     /// <summary>Unique key identifier (<c>kid</c> JWT header and JWKS entry).</summary>
@@ -44,7 +42,6 @@ public sealed class JwtSigningKeyOptions
 }
 
 /// <summary>Configures JWT access-token issuance, signing key ring, and JWKS publication.</summary>
-[PublicAPI]
 public sealed class JwtTokenOptions
 {
     /// <summary>RFC 9068 access-token <c>typ</c> header value (<c>at+jwt</c>).</summary>

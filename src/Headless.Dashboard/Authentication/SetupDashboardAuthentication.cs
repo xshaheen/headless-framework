@@ -27,7 +27,6 @@ namespace Headless.Dashboard;
 /// names the host-mode session: the cookie scheme <c>{name}.Session</c> and the policies <c>{name}.View</c> and
 /// <c>{name}.Operate</c>, which require a session whose user passes the host's view and operate policies.
 /// </remarks>
-[PublicAPI]
 public static class SetupDashboardAuthentication
 {
     extension(IServiceCollection services)

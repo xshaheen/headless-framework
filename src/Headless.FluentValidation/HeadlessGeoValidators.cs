@@ -6,7 +6,6 @@ using Headless.Validators;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for geographic coordinate values.</summary>
-[PublicAPI]
 public static class HeadlessGeoValidators
 {
     /// <summary>Validates that the value is a valid latitude in the range [-90, 90].</summary>

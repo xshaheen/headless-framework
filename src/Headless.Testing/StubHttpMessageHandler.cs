@@ -12,7 +12,6 @@ namespace Headless.Testing;
 /// request (including headers and buffered body before disposal) and responds through a caller-supplied delegate,
 /// canned response, exception factory, or scripted response sequence.
 /// </summary>
-[PublicAPI]
 public sealed class StubHttpMessageHandler : HttpMessageHandler
 {
     private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;

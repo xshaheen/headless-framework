@@ -16,7 +16,6 @@ namespace Headless.Checks;
 /// formatted with <see cref="CultureInfo.InvariantCulture"/>, like the default messages of <see cref="Argument"/>
 /// and <see cref="Ensure"/>, so it does not change with the thread culture.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 [InterpolatedStringHandler]
 public ref struct TrueCheckInterpolatedStringHandler

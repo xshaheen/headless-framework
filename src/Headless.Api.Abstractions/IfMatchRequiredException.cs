@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// <see cref="IfMatchContextExtensions.GetRequiredEntityTag(IIfMatchContext)"/> throws it, so an endpoint can read
 /// the required version in one call. The message stays in server logs and never reaches the response.
 /// </remarks>
-[PublicAPI]
 public sealed class IfMatchRequiredException : Exception
 {
     /// <summary>Initializes a new instance of <see cref="IfMatchRequiredException"/> with the default message.</summary>

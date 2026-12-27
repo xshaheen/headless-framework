@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Application-facing extension methods over <see cref="IHtmlRenderer"/> providing typed model binding and default
 /// parameter overloads.
 /// </summary>
-[PublicAPI]
 public static class HtmlRendererExtensions
 {
     extension(IHtmlRenderer renderer)

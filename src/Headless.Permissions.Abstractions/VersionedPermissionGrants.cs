@@ -14,5 +14,4 @@ namespace Headless.Permissions;
 /// An opaque token that changes whenever a record of the group is granted, prohibited, or cleared for this target in
 /// the current tenant. Use it as an HTTP entity tag.
 /// </param>
-[PublicAPI]
 public sealed record VersionedPermissionGrants(IReadOnlyDictionary<string, bool?> Grants, string Version);

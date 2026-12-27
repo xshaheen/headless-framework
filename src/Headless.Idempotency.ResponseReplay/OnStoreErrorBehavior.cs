@@ -11,7 +11,6 @@ namespace Headless.Idempotency;
 /// whatever this setting says: the client already has its response, and throwing would only surface a 500 it never
 /// sees.
 /// </remarks>
-[PublicAPI]
 public enum OnStoreErrorBehavior
 {
     /// <summary>

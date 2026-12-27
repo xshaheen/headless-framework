@@ -9,5 +9,4 @@ namespace Headless.Context;
 /// <param name="CausationId">
 /// The identifier of the object whose work is running: a job run id, or a received message's storage id.
 /// </param>
-[PublicAPI]
 public sealed record CausalContext(string CorrelationId, string CausationId);

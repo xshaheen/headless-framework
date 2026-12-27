@@ -6,7 +6,6 @@ namespace Tests.Toxiproxy;
 /// A Toxiproxy route in front of a test database, so a test can cut the database connection or drop its replies while
 /// the database keeps running. Disposing the route removes its Toxiproxy container.
 /// </summary>
-[PublicAPI]
 public sealed class ToxiproxyDatabaseRoute : IAsyncDisposable
 {
     private readonly ToxiproxyServer _server;

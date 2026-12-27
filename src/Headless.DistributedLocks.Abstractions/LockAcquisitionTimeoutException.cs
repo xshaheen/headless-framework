@@ -17,7 +17,6 @@ namespace Headless.DistributedLocks;
 /// lock-specific exceptions such as <see cref="LockHandleLostException"/> under the same
 /// base, while keeping lock-acquisition timeouts distinct from generic I/O-style timeouts.
 /// </remarks>
-[PublicAPI]
 public sealed class LockAcquisitionTimeoutException : DistributedLockException, IHasError
 {
     // Validation runs as part of the chained-ctor argument evaluation (left-to-right) so an

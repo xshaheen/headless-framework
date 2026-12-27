@@ -15,7 +15,6 @@ namespace Headless.Jobs;
 /// (<see cref="WorkflowMemberProjection.JoinId"/>) dependencies so a join always undoes before its branches and every
 /// branch undoes before the fan-out parent.
 /// </remarks>
-[PublicAPI]
 public static class JobWorkflowCompensationPlanner
 {
     /// <summary>
@@ -206,7 +205,6 @@ public static class JobWorkflowCompensationPlanner
 }
 
 /// <summary>Result of <see cref="JobWorkflowCompensationPlanner.PlanNextRound"/>.</summary>
-[PublicAPI]
 public sealed record CompensationRoundPlan
 {
     /// <summary>No pending armed descriptors remain; rollback has finished.</summary>

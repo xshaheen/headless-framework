@@ -13,7 +13,6 @@ namespace Headless.Idempotency;
 /// nothing to dispose. The unit's liveness is checked on each call, so a binding kept past the unit's completion
 /// throws on its next call.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkIdempotency
 {
     private readonly IUnitOfWorkIdempotency _idempotency;

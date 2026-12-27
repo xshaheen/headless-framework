@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 /// Drains expired and past-retention authentication sessions and verification challenges in bounded batches using the
 /// configured <c>SessionOptions.Retention</c> and <c>ChallengeOptions.Retention</c> bounds.
 /// </summary>
-[PublicAPI]
 public interface IAuthenticationRetentionPurger
 {
     /// <summary>
@@ -31,7 +30,6 @@ public interface IAuthenticationRetentionPurger
 }
 
 /// <summary>Summary returned by an <see cref="IAuthenticationRetentionPurger"/> pass.</summary>
-[PublicAPI]
 public sealed record AuthenticationRetentionResult
 {
     /// <summary>An empty pass result representing zero deletions and no remaining work.</summary>

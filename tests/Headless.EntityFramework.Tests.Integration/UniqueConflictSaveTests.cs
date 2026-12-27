@@ -229,7 +229,6 @@ public sealed class UniqueConflictDbContext(DbContextOptions<UniqueConflictDbCon
     }
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlUniqueConflictFixture : HeadlessPostgreSqlFixture, IUniqueConflictFixture
 {
     public UniqueConflictDbContext CreateContext()
@@ -245,7 +244,6 @@ public sealed class PostgreSqlUniqueConflictFixture : HeadlessPostgreSqlFixture,
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerUniqueConflictFixture : HeadlessSqlServerFixture, IUniqueConflictFixture
 {
     public UniqueConflictDbContext CreateContext()

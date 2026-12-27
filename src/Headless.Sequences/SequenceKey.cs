@@ -14,6 +14,5 @@ namespace Headless.Sequences;
 /// <param name="TenantId">The owning tenant id, or empty for the host scope.</param>
 /// <param name="Name">The counter name.</param>
 /// <param name="Partition">The partition, or empty for none.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SequenceKey(string TenantId, string Name, string Partition);

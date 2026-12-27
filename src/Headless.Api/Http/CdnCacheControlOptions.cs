@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// </para>
 /// <para>Lifetimes are written in whole seconds; a fraction of a second is dropped.</para>
 /// </remarks>
-[PublicAPI]
 public sealed class CdnCacheControlOptions
 {
     /// <summary>The name of the response header: <c>CDN-Cache-Control</c>.</summary>

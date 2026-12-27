@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore.Migrations.Operations.Builders;
 namespace Microsoft.EntityFrameworkCore.Migrations;
 
 /// <summary>Moves stored Arabic search keys to another rule version in an EF Core migration.</summary>
-[PublicAPI]
 public static class HeadlessArabicSearchMigrationBuilderExtensions
 {
     /// <summary>

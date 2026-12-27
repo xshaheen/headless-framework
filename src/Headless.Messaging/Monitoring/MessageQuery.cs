@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 /// Filter and pagination parameters passed to <see cref="IMonitoringApi.GetMessagesAsync"/>.
 /// All filter properties are optional; omitting them returns all rows of the selected type.
 /// </summary>
-[PublicAPI]
 public sealed class MessageQuery
 {
     /// <summary>Gets or sets whether to query the published or received message table.</summary>

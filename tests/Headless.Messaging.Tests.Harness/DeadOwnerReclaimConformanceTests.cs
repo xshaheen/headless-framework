@@ -28,7 +28,6 @@ namespace Tests;
 /// not copy-pasted per provider (CLAUDE.md harness rule). Only the bridge hosted service is started — the
 /// Bootstrapper and processing servers are left unstarted so no transport is required.
 /// </remarks>
-[PublicAPI]
 public abstract class DeadOwnerReclaimConformanceTests : TestBase
 {
     private static readonly TimeSpan _ReconcileInterval = TimeSpan.FromMilliseconds(100);

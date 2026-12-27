@@ -44,7 +44,6 @@ public sealed class DynamicFeatureDefinitionStoreTests(FeaturesTestFixture fixtu
         groupsAfter[0].Should().BeEquivalentTo(_GroupDefinition);
     }
 
-    [UsedImplicitly]
     private sealed class FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)

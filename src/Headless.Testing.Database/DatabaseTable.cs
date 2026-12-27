@@ -8,7 +8,6 @@ namespace Headless.Testing.Database;
 /// Identifies a database table by optional schema and name. A <see langword="null"/> <see cref="Schema"/> matches
 /// <see cref="Name"/> in every schema.
 /// </summary>
-[PublicAPI]
 public readonly record struct DatabaseTable
 {
     /// <summary>Creates a schema-less table identifier that matches <paramref name="name"/> in every schema.</summary>

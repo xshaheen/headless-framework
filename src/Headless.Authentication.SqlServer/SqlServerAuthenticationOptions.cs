@@ -7,7 +7,6 @@ namespace Headless.Authentication.SqlServer;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures SQL Server storage for Headless authentication challenges, sessions, and TOTP authenticators.</summary>
-[PublicAPI]
 public sealed class SqlServerAuthenticationOptions()
     : RelationalAuthenticationOptions(
         DefaultChallengesTableName,

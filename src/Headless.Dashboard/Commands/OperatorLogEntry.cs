@@ -4,7 +4,6 @@ namespace Headless.Dashboard;
 
 /// <summary>One operator-log entry: who ran which command, through which channel, on what, why, and with what outcome.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record OperatorLogEntry
 {
     /// <summary>Gets when the shell wrote the entry, by the registered <see cref="TimeProvider"/>.</summary>
@@ -71,7 +70,6 @@ public sealed record OperatorLogEntry
 }
 
 /// <summary>What an operator-log entry records.</summary>
-[PublicAPI]
 public enum OperatorLogAction
 {
     /// <summary>A command run over the ids the call named.</summary>

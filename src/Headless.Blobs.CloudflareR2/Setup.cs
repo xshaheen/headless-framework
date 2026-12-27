@@ -19,7 +19,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Blobs;
 
 /// <summary>Extension methods to register the Cloudflare R2 blob storage provider.</summary>
-[PublicAPI]
 public static class SetupCloudflareR2Blob
 {
     extension(HeadlessBlobsSetupBuilder setup)
@@ -296,7 +295,6 @@ public static class SetupCloudflareR2Blob
 }
 
 /// <summary>Extension methods to register the Cloudflare R2 blob storage provider as a named store.</summary>
-[PublicAPI]
 public static class SetupCloudflareR2BlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

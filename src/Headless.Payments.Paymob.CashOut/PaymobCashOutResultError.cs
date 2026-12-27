@@ -9,7 +9,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <param name="StatusCode">The HTTP status Paymob answered with, or <see langword="null"/> when no response arrived.</param>
 /// <param name="Body">The raw response body, when one arrived and was readable. It may carry recipient data.</param>
 /// <param name="Exception">The transport, timeout, or parsing fault behind the outcome, when there was one.</param>
-[PublicAPI]
 public sealed record PaymobCashOutResultError(
     string Message,
     HttpStatusCode? StatusCode = null,

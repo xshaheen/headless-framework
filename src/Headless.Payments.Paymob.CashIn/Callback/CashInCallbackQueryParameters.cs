@@ -14,7 +14,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// <c>IPaymobCashInBroker.Validate(CashInCallbackQueryParameters)</c>, which internally calls
 /// <c>ToConcatenatedString</c> and checks the HMAC.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInCallbackQueryParameters
 {
     [JsonPropertyName("hmac")]

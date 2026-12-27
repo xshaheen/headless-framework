@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: store request envelopes paired with IChallengeStore.
 
 /// <summary>Store-level creation payload with pre-computed HMAC digest and relative lifetime.</summary>
-[PublicAPI]
 public sealed record ChallengeStoreCreateRequest
 {
     public required Guid ChallengeId { get; init; }
@@ -22,7 +21,6 @@ public sealed record ChallengeStoreCreateRequest
 }
 
 /// <summary>Store-level verification payload carrying candidate HMAC digests.</summary>
-[PublicAPI]
 public sealed record ChallengeStoreVerifyRequest
 {
     public required Guid ChallengeId { get; init; }
@@ -36,7 +34,6 @@ public sealed record ChallengeStoreVerifyRequest
 /// Provider contract for durable challenge storage. Implementations evaluate expiry on the store clock and perform
 /// attempt-count increment and consumption atomically.
 /// </summary>
-[PublicAPI]
 public interface IChallengeStore
 {
     /// <summary>Persists a new challenge row and returns its store-clock timestamps.</summary>

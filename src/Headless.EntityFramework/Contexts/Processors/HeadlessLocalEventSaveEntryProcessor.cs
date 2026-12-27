@@ -24,7 +24,6 @@ namespace Headless.EntityFramework;
 /// property changed to avoid spurious update events on concurrency-stamp-only saves.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryProcessor
 {
     private static readonly ConditionalWeakTable<Type, Func<object, object>> _CreatedFactories = [];

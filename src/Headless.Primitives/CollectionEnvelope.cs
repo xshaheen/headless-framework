@@ -12,7 +12,6 @@ namespace Headless.Primitives;
 /// </summary>
 /// <typeparam name="T">The element type of the collection.</typeparam>
 /// <param name="Items">The wrapped collection; never <see langword="null"/>.</param>
-[PublicAPI]
 public sealed record CollectionEnvelope<T>(IReadOnlyCollection<T> Items)
 {
     /// <summary>The wrapped collection; never <see langword="null"/>.</summary>
@@ -75,7 +74,6 @@ public sealed record CollectionEnvelope<T>(IReadOnlyCollection<T> Items)
 }
 
 /// <summary>Non-generic factory helpers for <see cref="CollectionEnvelope{T}"/>.</summary>
-[PublicAPI]
 public static class CollectionEnvelope
 {
     /// <summary>Returns a shared empty <see cref="CollectionEnvelope{T}"/>.</summary>

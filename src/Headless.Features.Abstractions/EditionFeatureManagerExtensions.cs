@@ -3,7 +3,6 @@
 namespace Headless.Features;
 
 /// <summary>Extension members on <see cref="IFeatureManager"/> scoped to the edition provider.</summary>
-[PublicAPI]
 public static class EditionFeatureManagerExtensions
 {
     extension(IFeatureManager featureManager)

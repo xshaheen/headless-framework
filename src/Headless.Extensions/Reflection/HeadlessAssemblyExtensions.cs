@@ -7,7 +7,6 @@ namespace System.Reflection;
 /// <summary>
 /// Extension methods over <see cref="Assembly"/> for reading assembly metadata attributes and enumerating types.
 /// </summary>
-[PublicAPI]
 public static class HeadlessAssemblyExtensions
 {
     #region Assembly Information
@@ -92,7 +91,6 @@ public static class HeadlessAssemblyExtensions
     /// </summary>
     /// <param name="assembly">The assembly to inspect.</param>
     /// <returns>The constructible types. Types that fail to load are silently skipped (see <see cref="GetLoadableTypes"/>).</returns>
-    [MustUseReturnValue]
     [RequiresUnreferencedCode("Gets types from the given assembly - unsafe for trimming")]
     public static IEnumerable<Type> GetConstructibleTypes(this Assembly assembly)
     {
@@ -105,7 +103,6 @@ public static class HeadlessAssemblyExtensions
     /// </summary>
     /// <param name="assembly">The assembly to inspect.</param>
     /// <returns>The successfully loaded types. Types that failed to load (when a <see cref="ReflectionTypeLoadException"/> is raised internally) are excluded.</returns>
-    [MustUseReturnValue]
     [RequiresUnreferencedCode("Gets types from the given assembly - unsafe for trimming")]
     public static Type[] GetLoadableTypes(this Assembly assembly)
     {
@@ -124,7 +121,6 @@ public static class HeadlessAssemblyExtensions
     /// </summary>
     /// <param name="assembly">The assembly to inspect.</param>
     /// <returns>The constructible defined types. Types that fail to load are silently skipped (see <see cref="GetLoadableDefinedTypes"/>).</returns>
-    [MustUseReturnValue]
     [RequiresUnreferencedCode("Gets types from the given assembly - unsafe for trimming")]
     public static IEnumerable<TypeInfo> GetConstructibleDefinedTypes(this Assembly assembly)
     {
@@ -139,7 +135,6 @@ public static class HeadlessAssemblyExtensions
     /// </summary>
     /// <param name="assembly">The assembly to inspect.</param>
     /// <returns>The successfully loaded defined types. Types that failed to load (when a <see cref="ReflectionTypeLoadException"/> is raised internally) are excluded.</returns>
-    [MustUseReturnValue]
     [RequiresUnreferencedCode("Gets types from the given assembly - unsafe for trimming")]
     public static IEnumerable<TypeInfo> GetLoadableDefinedTypes(this Assembly assembly)
     {

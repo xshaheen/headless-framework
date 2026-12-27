@@ -18,7 +18,6 @@ namespace Headless.Coordination;
 /// <summary>
 /// Extension methods on <see cref="IServiceCollection"/> for registering Headless coordination services.
 /// </summary>
-[PublicAPI]
 public static class SetupCoordinationCore
 {
     extension(IServiceCollection services)

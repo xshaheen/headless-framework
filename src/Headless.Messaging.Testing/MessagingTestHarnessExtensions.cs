@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Messaging.Testing;
 
 /// <summary>Extension methods for <see cref="MessagingTestHarness"/>.</summary>
-[PublicAPI]
 public static class MessagingTestHarnessExtensions
 {
     /// <summary>Registers the primary storage inspector without changing the transport or starting a harness.</summary>

@@ -8,7 +8,6 @@ using Headless.Hosting;
 namespace Headless.Notifications;
 
 /// <summary>Configuration options for the Headless notification dispatch layer.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class NotificationsOptions
 {
@@ -144,7 +143,6 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
 }
 
 /// <summary>Storage options shared by relational notification ledger providers.</summary>
-[PublicAPI]
 public sealed class NotificationsStorageOptions
 {
     /// <summary>Gets or sets the relational schema name holding the send ledger table. Defaults to <see cref="HeadlessStorageDefaults.Schema"/>.</summary>

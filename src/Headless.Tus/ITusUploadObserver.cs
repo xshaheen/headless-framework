@@ -33,7 +33,6 @@ namespace Headless.Tus;
 /// compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadObserver
 {
     /// <summary>Called before an upload is removed.</summary>

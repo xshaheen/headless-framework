@@ -19,7 +19,6 @@ namespace Headless.Couchbase.Context;
 /// reflectively wires each <c>IDocumentSet&lt;T&gt;</c> property to its scope and collection. Do not
 /// construct subclasses manually; use <c>IBucketContextProvider</c> instead.
 /// </remarks>
-[PublicAPI]
 public class CouchbaseBucketContext(IBucket bucket, Transactions transactions, ILogger<CouchbaseBucketContext> logger)
     : BucketContext(bucket)
 {

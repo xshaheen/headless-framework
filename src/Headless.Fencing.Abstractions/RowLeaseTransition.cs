@@ -12,7 +12,6 @@ namespace Headless.Fencing;
 /// <param name="Status">What the verb did.</param>
 /// <param name="Next">The lease after the decision; equal to the input when <paramref name="Wrote" /> is false.</param>
 /// <param name="Wrote">Whether the decision changed the lease, so the store must persist <paramref name="Next" />.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct RowLeaseTransition<TStatus>(TStatus Status, RowLeaseSnapshot Next, bool Wrote)
     where TStatus : struct, Enum;

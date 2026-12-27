@@ -14,7 +14,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Tabular;
 
 /// <summary>DI registration entry points for the stateful Headless tabular import pipeline and multi-part blob exports.</summary>
-[PublicAPI]
 public static class SetupHeadlessTabularImports
 {
     extension(IServiceCollection services)

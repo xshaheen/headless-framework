@@ -7,7 +7,6 @@ namespace Headless.Api.Identity;
 /// Inherits all TOTP settings from <see cref="TotpTokenProviderOptions"/> and sets the
 /// default provider name to <c>"EmailConfirmation"</c>.
 /// </summary>
-[PublicAPI]
 public sealed class EmailConfirmationCodeProviderOptions : TotpTokenProviderOptions
 {
     /// <summary>Default provider name (<c>"EmailConfirmation"</c>).</summary>

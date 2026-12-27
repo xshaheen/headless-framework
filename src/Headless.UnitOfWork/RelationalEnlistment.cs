@@ -14,7 +14,6 @@ namespace Headless.UnitOfWork;
 /// is configured for. Every relational store makes the same checks, so they refuse the same units with the same
 /// reasons.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class RelationalEnlistment
 {

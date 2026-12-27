@@ -16,7 +16,6 @@ namespace Headless.OpenApi;
 /// Registers ASP.NET Core OpenAPI documents with the Headless transformers, and configures the shared Headless
 /// enrichment options.
 /// </summary>
-[PublicAPI]
 public static class SetupHeadlessOpenApi
 {
     // Marks the options instances that already carry the transformers; the table does not keep them alive.

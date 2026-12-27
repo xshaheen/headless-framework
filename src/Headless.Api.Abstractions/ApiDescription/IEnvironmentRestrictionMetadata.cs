@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// API documentation reads it to leave the endpoint out of documents generated in an environment where it is not
 /// available: Headless.OpenApi drops such an endpoint before it generates any path or schema.
 /// </remarks>
-[PublicAPI]
 public interface IEnvironmentRestrictionMetadata
 {
     /// <summary>Whether the endpoint serves requests in <paramref name="environment"/>.</summary>

@@ -4,7 +4,6 @@ namespace Headless.Jobs;
 
 /// <summary>The runs whose scheduled time falls in one time bucket, counted per status.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobRunBucket
 {
     /// <summary>Gets the bucket's inclusive start (UTC).</summary>

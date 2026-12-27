@@ -3,7 +3,6 @@
 namespace Headless.Idempotency;
 
 /// <summary>The stored lifecycle state of an idempotency record.</summary>
-[PublicAPI]
 public enum IdempotencyRecordStatus
 {
     /// <summary>

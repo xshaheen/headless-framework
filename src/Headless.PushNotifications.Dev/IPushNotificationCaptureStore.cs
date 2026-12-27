@@ -18,7 +18,6 @@ namespace Headless.PushNotifications;
 /// </para>
 /// <para>All members are thread-safe.</para>
 /// </remarks>
-[PublicAPI]
 public interface IPushNotificationCaptureStore
 {
     /// <summary>Gets the maximum number of notifications the store keeps.</summary>
@@ -63,7 +62,6 @@ public interface IPushNotificationCaptureStore
 }
 
 /// <summary>Filters a <see cref="IPushNotificationCaptureStore.Query"/> call. Every filter left <see langword="null"/> matches all notifications.</summary>
-[PublicAPI]
 public sealed record PushNotificationCaptureQuery
 {
     /// <summary>

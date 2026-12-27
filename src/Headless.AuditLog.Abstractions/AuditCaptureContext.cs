@@ -3,7 +3,6 @@
 namespace Headless.AuditLog;
 
 /// <summary>The ambient values <see cref="IAuditChangeCapture"/> stamps on every entry of one save.</summary>
-[PublicAPI]
 public sealed class AuditCaptureContext
 {
     /// <summary>Gets the current user's ID.</summary>

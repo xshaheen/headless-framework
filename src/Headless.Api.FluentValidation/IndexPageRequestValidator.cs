@@ -15,7 +15,6 @@ internal sealed class IndexPageRequestValidator : AbstractValidator<IndexPageReq
     }
 }
 
-[PublicAPI]
 public static class FluentValidatorIndexPageExtensions
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable page properties, preserving the caller's nullability

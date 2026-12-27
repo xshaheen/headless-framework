@@ -24,7 +24,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request records grow instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardCommandSource
 {
     /// <summary>Gets the commands the module offers.</summary>
@@ -55,7 +54,6 @@ public interface IDashboardCommandSource
 
 /// <summary>A command a module declares: what it acts on and the rules the shell enforces before running it.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCommand
 {
     /// <summary>
@@ -111,7 +109,6 @@ public sealed record DashboardCommand
 }
 
 /// <summary>The permission a command needs.</summary>
-[PublicAPI]
 public enum DashboardCommandPermission
 {
     /// <summary>The module's operate policy, or the command's capability when it names one.</summary>
@@ -122,7 +119,6 @@ public enum DashboardCommandPermission
 }
 
 /// <summary>How an operator confirms a command.</summary>
-[PublicAPI]
 public enum DashboardConfirmation
 {
     /// <summary>The command runs without a confirm step.</summary>
@@ -137,7 +133,6 @@ public enum DashboardConfirmation
 
 /// <summary>The channels a command call arrives through.</summary>
 [Flags]
-[PublicAPI]
 public enum DashboardChannels
 {
     /// <summary>No channel.</summary>
@@ -152,7 +147,6 @@ public enum DashboardChannels
 
 /// <summary>One argument of a command: a small JSON-Schema subset the shell validates and renders as a form field.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCommandArgument
 {
     /// <summary>Gets the argument's name, its key in the request.</summary>
@@ -190,7 +184,6 @@ public sealed record DashboardCommandArgument
 }
 
 /// <summary>The value kind of a command argument, after JSON Schema's <c>type</c>.</summary>
-[PublicAPI]
 public enum DashboardArgumentKind
 {
     /// <summary>A string.</summary>
@@ -221,7 +214,6 @@ public enum DashboardArgumentKind
 
 /// <summary>A request for the commands allowed now on some objects.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardAllowedCommandsRequest
 {
     /// <summary>Gets the objects, all of this module.</summary>
@@ -233,7 +225,6 @@ public sealed record DashboardAllowedCommandsRequest
 
 /// <summary>Whether one command is allowed now on one object.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCommandAvailability
 {
     /// <summary>Gets the object.</summary>
@@ -251,7 +242,6 @@ public sealed record DashboardCommandAvailability
 
 /// <summary>An accepted command call, after the shell enforced its rules.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCommandRequest
 {
     /// <summary>Gets the command's id.</summary>
@@ -276,7 +266,6 @@ public sealed record DashboardCommandRequest
 
 /// <summary>The outcome of a command call: one result per row.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardCommandResult
 {
     /// <summary>Gets one result per row the call named.</summary>
@@ -292,7 +281,6 @@ public sealed record DashboardCommandResult
 
 /// <summary>What a command did to one row.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardRowResult
 {
     /// <summary>Gets the row's id.</summary>
@@ -316,7 +304,6 @@ public sealed record DashboardRowResult
 }
 
 /// <summary>What a command did to one row.</summary>
-[PublicAPI]
 public enum DashboardRowOutcome
 {
     /// <summary>The command changed the row.</summary>

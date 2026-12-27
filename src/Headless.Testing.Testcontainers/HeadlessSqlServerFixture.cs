@@ -37,7 +37,6 @@ namespace Headless.Testing.Testcontainers;
 /// overrides <see cref="DisposeAsyncCore"/> for teardown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessSqlServerFixture : IAsyncLifetime
 {
     private const string _Password = "YourStrong@Passw0rd";

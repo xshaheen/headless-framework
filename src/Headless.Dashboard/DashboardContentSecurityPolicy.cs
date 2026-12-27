@@ -11,7 +11,6 @@ namespace Headless.Dashboard;
 /// so a script source added here does not load a parser-inserted script; module code loads through <c>import()</c>.
 /// The dashboard's policy replaces any CSP header the host sets on the same response.
 /// </remarks>
-[PublicAPI]
 public sealed class DashboardContentSecurityPolicy
 {
     /// <summary>Gets or sets the sources added to <c>script-src</c>.</summary>

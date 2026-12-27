@@ -7,7 +7,6 @@ using Headless.Serializer;
 namespace Headless.Features;
 
 /// <summary>General-purpose extension members on <see cref="IFeatureManager"/>.</summary>
-[PublicAPI]
 public static class FeatureManagerExtensions
 {
     extension(IFeatureManager featureManager)

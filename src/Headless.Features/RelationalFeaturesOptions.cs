@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Features;
 
 /// <summary>Connection and command options every relational features storage provider shares.</summary>
-[PublicAPI]
 public abstract class RelationalFeaturesOptions
 {
     /// <summary>Gets or sets the connection string used to open connections for DDL and DML operations. Required.</summary>

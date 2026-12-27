@@ -68,7 +68,6 @@ public sealed class MigratedTemplateDatabaseTests(MigratedTemplatePostgreSqlFixt
     }
 }
 
-[UsedImplicitly]
 public sealed class MigratedTemplatePostgreSqlFixture : HeadlessPostgreSqlFixture
 {
     // An application keys by the script alone. This fixture also tests the provisioner that builds the template, whose

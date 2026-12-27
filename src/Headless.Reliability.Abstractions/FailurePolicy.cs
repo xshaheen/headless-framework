@@ -30,7 +30,6 @@ namespace Headless.Reliability;
 /// }
 /// </code>
 /// </example>
-[PublicAPI]
 public abstract class FailurePolicy
 {
     /// <summary>Describes the policy on <paramref name="policy"/>.</summary>

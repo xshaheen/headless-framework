@@ -16,7 +16,6 @@ namespace Headless.Hosting;
 /// and throws on the first request that touches the feature. Requirements declared here are collected across
 /// every feature in the host and checked once, before any hosted service starts.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessRequiredServiceExtensions
 {
     extension(IServiceCollection services)

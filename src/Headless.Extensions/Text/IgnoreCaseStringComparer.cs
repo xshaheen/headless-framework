@@ -6,7 +6,6 @@ namespace Headless.Text;
 /// Returns string equality only by symbols ignore a case.
 /// It can be used for comparing camelCase, PascalCase, snake_case, kebab-case identifiers.
 /// </summary>
-[PublicAPI]
 public sealed class IgnoreCaseStringComparer : StringComparer
 {
     /// <summary>A shared, thread-safe instance of <see cref="IgnoreCaseStringComparer"/>.</summary>

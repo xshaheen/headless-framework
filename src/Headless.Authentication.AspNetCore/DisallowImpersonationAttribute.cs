@@ -10,7 +10,6 @@ namespace Headless.Authentication;
 /// Declares that an MVC controller/action or Minimal API handler cannot be invoked by an impersonated session
 /// (any principal carrying an RFC 8693 <c>act</c> claim).
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class DisallowImpersonationAttribute : Attribute, IAuthorizationRequirementData
 {
@@ -19,7 +18,6 @@ public sealed class DisallowImpersonationAttribute : Attribute, IAuthorizationRe
 }
 
 /// <summary>Authorization requirement rejecting any caller carrying an RFC 8693 <c>act</c> impersonation claim.</summary>
-[PublicAPI]
 public sealed class DisallowImpersonationRequirement : IAuthorizationRequirement
 {
     public override string ToString() => nameof(DisallowImpersonationRequirement);

@@ -10,7 +10,6 @@ namespace Microsoft.AspNetCore.Mvc.Testing;
 /// <summary>
 /// Extension methods for <see cref="WebApplicationFactory{TEntryPoint}"/>.
 /// </summary>
-[PublicAPI]
 public static class HeadlessWebApplicationFactoryExtensions
 {
     /// <summary>

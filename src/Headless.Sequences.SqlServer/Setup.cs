@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Sequences;
 
 /// <summary>Chooses SQL Server as the sequences provider.</summary>
-[PublicAPI]
 public static class SetupSequencesSqlServer
 {
     extension(HeadlessSequencesSetupBuilder setup)

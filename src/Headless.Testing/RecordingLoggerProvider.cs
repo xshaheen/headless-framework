@@ -29,7 +29,6 @@ namespace Headless.Testing;
 /// recorded.
 /// </param>
 /// <param name="minLevel">Minimum <see cref="LogLevel"/> to record. Defaults to <see cref="LogLevel.Trace"/>.</param>
-[PublicAPI]
 public sealed class RecordingLoggerProvider(
     Func<string, bool>? categoryFilter = null,
     LogLevel minLevel = LogLevel.Trace

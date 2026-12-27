@@ -7,7 +7,6 @@ namespace Headless.Sequences;
 /// A counter is never used from both entry points: a fast caller that rolls back leaves a gap in a gap-free
 /// counter, and a fast call made while the caller's own unit holds the counter's row lock waits on itself.
 /// </remarks>
-[PublicAPI]
 public enum SequenceMode
 {
     /// <summary>

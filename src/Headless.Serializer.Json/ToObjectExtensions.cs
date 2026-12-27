@@ -11,7 +11,6 @@ namespace Headless.Serializer;
 /// Extension methods that convert loosely-typed values (primitives, enums, and
 /// <c>System.Text.Json</c> node types) to a requested target type.
 /// </summary>
-[PublicAPI]
 public static class ToObjectExtensions
 {
     /// <summary>

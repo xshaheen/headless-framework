@@ -27,7 +27,6 @@ public static class JobMiddlewarePriority
 }
 
 /// <summary>Declares schedule middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Class, AllowMultiple = true)]
 public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobScheduleMiddleware
@@ -43,7 +42,6 @@ public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
 }
 
 /// <summary>Declares execute middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Class, AllowMultiple = true)]
 public sealed class JobExecuteMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobExecuteMiddleware

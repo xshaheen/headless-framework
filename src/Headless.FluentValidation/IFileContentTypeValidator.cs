@@ -12,7 +12,6 @@ namespace Headless.FluentValidation;
 /// The <c>ContentTypes</c> rule for an ASP.NET Core <c>IFormFile</c> in Headless.Api.FluentValidation implements it. Headless.OpenApi writes the types to the multipart encoding of the file part and to its
 /// description.
 /// </remarks>
-[PublicAPI]
 public interface IFileContentTypeValidator : IPropertyValidator
 {
     /// <summary>The accepted media types, compared case-insensitively with the file's declared content type.</summary>

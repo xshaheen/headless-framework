@@ -8,7 +8,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="IEndpointConventionBuilder"/> that set the operation id the API document publishes
 /// for a Minimal API endpoint.
 /// </summary>
-[PublicAPI]
 public static class OperationIdEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

@@ -7,7 +7,6 @@ namespace Headless.Hosting;
 /// to start while one of these rules is triggered, unless the application allows the ID with
 /// <c>services.ConfigureDevelopmentOnlyRules(options =&gt; options.AllowOutsideDevelopment(id))</c>.
 /// </summary>
-[PublicAPI]
 public static class DevelopmentOnlyRules
 {
     /// <summary>

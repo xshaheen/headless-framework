@@ -3,7 +3,6 @@
 namespace Headless.Fencing;
 
 /// <summary>How a grant treats an expired attempt, and what it records about the attempt it starts.</summary>
-[PublicAPI]
 public sealed class LeaseGrantOptions
 {
     /// <summary>

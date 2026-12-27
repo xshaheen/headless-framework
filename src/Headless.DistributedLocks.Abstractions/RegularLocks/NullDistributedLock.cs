@@ -11,7 +11,6 @@ namespace Headless.DistributedLocks;
 /// Single-replica deployments (no contention) work correctly; multi-replica deployments with
 /// storage-based locks enabled should detect this sentinel by type and warn at startup.
 /// </summary>
-[PublicAPI]
 public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullDistributedLock>? logger = null)
     : IDistributedLock
 {

@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IRetentionTarget"/>s and the shared <see cref="IRetentionRunner"/>.</summary>
-[PublicAPI]
 public static class HeadlessRetentionServiceCollectionExtensions
 {
     extension(IServiceCollection services)

@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Configures default and named captcha providers for the application.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCaptchaSetupBuilder
 {
     private readonly HashSet<string> _names = [with(StringComparer.Ordinal)];

@@ -7,7 +7,6 @@ using Headless.Testing.Testcontainers;
 namespace Testcontainers.Redis;
 
 /// <summary>Readiness and destructive reset helpers for a Redis test container.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

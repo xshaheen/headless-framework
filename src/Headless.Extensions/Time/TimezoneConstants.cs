@@ -9,7 +9,6 @@ namespace Headless;
 /// database, and Windows resolves them through ICU, so on Windows they require ICU and fail in NLS or
 /// globalization-invariant mode.
 /// </summary>
-[PublicAPI]
 public static class TimezoneConstants
 {
     /// <summary>IANA time-zone ID for Gaza (<c>Asia/Gaza</c>).</summary>

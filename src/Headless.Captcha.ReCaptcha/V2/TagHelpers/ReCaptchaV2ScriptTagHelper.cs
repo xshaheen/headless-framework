@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Renders the reCAPTCHA v2 API <c>&lt;script&gt;</c> tag.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("recaptcha-script-v2", TagStructure = TagStructure.WithoutEndTag)]
 public sealed class ReCaptchaV2ScriptTagHelper(
     IOptionsSnapshot<ReCaptchaOptions> optionsAccessor,

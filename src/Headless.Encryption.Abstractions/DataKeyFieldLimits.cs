@@ -6,7 +6,6 @@ namespace Headless.Encryption;
 /// The maximum lengths of the stored data-key fields. Call validation and every key store's table definition read
 /// these, so a value that passes validation always fits its column.
 /// </summary>
-[PublicAPI]
 public static class DataKeyFieldLimits
 {
     /// <summary>The maximum length of a key scope (a tenant id, or a longer per-subject scope such as <c>{tenant}/{id}</c>).</summary>

@@ -12,7 +12,6 @@ namespace Headless.RateLimiting;
 /// It holds no resource and needs no disposal. Construct one directly to stub <see cref="IAttemptLimiter"/> in tests,
 /// or to return results from a custom limiter.
 /// </remarks>
-[PublicAPI]
 public sealed class AttemptResult
 {
     internal AttemptResult(string purpose, int limit)

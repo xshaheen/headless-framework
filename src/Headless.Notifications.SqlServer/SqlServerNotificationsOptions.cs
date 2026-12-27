@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Notifications.SqlServer;
 
 /// <summary>Connection and command options for the SQL Server notification ledger provider.</summary>
-[PublicAPI]
 public sealed class SqlServerNotificationsOptions : RelationalNotificationsOptions;
 
 internal sealed class SqlServerNotificationsOptionsValidator

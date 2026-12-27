@@ -22,7 +22,6 @@ namespace Headless.DistributedLocks;
 /// entity until every node runs the new name.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class LockKey
 {
     /// <summary>Builds the resource name for the <typeparamref name="T" /> identified by <paramref name="id" />.</summary>

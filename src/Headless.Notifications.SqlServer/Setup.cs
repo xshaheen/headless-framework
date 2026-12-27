@@ -15,7 +15,6 @@ using Extension = Headless.Notifications.RelationalNotificationsProviderExtensio
 namespace Headless.Notifications;
 
 /// <summary>Chooses SQL Server as the notification send-ledger storage provider.</summary>
-[PublicAPI]
 public static class SetupNotificationsSqlServer
 {
     extension(HeadlessNotificationsSetupBuilder setup)

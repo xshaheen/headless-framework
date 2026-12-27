@@ -6,7 +6,6 @@ namespace Headless.PushNotifications.Firebase;
 /// The outcome of one FCM send to one target (a token, a topic, or a condition): the provider-agnostic
 /// <see cref="Response"/> plus the FCM details of a failure.
 /// </summary>
-[PublicAPI]
 public sealed record FcmSendResult
 {
     /// <summary>
@@ -54,7 +53,6 @@ public sealed record FcmSendResult
 }
 
 /// <summary>The outcome of an FCM multicast: one <see cref="FcmSendResult"/> per token, in input order.</summary>
-[PublicAPI]
 public sealed record FcmBatchSendResult
 {
     /// <summary>The number of tokens FCM accepted the message for.</summary>

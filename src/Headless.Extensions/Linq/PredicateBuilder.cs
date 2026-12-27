@@ -9,7 +9,6 @@ namespace Headless.Linq;
 /// This is part of the solution which solves the expression parameter problem when going to Entity Framework.
 /// For more information about this solution, please refer to https://learn.microsoft.com/en-us/archive/blogs/meek/linq-to-entities-combining-predicates
 /// </summary>
-[PublicAPI]
 public static class PredicateBuilder
 {
     /// <summary>Returns a seed predicate that always evaluates to <see langword="true"/>, suitable as the identity for AND composition.</summary>

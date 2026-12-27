@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class ControllerBaseExtensions
 {
     /// <summary>

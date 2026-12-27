@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 
 /// <summary>A command an Operation applies to every row in its scope.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every Operation applies one command, so a zero member would name none.
 public enum MessageOperationKind
 {
@@ -60,7 +59,6 @@ public enum MessageOperationKind
 /// </para>
 /// <para>This record grows by <see langword="init"/> members.</para>
 /// </remarks>
-[PublicAPI]
 public sealed record MessageOperationScope
 {
     /// <summary>Gets the command the Operation applies.</summary>
@@ -87,7 +85,6 @@ public sealed record MessageOperationScope
 /// <param name="ChangedAt">
 /// The row's change marker when the scope read returned it, the published single-row write's expected marker.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct MessageOperationTarget(
     Guid StorageId,
@@ -98,7 +95,6 @@ public readonly record struct MessageOperationTarget(
 
 /// <summary>One chunk of an Operation's scope and where the next chunk resumes.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageOperationChunk
 {
     /// <summary>The most targets one chunk of an Operation's scope returns.</summary>

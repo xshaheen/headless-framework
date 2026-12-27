@@ -10,7 +10,6 @@ namespace Headless.Sequences;
 /// Configures sequences during <c>AddHeadlessSequences(setup =&gt; …)</c>: the numbering policies, and exactly
 /// one provider chosen through a <c>Use…</c> call such as <c>UsePostgreSql</c> or <c>UseSqlServer</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessSequencesSetupBuilder
 {
     internal HeadlessSequencesSetupBuilder(IServiceCollection services)

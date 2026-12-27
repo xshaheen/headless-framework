@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Permissions;
 
 /// <summary>Connection and command options every relational permissions storage provider shares.</summary>
-[PublicAPI]
 public abstract class RelationalPermissionsOptions
 {
     /// <summary>Gets or sets the connection string used to open connections for DDL and DML operations. Required.</summary>

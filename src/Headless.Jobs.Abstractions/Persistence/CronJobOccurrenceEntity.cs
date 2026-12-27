@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// <c>JobStatus</c> lifecycle.
 /// </summary>
 /// <typeparam name="TCronJob">The concrete cron job definition type that owns this occurrence.</typeparam>
-[PublicAPI]
 public class CronJobOccurrenceEntity<TCronJob>
     where TCronJob : CronJobEntity
 {

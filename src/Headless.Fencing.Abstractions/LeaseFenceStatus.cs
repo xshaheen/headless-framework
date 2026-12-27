@@ -3,7 +3,6 @@
 namespace Headless.Fencing;
 
 /// <summary>What a fence read found for a generation.</summary>
-[PublicAPI]
 public enum LeaseFenceStatus
 {
     /// <summary>The generation is current, the lease is active, and it has not expired: the write may proceed.</summary>

@@ -12,7 +12,6 @@ namespace Headless.Caching;
 /// the last-known-good value after a factory failure or timeout. When <see cref="SlidingExpiration"/> is set,
 /// <see cref="Duration"/> remains the absolute ceiling while successful value reads re-arm the idle deadline.
 /// </remarks>
-[PublicAPI]
 public readonly record struct CacheEntryOptions
 {
     /// <summary>Default maximum duration that a fail-safe reserve can be served.</summary>

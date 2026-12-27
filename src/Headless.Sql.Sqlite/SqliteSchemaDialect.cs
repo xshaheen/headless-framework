@@ -27,7 +27,6 @@ namespace Headless.Sql.Sqlite;
 /// ever seen half-way, and <see cref="IsAlreadyCreatedRace" /> never matches.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SqliteSchemaDialect : ISchemaDialect
 {
     /// <summary>The lock table, one per database file whatever the schema.</summary>

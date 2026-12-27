@@ -8,5 +8,4 @@ namespace Headless.Primitives;
 /// </summary>
 /// <param name="Code">A distinct code identifying the message.</param>
 /// <param name="Description">A human-readable description of the message.</param>
-[PublicAPI]
-public sealed record MessageDescriptor(string Code, [LocalizationRequired] string Description);
+public sealed record MessageDescriptor(string Code, string Description);

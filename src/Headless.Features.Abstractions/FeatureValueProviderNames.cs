@@ -3,7 +3,6 @@
 namespace Headless.Features;
 
 /// <summary>Well-known provider name constants used by the feature value system.</summary>
-[PublicAPI]
 public static class FeatureValueProviderNames
 {
     /// <summary>Provider name for tenant-scoped feature values.</summary>

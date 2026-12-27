@@ -22,7 +22,6 @@ namespace Headless.Collections;
 /// </remarks>
 /// <param name="capacity">The maximum number of items to keep. Must be positive.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is zero or negative.</exception>
-[PublicAPI]
 public sealed class VersionedRingBuffer<T>(int capacity)
     where T : class
 {

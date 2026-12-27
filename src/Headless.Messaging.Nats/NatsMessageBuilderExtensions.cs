@@ -8,7 +8,6 @@ using NATS.Client.JetStream.Models;
 namespace Headless.Messaging;
 
 /// <summary>Extension methods that attach NATS JetStream provider-specific options to a message contract or a tuned consumer.</summary>
-[PublicAPI]
 public static class NatsMessageBuilderExtensions
 {
     /// <summary>
@@ -82,7 +81,6 @@ public static class NatsMessageBuilderExtensions
 
 /// <summary>Fluent builder for NATS JetStream publish options applied to a single message type.</summary>
 /// <typeparam name="TMessage">The message type being configured.</typeparam>
-[PublicAPI]
 public sealed class NatsMessageConfigBuilder<TMessage>
     where TMessage : class
 {
@@ -157,7 +155,6 @@ public sealed class NatsMessageConfigBuilder<TMessage>
 /// its tenant. Created by <see cref="NatsMessageConfigBuilder{TMessage}.ExternalSubject"/>.
 /// </summary>
 /// <typeparam name="TMessage">The message type being configured.</typeparam>
-[PublicAPI]
 public sealed class NatsExternalSubjectBuilder<TMessage>
     where TMessage : class
 {
@@ -329,7 +326,6 @@ internal sealed class NatsMessageConfig<TMessage>(
 /// Each <c>UseNats(...)</c> call replaces the NATS settings of an earlier one for the same consumer, so set every NATS
 /// option of a consumer in one call. The durable name, filter subject, and delivery policy stay provider-owned.
 /// </remarks>
-[PublicAPI]
 public sealed class NatsConsumerConfigBuilder
 {
     private bool _isSharded;

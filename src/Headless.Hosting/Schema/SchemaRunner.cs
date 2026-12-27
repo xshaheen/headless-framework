@@ -38,7 +38,6 @@ namespace Headless.Hosting.Schema;
 /// <param name="commandTimeout">Timeout of every statement the runner sends. Defaults to <see cref="DefaultCommandTimeout"/>.</param>
 /// <exception cref="ArgumentNullException"><paramref name="contributions"/> is null.</exception>
 #pragma warning disable CA2100 // SQL text comes from dialect code and contributions, never from request input.
-[PublicAPI]
 public sealed partial class SchemaRunner(
     IEnumerable<SchemaContribution> contributions,
     ILogger<SchemaRunner>? logger = null,

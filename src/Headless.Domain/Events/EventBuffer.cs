@@ -9,7 +9,6 @@ namespace Headless.Domain;
 /// Use a separate instance for each emitter and event kind. This in-memory buffer is not thread-safe
 /// and does not dispatch or persist events. Payloads are retained by reference and must remain immutable after emission.
 /// </remarks>
-[PublicAPI]
 public sealed class EventBuffer
 {
     private readonly IMultiTenant? _owner;

@@ -7,7 +7,6 @@ namespace Headless.Authentication;
 /// setup expiry checks, enrollment-bound confirmation, monotonic step advancement, and single-use recovery-code
 /// consumption execute atomically on the store clock.
 /// </summary>
-[PublicAPI]
 public interface ITotpStore
 {
     /// <summary>Reads the authenticator row for <paramref name="subjectId"/>, or <see langword="null"/> if none exists.</summary>

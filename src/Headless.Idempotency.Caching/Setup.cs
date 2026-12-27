@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Idempotency;
 
 /// <summary>Chooses the application's <see cref="ICache" /> as the idempotency provider.</summary>
-[PublicAPI]
 public static class SetupIdempotencyCaching
 {
     extension(HeadlessIdempotencySetupBuilder setup)

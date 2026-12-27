@@ -19,7 +19,6 @@ namespace Headless.Coordination;
 /// by contract, so a reclaim racing host shutdown is not torn mid-write; implementations must not
 /// substitute a cancellable token into the write path.
 /// </remarks>
-[PublicAPI]
 public interface IDeadOwnerReclaimer
 {
     /// <summary>

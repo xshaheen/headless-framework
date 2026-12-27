@@ -9,7 +9,6 @@ namespace Headless.Emails.Aws;
 /// <summary>
 /// Configures which Amazon SNS topics may deliver Amazon SES events to this application.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SesWebhookOptions
 {
@@ -32,7 +31,6 @@ public sealed class SesWebhookOptions
     public bool AllowSignatureVersion1 { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed partial class SesWebhookOptionsValidator : AbstractValidator<SesWebhookOptions>
 {
     public SesWebhookOptionsValidator()

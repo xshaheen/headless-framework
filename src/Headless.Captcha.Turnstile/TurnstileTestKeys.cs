@@ -12,7 +12,6 @@ namespace Headless.Captcha;
 /// <see cref="DummyToken"/>, which any client can obtain from a public dummy sitekey. Cloudflare documents the keys at
 /// <c>https://developers.cloudflare.com/turnstile/troubleshooting/testing/</c>.
 /// </remarks>
-[PublicAPI]
 public static class TurnstileTestKeys
 {
     /// <summary>Sitekey for a visible widget that always passes.</summary>

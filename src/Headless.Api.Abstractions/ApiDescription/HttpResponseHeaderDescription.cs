@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// A range rather than a list lets a feature describe a header on every success response (200 to 299) without knowing
 /// which success statuses the handler returns. The header applies only to responses the endpoint documents.
 /// </remarks>
-[PublicAPI]
 public sealed record HttpResponseHeaderDescription
 {
     /// <summary>Initializes a header carried by every response whose status code is in an inclusive range.</summary>

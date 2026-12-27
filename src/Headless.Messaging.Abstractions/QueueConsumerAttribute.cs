@@ -19,6 +19,5 @@ namespace Headless.Messaging;
 /// <param name="identity">
 /// The durable consumer identity in <c>owner.name</c> form, for example <c>billing.issue-invoice</c>.
 /// </param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class QueueConsumerAttribute(string identity) : MessageConsumerAttribute(identity);

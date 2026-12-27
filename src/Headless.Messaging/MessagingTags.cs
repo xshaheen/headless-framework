@@ -5,7 +5,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Well-known messaging tag names emitted by the framework on activity spans.
 /// </summary>
-[PublicAPI]
 public static class MessagingTags
 {
     /// <summary>Messaging delivery lane: <c>bus</c> for broadcast, <c>queue</c> for point-to-point.</summary>

@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Notifications;
 
 /// <summary>Configures notification dispatch options, storage provider, delivery, policy, recipient and locale resolver, renderer, senders, and verifiers.</summary>
-[PublicAPI]
 public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection services)
 {
     private readonly List<INotificationsProviderOptionsExtension> _extensions = [];
@@ -222,7 +221,6 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
 }
 
 /// <summary>Provider registration extension implemented by notification ledger storage packages.</summary>
-[PublicAPI]
 public interface INotificationsProviderOptionsExtension
 {
     /// <summary>Registers the storage provider's services on <paramref name="services"/>.</summary>

@@ -22,7 +22,6 @@ namespace Headless.Messaging;
 /// transaction for the whole timeout.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IRequestClient
 {
     /// <summary>Sends <paramref name="request"/> and waits for its response.</summary>

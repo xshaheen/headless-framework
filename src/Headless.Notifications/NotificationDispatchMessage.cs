@@ -12,7 +12,6 @@ namespace Headless.Notifications;
 /// Durable work item that points one queued delivery at its send-ledger row. It holds identifiers only: everything
 /// else is read from the ledger or resolved by the application at send time.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record NotificationDispatchMessage
 {
@@ -41,7 +40,6 @@ internal sealed class NotificationRetryableSendException(Guid sendId, string cha
 /// unknown or terminal errors. The delayed retry budget covers the maximum validated
 /// <see cref="NotificationsOptions.MaxAttempts"/> (20) so the executor's attempt cap is always the binding limit.
 /// </summary>
-[PublicAPI]
 public sealed class NotificationDispatchFailurePolicy : FailurePolicy
 {
     protected override void Configure(FailurePolicyBuilder policy) =>

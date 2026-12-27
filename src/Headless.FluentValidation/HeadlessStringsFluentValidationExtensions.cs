@@ -6,7 +6,6 @@ using Headless.FluentValidation;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for common string format constraints.</summary>
-[PublicAPI]
 public static class HeadlessStringsFluentValidationExtensions
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability

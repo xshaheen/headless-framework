@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension methods on <see cref="ModelBuilder"/> for registering Headless settings entities.</summary>
-[PublicAPI]
 public static class HeadlessSettingsModelBuilderExtensions
 {
     extension(ModelBuilder modelBuilder)

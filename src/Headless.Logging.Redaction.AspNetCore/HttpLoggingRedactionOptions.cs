@@ -14,7 +14,6 @@ namespace Headless.Logging;
 /// name with its value passed through the redactor its classification maps to, so map a header you want to read in
 /// full to a classification whose redactor keeps the value.
 /// </remarks>
-[PublicAPI]
 public sealed class HttpLoggingRedactionOptions
 {
     /// <summary>

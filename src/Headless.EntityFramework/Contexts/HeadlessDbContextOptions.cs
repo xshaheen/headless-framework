@@ -18,7 +18,6 @@ namespace Headless.EntityFramework;
 /// processor type more than once removes the prior registration and inserts the new one at its effective
 /// priority.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDbContextOptions
 {
     private static readonly Type[] _TerminalProcessorOrder =

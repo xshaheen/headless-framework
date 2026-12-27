@@ -39,7 +39,6 @@ namespace Headless.Caching;
 /// name instead of the default <see cref="IInMemoryCache"/> / <see cref="IRemoteCache"/> services.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupHybridCache
 {
     extension(HeadlessCachingSetupBuilder setup)
@@ -287,7 +286,6 @@ public static class SetupHybridCache
 /// Extension members for selecting the hybrid cache as a named cache instance on
 /// <see cref="HeadlessCacheInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupHybridCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)

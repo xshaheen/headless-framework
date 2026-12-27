@@ -10,6 +10,5 @@ namespace Headless.Messaging;
 /// No retry can fix it, so the message ends <c>Failed</c> with the failure fingerprint
 /// <see cref="MessagingFailureFingerprints.ClaimCheckMissing"/> and spends no retry budget.
 /// </remarks>
-[PublicAPI]
 public sealed class MessageClaimCheckException(string message, Exception? innerException = null)
     : MessagingException(message, innerException);

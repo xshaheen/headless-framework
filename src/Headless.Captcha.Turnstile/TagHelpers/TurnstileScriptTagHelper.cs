@@ -11,7 +11,6 @@ namespace Headless.Captcha;
 /// default Turnstile options (<see cref="CaptchaConstants.TurnstileProvider"/>); set <see cref="ExplicitRender"/>
 /// to append <c>?render=explicit</c> for JavaScript-driven rendering.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("turnstile-script", TagStructure = TagStructure.WithoutEndTag)]
 public sealed class TurnstileScriptTagHelper(IOptionsSnapshot<TurnstileOptions> optionsAccessor) : TagHelper
 {

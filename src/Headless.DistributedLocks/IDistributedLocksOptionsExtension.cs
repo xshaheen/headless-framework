@@ -11,7 +11,6 @@ namespace Headless.DistributedLocks;
 /// <c>Use*</c> builder extension methods. The framework core calls <see cref="AddServices"/>
 /// once, after validating that exactly one provider has been registered.
 /// </summary>
-[PublicAPI]
 public interface IDistributedLocksOptionsExtension
 {
     /// <summary>

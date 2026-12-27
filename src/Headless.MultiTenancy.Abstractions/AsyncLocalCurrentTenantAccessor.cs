@@ -24,7 +24,6 @@ public sealed class AsyncLocalCurrentTenantAccessor : ICurrentTenantAccessor
     public TenantInformation? Current => AmbientTenantAccessor.Current;
 
     /// <inheritdoc/>
-    [MustDisposeResource]
     public IDisposable Change(TenantInformation? tenant)
     {
         return AmbientTenantAccessor.Push(tenant);

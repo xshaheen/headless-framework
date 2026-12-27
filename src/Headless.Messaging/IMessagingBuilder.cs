@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 /// generated <see cref="IMessagingModule"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IMessagingBuilder
 {
     /// <summary>

@@ -14,7 +14,6 @@ namespace Headless.Jobs.Testing;
 /// Deterministic in-process test harness for Headless Jobs workflows. Runs the real in-memory scheduler, middleware
 /// pipeline, retry pipeline, step results, and checkpoints under a controllable <see cref="FakeTimeProvider"/>.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowTestHarness : IAsyncDisposable
 {
     private readonly ServiceProvider _serviceProvider;

@@ -17,7 +17,6 @@ internal sealed class PageMetadataRequestValidator : AbstractValidator<PageMetad
     }
 }
 
-[PublicAPI]
 public static class FluentValidatorPageMetadataExtensions
 {
     /// <summary>

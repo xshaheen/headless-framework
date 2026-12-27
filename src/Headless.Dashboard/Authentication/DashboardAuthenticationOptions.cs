@@ -12,7 +12,6 @@ namespace Headless.Dashboard;
 /// A chosen <see cref="Mode"/> and the credentials it needs are enforced by the internal FluentValidation validator
 /// registered in the options pipeline with validation on start by every <c>AddDashboardAuthentication</c> overload.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
 public sealed class DashboardAuthenticationOptions
 {

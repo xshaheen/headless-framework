@@ -10,7 +10,6 @@ namespace Headless.Coordination;
 /// membership tables land in the same schema whichever database backs them; a provider package contributes only
 /// the dialect rules used to validate it. Providers with no schema concept (Redis) ignore these options.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CoordinationStorageOptions
 {

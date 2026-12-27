@@ -11,7 +11,6 @@ namespace Headless.Testing;
 /// Mutable <see cref="ICurrentUser"/> implementation for tests. All properties are directly
 /// settable; roles are managed via <see cref="WritableRoles"/>.
 /// </summary>
-[PublicAPI]
 public sealed class TestCurrentUser : ICurrentUser
 {
     /// <summary>The claims principal for the current user. Defaults to an empty principal.</summary>

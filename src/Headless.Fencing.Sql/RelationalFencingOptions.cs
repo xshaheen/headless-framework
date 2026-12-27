@@ -9,7 +9,6 @@ namespace Headless.Fencing;
 /// The schema that holds the lease table is shared by every fencing provider and configured through
 /// <see cref="FencingStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 public abstract class RelationalFencingOptions
 {
     /// <summary>

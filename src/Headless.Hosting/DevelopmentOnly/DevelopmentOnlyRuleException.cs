@@ -9,7 +9,6 @@ namespace Headless.Hosting;
 /// <c>check</c> or <c>describe</c>, while development-only rules it has not allowed are triggered. Every such rule is
 /// reported in one throw.
 /// </summary>
-[PublicAPI]
 public sealed class DevelopmentOnlyRuleException(string message, IReadOnlyList<string> ruleIds)
     : InvalidOperationException(message)
 {

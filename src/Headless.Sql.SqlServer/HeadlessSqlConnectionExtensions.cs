@@ -10,7 +10,6 @@ namespace Microsoft.Data.SqlClient;
 /// the Jobs coordination store or the Messaging storage built from an application <c>DbContext</c>. Declared in the
 /// augmented type's namespace so the accessor is discoverable wherever a <see cref="SqlConnection" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static partial class HeadlessSqlConnectionExtensions
 {
     extension(SqlConnection connection)

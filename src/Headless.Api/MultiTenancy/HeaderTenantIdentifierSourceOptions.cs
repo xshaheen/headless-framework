@@ -25,7 +25,6 @@ namespace Headless.Api;
 /// reads both. Names are validated at startup as HTTP tokens (RFC 9110 <c>tchar</c>).
 /// </para>
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class HeaderTenantIdentifierSourceOptions
 {

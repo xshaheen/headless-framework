@@ -9,7 +9,6 @@ namespace Headless.PushNotifications.Apns;
 /// A broadcast reaches every device subscribed to the channel through one request, so there is no per-device
 /// result: APNs accepts or rejects the broadcast as a whole.
 /// </remarks>
-[PublicAPI]
 public sealed record ApnsBroadcastResult
 {
     /// <summary>Gets a value indicating whether APNs accepted the broadcast (HTTP 200).</summary>

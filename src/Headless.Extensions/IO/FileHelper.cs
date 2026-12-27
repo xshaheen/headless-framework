@@ -6,7 +6,6 @@ using Headless.Threading;
 namespace Headless.IO;
 
 /// <summary>A helper class for reading, writing, and deleting files on the local file system.</summary>
-[PublicAPI]
 public static class FileHelper
 {
     #region Save

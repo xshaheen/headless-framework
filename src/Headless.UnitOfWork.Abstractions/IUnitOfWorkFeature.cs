@@ -15,5 +15,4 @@ namespace Headless.UnitOfWork;
 /// <c>GetFeature</c> from becoming a general service locator: only types that opt in through this interface can be
 /// reached from a unit.
 /// </remarks>
-[PublicAPI]
 public interface IUnitOfWorkFeature;

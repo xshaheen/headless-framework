@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.AuditLog;
 
 /// <summary>Describes an explicit audit event to record.</summary>
-[PublicAPI]
 public sealed class AuditLogWriteRequest
 {
     /// <summary>Gets the dot-namespaced action name.</summary>

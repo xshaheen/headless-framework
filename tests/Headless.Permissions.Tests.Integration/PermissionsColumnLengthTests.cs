@@ -90,7 +90,6 @@ public sealed class PermissionsColumnLengthTests(PermissionsTestFixture fixture)
         }
     }
 
-    [UsedImplicitly]
     private sealed class DefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

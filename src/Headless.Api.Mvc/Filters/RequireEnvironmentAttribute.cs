@@ -14,7 +14,6 @@ namespace Headless.Api;
 /// environment does not match <see cref="Environment"/>, the endpoint returns a 404 Not Found
 /// problem-details response and the action is never invoked. Matching environments pass through normally.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class RequireEnvironmentAttribute(string environment)
     : Attribute,

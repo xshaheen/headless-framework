@@ -33,7 +33,6 @@ namespace Headless.Serializer;
 /// policy and converters, which is how independently written copies of a hash drift apart.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class JsonCanonicalizer
 {
     /// <summary>The size in bytes of the SHA-256 hash that <c>Hash</c> produces.</summary>

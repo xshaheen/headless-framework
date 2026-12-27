@@ -13,7 +13,6 @@ namespace Headless.ConfigurationSchema;
 /// (<c>[assembly: ConfigurationSchema("Headless:Feature", typeof(ExternalOptions))]</c>) when the options
 /// type lives in a referenced assembly.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
 public sealed class ConfigurationSchemaAttribute : Attribute
 {

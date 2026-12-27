@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Caching;
 
 /// <summary>Configuration options for <see cref="InMemoryCache"/>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(SizeCalculator)])]
 public sealed class InMemoryCacheOptions : CacheOptions
 {

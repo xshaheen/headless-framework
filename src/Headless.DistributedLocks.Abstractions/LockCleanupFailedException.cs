@@ -23,7 +23,6 @@ namespace Headless.DistributedLocks;
 /// <param name="message">The error message, or <see langword="null"/>.</param>
 /// <exception cref="ArgumentNullException"><paramref name="failures"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentException"><paramref name="failures"/> is empty.</exception>
-[PublicAPI]
 public sealed class LockCleanupFailedException(IReadOnlyList<Exception> failures, string? message)
     : DistributedLockException(message, _FirstOf(failures))
 {

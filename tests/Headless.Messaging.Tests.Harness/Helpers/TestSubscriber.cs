@@ -7,7 +7,6 @@ using Tests.Fixtures;
 namespace Tests.Helpers;
 
 /// <summary>Test subscriber that collects received messages for assertions.</summary>
-[PublicAPI]
 public sealed class TestSubscriber : IConsume<TestMessage>
 {
     private readonly ConcurrentQueue<ConsumeContext<TestMessage>> _receivedContexts = new();

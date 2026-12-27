@@ -6,7 +6,6 @@ namespace Headless.Serializer;
 /// Supplies the <see cref="JsonSerializerOptions"/> used by <see cref="SystemJsonSerializer"/> for
 /// serialization and deserialization, allowing callers to customize behavior without subclassing the serializer.
 /// </summary>
-[PublicAPI]
 public interface IJsonOptionsProvider
 {
     /// <summary>Returns the <see cref="JsonSerializerOptions"/> to use when serializing objects to JSON.</summary>
@@ -29,7 +28,6 @@ public interface IJsonOptionsProvider
 /// <param name="enumNaming">
 /// The host's enum naming, applied to the application's enum values; <see langword="null"/> keeps the preset's camelCase.
 /// </param>
-[PublicAPI]
 public sealed class DefaultJsonOptionsProvider(EnumNaming? enumNaming = null) : IJsonOptionsProvider
 {
     private readonly JsonSerializerOptions _options = enumNaming?.StorageJsonOptions

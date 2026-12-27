@@ -15,7 +15,6 @@ namespace Headless.Reliability;
 /// [Job("reports.sweep", Cron = "0 */15 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 /// </code>
 /// </example>
-[PublicAPI]
 public sealed class NoRetryFailurePolicy : FailurePolicy
 {
     /// <inheritdoc />

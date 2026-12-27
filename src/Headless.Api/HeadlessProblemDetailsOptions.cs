@@ -23,7 +23,6 @@ namespace Headless.Api;
 /// derive from <see cref="CustomError"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessProblemDetailsOptions
 {
     private readonly Dictionary<Type, ProblemMapping> _exceptions = [];

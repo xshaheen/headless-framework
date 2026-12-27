@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// <c>unit.TimeJobs&lt;TTimeJob&gt;()</c> writes inside that unit's transaction (see <c>AddAsync</c>).
 /// </summary>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
-[PublicAPI]
 public interface ITimeJobManager<TTimeJob>
     where TTimeJob : TimeJobEntity<TTimeJob>
 {

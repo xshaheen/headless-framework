@@ -48,7 +48,6 @@ namespace Headless.UnitOfWork;
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class UnitOfWorkFactorySqliteExtensions
 {
     // Microsoft.Data.Sqlite waits for the database write lock synchronously inside the IMMEDIATE begin (see the class

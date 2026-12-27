@@ -5,7 +5,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Resolves named or default <see cref="ICaptchaVerifier"/> instances registered by the application.
 /// </summary>
-[PublicAPI]
 public interface ICaptchaProvider
 {
     /// <summary>

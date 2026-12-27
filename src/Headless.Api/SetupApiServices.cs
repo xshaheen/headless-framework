@@ -28,7 +28,6 @@ namespace Headless.Api;
 /// infrastructure — JSON serialization, time services, ProblemDetails, compression, and common
 /// Kestrel / routing / form defaults.
 /// </summary>
-[PublicAPI]
 public static class SetupApiServices
 {
     extension(IServiceCollection services)

@@ -6,7 +6,6 @@ using Headless.Search;
 namespace System.Linq;
 
 /// <summary>Filters and ranks an EF Core query by an Arabic search key.</summary>
-[PublicAPI]
 public static class HeadlessArabicSearchQueryableExtensions
 {
     private static readonly Expression<Func<string?, string?>> _ArabicNormalizer = static term =>
@@ -48,7 +47,6 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
-    [MustUseReturnValue]
     public static IQueryable<T> WhereArabicSearchMatches<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -78,7 +76,6 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
-    [MustUseReturnValue]
     public static IOrderedQueryable<T> OrderByArabicSearchRank<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -100,7 +97,6 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
-    [MustUseReturnValue]
     public static IOrderedQueryable<T> ThenByArabicSearchRank<T>(
         this IOrderedQueryable<T> query,
         Expression<Func<T, string?>> searchKey,

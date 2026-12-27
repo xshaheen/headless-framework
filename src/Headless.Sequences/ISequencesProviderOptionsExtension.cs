@@ -10,7 +10,6 @@ namespace Headless.Sequences;
 /// <see cref="HeadlessSequencesSetupBuilder.RegisterExtension" />; <c>AddHeadlessSequences</c> calls
 /// <see cref="AddServices" /> once, after checking that exactly one provider was chosen.
 /// </remarks>
-[PublicAPI]
 public interface ISequencesProviderOptionsExtension
 {
     /// <summary>Registers the provider store, options, and initialization services.</summary>

@@ -17,7 +17,6 @@ namespace Headless.MultiTenancy;
 /// ambient display name and the catalog name differ (for example after a Jobs/Messaging-restored
 /// scope), the value returned here is authoritative.
 /// </remarks>
-[PublicAPI]
 public interface ICurrentTenantInfo
 {
     /// <summary>Loads <see cref="TenantInfo"/> for the ambient tenant.</summary>

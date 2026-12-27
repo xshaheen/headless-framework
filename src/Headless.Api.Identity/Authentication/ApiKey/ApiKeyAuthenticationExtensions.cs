@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Api.Identity;
 
 /// <summary>Extension methods for registering the API key authentication scheme.</summary>
-[PublicAPI]
 public static class ApiKeyAuthenticationExtensions
 {
     /// <summary>

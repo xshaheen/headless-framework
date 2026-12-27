@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// a timed-out job immediately as <see cref="JobStatus.Failed"/> without retrying. Because this type derives from
 /// <see cref="TimeoutException"/>, rules matching <see cref="TimeoutException"/> also match it.
 /// </remarks>
-[PublicAPI]
 public sealed class JobTimeoutException : TimeoutException
 {
     /// <summary>Initializes a new instance for the timed-out job <paramref name="functionName"/>.</summary>

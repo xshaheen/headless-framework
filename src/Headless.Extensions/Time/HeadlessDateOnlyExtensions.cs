@@ -4,7 +4,6 @@ using Headless.Checks;
 
 namespace System;
 
-[PublicAPI]
 public static class HeadlessDateOnlyExtensions
 {
     /// <summary>
@@ -16,7 +15,6 @@ public static class HeadlessDateOnlyExtensions
     /// <returns>A <see cref="DateTimeOffset"/> representing the date at midnight in the specified timezone.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="timezone"/> is <see langword="null"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset AsTimezone(this DateOnly dateOnly, TimeZoneInfo timezone)
     {
         Argument.IsNotNull(timezone);

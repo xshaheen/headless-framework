@@ -15,7 +15,6 @@ namespace Headless.AuditLog;
 /// Both functions run with their owner's rights and are closed to <c>PUBLIC</c>, and the framework grants them to
 /// nobody: which login runs the application is the operator's decision.
 /// </remarks>
-[PublicAPI]
 public static class PostgreSqlAuditLogPartitionFunctions
 {
     /// <summary>

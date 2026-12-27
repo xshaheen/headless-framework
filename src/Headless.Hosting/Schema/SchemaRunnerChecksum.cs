@@ -11,7 +11,6 @@ namespace Headless.Hosting.Schema;
 /// SHA-256 over the step's SQL with line endings normalized to Unix, so a file checked out with CRLF keeps its
 /// checksum. A description change alone does not invalidate it.
 /// </summary>
-[PublicAPI]
 public static class SchemaRunnerChecksum
 {
     /// <summary>Returns the checksum the history table records for <paramref name="step"/>.</summary>

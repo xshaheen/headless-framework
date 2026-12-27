@@ -12,7 +12,6 @@ namespace Headless.IO;
 /// </summary>
 /// <param name="stream">The inner stream that read, write, flush, and close operations are delegated to.</param>
 #pragma warning disable CA1065 // Do not raise exceptions in property getters
-[PublicAPI]
 public sealed class NonSeekableStream(Stream stream) : Stream, IHasIsDisposed
 {
     /// <summary>Gets a value indicating whether this stream has been disposed.</summary>

@@ -12,7 +12,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Tabular;
 
 /// <summary>Builder passed to <c>AddHeadlessTabularImports</c> to select the ledger provider, handlers, and confirm adapters.</summary>
-[PublicAPI]
 public sealed class HeadlessTabularImportsSetupBuilder
 {
     internal HeadlessTabularImportsSetupBuilder(IServiceCollection services)

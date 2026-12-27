@@ -14,7 +14,6 @@ using StackExchange.Redis;
 
 namespace Headless.Caching;
 
-[PublicAPI]
 public static class SetupRedisCache
 {
     extension(HeadlessCachingSetupBuilder setup)
@@ -380,7 +379,6 @@ public static class SetupRedisCache
 /// Extension members for selecting the Redis cache as a named cache instance on
 /// <see cref="HeadlessCacheInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupRedisCacheNamed
 {
     extension(HeadlessCacheInstanceBuilder instance)

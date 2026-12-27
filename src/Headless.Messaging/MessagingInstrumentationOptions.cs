@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// <c>Headless.Messaging</c>, so registration happens at <c>AddHeadlessMessaging</c> time rather than at
 /// OpenTelemetry-registration time.
 /// </summary>
-[PublicAPI]
 public sealed class MessagingInstrumentationOptions
 {
     private readonly List<IActivityTagEnricher> _enrichers = [];
@@ -89,7 +88,6 @@ public sealed class MessagingInstrumentationOptions
     /// diagnostic tooling. The result is a fresh snapshot — mutating <see cref="AddEnricher"/>
     /// after calling this does not affect previously returned arrays.
     /// </remarks>
-    [Pure]
     public IActivityTagEnricher[] BuildEnrichers()
     {
         var list = new List<IActivityTagEnricher>();

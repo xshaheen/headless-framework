@@ -38,7 +38,6 @@ namespace Headless.EntityFramework.Testing;
 /// <paramref name="operations"/> is <see cref="DbTransactionOperation.None"/> or contains unknown flags,
 /// <paramref name="maxFailures"/> is less than 1, or <paramref name="skipMatches"/> is negative.
 /// </exception>
-[PublicAPI]
 public sealed class DbTransactionFailureInterceptor(
     Func<Exception> exceptionFactory,
     DbTransactionOperation operations = DbTransactionOperation.Commit,

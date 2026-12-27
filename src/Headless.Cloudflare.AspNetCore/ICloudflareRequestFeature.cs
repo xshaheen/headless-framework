@@ -11,7 +11,6 @@ namespace Headless.Cloudflare;
 /// request that is not verified. A verified request may still lack a value: Cloudflare sends the location headers only
 /// when the zone's "Add visitor location headers" Managed Transform is on.
 /// </remarks>
-[PublicAPI]
 public interface ICloudflareRequestFeature
 {
     /// <summary>

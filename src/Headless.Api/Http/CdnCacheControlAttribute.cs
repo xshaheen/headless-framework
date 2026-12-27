@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// </remarks>
 /// <param name="maxAgeSeconds">How long the CDN may serve the response, in seconds.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAgeSeconds"/> is negative.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICdnCacheControlMetadata, IResourceFilter
 {
@@ -71,7 +70,6 @@ public sealed class CdnCacheControlAttribute(int maxAgeSeconds) : Attribute, ICd
 /// <c>CDN-Cache-Control: no-store</c>, over a cached controller or a <c>WithCdnCacheControl()</c> convention on
 /// <c>MapControllers()</c>. For Minimal API endpoints and route groups, use <c>WithNoCdnCache()</c>.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class NoCdnCacheAttribute : Attribute, ICdnCacheControlMetadata, IResourceFilter
 {

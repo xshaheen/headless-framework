@@ -11,7 +11,6 @@ namespace Headless.Testing;
 /// <param name="Body">
 /// The eagerly read request body as text, or <see langword="null"/> when the request carried no content.
 /// </param>
-[PublicAPI]
 public sealed record RecordedHttpRequest(
     HttpMethod Method,
     Uri? RequestUri,

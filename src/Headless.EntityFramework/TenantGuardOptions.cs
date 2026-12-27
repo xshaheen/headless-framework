@@ -6,7 +6,6 @@ namespace Headless.EntityFramework;
 /// Reports the EF tenant guards configured by <c>GuardTenantWrites()</c> and <c>GuardTenantReads()</c>.
 /// Each guard is enabled independently through the tenancy builder; consumers cannot set these values.
 /// </summary>
-[PublicAPI]
 public sealed class TenantGuardOptions
 {
     /// <summary>

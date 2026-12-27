@@ -24,7 +24,6 @@ namespace Headless.Captcha;
 /// anywhere on the action or controller turns the check off.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class RequireCaptchaAttribute : Attribute, IFilterFactory
 {

@@ -19,7 +19,6 @@ namespace Headless.Idempotency;
 /// also call <c>AddHeadlessIdempotency(...)</c> with a provider (in-memory for a single instance, or relational). The
 /// host fails at startup when the store is missing.
 /// </remarks>
-[PublicAPI]
 public static class SetupHttpIdempotency
 {
     extension(IServiceCollection services)

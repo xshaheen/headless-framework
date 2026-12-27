@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Always isolates the code payload as left-to-right (<c>dir="ltr"</c>) so digits and tokens stay in order inside
 /// right-to-left Arabic emails.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailCodeBlock : HtmlComponentBase
 {
     [CascadingParameter]

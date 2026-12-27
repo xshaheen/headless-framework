@@ -34,7 +34,6 @@ namespace Headless.EntityFramework.Testing;
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
 /// </exception>
-[PublicAPI]
 public sealed class DbCommandFailureInterceptor(
     Func<DbCommand, Exception> exceptionFactory,
     Func<DbCommand, bool>? match = null,

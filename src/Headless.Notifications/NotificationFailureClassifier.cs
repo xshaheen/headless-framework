@@ -22,7 +22,6 @@ namespace Headless.Notifications;
 /// <see cref="NotificationChannelSendOutcome.Unknown"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class NotificationFailureClassifier
 {
     /// <summary>Classifies an <see cref="EmailFailureKind"/> into a dispatch outcome.</summary>

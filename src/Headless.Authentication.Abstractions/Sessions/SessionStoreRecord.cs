@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Store-level persisted session record including the per-session HMAC salt and key id.</summary>
-[PublicAPI]
 public sealed record SessionStoreRecord
 {
     public required SessionRecord Session { get; init; }

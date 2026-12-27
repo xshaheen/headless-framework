@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Messaging;
 
 /// <summary>Registers the blob claim check for message bodies over a lane's threshold.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

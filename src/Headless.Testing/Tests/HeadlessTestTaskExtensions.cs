@@ -17,7 +17,6 @@ namespace System.Threading.Tasks;
 /// naming the awaited expression. The limit is a ceiling for a stuck wait, not a timing assertion: it never shortens a
 /// wait that passes.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessTestTaskExtensions
 {
     /// <summary>The limit <see cref="Bounded(Task, TimeSpan?, string?)"/> applies when no timeout is given.</summary>

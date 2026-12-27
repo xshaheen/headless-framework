@@ -880,7 +880,6 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             .GetListAsync(providerName, providerKey, AbortToken);
     }
 
-    [UsedImplicitly]
     private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

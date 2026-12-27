@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// <param name="message">A description of the failure.</param>
 /// <param name="requestId">The request's identifier, or <see langword="null"/> when none was assigned yet.</param>
 /// <param name="innerException">The exception that caused the failure, if any.</param>
-[PublicAPI]
 public abstract class RequestReplyException(string message, string? requestId, Exception? innerException = null)
     : MessagingException(message, innerException)
 {

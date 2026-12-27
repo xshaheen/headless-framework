@@ -6,7 +6,6 @@ namespace Headless.Authentication;
 /// Application policy for a concurrent refresh arriving with the immediately preceding generation inside the grace
 /// window.
 /// </summary>
-[PublicAPI]
 public enum SessionGracePolicy
 {
     /// <summary>Reissue the current generation's refresh token and a fresh access token without advancing generation.</summary>

@@ -22,7 +22,6 @@ namespace Headless.Hosting;
 /// A warm-up is resolved from its own dependency injection scope, which lives for the whole run, retries included.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IWarmup
 {
     /// <summary>Gets the name the readiness check and the logs report, such as <c>FeatureDefinitions</c>.</summary>

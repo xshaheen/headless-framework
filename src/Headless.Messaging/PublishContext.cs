@@ -6,7 +6,6 @@ using Headless.Messaging.Internal;
 namespace Headless.Messaging;
 
 /// <summary>Object-typed publish context shared by publish middleware.</summary>
-[PublicAPI]
 public abstract class PublishContext
 {
     private protected PublishContext(
@@ -189,7 +188,6 @@ internal interface ICompletablePublishContext
 /// <summary>Strongly-typed publish context for middleware registered against a specific message type.</summary>
 /// <typeparam name="TMessage">The message type being published.</typeparam>
 /// <remarks>Initializes a new instance of the <see cref="PublishContext{TMessage}"/> class.</remarks>
-[PublicAPI]
 public sealed class PublishContext<TMessage> : PublishContext, ICompletablePublishContext
 {
     /// <summary>Initializes a publish context for direct construction by middleware tests and tooling.</summary>

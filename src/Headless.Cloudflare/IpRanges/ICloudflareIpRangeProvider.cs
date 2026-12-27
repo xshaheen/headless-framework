@@ -8,7 +8,6 @@ namespace Headless.Cloudflare;
 /// Tells a Cloudflare edge address from any other. Serves the ranges compiled into the package from the first call,
 /// with no network call, and the latest refreshed ranges once a background refresh succeeds.
 /// </summary>
-[PublicAPI]
 public interface ICloudflareIpRangeProvider
 {
     /// <summary>The ranges in use now. A refresh replaces the whole snapshot at once, never part of it.</summary>

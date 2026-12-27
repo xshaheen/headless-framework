@@ -11,7 +11,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class AntiforgeryServiceCollectionExtensions
 {
     /// <summary>
@@ -38,7 +37,6 @@ public static class AntiforgeryServiceCollectionExtensions
         return services;
     }
 
-    [UsedImplicitly]
     private sealed class AntiforgeryOptionsConfiguration(IOptions<DataProtectionOptions> optionsAccessor)
         : IConfigureOptions<AntiforgeryOptions>
     {

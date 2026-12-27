@@ -27,7 +27,6 @@ namespace Headless.Tus;
 /// Auto-extension shrinks that window; it cannot eliminate it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class DistributedLockTusFileLock(
     string fileId,
     IDistributedLock distributedLockProvider,

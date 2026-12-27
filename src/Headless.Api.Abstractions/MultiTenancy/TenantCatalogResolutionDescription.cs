@@ -19,7 +19,6 @@ namespace Headless.Api;
 /// <param name="headerNames">The distinct request headers the header source reads. Must not be <see langword="null"/>.</param>
 /// <param name="hostTemplates">The host templates the host source matches. Must not be <see langword="null"/>.</param>
 /// <param name="hasNonHeaderSource">Whether a source other than the header source can supply the identifier.</param>
-[PublicAPI]
 public sealed class TenantCatalogResolutionDescription(
     bool isConfigured,
     bool detailedResolutionErrors,

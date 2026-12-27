@@ -8,7 +8,6 @@ namespace Headless.Emails;
 /// Represents the outcome of a batch email send: one <see cref="SendSingleEmailResponse"/> per email in
 /// <see cref="SendBatchEmailRequest.Emails"/>, in the same order.
 /// </summary>
-[PublicAPI]
 public sealed class SendBatchEmailResponse
 {
     private SendBatchEmailResponse(IReadOnlyList<SendSingleEmailResponse> results, int successCount)

@@ -16,7 +16,6 @@ namespace Headless.Reliability;
 /// which validates the combined result the same way the builder does. The properties are settable so configuration
 /// binding can populate them; the definition copies the values, so later changes to this object do not affect it.
 /// </remarks>
-[PublicAPI]
 public sealed class FailurePolicyOverrides
 {
     /// <summary>Replaces <see cref="FailurePolicyDefinition.ImmediateRetries"/> when set.</summary>

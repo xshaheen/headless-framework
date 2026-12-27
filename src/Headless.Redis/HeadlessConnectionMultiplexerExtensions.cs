@@ -6,7 +6,6 @@ using StackExchange.Redis;
 namespace Headless.Redis;
 
 /// <summary>Utility extensions for <see cref="IConnectionMultiplexer"/>.</summary>
-[PublicAPI]
 public static class HeadlessConnectionMultiplexerExtensions
 {
     /// <summary>

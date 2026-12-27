@@ -12,7 +12,6 @@ namespace Headless.PushNotifications;
 /// exceptions consistently for retry and routing decisions. Provider-specific signals (FCM error codes, APNs
 /// reasons, Web Push HTTP statuses) are classified by each provider from its own contract.
 /// </summary>
-[PublicAPI]
 public static class PushFailureKinds
 {
     /// <summary>Classifies an exception caught while dispatching a push notification send.</summary>

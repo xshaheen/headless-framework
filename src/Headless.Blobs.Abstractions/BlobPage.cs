@@ -13,7 +13,6 @@ namespace Headless.Blobs;
 /// </remarks>
 /// <param name="Items">The blobs on this page.</param>
 /// <param name="ContinuationToken">Token to fetch the next page, or <see langword="null"/> when this is the last page.</param>
-[PublicAPI]
 public sealed record BlobPage(IReadOnlyList<BlobInfo> Items, string? ContinuationToken)
 {
     /// <summary>A completed, empty page with no items and no continuation token.</summary>

@@ -16,7 +16,6 @@ namespace Tests;
 /// one used to prove that a unit on another database is refused. Tests run serially because the blocking scenarios
 /// measure how long a call waits.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqliteSequencesFixture
     : ICollectionFixture<SqliteSequencesFixture>,

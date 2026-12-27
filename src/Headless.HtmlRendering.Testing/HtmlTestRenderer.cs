@@ -15,7 +15,6 @@ namespace Headless.HtmlRendering.Testing;
 /// <c>AddHeadlessHtmlRendering()</c>, optional service registrations, and optional <see cref="HtmlRenderingOptions"/>
 /// overrides, requiring no ASP.NET Core host or test-framework coupling.
 /// </summary>
-[PublicAPI]
 public sealed class HtmlTestRenderer : IHtmlRenderer, IAsyncDisposable, IDisposable
 {
     private readonly ServiceProvider _serviceProvider;
@@ -119,7 +118,6 @@ public sealed class HtmlTestRenderer : IHtmlRenderer, IAsyncDisposable, IDisposa
 /// <summary>
 /// Normalizes rendered HTML strings for stable, OS-independent snapshot testing.
 /// </summary>
-[PublicAPI]
 public static class HtmlSnapshotNormalizer
 {
     /// <summary>
@@ -129,7 +127,6 @@ public static class HtmlSnapshotNormalizer
     /// <param name="html">The rendered HTML string to normalize.</param>
     /// <returns>The normalized HTML string.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="html"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static string Normalize(string html)
     {
         Argument.IsNotNull(html);

@@ -8,7 +8,6 @@ namespace Headless.UnitOfWork;
 /// <summary>
 /// Registers the EF Core unit-of-work provider services.
 /// </summary>
-[PublicAPI]
 public static class SetupEntityFrameworkUnitOfWork
 {
     extension(IServiceCollection services)

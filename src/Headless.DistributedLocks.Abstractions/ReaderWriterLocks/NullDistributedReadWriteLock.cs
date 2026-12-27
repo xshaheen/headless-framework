@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// Tests-only <see cref="IDistributedReadWriteLock"/> that never contends.
 /// Every read and write acquire succeeds immediately and every renew returns true.
 /// </summary>
-[PublicAPI]
 public sealed class NullDistributedReadWriteLock(
     TimeProvider timeProvider,
     ILogger<NullDistributedReadWriteLock>? logger = null

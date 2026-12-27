@@ -17,7 +17,6 @@ namespace Microsoft.AspNetCore.Authorization;
 /// instead: <c>.WithMetadata(new RequiresFeatureAttribute("Reports"))</c>, or put <see cref="RequiresFeatureAttribute"/>
 /// on the handler.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessFeaturesAuthorizationPolicyBuilderExtensions
 {
     extension(AuthorizationPolicyBuilder builder)

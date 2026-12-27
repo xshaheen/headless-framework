@@ -16,7 +16,6 @@ namespace Headless.Testing.Testcontainers;
 /// tables. PostgreSQL's own timeouts, <c>CURRENT_TIMESTAMP</c> and catalog-qualified calls still use real time.
 /// Move both clocks through <see cref="AdvanceAsync"/> only.
 /// </remarks>
-[PublicAPI]
 public sealed class PostgreSqlTestClock
 {
     // A sequence survives table resets and exposes the latest value even to an already-open transaction.

@@ -13,7 +13,6 @@ namespace Headless.Authentication;
 /// are opt-in: an OpenIddict host can enable only <c>AddChallenges</c> and verifiers without registering Headless
 /// sessions or JWT issuance.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessAuthenticationSetupBuilder
 {
     internal HeadlessAuthenticationSetupBuilder(IServiceCollection services)

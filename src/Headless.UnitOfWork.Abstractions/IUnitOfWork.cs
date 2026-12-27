@@ -27,7 +27,6 @@ namespace Headless.UnitOfWork;
 /// rollback has been claimed throws <see cref="InvalidOperationException" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IUnitOfWork : IDisposable, IAsyncDisposable
 {
     /// <summary>Gets the current lifecycle state of the unit.</summary>

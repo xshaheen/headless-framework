@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.AuditLog.PostgreSql;
 
 /// <summary>Connection and command options for the PostgreSql audit-log storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlAuditLogOptions : RelationalAuditLogOptions
 {

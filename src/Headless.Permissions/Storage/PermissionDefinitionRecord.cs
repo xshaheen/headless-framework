@@ -50,7 +50,6 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
 
     public ExtraProperties ExtraProperties { get; private init; } = [];
 
-    [UsedImplicitly]
     private PermissionDefinitionRecord()
     {
         GroupName = null!;

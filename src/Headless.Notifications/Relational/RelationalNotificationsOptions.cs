@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Notifications;
 
 /// <summary>Base options shared by relational notification ledger storage providers.</summary>
-[PublicAPI]
 public abstract class RelationalNotificationsOptions
 {
     /// <summary>Gets or sets the database connection string.</summary>

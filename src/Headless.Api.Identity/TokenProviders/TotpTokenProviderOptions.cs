@@ -3,7 +3,6 @@
 namespace Headless.Api.Identity;
 
 /// <summary>Configuration options for <see cref="TotpTokenProvider{TUser}"/>.</summary>
-[PublicAPI]
 public class TotpTokenProviderOptions
 {
     /// <summary>Default provider name (<c>"Totp"</c>).</summary>

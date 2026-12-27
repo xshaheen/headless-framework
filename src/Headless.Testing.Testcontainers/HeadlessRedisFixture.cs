@@ -24,7 +24,6 @@ namespace Headless.Testing.Testcontainers;
 /// lease and leave it running on dispose.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRedisFixture : IAsyncLifetime
 {
     private RedisContainer? _container;

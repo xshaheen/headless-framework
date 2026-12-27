@@ -33,7 +33,6 @@ namespace Headless.EntityFramework;
 /// when the model is built.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public abstract class HeadlessDbContext : DbContext, IHeadlessDbContext, IHeadlessDbContextRuntimeOwner
 {
     private readonly HeadlessDbContextRuntime _runtime;
@@ -198,7 +197,6 @@ public abstract class HeadlessDbContext : DbContext, IHeadlessDbContext, IHeadle
 /// collaborators resolve from. Implemented explicitly by both bases, so it does not widen their public surface; it is
 /// public so capability-based extensions can target any Headless-managed context.
 /// </summary>
-[PublicAPI]
 public interface IHeadlessDbContext
 {
     /// <summary>

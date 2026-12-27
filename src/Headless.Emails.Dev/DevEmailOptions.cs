@@ -10,7 +10,6 @@ namespace Headless.Emails.Dev;
 /// The properties use <see langword="set"/> so the <c>UseDevelopment(Action&lt;DevEmailOptions&gt;)</c> overloads can
 /// change an instance the options system already constructed.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class DevEmailOptions
 {

@@ -10,7 +10,6 @@ namespace Headless.Search;
 /// <see cref="HeadlessSearchSetupBuilder.RegisterExtension" />; <c>AddHeadlessSearch</c> calls
 /// <see cref="AddServices" /> once, after checking that exactly one provider was chosen.
 /// </remarks>
-[PublicAPI]
 public interface ISearchProviderOptionsExtension
 {
     /// <summary>Registers the provider's options and its schema contribution.</summary>

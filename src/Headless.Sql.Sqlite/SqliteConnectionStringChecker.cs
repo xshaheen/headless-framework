@@ -17,7 +17,6 @@ namespace Headless.Sql.Sqlite;
 /// tuple rather than re-thrown.
 /// </remarks>
 /// <param name="logger">Logger used to record connection errors at warning level.</param>
-[PublicAPI]
 public sealed class SqliteConnectionStringChecker(ILogger<SqliteConnectionStringChecker> logger)
     : IConnectionStringChecker
 {

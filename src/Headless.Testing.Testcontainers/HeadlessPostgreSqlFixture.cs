@@ -34,7 +34,6 @@ namespace Headless.Testing.Testcontainers;
 /// checkouts, and every fixture's database is a clone of it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessPostgreSqlFixture : IAsyncLifetime
 {
     // Several modules and their hosts share one server, each fixture with its own connection pools; the default of

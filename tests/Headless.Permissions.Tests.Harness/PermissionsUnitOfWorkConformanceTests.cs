@@ -1205,7 +1205,6 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         return fixture.CountRowsAsync(_Schema, fixture.GrantsTable(), AbortToken);
     }
 
-    [UsedImplicitly]
     private sealed class UsersPermissionDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

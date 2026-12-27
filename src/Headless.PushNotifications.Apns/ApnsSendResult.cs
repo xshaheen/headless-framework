@@ -8,7 +8,6 @@ namespace Headless.PushNotifications.Apns;
 /// Represents the outcome of one APNs send to one device token: the provider-agnostic <see cref="Response"/>
 /// plus the details APNs returned with it.
 /// </summary>
-[PublicAPI]
 public sealed record ApnsSendResult
 {
     /// <summary>
@@ -103,7 +102,6 @@ public sealed record ApnsSendResult
 }
 
 /// <summary>Represents the outcome of an APNs multicast: one <see cref="ApnsSendResult"/> per device token, in input order.</summary>
-[PublicAPI]
 public sealed record ApnsBatchSendResult
 {
     /// <summary>Gets the number of device tokens APNs accepted the notification for.</summary>

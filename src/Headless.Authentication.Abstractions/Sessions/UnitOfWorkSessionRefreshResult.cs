@@ -11,7 +11,6 @@ namespace Headless.Authentication;
 /// <see cref="Session" />, its <see cref="SessionRecord.Realm" />, and
 /// <see cref="AccessTokenIssueRequest.IsRefresh" /> as <see langword="true" />.
 /// </remarks>
-[PublicAPI]
 public sealed record UnitOfWorkSessionRefreshResult
 {
     /// <summary>Whether the session was refreshed.</summary>

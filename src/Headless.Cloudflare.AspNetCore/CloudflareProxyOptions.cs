@@ -14,7 +14,6 @@ namespace Headless.Cloudflare;
 /// <see cref="OriginSecrets"/> are set, it also carries one of them in <see cref="OriginSecretHeader"/>. Only a verified
 /// request's <c>CF-*</c> headers are read.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CloudflareProxyOptions
 {

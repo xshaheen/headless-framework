@@ -5,7 +5,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Represents the state of a circuit breaker for a messaging consumer.
 /// </summary>
-[PublicAPI]
 public enum CircuitBreakerState
 {
     /// <summary>

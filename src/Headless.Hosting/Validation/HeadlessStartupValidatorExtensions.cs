@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IHeadlessStartupValidator" /> checks that run before any hosted service starts.</summary>
-[PublicAPI]
 public static class HeadlessStartupValidatorExtensions
 {
     extension(IServiceCollection services)

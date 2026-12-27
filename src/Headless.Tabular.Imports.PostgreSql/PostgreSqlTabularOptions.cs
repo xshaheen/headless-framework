@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Tabular.Imports.PostgreSql;
 
 /// <summary>Connection and command options for the PostgreSQL tabular import ledger provider.</summary>
-[PublicAPI]
 public sealed class PostgreSqlTabularOptions : RelationalTabularOptions;
 
 internal sealed class PostgreSqlTabularOptionsValidator()

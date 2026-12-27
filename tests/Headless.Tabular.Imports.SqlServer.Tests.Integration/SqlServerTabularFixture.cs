@@ -11,14 +11,12 @@ using Xunit;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerTabularFixture : SqlServerTabularFixtureBase, ICollectionFixture<SqlServerTabularFixture>
 {
     public override bool ReadCommittedSnapshot => false;
 }
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerRcsiTabularFixture
     : SqlServerTabularFixtureBase,

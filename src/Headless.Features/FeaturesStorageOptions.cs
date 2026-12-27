@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Features;
 
 /// <summary>Storage-layer configuration shared across all feature-management database providers.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class FeaturesStorageOptions
 {

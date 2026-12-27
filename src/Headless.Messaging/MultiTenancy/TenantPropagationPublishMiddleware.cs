@@ -8,7 +8,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Messaging;
 
 /// <summary>Stamps <see cref="MessageOptions.TenantId"/> from the ambient <see cref="ICurrentTenant.Id"/>.</summary>
-[PublicAPI]
 public sealed class TenantPropagationPublishMiddleware(
     ICurrentTenant currentTenant,
     ILogger<TenantPropagationPublishMiddleware>? logger = null

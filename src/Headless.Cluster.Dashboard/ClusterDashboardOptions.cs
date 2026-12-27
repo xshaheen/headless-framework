@@ -10,7 +10,6 @@ namespace Headless.Cluster;
 /// Settings of the Cluster dashboard module: the view and operate policies every dashboard module carries, and how
 /// many node changes one live read returns.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class ClusterDashboardOptions : DashboardModuleOptions
 {

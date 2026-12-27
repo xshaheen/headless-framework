@@ -11,7 +11,6 @@ namespace Headless.Fencing;
 /// expiry when it is <see cref="LeaseRenewalStatus.Expired" />, and <see langword="null" /> otherwise. Decided by the
 /// database clock.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct LeaseRenewalResult(LeaseRenewalStatus Status, DateTimeOffset? ExpiresAt)
 {

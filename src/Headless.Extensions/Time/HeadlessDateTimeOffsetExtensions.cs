@@ -5,7 +5,6 @@ using Headless;
 
 namespace System;
 
-[PublicAPI]
 public static class HeadlessDateTimeOffsetExtensions
 {
     /// <summary>
@@ -16,7 +15,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <returns>A <see cref="DateTimeOffset"/> representing the same moment in the specified time zone.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="timezone"/> is <see langword="null"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static DateTimeOffset ToTimezone(this DateTimeOffset dateTimeOffset, TimeZoneInfo timezone)
     {
@@ -27,7 +25,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="dateTime">The <see cref="DateTimeOffset"/> whose date and offset are preserved.</param>
     /// <returns>A new <see cref="DateTimeOffset"/> at the start of the same day with the same offset.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset ClearTime(this DateTimeOffset dateTime)
     {
         // Subtracting the time-of-day lands on midnight without re-validating calendar parts; subtraction preserves Offset.
@@ -39,7 +36,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="offset">The UTC offset whose local calendar day defines the day boundary.</param>
     /// <returns>A <see cref="DateTimeOffset"/> at midnight of the day, using <paramref name="offset"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetStartOfDay(this DateTimeOffset dateTimeOffset, TimeSpan offset)
     {
         return dateTimeOffset.ToOffset(offset).ClearTime();
@@ -55,7 +51,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <c>&lt;= GetEndOfDay(...)</c>. The month and year variants share this precision.
     /// </remarks>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetEndOfDay(this DateTimeOffset dateTimeOffset, TimeSpan offset)
     {
         return dateTimeOffset.GetStartOfDay(offset).AddDays(1).AddMilliseconds(-1);
@@ -66,7 +61,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="offset">The UTC offset whose local calendar defines the month boundary.</param>
     /// <returns>A <see cref="DateTimeOffset"/> at midnight on the first day of the month, using <paramref name="offset"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetStartOfMonth(this DateTimeOffset dateTime, TimeSpan offset)
     {
         var d = dateTime.ToOffset(offset);
@@ -79,7 +73,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="offset">The UTC offset whose local calendar defines the month boundary.</param>
     /// <returns>A <see cref="DateTimeOffset"/> at <c>23:59:59.999</c> on the last day of the month, using <paramref name="offset"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetEndOfMonth(this DateTimeOffset dateTime, TimeSpan offset)
     {
         var d = dateTime.ToOffset(offset);
@@ -94,7 +87,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="offset">The UTC offset whose local calendar defines the year boundary.</param>
     /// <returns>A <see cref="DateTimeOffset"/> at midnight on January 1 of the year, using <paramref name="offset"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetStartOfYear(this DateTimeOffset dateTime, TimeSpan offset)
     {
         var d = dateTime.ToOffset(offset);
@@ -107,7 +99,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="offset">The UTC offset whose local calendar defines the year boundary.</param>
     /// <returns>A <see cref="DateTimeOffset"/> at <c>23:59:59.999</c> on December 31 of the year, using <paramref name="offset"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset GetEndOfYear(this DateTimeOffset dateTime, TimeSpan offset)
     {
         var d = dateTime.ToOffset(offset);
@@ -128,7 +119,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// original <paramref name="date" />.
     /// </remarks>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset TruncateToMilliseconds(this DateTimeOffset date)
     {
         // Floor the ticks to the millisecond boundary; AddTicks preserves Offset and avoids re-validating calendar parts.
@@ -143,7 +133,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// An object that is equivalent to <paramref name="date" /> up to second precision, and empty beyond seconds.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset TruncateToSeconds(this DateTimeOffset date)
     {
         // Floor the ticks to the second boundary; AddTicks preserves Offset and avoids re-validating calendar parts.
@@ -158,7 +147,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// An object that is equivalent to <paramref name="date" /> up to minute precision, and empty beyond minutes.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset TruncateToMinutes(this DateTimeOffset date)
     {
         // Floor the ticks to the minute boundary; AddTicks preserves Offset and avoids re-validating calendar parts.
@@ -173,7 +161,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// An object that is equivalent to <paramref name="date" /> up to hour precision, and empty beyond hours.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset TruncateToHours(this DateTimeOffset date)
     {
         // Floor the ticks to the hour boundary; AddTicks preserves Offset and avoids re-validating calendar parts.
@@ -191,7 +178,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// If the result is greater than <see cref="DateTimeOffset.MaxValue"/>, <see cref="DateTimeOffset.MaxValue"/> is returned.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset SafeAdd(this DateTimeOffset date, TimeSpan value)
     {
         // Compare against the bounds without computing date.Ticks + value.Ticks, which can overflow long
@@ -217,7 +203,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <returns>A new <see cref="DateTimeOffset"/> floored to the nearest interval of the specified <paramref name="interval"/>.</returns>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset Floor(this DateTimeOffset date, TimeSpan interval)
     {
         return date.AddTicks(-(date.Ticks % interval.Ticks));
@@ -231,7 +216,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <returns>A new <see cref="DateTimeOffset"/> ceiled to the nearest interval of the specified <paramref name="interval"/>.</returns>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset Ceiling(this DateTimeOffset date, TimeSpan interval)
     {
         var remainder = date.Ticks % interval.Ticks;
@@ -244,7 +228,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="date">The <see cref="DateTimeOffset"/> to convert.</param>
     /// <returns>A <see cref="DateOnly"/> for the calendar date as observed at <paramref name="date"/>'s own offset.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateOnly ToDateOnly(this DateTimeOffset date)
     {
         return DateOnly.FromDateTime(date.DateTime);
@@ -254,7 +237,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="date">The <see cref="DateTimeOffset"/> to convert.</param>
     /// <returns>A <see cref="DateOnly"/> for the UTC calendar date of <paramref name="date"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateOnly ToUtcDateOnly(this DateTimeOffset date)
     {
         return DateOnly.FromDateTime(date.UtcDateTime);
@@ -264,7 +246,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="date">The <see cref="DateTimeOffset"/> to convert.</param>
     /// <returns>A <see cref="TimeOnly"/> for the time-of-day as observed at <paramref name="date"/>'s own offset.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeOnly ToTimeOnly(this DateTimeOffset date)
     {
         return TimeOnly.FromDateTime(date.DateTime);
@@ -274,7 +255,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="date">The <see cref="DateTimeOffset"/> to convert.</param>
     /// <returns>A <see cref="TimeOnly"/> for the UTC time-of-day of <paramref name="date"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeOnly ToUtcTimeOnly(this DateTimeOffset date)
     {
         return TimeOnly.FromDateTime(date.UtcDateTime);
@@ -284,7 +264,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="dateTimeOffset">The instant to convert.</param>
     /// <returns>A <see cref="DateTimeOffset"/> representing the same moment expressed in the Egypt time zone.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset ToEgyptTimeZone(this DateTimeOffset dateTimeOffset)
     {
         return dateTimeOffset.ToTimezone(TimezoneConstants.EgyptTimeZone);
@@ -294,7 +273,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="dateTimeOffset">The instant to convert.</param>
     /// <returns>A <see cref="DateTimeOffset"/> representing the same moment expressed in the Saudi Arabia time zone.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset ToSaudiArabiaTimeZone(this DateTimeOffset dateTimeOffset)
     {
         return dateTimeOffset.ToTimezone(TimezoneConstants.SaudiArabiaTimeZone);
@@ -307,7 +285,6 @@ public static class HeadlessDateTimeOffsetExtensions
     /// <param name="dateTimeOffset">The value to normalize.</param>
     /// <returns>An equivalent <see cref="DateTimeOffset"/> whose offset is zero.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset NormalizeToUtc(this DateTimeOffset dateTimeOffset)
     {
         return dateTimeOffset.ToUniversalTime();

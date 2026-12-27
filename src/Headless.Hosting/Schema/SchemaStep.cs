@@ -14,7 +14,6 @@ namespace Headless.Hosting.Schema;
 /// runner re-runs a step once after absorbing a concurrent-DDL race, and the exported deploy script is safe to run
 /// twice only because every step is. A step must not create the schema; the runner creates it with the history table.
 /// </remarks>
-[PublicAPI]
 public sealed record SchemaStep
 {
     /// <summary>Creates a step.</summary>
@@ -68,7 +67,6 @@ public sealed record SchemaStep
 /// runner groups contributions by database, so every feature sharing a connection is applied under one lock in one
 /// pass.
 /// </summary>
-[PublicAPI]
 public sealed record SchemaContribution
 {
     /// <summary>Creates a contribution.</summary>

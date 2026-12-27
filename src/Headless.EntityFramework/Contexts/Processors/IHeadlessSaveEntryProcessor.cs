@@ -13,7 +13,6 @@ namespace Headless.EntityFramework;
 /// audit fields, generate IDs, or enqueue messages on the <see cref="HeadlessSaveEntryContext"/> — do
 /// not call <c>context.DbContext.SaveChanges</c> from within a processor.
 /// </remarks>
-[PublicAPI]
 public interface IHeadlessSaveEntryProcessor
 {
     /// <summary>

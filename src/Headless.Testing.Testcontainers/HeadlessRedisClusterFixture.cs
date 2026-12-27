@@ -31,7 +31,6 @@ namespace Headless.Testing.Testcontainers;
 /// <see cref="UnassignSlotAsync"/> fails only the commands for that slot while the rest of the cluster keeps serving.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRedisClusterFixture()
     : ContainerFixture<ContainerBuilder, IContainer>(TestContextMessageSink.Instance)
 {

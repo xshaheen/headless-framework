@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerAuditLogFixture : HeadlessSqlServerFixture, ICollectionFixture<SqlServerAuditLogFixture>;
 

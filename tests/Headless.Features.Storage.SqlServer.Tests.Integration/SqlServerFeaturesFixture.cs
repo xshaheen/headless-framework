@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerFeaturesFixture
     : HeadlessSqlServerFixture,

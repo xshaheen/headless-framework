@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Blobs;
 
-[PublicAPI]
 public static class SetupBlobsCore
 {
     extension(IServiceCollection services)

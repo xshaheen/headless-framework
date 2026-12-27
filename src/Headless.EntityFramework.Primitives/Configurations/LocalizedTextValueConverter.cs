@@ -11,7 +11,6 @@ namespace Headless.EntityFramework;
 /// (<c>{"ar":"...","en":"..."}</c>) and deserializes it back on read. An empty string or <c>{}</c> round-trips to
 /// <see cref="LocalizedText.Empty"/>.
 /// </summary>
-[PublicAPI]
 public sealed class LocalizedTextValueConverter()
     : ValueConverter<LocalizedText, string>(x => x.ToJson(), x => _Deserialize(x))
 {
@@ -27,7 +26,6 @@ public sealed class LocalizedTextValueConverter()
 /// EF Core value comparer for immutable <see cref="LocalizedText"/> values using structural equality and an
 /// allocation-free identity snapshot.
 /// </summary>
-[PublicAPI]
 public sealed class LocalizedTextValueComparer()
     : ValueComparer<LocalizedText>(
         equalsExpression: (left, right) => left == right,

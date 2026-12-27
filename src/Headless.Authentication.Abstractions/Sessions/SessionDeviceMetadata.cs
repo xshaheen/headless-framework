@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Informational client/device metadata recorded on a session.</summary>
-[PublicAPI]
 public sealed record SessionDeviceMetadata
 {
     public string? IpAddress { get; init; }

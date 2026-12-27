@@ -19,7 +19,6 @@ namespace Headless.Api;
 /// <summary>
 /// Extension methods and builder types for configuring Headless multi-tenancy on the HTTP pipeline.
 /// </summary>
-[PublicAPI]
 public static class SetupApiTenancy
 {
     /// <summary>
@@ -216,7 +215,6 @@ public static class SetupApiTenancy
 }
 
 /// <summary>Records that Headless HTTP tenancy should resolve tenants from authenticated user claims.</summary>
-[PublicAPI]
 public sealed class HeadlessHttpTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>
@@ -364,7 +362,6 @@ public sealed class HeadlessHttpTenancyBuilder
 /// the same type-deduplication rule while its options contributions accumulate.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessTenantCatalogResolutionBuilder
 {
     private readonly IServiceCollection _services;
@@ -818,7 +815,6 @@ public sealed class HeadlessTenantCatalogResolutionBuilder
 }
 
 /// <summary>Records that Headless authorization should require a resolved tenant.</summary>
-[PublicAPI]
 public sealed class HeadlessAuthorizationTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>
@@ -936,7 +932,6 @@ internal sealed class HeadlessHttpTenancyValidator : IHeadlessTenancyValidator
 }
 
 /// <summary>Options for HTTP tenant resolution.</summary>
-[PublicAPI]
 public sealed class HttpTenantResolutionOptions
 {
     /// <summary>Claim type to read tenant ID from. Defaults to <c>tenant_id</c>.</summary>

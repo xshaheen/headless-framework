@@ -15,7 +15,6 @@ using Extension = Headless.Notifications.RelationalNotificationsProviderExtensio
 namespace Headless.Notifications;
 
 /// <summary>Chooses PostgreSQL as the notification send-ledger storage provider.</summary>
-[PublicAPI]
 public static class SetupNotificationsPostgreSql
 {
     extension(HeadlessNotificationsSetupBuilder setup)

@@ -14,7 +14,6 @@ namespace Headless.Sms;
 /// keyed sender, plus the bulk-sender forward when the sender supports bulk sends. Provider packages call
 /// this from their <c>Use{Provider}</c> members; it is plumbing, not an application API.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)] // provider-package plumbing, not an application-code API
 public static class HttpSmsProviderRegistration
 {

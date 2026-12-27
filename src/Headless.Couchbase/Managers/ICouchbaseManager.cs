@@ -22,7 +22,6 @@ namespace Headless.Couchbase.Managers;
 /// overall timeout, configured via <see cref="CouchbaseManagerOptions"/>); transient failures are retried
 /// while idempotent exceptions (scope/collection/index already exists) are treated as success.
 /// </summary>
-[PublicAPI]
 public interface ICouchbaseManager
 {
     /// <summary>
@@ -91,7 +90,6 @@ public interface ICouchbaseManager
 
 /// <summary>Outcome of a <c>CreateScopeAsync</c> call.</summary>
 /// <remarks>Additional members may be added in future versions; handle unrecognized values defensively.</remarks>
-[PublicAPI]
 public enum CreateScopeStatus
 {
     /// <summary>Default, unassigned outcome. Not returned by <c>CreateScopeAsync</c>; present as the zero sentinel.</summary>
@@ -108,7 +106,6 @@ public enum CreateScopeStatus
 }
 
 /// <summary>Default <see cref="ICouchbaseManager"/> implementation.</summary>
-[PublicAPI]
 public sealed class CouchbaseManager : ICouchbaseManager
 {
     private readonly ResiliencePipeline _retryPipeline;

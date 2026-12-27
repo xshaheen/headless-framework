@@ -14,7 +14,6 @@ namespace Headless.Features;
 /// commits, never at write time. The injected <see cref="IFeatureManager" /> stays autonomous: its writes never join a
 /// unit.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkFeatures
 {
     private readonly IUnitOfWorkFeatures _features;

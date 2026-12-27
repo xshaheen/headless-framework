@@ -5,7 +5,6 @@ namespace Headless.Search;
 /// <summary>
 /// How a trigram-backed query helper matches a search term against a text or search-key column.
 /// </summary>
-[PublicAPI]
 public enum SearchMatchMode
 {
     /// <summary>

@@ -14,5 +14,4 @@ namespace Headless.Features;
 /// An opaque token of the current stored representation at this scope. An unchanged save preserves it, and returning
 /// to an absent representation can reuse it. Inherited values are not covered. Use it as a scope-local HTTP entity tag.
 /// </param>
-[PublicAPI]
 public sealed record VersionedFeatureValues(IReadOnlyList<FeatureValue> Values, string Version);

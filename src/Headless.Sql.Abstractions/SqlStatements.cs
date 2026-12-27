@@ -8,7 +8,6 @@ namespace Headless.Sql;
 /// <summary>One column of a row key, matched against a parameter.</summary>
 /// <param name="Column">The quoted column.</param>
 /// <param name="Parameter">The parameter name, without its prefix.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SqlKeyColumn(string Column, string Parameter);
 
@@ -34,7 +33,6 @@ public readonly record struct SqlKeyColumn(string Column, string Parameter);
 /// inserts between the two and writes of that next row wait for this transaction. Pass <see langword="false" /> when
 /// the caller writes nothing for an absent row, above all inside a caller's transaction, which can stay open long.
 /// </param>
-[PublicAPI]
 public sealed record SqlLockedRead(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
@@ -64,7 +62,6 @@ public sealed record SqlLockedRead(
 /// or <see langword="null" /> to evaluate the fence without writing.
 /// </param>
 /// <param name="Returning">Columns reported as written when the transition applied.</param>
-[PublicAPI]
 public sealed record SqlFencedTransition(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
@@ -91,7 +88,6 @@ public sealed record SqlFencedTransition(
 /// <see langword="null" /> when the key is the primary key or a full unique index. Only rows it matches count as
 /// holding the key.
 /// </param>
-[PublicAPI]
 public sealed record SqlInsertIfAbsent(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
@@ -121,7 +117,6 @@ public sealed record SqlInsertIfAbsent(
 /// The unique index over exactly the shared key and list key columns. SQL Server locks key ranges in the index its
 /// existence check reads, so the statement pins this one: another index would lock keys the list does not name.
 /// </param>
-[PublicAPI]
 public sealed record SqlInsertListIfAbsent(
     string Table,
     IReadOnlyList<SqlKeyColumn> SharedKey,
@@ -133,7 +128,6 @@ public sealed record SqlInsertListIfAbsent(
 /// <summary>A unique index a statement reads a key through.</summary>
 /// <param name="Name">The index's quoted name.</param>
 /// <param name="Columns">The index's quoted key columns, in index order.</param>
-[PublicAPI]
 public sealed record SqlKeyIndex(string Name, IReadOnlyList<string> Columns);
 
 /// <summary>
@@ -158,7 +152,6 @@ public sealed record SqlKeyIndex(string Name, IReadOnlyList<string> Columns);
 /// a value, because SQL Server refuses the statement (error 8622) when no index can serve it. PostgreSQL and SQLite
 /// ignore it.
 /// </param>
-[PublicAPI]
 public sealed record SqlClaimNext(
     string Table,
     IReadOnlyList<string> KeyColumns,
@@ -178,7 +171,6 @@ public sealed record SqlClaimNext(
 /// <param name="KeyColumns">The quoted columns that identify a row.</param>
 /// <param name="Filter">The deletable condition, over unqualified columns and <see cref="SqlDialectTokens.Now" />.</param>
 /// <param name="BatchSizeParameter">The parameter that bounds the batch.</param>
-[PublicAPI]
 public sealed record SqlDeleteBatch(
     string Table,
     IReadOnlyList<string> KeyColumns,
@@ -219,7 +211,6 @@ public sealed record SqlDeleteBatch(
 /// or <see langword="null" /> to always update.
 /// </param>
 /// <param name="Returning">Columns reported as written.</param>
-[PublicAPI]
 public sealed record SqlUpsert(
     string Table,
     IReadOnlyList<SqlKeyColumn> Key,
@@ -231,7 +222,6 @@ public sealed record SqlUpsert(
 );
 
 /// <summary>What a <see cref="SqlUpsert" /> did.</summary>
-[PublicAPI]
 public enum SqlUpsertOutcome
 {
     /// <summary>The row existed and the guard refused the update; nothing was written.</summary>
@@ -255,7 +245,6 @@ public enum SqlUpsertOutcome
 /// <param name="Sql">
 /// Exactly one statement, which does not itself start with <c>WITH</c>, over <see cref="SqlDialectTokens.Now" />.
 /// </param>
-[PublicAPI]
 public sealed record SqlClockedStatement(string Sql)
 {
     /// <summary>
@@ -282,7 +271,6 @@ public sealed record SqlClockedStatement(string Sql)
 /// <param name="Columns">The quoted columns written.</param>
 /// <param name="Values">One expression per column, over parameters and <see cref="SqlDialectTokens.Now" />.</param>
 /// <param name="Returning">At least one quoted column, reported as written.</param>
-[PublicAPI]
 public sealed record SqlInsert(
     string Table,
     IReadOnlyList<string> Columns,
@@ -308,7 +296,6 @@ public sealed record SqlInsert(
 /// <param name="Filter">The condition, over unqualified columns and <see cref="SqlDialectTokens.Now" />.</param>
 /// <param name="OrderBy">The quoted visiting-order columns, each optionally followed by <c>ASC</c> or <c>DESC</c>.</param>
 /// <param name="BatchSizeParameter">The parameter that bounds how many rows are locked.</param>
-[PublicAPI]
 public sealed record SqlLockBatch(
     string Table,
     IReadOnlyList<string> Columns,
@@ -344,5 +331,4 @@ public sealed record SqlLockBatch(
 /// <param name="ResourceParameters">
 /// The text parameters that hold the resource names, in the order the locks are taken. At least one.
 /// </param>
-[PublicAPI]
 public sealed record SqlTransactionLock(IReadOnlyList<string> ResourceParameters);

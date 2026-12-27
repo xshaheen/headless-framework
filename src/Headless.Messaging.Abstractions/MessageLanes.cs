@@ -18,7 +18,6 @@ namespace Headless.Messaging;
 /// </para>
 /// </remarks>
 [Flags]
-[PublicAPI]
 #pragma warning disable CA1008, RCS1135 // Fix makes the code worse: zero must remain invalid so callers explicitly select at least one lane.
 public enum MessageLanes
 {

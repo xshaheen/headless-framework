@@ -8,7 +8,6 @@ namespace Headless;
 /// <see cref="Chinese"/> is <c>"cn"</c> (ISO 639-1 is <c>zh</c>). Treat these as framework-internal
 /// identifiers rather than guaranteed ISO 639-1 codes.
 /// </summary>
-[PublicAPI]
 public static class LanguageCodes
 {
     public const string English = "en";

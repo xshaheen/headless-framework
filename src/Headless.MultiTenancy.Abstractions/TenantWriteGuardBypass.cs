@@ -11,7 +11,6 @@ namespace Headless.MultiTenancy;
 /// caller used would still guard the write. <c>AddHeadlessTenancy</c> and <c>AddHeadlessDbContextServices</c>
 /// both register it with <c>TryAddSingleton</c>; a store outside those paths registers it the same way.
 /// </remarks>
-[PublicAPI]
 public sealed class TenantWriteGuardBypass : ITenantWriteGuardBypass
 {
     private readonly AmbientValue<bool> _active = new();
@@ -20,7 +19,6 @@ public sealed class TenantWriteGuardBypass : ITenantWriteGuardBypass
     public bool IsActive => _active.Current;
 
     /// <inheritdoc/>
-    [MustDisposeResource]
     public IDisposable BeginBypass()
     {
         return _active.Push(value: true);

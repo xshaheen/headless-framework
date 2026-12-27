@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// An entity tag identifies a selected HTTP representation. Its opaque value is deliberately independent from
 /// the database-specific concurrency token used to produce it.
 /// </remarks>
-[PublicAPI]
 public sealed record EntityTag
 {
     private EntityTag(string headerValue, string opaqueValue, bool isWeak)

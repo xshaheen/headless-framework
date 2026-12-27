@@ -11,7 +11,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Blobs;
 
 /// <summary>Registers the signed-URL endpoint for blob stores without native presign.</summary>
-[PublicAPI]
 public static class SetupBlobSignedUrl
 {
     extension(HeadlessBlobsSetupBuilder setup)

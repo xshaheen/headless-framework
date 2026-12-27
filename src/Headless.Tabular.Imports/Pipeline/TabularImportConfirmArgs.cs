@@ -8,7 +8,6 @@ using Headless.Reliability;
 namespace Headless.Tabular;
 
 /// <summary>Durable argument payload shared by the Jobs and Messaging outbox confirm adapters.</summary>
-[PublicAPI]
 public sealed record TabularImportConfirmArgs(string TenantId, string ImportId)
 {
     /// <summary>Queue destination name for outbox-confirmed tabular imports.</summary>

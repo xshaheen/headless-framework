@@ -39,7 +39,6 @@ namespace Headless.Messaging;
 /// block would need to re-dispatch.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkOutbox : IUnitOfWorkFeature
 {

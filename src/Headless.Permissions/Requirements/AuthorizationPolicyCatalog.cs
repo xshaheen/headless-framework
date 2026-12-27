@@ -68,7 +68,6 @@ internal sealed class AuthorizationPolicyCatalog(
 /// included.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IAuthorizationPolicyCatalog
 {
     /// <summary>Gets the names of the policies registered on <see cref="AuthorizationOptions"/>.</summary>

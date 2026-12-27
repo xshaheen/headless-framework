@@ -36,7 +36,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// from <c>PaymobCashOutOptions.ApiBaseUrl</c>, so the client needs no <c>BaseAddress</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IPaymobCashOutBroker
 {
     /// <summary>

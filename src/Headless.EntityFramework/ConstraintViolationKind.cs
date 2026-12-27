@@ -3,7 +3,6 @@
 namespace Headless.EntityFramework;
 
 /// <summary>The kind of relational constraint a database save violated.</summary>
-[PublicAPI]
 public enum ConstraintViolationKind
 {
     /// <summary>A primary key, unique constraint, or unique index refused a duplicate value.</summary>

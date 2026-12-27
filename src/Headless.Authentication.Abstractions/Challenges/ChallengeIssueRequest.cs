@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Request to issue a new purpose-bound, hashed, expiring, single-use verification challenge.</summary>
-[PublicAPI]
 public sealed record ChallengeIssueRequest
 {
     /// <summary>Purpose string that binds this challenge to a single flow (see <see cref="ChallengePurpose"/>).</summary>

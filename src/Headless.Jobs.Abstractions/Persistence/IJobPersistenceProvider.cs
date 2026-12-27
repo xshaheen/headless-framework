@@ -17,7 +17,7 @@ namespace Headless.Jobs;
 /// <para>
 /// <b>Provider SPI, not application API.</b> This interface is a service-provider interface: it exists so a
 /// storage backend can plug into the Jobs scheduler, and its shape is dictated by what the scheduler loop needs
-/// rather than by what application code finds ergonomic. It is marked <c>[PublicAPI]</c> because third-party
+/// rather than by what application code finds ergonomic. It is <see langword="public"/> because third-party
 /// backends must be able to implement it, not because applications are expected to consume it. Application code
 /// that calls these members directly bypasses the manager-level validation, coordination, and cache-invalidation
 /// that <c>ITimeJobManager</c> / <c>ICronJobManager</c> perform, and is on its own for ownership fencing.
@@ -86,7 +86,6 @@ namespace Headless.Jobs;
 /// </remarks>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-[PublicAPI]
 public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()

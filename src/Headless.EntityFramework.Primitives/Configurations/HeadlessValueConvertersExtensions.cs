@@ -7,7 +7,6 @@ using Headless.Reflection;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>A static class providing methods to configure EF value converts for Primitive types.</summary>
-[PublicAPI]
 public static class HeadlessValueConvertersExtensions
 {
     private const string _TypeName = "AddPrimitivesValueConvertersExtensions";

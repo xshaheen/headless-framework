@@ -26,7 +26,6 @@ namespace Headless.PushNotifications;
 /// </description></item>
 /// </list>
 /// </remarks>
-[PublicAPI]
 public sealed record PushNotificationRequest
 {
     /// <summary>Gets the notification title displayed to the user, or <see langword="null"/> for a data-only message.</summary>

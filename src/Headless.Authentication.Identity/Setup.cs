@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Authentication;
 
 /// <summary>Registers ASP.NET Core Identity credential verifiers (password, TOTP, and passkey).</summary>
-[PublicAPI]
 public static class SetupAuthenticationIdentity
 {
     extension(HeadlessAuthenticationSetupBuilder setup)

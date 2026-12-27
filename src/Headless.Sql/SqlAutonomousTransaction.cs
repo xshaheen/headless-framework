@@ -43,7 +43,6 @@ namespace Headless.Sql;
 /// even autocommit one by one), so only the transaction's owner can run the whole unit again.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlAutonomousTransaction
 {
     /// <summary>Runs <paramref name="body" /> in a new transaction, retrying a transient fault raised before the commit.</summary>

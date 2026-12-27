@@ -40,7 +40,6 @@ namespace Headless.Logging;
 /// changed, so the original's is never changed.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class RedactedException : Exception
 {
     private readonly Exception? _original;

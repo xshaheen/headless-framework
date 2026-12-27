@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// Typed JSON helpers over the byte-oriented idempotency API. They take source-generated
 /// <see cref="JsonTypeInfo{T}" /> metadata rather than reflection options, so they work under trimming and native AOT.
 /// </summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

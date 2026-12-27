@@ -25,6 +25,5 @@ namespace Headless.Idempotency;
 /// rejections in its API description.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class DisableResponseReplayAttribute : Attribute;

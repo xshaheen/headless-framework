@@ -14,7 +14,6 @@ using tusdotnet.Interfaces;
 namespace Headless.Tus;
 
 /// <summary>Extension methods to select the file-system TUS store.</summary>
-[PublicAPI]
 public static class SetupTusFileSystem
 {
     /// <summary>

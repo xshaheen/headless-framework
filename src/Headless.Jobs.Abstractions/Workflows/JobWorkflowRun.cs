@@ -4,7 +4,6 @@ namespace Headless.Jobs;
 
 /// <summary>Read projection of a persisted workflow instance and its current per-status step counts.</summary>
 /// <remarks>This record grows by <see langword="init"/> properties.</remarks>
-[PublicAPI]
 public sealed record JobWorkflowRun
 {
     /// <summary>Gets the workflow identifier, equal to the root job's identifier.</summary>

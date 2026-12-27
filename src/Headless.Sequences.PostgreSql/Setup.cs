@@ -13,7 +13,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Sequences;
 
 /// <summary>Chooses PostgreSQL as the sequences provider.</summary>
-[PublicAPI]
 public static class SetupSequencesPostgreSql
 {
     extension(HeadlessSequencesSetupBuilder setup)

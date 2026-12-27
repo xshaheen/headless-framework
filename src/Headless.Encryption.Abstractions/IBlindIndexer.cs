@@ -20,7 +20,6 @@ namespace Headless.Encryption;
 /// <c>MissingTenantContextException</c> (<c>Headless.MultiTenancy</c>) and never fall back to the host key.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IBlindIndexer
 {
     /// <summary>Reads the active lookup version from the store without creating or unwrapping a key or computing a hash.</summary>

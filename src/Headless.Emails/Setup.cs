@@ -9,7 +9,6 @@ namespace Headless.Emails;
 /// <summary>
 /// Registers Headless email services with the dependency injection container.
 /// </summary>
-[PublicAPI]
 public static class SetupEmailsCore
 {
     extension(IServiceCollection services)
