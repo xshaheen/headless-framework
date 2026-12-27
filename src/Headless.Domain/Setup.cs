@@ -43,7 +43,7 @@ public static class SetupDomainEventDispatcher
         /// <c>AddSingleton&lt;IDomainEventHandler&lt;TPayload&gt;, THandler&gt;(factory)</c>, stays and is the one used.
         /// The class runs once for each event, however often it is registered. Registering it only as a plain
         /// <see cref="IDomainEventHandler{TPayload}"/> service gives the dispatcher no route to it, and the first event it
-        /// should handle throws.
+        /// should handle throws, unless the host also has a handler of every event.
         /// </remarks>
         /// <typeparam name="TPayload">The exact type of the event.</typeparam>
         /// <typeparam name="THandler">The class that handles it.</typeparam>

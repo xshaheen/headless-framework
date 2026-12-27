@@ -51,9 +51,14 @@ internal sealed class DomainEventHandlerSection : ModuleSection
             }
         }
 
-        // A handler that failed a rule still gives the project its module, so the rule is the only error to fix.
+        // A handler that failed a rule still gives the project its module, so the rule is the only error to fix. A warning
+        // is about a class that its author registers by hand, and a module for it alone would register nothing.
+        var hasModule =
+            registered.Count > 0
+            || diagnostics.Exists(diagnostic => diagnostic.Descriptor.DefaultSeverity is DiagnosticSeverity.Error);
+
         return new SectionOutput(
-            registered.Count + diagnostics.Count > 0 ? _Write(assemblyName, registered) : null,
+            hasModule ? _Write(assemblyName, registered) : null,
             registered.Select(_FactOf).ToEquatableArray(),
             // A class that handles several events breaks a rule about itself once.
             diagnostics.Distinct().ToEquatableArray()

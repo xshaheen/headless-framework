@@ -339,7 +339,7 @@ public sealed class OrderNotifier(IDomainEventDispatcher dispatcher)
 - **Order.** Handlers run one at a time, in ascending `DomainEventHandlerOrder` (default `0`). Equal orders run in the order their projects' modules were added, and then by type name. A project without a module comes last. The order of registrations inside a project changes nothing.
 - **Once per event.** A class that the module or `AddDomainEventHandler` registered runs once for each event, however often it is registered. The last registration of it wins, so a test can add its own instance after the module, and two instances of the class count as one handler. The container still creates each registered handler. Any other class, such as a decorator or a mock, runs once for each of its registrations.
 - **Every event.** A class `EventLog<T> : IDomainEventHandler<T> where T : class` handles every domain event. Every saved entity that emits domain events then raises its lifecycle events, and every save that raises an event opens a transaction. A stricter constraint on `T` skips the events that do not satisfy it.
-- **Decorators.** The module leaves out a class whose constructor takes the `IDomainEventHandler<T>` that the class itself implements, and the build warns with [HA008](diagnostics.md#ha008), which shows how to register it. The `DomainEventHandlerOrder` of the decorator then counts, not that of the handlers it wraps.
+- **Decorators.** The module leaves out a class whose constructor takes the `IDomainEventHandler<T>` that the class itself implements, or a collection of them, and the build warns with [HA008](diagnostics.md#ha008), which shows how to register it. The `DomainEventHandlerOrder` of the decorator then counts, not that of the handlers it wraps. A project whose only role is a decorator has no `AppModule`.
 - **Base classes.** Make a class that other handlers derive from `abstract`. A concrete one is a handler too, and it runs beside them.
 - **Lineage.** Each handler receives the same immutable `EventContext<TPayload>`. Events a handler raises take that event as their `CausationId` and keep its `CorrelationId` and `TenantId`.
 - **Exceptions.** A failing handler does not stop the others. After all handlers run, one failure is rethrown as the original exception, and two or more are thrown as one `AggregateException`.
@@ -355,7 +355,7 @@ services.AddDomainEventHandler<OrderCreatedEvent, OrderCreatedHandler>();
 services.AddDomainEventHandler(typeof(EventLog<>)); // a handler of every event
 ```
 
-A handler that is registered as a plain `IDomainEventHandler<OrderCreatedEvent>` service, with no such call and no module that handles the same event, throws `InvalidOperationException` when the event is dispatched. A `HeadlessDbContext` save throws before it writes. The message names the call to add.
+A handler that is registered as a plain `IDomainEventHandler<OrderCreatedEvent>` service, with no such call, no module that handles the same event, and no handler of every event in the host, throws `InvalidOperationException` when the event is dispatched. A `HeadlessDbContext` save throws before it writes. The message names the call to add.
 
 To create a handler of a module yourself, register it with a factory that names the class, before the module. The module then keeps that registration:
 
@@ -375,7 +375,7 @@ A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha
 - [HA016](diagnostics.md#ha016): a struct event or handler.
 - [HA017](diagnostics.md#ha017): a handler of an abstract class, an interface, or `object`, which would never run.
 
-A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002). A handler whose constructor takes the handler it implements reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
+A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002). A handler whose constructor takes the handler it implements, or a collection of them, reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
 
 One source generator cannot see what another one writes. When a generator writes the event type itself, the build can fail with CS0246 in `AppModule.DomainEventHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 

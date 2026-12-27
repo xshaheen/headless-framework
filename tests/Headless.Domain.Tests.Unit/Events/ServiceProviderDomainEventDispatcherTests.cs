@@ -740,6 +740,37 @@ public sealed class ServiceProviderDomainEventDispatcherTests : TestBase
         log.Should().Equal("Audited AuditedMessage");
     }
 
+    [Fact]
+    public async Task should_run_a_plain_service_in_a_host_with_a_handler_of_every_event_that_skips_its_event()
+    {
+        // given - the container cannot say which of the two registrations answers for the event
+        var log = new List<string>();
+        var services = new ServiceCollection()
+            .AddSingleton(log)
+            .AddDomainEventHandler(typeof(AuditedEventHandler<>))
+            .AddScoped<IDomainEventHandler<TestLocalMessage>, HandlerA>();
+
+        // when
+        await _CreatePublisher(services).DispatchAsync(EventContext.Capture(new TestLocalMessage("x")), AbortToken);
+
+        // then
+        log.Should().Equal("A");
+    }
+
+    [Fact]
+    public async Task should_run_a_handler_of_every_event_that_a_generic_class_contains()
+    {
+        // given
+        var log = new List<string>();
+        var services = new ServiceCollection().AddSingleton(log).AddDomainEventHandler(typeof(Container<>.Handler));
+
+        // when
+        await _CreatePublisher(services).DispatchAsync(EventContext.Capture(new TestLocalMessage("x")), AbortToken);
+
+        // then
+        log.Should().Equal("Contained TestLocalMessage");
+    }
+
     [Theory]
     [InlineData(typeof(HandlerA))]
     [InlineData(typeof(EveryEventHandler<TestLocalMessage>))]
@@ -792,6 +823,12 @@ public sealed class ServiceProviderDomainEventDispatcherTests : TestBase
         where T : class, IAudited;
 
     private sealed class EntityHandler<T>(List<string> log) : LoggingHandler<EntityCreatedEventData<T>>(log, "Entity");
+
+    private static class Container<T>
+        where T : class
+    {
+        public sealed class Handler(List<string> log) : LoggingHandler<T>(log, "Contained " + typeof(T).Name);
+    }
 
     // Stands in for the module the build generates.
     private sealed class LettersModule : IModule
