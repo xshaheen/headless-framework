@@ -54,11 +54,6 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     // overflow. No record can have been retained that long ago, so clamping the age deletes exactly the same rows.
     private static readonly TimeSpan _MaxPurgeAge = TimeSpan.FromDays(700_000);
 
-    // If first-time insert took at least this long (or a quarter of the lease, whichever is smaller), a concurrent
-    // uncommitted inserter may have delayed it after the statement captured its clock; refresh the lease under the
-    // insert's own row lock so the admitted attempt always receives a full post-wait lease.
-    private static readonly TimeSpan _MaxUnrefreshedInsertWait = TimeSpan.FromMilliseconds(50);
-
     private static readonly SqlColumnType _TagType = SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength);
 
     private readonly RelationalIdempotencyStorage _storage;
@@ -92,6 +87,12 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     // Insert and admit run without a locking read, so their refusals carry no row.
     private static readonly object _NoLockedRow = new();
     private readonly ConditionalWeakTable<IUnitOfWork, object> _ownUnits = [];
+
+    // If first-time insert took at least this long (or a quarter of the lease, whichever is smaller), a concurrent
+    // uncommitted inserter may have delayed it after the statement captured its clock; refresh the lease under the
+    // insert's own row lock so the admitted attempt always receives a full post-wait lease. A test that counts commands
+    // raises it, because a slow machine alone can make an insert take this long.
+    internal TimeSpan MaxUnrefreshedInsertWait { get; set; } = TimeSpan.FromMilliseconds(50);
 
     public RelationalIdempotencyRecordStore(
         RelationalIdempotencyStorage storage,
@@ -365,9 +366,9 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
         var (connection, transaction) = _RequireLive(Argument.IsNotNull(unitOfWork));
 
         var refreshThreshold = leaseDuration / 4;
-        if (refreshThreshold > _MaxUnrefreshedInsertWait)
+        if (refreshThreshold > MaxUnrefreshedInsertWait)
         {
-            refreshThreshold = _MaxUnrefreshedInsertWait;
+            refreshThreshold = MaxUnrefreshedInsertWait;
         }
 
         for (var round = 1; round <= _MaxLockRounds; round++)
