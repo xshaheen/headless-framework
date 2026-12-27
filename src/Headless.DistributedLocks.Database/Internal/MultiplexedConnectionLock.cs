@@ -155,15 +155,25 @@ internal sealed class MultiplexedConnectionLock(DatabaseConnection connection) :
         // hold an advisory lock on a closed connection), so treat the failed reuse like a broken connection and retry
         // on a fresh lock rather than failing the caller.
 #pragma warning disable ERP022 // A broken or never-opened connection is retried on a fresh lock, not surfaced to the caller.
-        catch when (opportunistic && (IsConnectionBrokenNoLock || !_connectionOpened))
+        catch (Exception exception)
+            when (opportunistic
+                && (IsConnectionBrokenNoLock || !_connectionOpened)
+                && !(exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            )
         {
             return _GetAlreadyBrokenResultNoLock();
         }
 #pragma warning restore ERP022
         finally
         {
-            await _CloseConnectionIfNeededNoLockAsync().ConfigureAwait(false);
-            _mutex.Release();
+            try
+            {
+                await _CloseConnectionIfNeededNoLockAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutex.Release();
+            }
         }
     }
 
@@ -308,17 +318,23 @@ internal sealed class MultiplexedConnectionLock(DatabaseConnection connection) :
         }
         finally
         {
-            if (_heldLockIdentitiesToKeepaliveCadences.Remove(identity, out var keepaliveCadence))
+            try
             {
-                if (keepaliveCadence != Timeout.InfiniteTimeSpan)
+                if (_heldLockIdentitiesToKeepaliveCadences.Remove(identity, out var keepaliveCadence))
                 {
-                    // Recompute even when we're about to close, so the cadence is correct if and when we re-open.
-                    _SetKeepaliveCadenceNoLock();
+                    if (keepaliveCadence != Timeout.InfiniteTimeSpan)
+                    {
+                        // Recompute even when we're about to close, so the cadence is correct if and when we re-open.
+                        _SetKeepaliveCadenceNoLock();
+                    }
                 }
-            }
 
-            await _CloseConnectionIfNeededNoLockAsync().ConfigureAwait(false);
-            _mutex.Release();
+                await _CloseConnectionIfNeededNoLockAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutex.Release();
+            }
         }
     }
 

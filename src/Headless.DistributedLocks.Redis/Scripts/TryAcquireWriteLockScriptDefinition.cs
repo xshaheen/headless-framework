@@ -17,7 +17,8 @@ internal sealed class TryAcquireWriteLockScriptDefinition : RedisScriptDefinitio
             local writerValue = redis.call('get', @writerKey)
 
             local suffix = ':_WRITERWAITING'
-            local markerHeld = writerValue ~= false and string.sub(writerValue, -string.len(suffix)) == suffix
+            local suffixLen = string.len(suffix)
+            local markerHeld = writerValue ~= false and string.len(writerValue) > suffixLen and string.sub(writerValue, -suffixLen) == suffix
             local canClaim = writerValue == false or markerHeld
 
             if canClaim then
@@ -46,10 +47,51 @@ internal sealed class TryAcquireWriteLockScriptDefinition : RedisScriptDefinitio
                 return 1
               end
 
-              if (@markerExpires ~= nil and @markerExpires ~= '') then
-                redis.call('set', @writerKey, @waitingId, 'PX', @markerExpires)
+              -- Track all concurrent waiting writers as colon-delimited ids ending with :_WRITERWAITING (capped at
+              -- 64) so a second writer probing or cancelling never deletes the barrier for an earlier waiting writer.
+              local waiterToken = @leaseId
+              if string.len(@waitingId) > suffixLen and string.sub(@waitingId, -suffixLen) == suffix then
+                waiterToken = string.sub(@waitingId, 1, -suffixLen - 1)
+              end
+
+              local newMarker
+              if not markerHeld then
+                newMarker = waiterToken .. suffix
               else
-                redis.call('set', @writerKey, @waitingId)
+                local existingPrefix = string.sub(writerValue, 1, -suffixLen - 1)
+                local found = false
+                local count = 0
+                for id in string.gmatch(existingPrefix, '[^:]+') do
+                  count = count + 1
+                  if id == waiterToken then
+                    found = true
+                    break
+                  end
+                end
+                if not found then
+                  if count >= 64 then
+                    -- Do not extend existing waiters' TTL for an unadmitted waiter that cannot clean up its entry.
+                    return 0
+                  end
+                  newMarker = existingPrefix .. ':' .. waiterToken .. suffix
+                else
+                  newMarker = writerValue
+                end
+              end
+
+              if (@markerExpires ~= nil and @markerExpires ~= '') then
+                local currentTtl = markerHeld and redis.call('pttl', @writerKey) or -2
+                if currentTtl == -1 then
+                  redis.call('set', @writerKey, newMarker)
+                else
+                  local targetTtl = tonumber(@markerExpires)
+                  if currentTtl > targetTtl then
+                    targetTtl = currentTtl
+                  end
+                  redis.call('set', @writerKey, newMarker, 'PX', targetTtl)
+                end
+              else
+                redis.call('set', @writerKey, newMarker)
               end
             end
 

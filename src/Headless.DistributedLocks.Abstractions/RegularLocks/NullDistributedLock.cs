@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -15,7 +16,7 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
     : IDistributedLock
 {
     /// <inheritdoc />
-    public TimeProvider TimeProvider => timeProvider;
+    public TimeProvider TimeProvider { get; } = Argument.IsNotNull(timeProvider);
 
     /// <inheritdoc />
     public ILogger Logger { get; } = logger ?? NullLogger<NullDistributedLock>.Instance;
@@ -33,10 +34,11 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease>(new NullDistributedLease(resource, timeProvider));
+        return Task.FromResult<IDistributedLease>(new NullDistributedLease(resource, TimeProvider));
     }
 
     /// <inheritdoc />
@@ -46,10 +48,11 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease?>(new NullDistributedLease(resource, timeProvider));
+        return Task.FromResult<IDistributedLease?>(new NullDistributedLease(resource, TimeProvider));
     }
 
     /// <inheritdoc />
@@ -60,6 +63,9 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateLeaseId(leaseId);
+        NullDistributedLockValidation.ValidateRenewTimeUntilExpires(timeUntilExpires, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult(true);
@@ -68,6 +74,7 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
     /// <inheritdoc />
     public Task<string?> GetLeaseIdAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult<string?>(null);
@@ -76,6 +83,8 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
     /// <inheritdoc />
     public Task ReleaseAsync(string resource, string leaseId, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateLeaseId(leaseId);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.CompletedTask;
@@ -84,44 +93,44 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
     /// <inheritdoc />
     public Task<bool> IsLockedAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        cancellationToken.ThrowIfCancellationRequested();
+
         return Task.FromResult(false);
     }
 
     /// <inheritdoc />
     public Task<TimeSpan?> GetExpirationAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        cancellationToken.ThrowIfCancellationRequested();
+
         return Task.FromResult<TimeSpan?>(null);
     }
 
     /// <inheritdoc />
     public Task<DistributedLockInfo?> GetLockInfoAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        cancellationToken.ThrowIfCancellationRequested();
+
         return Task.FromResult<DistributedLockInfo?>(null);
     }
 
     /// <inheritdoc />
     public Task<IReadOnlyList<DistributedLockInfo>> ListActiveLocksAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         return Task.FromResult<IReadOnlyList<DistributedLockInfo>>([]);
     }
 
     /// <inheritdoc />
     public Task<long> GetActiveLocksCountAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         return Task.FromResult(0L);
-    }
-
-    private static void _ValidateAcquireOptions(DistributedLockAcquireOptions? options)
-    {
-        if (_IsMonitoringRequested(options) && options?.TimeUntilExpires == Timeout.InfiniteTimeSpan)
-        {
-            throw new ArgumentException("Lease monitoring requires a finite time until expiration.", nameof(options));
-        }
-    }
-
-    private static bool _IsMonitoringRequested(DistributedLockAcquireOptions? options)
-    {
-        return options is { Monitoring: not LockMonitoringMode.None };
     }
 
     private sealed class NullDistributedLease(string resource, TimeProvider timeProvider) : IDistributedLease
@@ -134,7 +143,7 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
 
         public string Resource { get; } = resource;
 
-        public int RenewalCount => _renewalCount;
+        public int RenewalCount => Volatile.Read(ref _renewalCount);
 
         public DateTimeOffset AcquiredAt { get; } = timeProvider.GetUtcNow();
 
@@ -151,6 +160,7 @@ public sealed class NullDistributedLock(TimeProvider timeProvider, ILogger<NullD
 
         public Task<bool> RenewAsync(TimeSpan? timeUntilExpires = null, CancellationToken cancellationToken = default)
         {
+            NullDistributedLockValidation.ValidateRenewTimeUntilExpires(timeUntilExpires, allowInfinite: true);
             cancellationToken.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _renewalCount);
 

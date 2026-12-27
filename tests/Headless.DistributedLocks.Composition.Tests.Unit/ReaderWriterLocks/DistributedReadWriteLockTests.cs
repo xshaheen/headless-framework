@@ -197,6 +197,106 @@ public sealed class DistributedReadWriteLockTests : TestBase
         (await acquireTask.WaitAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeNull();
         captured.Should().Contain(DistributedLockTestSupport.SafetyDeadlineFiredEventId);
         failedReasons.Should().Contain(DistributedLockMetrics.ReasonStalled);
+
+        if (mode is DistributedLockMode.Write)
+        {
+            await storage
+                .Received(1)
+                .ReleaseWriteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        }
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task should_control_release_wake_up_based_on_notify_waiters_option(
+        bool notifyWaitersOnRelease,
+        int expectedAnnounceCount
+    )
+    {
+        // given
+        var storage = new InMemoryDistributedReadWriteLockStorage(_timeProvider);
+        var releaseSignal = Substitute.For<IDistributedLockReleaseSignal>();
+        var provider = _CreateProvider(storage, releaseSignal);
+        var resource = _NewResource();
+
+        // when
+        var handle = await provider.TryAcquireWriteLockAsync(
+            resource,
+            new DistributedLockAcquireOptions
+            {
+                AcquireTimeout = TimeSpan.Zero,
+                NotifyWaitersOnRelease = notifyWaitersOnRelease,
+            },
+            AbortToken
+        );
+        handle.Should().NotBeNull();
+        await handle!.DisposeAsync();
+
+        // then
+        releaseSignal.Received(expectedAnnounceCount).Announce(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task should_reject_notify_waiters_false_with_non_zero_timeout_and_non_portable_resource()
+    {
+        // given
+        var provider = _CreateProvider(new InMemoryDistributedReadWriteLockStorage(_timeProvider));
+
+        // when / then
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireReadLockAsync(
+                    _NewResource(),
+                    new DistributedLockAcquireOptions
+                    {
+                        AcquireTimeout = TimeSpan.FromSeconds(1),
+                        NotifyWaitersOnRelease = false,
+                    },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage("*NotifyWaitersOnRelease*");
+
+        await FluentActions
+            .Awaiting(() => provider.TryAcquireWriteLockAsync("orders:1 ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+    }
+
+    [Fact]
+    public async Task should_observe_abandoned_release_task_fault_after_dispose_timeout()
+    {
+        // given
+        var releaseTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = Substitute.For<IDistributedReadWriteLockStorage>();
+        storage
+            .ReleaseWriteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask(releaseTcs.Task));
+        List<int> captured = [];
+        var provider = _CreateProvider(
+            storage,
+            logger: new DistributedLockTestSupport.CapturingLogger<DistributedReadWriteLock>(captured),
+            options: new DistributedLockOptions { DisposeTimeout = TimeSpan.FromSeconds(5) }
+        );
+
+        // when — timeout expires first, then the abandoned background release task faults
+        var releaseTask = provider.ReleaseAsync(ReaderWriterLockMode.Write, "resource", "lease-1");
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Yield();
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await releaseTask.Bounded();
+        releaseTcs.SetException(new InvalidOperationException("late release failure"));
+
+        // then — fault is observed and logged as BestEffortLockCleanupFailed (EventId 15)
+        await DistributedLockTestSupport.DrainUntilAsync(() => captured.Contains(15), AbortToken);
+        captured.Should().Contain(15);
     }
 
     [Fact]

@@ -219,6 +219,88 @@ public sealed class DistributedLockExtensionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_validate_null_arguments_on_release_renew_and_try_using_extensions()
+    {
+        // given
+        IDistributedLock nullProvider = null!;
+        var provider = Substitute.For<IDistributedLock>();
+        var lease = Substitute.For<IDistributedLease>();
+
+        // when / then
+        await FluentActions
+            .Awaiting(() => provider.ReleaseAsync(null!, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("distributedLock");
+        await FluentActions
+            .Awaiting(() => nullProvider.RenewAsync(lease, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("provider");
+        await FluentActions
+            .Awaiting(() => provider.RenewAsync(null!, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("distributedLock");
+
+        await FluentActions
+            .Awaiting(() => nullProvider.TryUsingAsync("res", () => Task.CompletedTask, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("provider");
+        await FluentActions
+            .Awaiting(() => provider.TryUsingAsync("res", (Func<Task>)null!, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("work");
+        await FluentActions
+            .Awaiting(() =>
+                nullProvider.TryUsingAsync("res", 1, _ => Task.CompletedTask, cancellationToken: AbortToken)
+            )
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("provider");
+        await FluentActions
+            .Awaiting(() => provider.TryUsingAsync("res", 1, (Func<int, Task>)null!, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("work");
+        await FluentActions
+            .Awaiting(() => nullProvider.TryUsingAsync("res", _ => Task.CompletedTask, cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("provider");
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryUsingAsync("res", (Func<CancellationToken, Task>)null!, cancellationToken: AbortToken)
+            )
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("work");
+        await FluentActions
+            .Awaiting(() =>
+                nullProvider.TryUsingAsync("res", 1, (_, _) => Task.CompletedTask, cancellationToken: AbortToken)
+            )
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("provider");
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryUsingAsync(
+                    "res",
+                    1,
+                    (Func<int, CancellationToken, Task>)null!,
+                    cancellationToken: AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentNullException>()
+            .WithParameterName("work");
+
+        await provider.DidNotReceiveWithAnyArgs().TryAcquireAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
     public async Task should_pass_state_to_async_state_work_and_dispose_handle()
     {
         // given

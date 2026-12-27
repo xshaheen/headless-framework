@@ -733,11 +733,24 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
                 cancellationToken: AbortToken
             );
         var syncUpgrade = () => unit.TransactionLocks.TryAcquire(heldShared);
+        var unitTransaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unit, "static-sync-upgrade");
+        var staticSyncUpgrade = () =>
+            SqlServerDistributedLock.TryAcquireWithTransaction(
+                heldShared,
+                unitTransaction,
+                keyPrefix: DistributedLockOptions.DefaultKeyPrefix
+            );
 
         // then — refused before acquiring anything; free is untouched and heldShared remains Shared (not Exclusive)
         await singleUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
         await setUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
         syncUpgrade.Should().Throw<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        staticSyncUpgrade
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*'{heldShared}'*")
+            .And.Message.Should()
+            .NotContain(DistributedLockOptions.DefaultKeyPrefix);
         (await _TryContendAsync(free)).Should().BeTrue();
 
         await using (var otherConnection = new SqlConnection(fixture.ConnectionString))

@@ -964,7 +964,10 @@ public sealed class UnitOfWorkTransactionLocks
 
     private static DistributedReadWriteLockRequest[] _Single(string resource, DistributedLockMode mode)
     {
-        return [new DistributedReadWriteLockRequest(Argument.IsNotNullOrWhiteSpace(resource), mode)];
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
+        return [new DistributedReadWriteLockRequest(resource, mode)];
     }
 
     // Ordinal identity and ordinal order, exactly as IDistributedLock.AcquireAllAsync canonicalizes, so a session
@@ -980,7 +983,9 @@ public sealed class UnitOfWorkTransactionLocks
 
         foreach (var resource in resources)
         {
-            materialized.Add(Argument.IsNotNullOrWhiteSpace(resource, paramName: nameof(resources)));
+            Argument.IsNotNullOrWhiteSpace(resource, paramName: nameof(resources));
+            Argument.IsPortableKey(resource, paramName: nameof(resources));
+            materialized.Add(resource);
         }
 
         Argument.IsNotEmpty(materialized, paramName: nameof(resources));
@@ -1008,6 +1013,7 @@ public sealed class UnitOfWorkTransactionLocks
         {
             Argument.IsNotNull(request, paramName: nameof(requests));
             Argument.IsNotNullOrWhiteSpace(request.Resource, paramName: nameof(requests));
+            Argument.IsPortableKey(request.Resource, paramName: nameof(requests));
             Argument.IsNotDefault(request.Mode, paramName: nameof(requests));
             Argument.IsInEnum(request.Mode, paramName: nameof(requests));
 

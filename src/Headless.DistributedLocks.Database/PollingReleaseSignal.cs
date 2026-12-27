@@ -55,6 +55,8 @@ internal sealed class PollingReleaseSignal(TimeProvider? timeProvider = null) : 
                 {
                     // The signal won. Drain the cancelled fallback so its timer registration cannot outlive this wait.
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
             }
             else
             {

@@ -282,7 +282,8 @@ public static class SqlServerDistributedLock
             transaction,
             SqlServerResourceName.Encode(keyPrefix + resource),
             acquireTimeout ?? _DefaultAcquireTimeout,
-            commandTimeout ?? _DefaultCommandTimeout
+            commandTimeout ?? _DefaultCommandTimeout,
+            logicalResource: resource
         );
     }
 

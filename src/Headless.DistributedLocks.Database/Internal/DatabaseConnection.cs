@@ -39,7 +39,8 @@ internal abstract class DatabaseConnection : IAsyncDisposable
         InnerConnection = Argument.IsNotNull(connection);
         IsExternallyOwned = isExternallyOwned;
         TimeProvider = Argument.IsNotNull(timeProvider);
-        ConnectionMonitor = new ConnectionMonitor(this, TimeProvider, monitoringCommandTimeoutSeconds);
+        CommandTimeoutSeconds = Argument.IsPositive(monitoringCommandTimeoutSeconds);
+        ConnectionMonitor = new ConnectionMonitor(this, TimeProvider, CommandTimeoutSeconds);
     }
 
     /// <summary>
@@ -69,6 +70,9 @@ internal abstract class DatabaseConnection : IAsyncDisposable
     {
         _transaction = transaction;
     }
+
+    /// <summary>The configured per-command timeout in whole seconds applied to commands created on this connection.</summary>
+    internal int CommandTimeoutSeconds { get; }
 
     /// <summary>The connection-death monitor and keepalive worker attached to this connection.</summary>
     internal ConnectionMonitor ConnectionMonitor { get; }
@@ -122,6 +126,7 @@ internal abstract class DatabaseConnection : IAsyncDisposable
         }
 
         command.Transaction = _transaction;
+        command.CommandTimeout = CommandTimeoutSeconds;
 
         return new DatabaseCommand(command, this);
     }

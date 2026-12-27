@@ -181,6 +181,30 @@ internal static class DistributedLockCoreHelpers
     }
 
     /// <summary>
+    /// Attaches a fault-observing continuation to a background release pipeline task that outlived
+    /// <see cref="DistributedLockOptions.DisposeTimeout"/>, preventing <see cref="TaskScheduler.UnobservedTaskException"/>
+    /// if retries eventually exhaust or fail with a non-transient error.
+    /// </summary>
+    public static void ObserveAbandonedReleaseTask(Task releaseTask, ILogger logger, string resource, string leaseId)
+    {
+        _ = releaseTask.ContinueWith(
+            static (task, state) =>
+            {
+                var (log, res, id) = ((ILogger, string, string))state!;
+
+                if (task.Exception is { } exception)
+                {
+                    log.LogBestEffortLockCleanupFailed(exception, res, id);
+                }
+            },
+            (logger, resource, leaseId),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+    }
+
+    /// <summary>
     /// Long-running pipeline for the release path (critical path: failure to release strands
     /// waiters until TTL expiry). 15 total attempts (1 + 14 retries) matches the prior
     /// <c>_MaxReleaseRetryAttempts</c> in <see cref="DistributedLock"/>. Shared with

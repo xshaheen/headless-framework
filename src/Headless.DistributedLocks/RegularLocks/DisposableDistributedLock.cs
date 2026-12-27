@@ -136,7 +136,7 @@ internal static partial class DisposableDistributedLockLog
 {
     /// <summary>Logs the start of a manual renewal attempt (Trace).</summary>
     [LoggerMessage(
-        EventId = 1,
+        EventId = 40,
         EventName = "DisposableLockRenewing",
         Level = LogLevel.Trace,
         Message = "Renewing lock {Resource} ({LeaseId})"
@@ -145,7 +145,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs that a renewal attempt found the lease absent from storage (Debug).</summary>
     [LoggerMessage(
-        EventId = 2,
+        EventId = 41,
         EventName = "DisposableLockRenewFailed",
         Level = LogLevel.Debug,
         Message = "Unable to renew lock {Resource} ({LeaseId})"
@@ -154,7 +154,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs a successful manual renewal (Debug).</summary>
     [LoggerMessage(
-        EventId = 3,
+        EventId = 42,
         EventName = "DisposableLockRenewed",
         Level = LogLevel.Debug,
         Message = "Renewed lock {Resource} ({LeaseId})"
@@ -163,7 +163,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs the start of the storage release call during dispose (Debug).</summary>
     [LoggerMessage(
-        EventId = 4,
+        EventId = 43,
         EventName = "DisposableLockReleasing",
         Level = LogLevel.Debug,
         Message = "Releasing lock: R={Resource} Id={LeaseId} after {Duration:g}"
@@ -177,7 +177,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs the start of DisposeAsync (Trace).</summary>
     [LoggerMessage(
-        EventId = 5,
+        EventId = 44,
         EventName = "DisposableLockDisposing",
         Level = LogLevel.Trace,
         Message = "Disposing lock: R={Resource} Id={LeaseId}"
@@ -186,7 +186,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs a failure during the dispose-time release call (Error).</summary>
     [LoggerMessage(
-        EventId = 6,
+        EventId = 45,
         EventName = "DisposableLockReleaseFailed",
         Level = LogLevel.Error,
         Message = "Unable to release lock: R={Resource} Id={LeaseId}"
@@ -200,7 +200,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs completion of DisposeAsync (Trace).</summary>
     [LoggerMessage(
-        EventId = 7,
+        EventId = 46,
         EventName = "DisposableLockDisposed",
         Level = LogLevel.Trace,
         Message = "Disposed lock: R={Resource} Id={LeaseId}"
@@ -209,7 +209,7 @@ internal static partial class DisposableDistributedLockLog
 
     /// <summary>Logs a failure to dispose the attached lease monitor before releasing the lock (Warning).</summary>
     [LoggerMessage(
-        EventId = 8,
+        EventId = 47,
         EventName = "DisposableLockMonitorDisposeFailed",
         Level = LogLevel.Warning,
         Message = "Unable to dispose lease monitor before releasing lock: R={Resource} Id={LeaseId}"

@@ -32,6 +32,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     /// <summary>How long the monitor watches an idle connection before it sends a probe query.</summary>
     private static readonly TimeSpan _MonitoringProbeInterval = TimeSpan.FromSeconds(10);
 
+    /// <summary>Maximum single delay accepted by <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/>.</summary>
+    private static readonly TimeSpan _MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private readonly WeakReference<DatabaseConnection> _weakConnection;
     private readonly StateChangeEventHandler? _stateChangedHandler;
     private readonly bool _isExternallyOwnedConnection;
@@ -497,7 +500,22 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
     private async Task<bool> _DoKeepaliveAsync(TimeSpan keepaliveCadence, CancellationToken stateChangedToken)
     {
-        await _SuppressAsync(_timeProvider.Delay(keepaliveCadence, stateChangedToken)).ConfigureAwait(false);
+        if (keepaliveCadence == Timeout.InfiniteTimeSpan)
+        {
+            await _SuppressAsync(_timeProvider.Delay(Timeout.InfiniteTimeSpan, stateChangedToken))
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var remaining = keepaliveCadence;
+
+            while (remaining > TimeSpan.Zero && !stateChangedToken.IsCancellationRequested)
+            {
+                var step = remaining > _MaxTimerDelay ? _MaxTimerDelay : remaining;
+                await _SuppressAsync(_timeProvider.Delay(step, stateChangedToken)).ConfigureAwait(false);
+                remaining -= step;
+            }
+        }
 
         if (stateChangedToken.IsCancellationRequested)
         {

@@ -114,6 +114,7 @@ internal sealed class DistributedSemaphoreProvider(
         Argument.IsGreaterThanOrEqualTo(maxCount, 1);
         acquireOptions ??= new DistributedLockAcquireOptions();
         DistributedLockCoreHelpers.ValidateAcquireTimeout(acquireOptions.AcquireTimeout);
+        DistributedLockCoreHelpers.ValidateReleaseNotification(acquireOptions);
 
         // A semaphore slot is a ZSET member scored by its finite expiry timestamp; an infinite
         // lease has no score to plant. Unlike a mutex (single SET key that can omit PX), the slot
@@ -213,7 +214,8 @@ internal sealed class DistributedSemaphoreProvider(
                     singleAcquireTimestamp,
                     acquireOptions.ReleaseOnDispose,
                     monitorLease,
-                    autoExtend
+                    autoExtend,
+                    acquireOptions.NotifyWaitersOnRelease
                 )
                 : null;
         }
@@ -291,14 +293,16 @@ internal sealed class DistributedSemaphoreProvider(
         }
 
         var timeWaitedForLock = timeProvider.GetElapsedTime(timestamp);
-        DistributedLockMetrics.SemaphoreWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
 
         if (!result.Acquired)
         {
-            DistributedLockMetrics.SemaphoreFailed.Add(1, DistributedLockMetrics.ReasonContended);
             cancellationToken.ThrowIfCancellationRequested();
+            DistributedLockMetrics.SemaphoreWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
+            DistributedLockMetrics.SemaphoreFailed.Add(1, DistributedLockMetrics.ReasonContended);
             return null;
         }
+
+        DistributedLockMetrics.SemaphoreWaitTime.Record(timeWaitedForLock.TotalMilliseconds);
 
         if (timeWaitedForLock > _LongLockWarningThreshold)
         {
@@ -318,7 +322,8 @@ internal sealed class DistributedSemaphoreProvider(
             acquireTimestamp,
             acquireOptions.ReleaseOnDispose,
             monitorLease,
-            autoExtend
+            autoExtend,
+            acquireOptions.NotifyWaitersOnRelease
         );
     }
 
@@ -345,30 +350,32 @@ internal sealed class DistributedSemaphoreProvider(
         return storage.ValidateAsync(_StorageResource(resource), leaseId, cancellationToken).AsTask();
     }
 
-    internal async Task ReleaseAsync(string resource, string leaseId)
+    internal async Task ReleaseAsync(string resource, string leaseId, bool notifyWaiters = true)
     {
         _ValidateResource(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
         var removed = false;
+        var pendingRelease = _releasePipeline
+            .ExecuteAsync(
+                static async (state, ct) =>
+                {
+                    var (storage, storageResource, leaseId) = state;
+                    return await storage.ReleaseAsync(storageResource, leaseId, ct).ConfigureAwait(false);
+                },
+                (storage, storageResource: _StorageResource(resource), leaseId),
+                CancellationToken.None
+            )
+            .AsTask();
 
         try
         {
-            removed = await _releasePipeline
-                .ExecuteAsync(
-                    static async (state, ct) =>
-                    {
-                        var (storage, storageResource, leaseId) = state;
-                        return await storage.ReleaseAsync(storageResource, leaseId, ct).ConfigureAwait(false);
-                    },
-                    (storage, storageResource: _StorageResource(resource), leaseId),
-                    CancellationToken.None
-                )
-                .AsTask()
+            removed = await pendingRelease
                 .WaitAsync(_disposeTimeout, timeProvider, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
+            DistributedLockCoreHelpers.ObserveAbandonedReleaseTask(pendingRelease, logger, resource, leaseId);
             logger.LogLockReleaseTimedOut(resource, leaseId, _disposeTimeout);
         }
 
@@ -378,7 +385,7 @@ internal sealed class DistributedSemaphoreProvider(
             await monitor.DisposeAsync().ConfigureAwait(false);
         }
 
-        if (removed)
+        if (removed && notifyWaiters)
         {
             DistributedLockCoreHelpers.AnnounceRelease(releaseSignal, logger, resource, leaseId);
         }
@@ -452,7 +459,8 @@ internal sealed class DistributedSemaphoreProvider(
         long acquireTimestamp,
         bool releaseOnDispose,
         bool monitorLease,
-        bool autoExtend
+        bool autoExtend,
+        bool notifyWaitersOnRelease
     )
     {
         var handle = new DisposableSemaphoreSlot(
@@ -468,7 +476,8 @@ internal sealed class DistributedSemaphoreProvider(
             lockOptions,
             timeProvider,
             _DeregisterMonitor,
-            logger
+            logger,
+            notifyWaitersOnRelease
         );
 
         if (!monitorLease)
@@ -488,6 +497,7 @@ internal sealed class DistributedSemaphoreProvider(
     private void _ValidateResource(string resource)
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsLessThanOrEqualTo(resource.Length, _maxResourceNameLength, paramName: nameof(resource));
     }
 

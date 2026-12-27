@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -15,7 +16,7 @@ public sealed class NullDistributedReadWriteLock(
 ) : IDistributedReadWriteLock
 {
     /// <inheritdoc />
-    public TimeProvider TimeProvider => timeProvider;
+    public TimeProvider TimeProvider { get; } = Argument.IsNotNull(timeProvider);
 
     /// <inheritdoc />
     public ILogger Logger { get; } = logger ?? NullLogger<NullDistributedReadWriteLock>.Instance;
@@ -33,10 +34,11 @@ public sealed class NullDistributedReadWriteLock(
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease>(new NullReaderWriterLock(resource, timeProvider));
+        return Task.FromResult<IDistributedLease>(new NullReaderWriterLock(resource, TimeProvider));
     }
 
     /// <inheritdoc />
@@ -46,10 +48,11 @@ public sealed class NullDistributedReadWriteLock(
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease?>(new NullReaderWriterLock(resource, timeProvider));
+        return Task.FromResult<IDistributedLease?>(new NullReaderWriterLock(resource, TimeProvider));
     }
 
     /// <inheritdoc />
@@ -59,10 +62,11 @@ public sealed class NullDistributedReadWriteLock(
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease>(new NullReaderWriterLock(resource, timeProvider));
+        return Task.FromResult<IDistributedLease>(new NullReaderWriterLock(resource, TimeProvider));
     }
 
     /// <inheritdoc />
@@ -72,15 +76,17 @@ public sealed class NullDistributedReadWriteLock(
         CancellationToken cancellationToken = default
     )
     {
+        NullDistributedLockValidation.ValidateResource(resource);
+        NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: true);
         cancellationToken.ThrowIfCancellationRequested();
-        _ValidateAcquireOptions(options);
 
-        return Task.FromResult<IDistributedLease?>(new NullReaderWriterLock(resource, timeProvider));
+        return Task.FromResult<IDistributedLease?>(new NullReaderWriterLock(resource, TimeProvider));
     }
 
     /// <inheritdoc />
     public Task<bool> IsReadLockedAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult(false);
@@ -89,6 +95,7 @@ public sealed class NullDistributedReadWriteLock(
     /// <inheritdoc />
     public Task<bool> IsWriteLockedAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult(false);
@@ -97,20 +104,10 @@ public sealed class NullDistributedReadWriteLock(
     /// <inheritdoc />
     public Task<long> GetReaderCountAsync(string resource, CancellationToken cancellationToken = default)
     {
+        NullDistributedLockValidation.ValidateResource(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult(0L);
-    }
-
-    private static void _ValidateAcquireOptions(DistributedLockAcquireOptions? options)
-    {
-        if (
-            options is { Monitoring: not LockMonitoringMode.None }
-            && options.TimeUntilExpires == Timeout.InfiniteTimeSpan
-        )
-        {
-            throw new ArgumentException("Lease monitoring requires a finite time until expiration.", nameof(options));
-        }
     }
 
     private sealed class NullReaderWriterLock(string resource, TimeProvider timeProvider) : IDistributedLease
@@ -140,6 +137,7 @@ public sealed class NullDistributedReadWriteLock(
 
         public Task<bool> RenewAsync(TimeSpan? timeUntilExpires = null, CancellationToken cancellationToken = default)
         {
+            NullDistributedLockValidation.ValidateRenewTimeUntilExpires(timeUntilExpires, allowInfinite: true);
             cancellationToken.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _renewalCount);
 

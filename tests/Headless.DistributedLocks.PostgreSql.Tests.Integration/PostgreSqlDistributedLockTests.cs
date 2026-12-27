@@ -238,6 +238,60 @@ public sealed class PostgreSqlDistributedLockTests(PostgreSqlDistributedLockFixt
         releaseNotifications.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_acquire_and_release_when_command_timeout_and_keep_alive_are_sub_second()
+    {
+        // given — positive sub-second CommandTimeout and KeepAlive pass options validation
+        await using var provider = _CreateProvider(options =>
+        {
+            options.CommandTimeout = TimeSpan.FromMilliseconds(500);
+            options.KeepAlive = TimeSpan.FromMilliseconds(500);
+            options.EnablePushWakeup = true;
+        });
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+
+        // when
+        await using var handle = await locks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+        // then
+        handle.Resource.Should().Be(resource);
+        (await locks.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
+        await handle.ReleaseAsync();
+        (await locks.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_reject_acquire_after_storage_is_disposed_even_when_resource_is_contended()
+    {
+        // given — another provider holds the resource; the second provider's storage is already disposed
+        var keyPrefix = $"test:disposed:{Faker.Random.AlphaNumeric(6)}:";
+        var resource = Faker.Random.AlphaNumeric(12);
+        await using var holderProvider = _CreateProvider(keyPrefix: keyPrefix);
+        var holderLocks = holderProvider.GetRequiredService<IDistributedLock>();
+        await using var held = await holderLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+        await using var disposedProvider = _CreateProvider(
+            options => options.EnablePushWakeup = false,
+            keyPrefix: keyPrefix
+        );
+        var storage = disposedProvider.GetRequiredService<IConnectionScopedLockStorage>();
+        await ((IAsyncDisposable)storage).DisposeAsync();
+
+        // when
+        var act = async () =>
+            await storage.TryAcquireAsync(
+                resource,
+                Guid.NewGuid().ToString("N"),
+                isShared: false,
+                observeLoss: false,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
     private async Task _TerminateHoldingBackendAsync(string keyMaterial)
     {
         var key = PostgreSqlAdvisoryLockKey.FromString(keyMaterial, allowHashing: true);
