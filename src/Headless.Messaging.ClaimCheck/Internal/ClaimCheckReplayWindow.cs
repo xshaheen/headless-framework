@@ -53,6 +53,6 @@ internal sealed class ClaimCheckReplayWindow(
             .DefaultIfEmpty(TimeSpan.Zero)
             .Max();
 
-        return stored + deliverWithin;
+        return stored > TimeSpan.MaxValue - deliverWithin ? TimeSpan.MaxValue : stored + deliverWithin;
     }
 }

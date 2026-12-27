@@ -232,9 +232,18 @@ internal sealed partial class InMemoryDataStorage
             _inboxIdentityIndex.Remove(removed.InboxKey);
         }
 
-        if (removed.Origin.Headers.TryGetValue(Headers.MessageId, out var messageId) && messageId is not null)
+        if (
+            removed.InboxKey is null
+            && removed.Origin.Headers.TryGetValue(Headers.MessageId, out var messageId)
+            && messageId is not null
+        )
         {
-            _receivedIdentityIndex.TryRemove((messageId, removed.ConsumerIdentity, removed.Lane), out _);
+            _receivedIdentityIndex.TryRemove(
+                new KeyValuePair<(string MessageId, string ConsumerIdentity, MessageLane Lane), Guid>(
+                    (messageId, removed.ConsumerIdentity, removed.Lane),
+                    removed.StorageId
+                )
+            );
         }
     }
 
@@ -284,7 +293,12 @@ internal sealed partial class InMemoryDataStorage
 
             lock (row)
             {
-                if (row.StatusName != StatusName.Failed || row.NextRetryAt is not null)
+                if (
+                    !PublishedMessages.TryGetValue(id, out var stored)
+                    || !ReferenceEquals(stored, row)
+                    || row.StatusName != StatusName.Failed
+                    || row.NextRetryAt is not null
+                )
                 {
                     continue;
                 }
@@ -368,7 +382,9 @@ internal sealed partial class InMemoryDataStorage
             lock (candidate)
             {
                 if (
-                    !_IsSupportedLane(candidate.Lane)
+                    !PublishedMessages.TryGetValue(candidate.StorageId, out var stored)
+                    || !ReferenceEquals(stored, candidate)
+                    || !_IsSupportedLane(candidate.Lane)
                     || candidate.ExpiresAt is null
                     || MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
                     || (

@@ -64,6 +64,8 @@ public static class MessagingTestHarnessExtensions
     public static TestConsumer<TMessage> GetTestConsumer<TMessage>(this MessagingTestHarness harness)
         where TMessage : class
     {
+        Argument.IsNotNull(harness);
+
         return harness.GetRequiredService<TestConsumer<TMessage>>();
     }
 
@@ -107,6 +109,8 @@ public static class MessagingTestHarnessExtensions
     /// </exception>
     public static IServiceCollection AddMessagingTestHarness(this IServiceCollection services)
     {
+        Argument.IsNotNull(services);
+
         MessagingTestHarness.ConfigureServices(services);
         return services;
     }

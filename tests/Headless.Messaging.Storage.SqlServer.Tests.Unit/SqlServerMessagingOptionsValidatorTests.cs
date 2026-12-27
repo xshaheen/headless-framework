@@ -93,4 +93,29 @@ public sealed class SqlServerMessagingOptionsValidatorTests : TestBase
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.PropertyName == nameof(SqlServerMessagingOptions.LeaseHolderMaxLength));
     }
+
+    [Theory]
+    [InlineData(850, true)]
+    [InlineData(851, false)]
+    public void should_validate_lease_holder_max_length_upper_bound(int maxLength, bool expectedValid)
+    {
+        // given
+        var options = new SqlServerMessagingOptions
+        {
+            ConnectionString = "Server=localhost",
+            LeaseHolderMaxLength = maxLength,
+        };
+
+        // when
+        var result = _validator.Validate(options);
+
+        // then
+        result.IsValid.Should().Be(expectedValid);
+        if (!expectedValid)
+        {
+            result
+                .Errors.Should()
+                .Contain(e => e.PropertyName == nameof(SqlServerMessagingOptions.LeaseHolderMaxLength));
+        }
+    }
 }

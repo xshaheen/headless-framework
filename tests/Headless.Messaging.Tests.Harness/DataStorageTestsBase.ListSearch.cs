@@ -298,6 +298,88 @@ public abstract partial class DataStorageTestsBase
         (await list(MessageLane.Bus)).Should().Equal(bus.StorageId);
     }
 
+    [Fact]
+    public virtual async Task should_compare_published_message_id_name_fingerprint_and_lease_holder_ordinally()
+    {
+        // given: pairs of rows whose MessageId, Name, FailureFingerprint, and LeaseHolder differ only in letter case
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var lowerName = $"ordinal.case.{suffix}";
+        var upperName = $"ORDINAL.CASE.{suffix}";
+        var lowerMessageId = $"msg-case-{suffix}";
+        var upperMessageId = $"MSG-CASE-{suffix}";
+        var lowerFingerprint = $"v1:fp-{suffix}";
+        var upperFingerprint = $"v1:FP-{suffix}";
+
+        var lowerPub = await storage.StoreMessageAsync(
+            lowerName,
+            CreateMessage(lowerMessageId, lowerName),
+            cancellationToken: AbortToken
+        );
+        var upperPub = await storage.StoreMessageAsync(
+            upperName,
+            CreateMessage(upperMessageId, upperName),
+            cancellationToken: AbortToken
+        );
+
+        // Fail both published rows with case-distinct fingerprints.
+        lowerPub.FailureFingerprint = lowerFingerprint;
+        upperPub.FailureFingerprint = upperFingerprint;
+        (await storage.ChangePublishStateAsync(lowerPub, StatusName.Failed, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        (await storage.ChangePublishStateAsync(upperPub, StatusName.Failed, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+
+        // Also lease a published row and a received row under an uppercase owner tag and attempt reclaim with lowercase.
+        var upperOwner = NodeMembership.OwnerTag(NodeMembership.SetIdentity($"OWNER-{suffix}"));
+        var lowerOwner = upperOwner.ToLowerInvariant();
+        var leasedPub = await storage.StoreMessageAsync(
+            $"lease.{suffix}",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
+        var leasedRec = await storage.StoreReceivedMessageAsync(
+            $"lease.{suffix}",
+            $"consumer.{suffix}",
+            CreateMessage(),
+            AbortToken
+        );
+        (await storage.LeasePublishAsync(leasedPub, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        (await storage.LeaseReceiveAsync(leasedRec, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+
+        // when: filtering by lowercase MessageId, Name, FailureFingerprint, and reclaiming lowercase LeaseHolder
+        var byMessageId = await monitoring.ListMessagesAsync(
+            new MessageListQuery { MessageType = MessageType.Publish, MessageId = lowerMessageId },
+            after: null,
+            pageSize: 50,
+            AbortToken
+        );
+        var byName = await monitoring.ListMessagesAsync(
+            new MessageListQuery { MessageType = MessageType.Publish, Name = lowerName },
+            after: null,
+            pageSize: 50,
+            AbortToken
+        );
+        var failureGroups = (await monitoring.GetFailureGroupsAsync(MessageType.Publish, cancellationToken: AbortToken))
+            .Where(g => string.Equals(g.FailureFingerprint, lowerFingerprint, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var reclaimedPub = await storage.ReclaimDeadPublishedOwnersAsync([lowerOwner], AbortToken);
+        var reclaimedRec = await storage.ReclaimDeadReceivedOwnersAsync([lowerOwner], AbortToken);
+
+        // then: every comparison stays strictly ordinal (case-sensitive) across every provider
+        byMessageId.Items.Select(static row => row.StorageId).Should().Equal(lowerPub.StorageId);
+        byName.Items.Select(static row => row.StorageId).Should().Equal(lowerPub.StorageId);
+        failureGroups
+            .Select(static g => g.FailureFingerprint)
+            .Should()
+            .BeEquivalentTo([lowerFingerprint, upperFingerprint]);
+        reclaimedPub.Should().Be(0);
+        reclaimedRec.Should().Be(0);
+    }
+
     private static Message _WithCorrelation(Message message, string correlationId)
     {
         message.Headers[Headers.CorrelationId] = correlationId;

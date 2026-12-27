@@ -53,11 +53,11 @@ dotnet MyApp.dll resources provision -k MessagingClaimCheck
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `Container` | required | The blob container bodies are written to. Every publisher and consumer of a claimed message names the same container. Bodies go under the `headless-claim-check/{message name}/` prefix, so the container may hold other data. |
+| `Container` | required | The single top-level blob container bodies are written to (at most 178 characters; no `/`, `\`, surrounding white space, path traversal sequences, control characters, or unpaired surrogates). Every publisher and consumer of a claimed message names the same container. Bodies go under the `headless-claim-check/{message name}/` prefix, so the container may hold other data. |
 | `Retention` | required | How long a body is kept after it is written. Must cover the replay window (below), or startup fails. Set the same value on every host that shares the container. |
 | `StorageKey` | `null` | The service key of a keyed `IBlobStorage` registration; `null` uses the unkeyed one. |
 | `Cleanup.Enabled` | `true` | Whether this host runs the pass that deletes bodies older than `Retention`. |
-| `Cleanup.Interval` | 1 hour | How often the pass runs. Each pass lists the prefix, a billed call on most object stores. |
+| `Cleanup.Interval` | 1 hour | How often the pass runs (between 1 ms and `uint.MaxValue - 1` ms, ~49.7 days). Each pass lists the prefix, a billed call on most object stores. |
 
 `UseClaimCheck()` binds `Headless:Messaging:ClaimCheck` (`ClaimCheckOptions.SectionPath`); `UseClaimCheck` also takes an `IConfiguration` section, `Action<ClaimCheckOptions>`, or `Action<ClaimCheckOptions, IServiceProvider>`. `Headless.Messaging.ClaimCheck` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:ClaimCheck`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 

@@ -724,6 +724,56 @@ public sealed class StorageSettlementTests : TestBase
         fallback.Message.Should().BeSameAs(badJsonMessage);
     }
 
+    [Fact]
+    public void recording_message_state_observer_preserves_string_payload_and_uses_injected_serializer_options()
+    {
+        // given: a serializer with snake_case naming and case-sensitive matching
+        var options = new MessagingOptions();
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+        options.JsonSerializerOptions.PropertyNameCaseInsensitive = false;
+        var serializer = new JsonUtf8Serializer(Options.Create(options));
+        var store = new MessageObservationStore();
+        var observer = new RecordingMessageStateObserver(
+            store,
+            serializer,
+            methodMatcherCache: null,
+            NullLogger<RecordingMessageStateObserver>.Instance
+        );
+
+        // when: observing a plain string-typed message
+        var plainStringMessage = _CreateMediumMessage(
+            "hello-plain-string",
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "str-1",
+                [Headers.Type] = typeof(string).AssemblyQualifiedName,
+            }
+        );
+        observer.OnStateWritten(MessageType.Publish, plainStringMessage, StatusName.Succeeded, isTerminal: true);
+
+        // and: observing a JSON string payload formatted with the host's custom naming policy
+        var snakeJsonMessage = _CreateMediumMessage(
+            """{"order_code":"SN-42"}""",
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = "snake-1",
+                [Headers.Type] = typeof(SnakeCasePayload).AssemblyQualifiedName,
+            }
+        );
+        observer.OnStateWritten(MessageType.Subscribe, snakeJsonMessage, StatusName.Succeeded, isTerminal: true);
+
+        // then: the plain string stays typeof(string), and the JSON string uses the injected serializer options
+        var outbox = store.OutboxTransitions.Should().ContainSingle().Subject;
+        outbox.MessageType.Should().Be<string>();
+        outbox.Message.Should().Be("hello-plain-string");
+
+        var inbox = store.InboxTransitions.Should().ContainSingle().Subject;
+        inbox.MessageType.Should().Be<SnakeCasePayload>();
+        inbox.Message.Should().BeOfType<SnakeCasePayload>().Which.OrderCode.Should().Be("SN-42");
+    }
+
+    public sealed record SnakeCasePayload(string OrderCode);
+
     private static MediumMessage _CreateMediumMessage(object? value, Dictionary<string, string?> headers)
     {
         return new MediumMessage

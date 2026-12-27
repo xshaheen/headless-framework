@@ -147,7 +147,9 @@ internal sealed partial class InMemoryDataStorage(
             lock (message)
             {
                 if (
-                    !_IsSupportedLane(message.Lane)
+                    !PublishedMessages.TryGetValue(expected.StorageId, out var stored)
+                    || !ReferenceEquals(stored, message)
+                    || !_IsSupportedLane(message.Lane)
                     || message.Lane != expected.Lane
                     || MessageTerminalState.IsTerminal(message.StatusName, message.NextRetryAt)
                 )
@@ -165,7 +167,7 @@ internal sealed partial class InMemoryDataStorage(
                         expected.Lease.Generation,
                         timeProvider.GetUtcNow()
                     );
-                    if (released.Status != LeaseSettlementStatus.Released)
+                    if (released.Status != LeaseSettlementStatus.Released || !released.Wrote)
                     {
                         continue;
                     }
@@ -315,6 +317,11 @@ internal sealed partial class InMemoryDataStorage(
         bool updated;
         lock (current)
         {
+            if (!PublishedMessages.TryGetValue(message.StorageId, out var stored) || !ReferenceEquals(stored, current))
+            {
+                return ValueTask.FromResult(false);
+            }
+
             // Mirror the SQL providers' terminal guard: only reject when status is terminal AND
             // NextRetryAt is null. A Succeeded row with non-null NextRetryAt is degenerate but
             // shouldn't be blocked by this guard — cross-storage parity per the at-least-once contract.
@@ -516,6 +523,16 @@ internal sealed partial class InMemoryDataStorage(
 
         lock (current)
         {
+            // Match the relational providers' FencedBatchOutcome.RefusalFor: a fenced write whose generation no
+            // longer matches the row's current generation is Stale even when a newer generation has settled the row.
+            if (
+                originalInlineAttempts.HasValue
+                && (message.Lease.State != RowLeaseState.Active || current.Lease.Generation != message.Lease.Generation)
+            )
+            {
+                return ReceivedRowOutcome.Stale;
+            }
+
             // Mirror the SQL providers' terminal guard (see ChangePublishStateAsync above).
             if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
             {
@@ -924,7 +941,7 @@ internal sealed partial class InMemoryDataStorage(
                     return ValueTask.FromResult(false);
                 }
 
-                if (current.IsInboxOrphaned != orphaned)
+                if (orphaned || current.IsInboxOrphaned != orphaned)
                 {
                     _StampChange(current);
                 }
@@ -1240,67 +1257,69 @@ internal sealed partial class InMemoryDataStorage(
                 && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
             {
-                // Mirror the exception path's terminal-row guard: a Succeeded/Failed entry with no
-                // scheduled retry is left alone so a redelivery cannot overwrite a previously-
-                // terminal row. Return a fresh unstored candidate whose synthetic id cannot lease
-                // or execute that terminal row.
-                if (MessageTerminalState.IsTerminal(existing.StatusName, existing.NextRetryAt))
+                lock (existing)
                 {
-                    return ValueTask.FromResult(
-                        _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
-                    );
+                    // Mirror the exception path's terminal-row guard: a Succeeded/Failed entry with no
+                    // scheduled retry is left alone so a redelivery cannot overwrite a previously-
+                    // terminal row. Return a fresh unstored candidate whose synthetic id cannot lease
+                    // or execute that terminal row.
+                    if (MessageTerminalState.IsTerminal(existing.StatusName, existing.NextRetryAt))
+                    {
+                        return ValueTask.FromResult(
+                            _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
+                        );
+                    }
+
+                    // Non-terminal, unleased, due existing row: refresh in place with the latest payload and a fresh
+                    // dispatch grace, mirroring the SQL providers' MERGE WHEN
+                    // MATCHED UPDATE branch. Name/ConsumerIdentity are init-only on MemoryMessage; the
+                    // identity is keyed on (MessageId, ConsumerIdentity) so those values are pinned at
+                    // insert time and never need refreshing across redeliveries of the same identity.
+                    //
+                    // #10 — gate the ENTIRE update under the live-lease check, matching the SQL
+                    // providers' `WHERE ... AND (LeaseState <> Active OR LeaseExpiresAt <= now())` clause
+                    // that suppresses the whole `ON CONFLICT DO UPDATE` while an attempt holds the row.
+                    // A redelivered message that arrives mid-dispatch must not mutate Retries (which
+                    // would silently rewind the counter), StatusName, Content, or any other column —
+                    // not just the lease. The post-fix-#7 Retries-CAS catches the Retries case, but
+                    // StatusName/Content/ExceptionInfo writes are not CAS-guarded and would corrupt
+                    // the row in subtle ways otherwise.
+                    var nowUtc = timeProvider.GetUtcNow();
+                    if (_HasLiveLease(existing, nowUtc))
+                    {
+                        // Match SQL's guard-blocked upsert contract: return the fresh, unpersisted candidate.
+                        // Its synthetic id makes the executor's follow-up lease fail, while its unleased state
+                        // prevents the atomic-pickup fast path from treating another dispatcher's lease as ours.
+                        return ValueTask.FromResult(
+                            _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
+                        );
+                    }
+
+                    // A row whose retry back-off or circuit deferral is ahead waits for it, and one whose dispatch is put
+                    // off is still held by a delivery that waits on some host; either way the redelivery gets the same
+                    // unpersisted candidate and leaves the row alone.
+                    if (existing.NextRetryAt is { } due && due > nowUtc)
+                    {
+                        return ValueTask.FromResult(
+                            _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
+                        );
+                    }
+
+                    existing.Origin = _CloneOrigin(message.Origin);
+                    existing.Content = serialized;
+                    existing.Lane = message.Lane;
+                    // Redelivery refreshes the envelope but preserves the original Added timestamp and durable retry
+                    // budgets, matching the relational providers' rewrite statement.
+                    existing.ExpiresAt = null;
+                    existing.NextRetryAt = initialNextRetryAt;
+                    existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
+                    // The redelivery runs the row as the attempt after its last one, so its status and failure history
+                    // stay.
+                    existing.SequenceKey = message.SequenceKey;
+                    _StampChange(existing);
+
+                    return ValueTask.FromResult(_ToSnapshot(existing));
                 }
-
-                // Non-terminal, unleased, due existing row: refresh in place with the latest payload and a fresh
-                // dispatch grace, mirroring the SQL providers' MERGE WHEN
-                // MATCHED UPDATE branch. Name/ConsumerIdentity are init-only on MemoryMessage; the
-                // identity is keyed on (MessageId, ConsumerIdentity) so those values are pinned at
-                // insert time and never need refreshing across redeliveries of the same identity.
-                //
-                // #10 — gate the ENTIRE update under the live-lease check, matching the SQL
-                // providers' `WHERE ... AND (LeaseState <> Active OR LeaseExpiresAt <= now())` clause
-                // that suppresses the whole `ON CONFLICT DO UPDATE` while an attempt holds the row.
-                // A redelivered message that arrives mid-dispatch must not mutate Retries (which
-                // would silently rewind the counter), StatusName, Content, or any other column —
-                // not just the lease. The post-fix-#7 Retries-CAS catches the Retries case, but
-                // StatusName/Content/ExceptionInfo writes are not CAS-guarded and would corrupt
-                // the row in subtle ways otherwise.
-                var nowUtc = timeProvider.GetUtcNow();
-                if (_HasLiveLease(existing, nowUtc))
-                {
-                    // Match SQL's guard-blocked upsert contract: return the fresh, unpersisted candidate.
-                    // Its synthetic id makes the executor's follow-up lease fail, while its unleased state
-                    // prevents the atomic-pickup fast path from treating another dispatcher's lease as ours.
-                    return ValueTask.FromResult(
-                        _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
-                    );
-                }
-
-                // A row whose retry back-off or circuit deferral is ahead waits for it, and one whose dispatch is put
-                // off is still held by a delivery that waits on some host; either way the redelivery gets the same
-                // unpersisted candidate and leaves the row alone.
-                if (existing.NextRetryAt is { } due && due > nowUtc)
-                {
-                    return ValueTask.FromResult(
-                        _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt)
-                    );
-                }
-
-                existing.Origin = _CloneOrigin(message.Origin);
-                existing.Content = serialized;
-                existing.Lane = message.Lane;
-                // Redelivery refreshes the envelope but cannot replenish durable retry budgets.
-                // The existing counters remain authoritative across lease expiry and restart.
-                existing.Added = added;
-                existing.ExpiresAt = null;
-                existing.NextRetryAt = initialNextRetryAt;
-                existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
-                // The redelivery runs the row as the attempt after its last one, so its status and failure history
-                // stay.
-                existing.SequenceKey = message.SequenceKey;
-                _StampChange(existing);
-
-                return ValueTask.FromResult(_ToSnapshot(existing));
             }
 
             var inserted = _InsertNewReceivedRow(
@@ -1664,6 +1683,11 @@ internal sealed partial class InMemoryDataStorage(
 
         lock (current)
         {
+            if (!source.TryGetValue(identity.StorageId, out var stored) || !ReferenceEquals(stored, current))
+            {
+                return false;
+            }
+
             return _TryReleaseLease(current, identity, timeProvider.GetUtcNow());
         }
     }
@@ -1731,12 +1755,12 @@ internal sealed partial class InMemoryDataStorage(
         {
             var settled = RowLeaseRules.Settle(current.Lease, generation, now);
             lease = settled.Next;
-            return settled.Status == LeaseSettlementStatus.Settled;
+            return settled.Status == LeaseSettlementStatus.Settled && settled.Wrote;
         }
 
         var released = RowLeaseRules.Release(current.Lease, generation, now);
         lease = released.Next;
-        return released.Status == LeaseSettlementStatus.Released;
+        return released.Status == LeaseSettlementStatus.Released && released.Wrote;
     }
 
     /// <summary>Stores the lease a state change left; a fenced write also hands it back on the caller's copy.</summary>
@@ -1831,7 +1855,9 @@ internal sealed partial class InMemoryDataStorage(
             lock (candidate)
             {
                 if (
-                    !isEligible(candidate, candidate.NextRetryAt)
+                    !source.TryGetValue(candidate.StorageId, out var stored)
+                    || !ReferenceEquals(stored, candidate)
+                    || !isEligible(candidate, candidate.NextRetryAt)
                     || !_TryGrantLease(candidate, now, leaseDuration, holder)
                 )
                 {
@@ -1900,6 +1926,13 @@ internal sealed partial class InMemoryDataStorage(
         return new Message(new Dictionary<string, string?>(origin.Headers, StringComparer.Ordinal), origin.Value);
     }
 
+    internal static MediumMessage ToMonitoringSnapshot(MemoryMessage m)
+    {
+        var snapshot = _ToSnapshot(m);
+        snapshot.StatusName = m.StatusName;
+        return snapshot;
+    }
+
     private static MediumMessage _ToSnapshot(MemoryMessage m)
     {
         return new()
@@ -1954,6 +1987,11 @@ internal sealed partial class InMemoryDataStorage(
 
         lock (current)
         {
+            if (!messages.TryGetValue(message.StorageId, out var stored) || !ReferenceEquals(stored, current))
+            {
+                return ValueTask.FromResult(false);
+            }
+
             if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
             {
                 return ValueTask.FromResult(false);
@@ -1999,7 +2037,9 @@ internal sealed partial class InMemoryDataStorage(
             lock (message)
             {
                 if (
-                    !_IsSupportedLane(message.Lane)
+                    !messages.TryGetValue(message.StorageId, out var stored)
+                    || !ReferenceEquals(stored, message)
+                    || !_IsSupportedLane(message.Lane)
                     || message.Lease.Holder is not { } holder
                     || !deadHolders.Contains(holder)
                     || MessageTerminalState.IsTerminal(message.StatusName, message.NextRetryAt)

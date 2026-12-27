@@ -46,7 +46,16 @@ public sealed class MessageStateObserver
             var serializer = sp.GetRequiredService<IMessageSerializer>();
             var methodMatcherCache = sp.GetService<MethodMatcherCache>();
             var logger = sp.GetService<ILogger<RecordingMessageStateObserver>>();
-            return new RecordingMessageStateObserver(store, serializer, methodMatcherCache, logger);
+            var metadata = sp.GetService<Headless.Messaging.Transport.IMessageMetadataRegistry>();
+            var consumers = sp.GetService<IConsumerRegistry>();
+            return new RecordingMessageStateObserver(
+                store,
+                serializer,
+                methodMatcherCache,
+                logger,
+                metadata,
+                consumers
+            );
         });
     }
 

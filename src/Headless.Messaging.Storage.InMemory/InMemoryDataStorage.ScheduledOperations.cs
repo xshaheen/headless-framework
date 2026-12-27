@@ -54,28 +54,48 @@ internal sealed partial class InMemoryDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var offset = (int)Math.Min((long)page * pageSize, int.MaxValue);
 
+        if (query.Lane is { } queryLane)
+        {
+            _ = MessageLaneCompatibility.ToPersistedValue(queryLane);
+        }
+
         lock (_receivedUpsertLock)
         {
             var now = timeProvider.GetUtcNow();
-            var rows = _ScheduledRows(query);
+            var idSet = query.StorageIds is { Count: > 0 } ids ? ids as HashSet<Guid> ?? [.. ids] : null;
+            var materialized = new List<ScheduledDeliveryView>();
 
-            var materialized = rows.OrderBy(message => message.ExpiresAt).ThenBy(message => message.StorageId).ToList();
+            foreach (var message in PublishedMessages.Values)
+            {
+                lock (message)
+                {
+                    if (!_MatchesScheduledQuery(message, query, idSet))
+                    {
+                        continue;
+                    }
+
+                    materialized.Add(
+                        new ScheduledDeliveryView(
+                            message.StorageId,
+                            _ReadMessageId(message) ?? string.Empty,
+                            message.Name,
+                            message.Lane,
+                            message.ExpiresAt ?? DateTimeOffset.MinValue,
+                            "Pending",
+                            _HasLiveLease(message, now),
+                            message.Lease.State == RowLeaseState.Active ? message.Lease.Holder : null,
+                            message.Lease.State == RowLeaseState.Active ? message.Lease.ExpiresAt : null,
+                            message.InlineAttempts
+                        )
+                    );
+                }
+            }
 
             var items = materialized
+                .OrderBy(static view => view.ExpectedDueAt)
+                .ThenBy(static view => view.StorageId)
                 .Skip(offset)
                 .Take(pageSize)
-                .Select(message => new ScheduledDeliveryView(
-                    message.StorageId,
-                    _ReadMessageId(message) ?? string.Empty,
-                    message.Name,
-                    message.Lane,
-                    message.ExpiresAt ?? DateTimeOffset.MinValue,
-                    "Pending",
-                    _HasLiveLease(message, now),
-                    message.Lease.State == RowLeaseState.Active ? message.Lease.Holder : null,
-                    message.Lease.State == RowLeaseState.Active ? message.Lease.ExpiresAt : null,
-                    message.InlineAttempts
-                ))
                 .ToList();
 
             return ValueTask.FromResult(
@@ -84,46 +104,58 @@ internal sealed partial class InMemoryDataStorage
         }
     }
 
-    /// <summary>The pending scheduled deliveries <paramref name="query"/> matches; the caller holds the store lock.</summary>
-    private IEnumerable<MemoryMessage> _ScheduledRows(ScheduledDeliveryQuery query)
+    /// <summary>Whether <paramref name="message"/> matches <paramref name="query"/>; the caller holds <c>lock (message)</c>.</summary>
+    private static bool _MatchesScheduledQuery(
+        MemoryMessage message,
+        ScheduledDeliveryQuery query,
+        HashSet<Guid>? idSet
+    )
     {
-        var rows = PublishedMessages.Values.Where(message =>
-            message.StatusName is StatusName.Delayed or StatusName.Queued
-            && message.InlineAttempts == 0
-            && message.Retries == 0
-            && message.NextRetryAt is null
-            && message.ExpiresAt is not null
-            && message.Lane is MessageLane.Bus or MessageLane.Queue
-        );
-
-        if (!string.IsNullOrWhiteSpace(query.MessageName))
+        if (
+            message.StatusName is not (StatusName.Delayed or StatusName.Queued)
+            || message.InlineAttempts != 0
+            || message.Retries != 0
+            || message.NextRetryAt is not null
+            || message.ExpiresAt is null
+            || message.Lane is not (MessageLane.Bus or MessageLane.Queue)
+        )
         {
-            rows = rows.Where(message => string.Equals(message.Name, query.MessageName, StringComparison.Ordinal));
+            return false;
+        }
+
+        if (
+            !string.IsNullOrWhiteSpace(query.MessageName)
+            && !string.Equals(message.Name, query.MessageName, StringComparison.Ordinal)
+        )
+        {
+            return false;
         }
 
         if (query.Lane is { } lane)
         {
             _ = MessageLaneCompatibility.ToPersistedValue(lane);
-            rows = rows.Where(message => message.Lane == lane);
+            if (message.Lane != lane)
+            {
+                return false;
+            }
         }
 
-        if (query.DueFrom is { } dueFrom)
+        if (query.DueFrom is { } dueFrom && message.ExpiresAt < dueFrom)
         {
-            rows = rows.Where(message => message.ExpiresAt >= dueFrom);
+            return false;
         }
 
-        if (query.DueTo is { } dueTo)
+        if (query.DueTo is { } dueTo && message.ExpiresAt > dueTo)
         {
-            rows = rows.Where(message => message.ExpiresAt <= dueTo);
+            return false;
         }
 
-        if (query.StorageIds is { Count: > 0 } ids)
+        if (idSet is not null && !idSet.Contains(message.StorageId))
         {
-            var idSet = ids as HashSet<Guid> ?? [.. ids];
-            rows = rows.Where(message => idSet.Contains(message.StorageId));
+            return false;
         }
 
-        return rows;
+        return true;
     }
 
     private ValueTask<MessageCount> _CountScheduledAsync(
@@ -138,11 +170,32 @@ internal sealed partial class InMemoryDataStorage
         query.Validate();
         Argument.IsPositive(cap);
 
+        if (query.Lane is { } lane)
+        {
+            _ = MessageLaneCompatibility.ToPersistedValue(lane);
+        }
+
         lock (_receivedUpsertLock)
         {
-            return ValueTask.FromResult(
-                MessageCount.Of(_ScheduledRows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap)
-            );
+            var idSet = query.StorageIds is { Count: > 0 } ids ? ids as HashSet<Guid> ?? [.. ids] : null;
+            var limit = MessageCount.ProbeLimit(cap);
+            var count = 0;
+
+            foreach (var message in PublishedMessages.Values)
+            {
+                bool matches;
+                lock (message)
+                {
+                    matches = _MatchesScheduledQuery(message, query, idSet);
+                }
+
+                if (matches && ++count >= limit)
+                {
+                    break;
+                }
+            }
+
+            return ValueTask.FromResult(MessageCount.Of(count, cap));
         }
     }
 

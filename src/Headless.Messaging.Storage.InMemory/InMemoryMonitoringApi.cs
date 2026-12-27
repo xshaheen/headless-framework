@@ -15,11 +15,18 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
     public ValueTask<MediumMessage?> GetPublishedMessageAsync(Guid id, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(
-            storage.PublishedMessages.TryGetValue(id, out var message) && _IsRecognizedLane(message.Lane)
-                ? (MediumMessage?)message
-                : null
-        );
+        if (storage.PublishedMessages.TryGetValue(id, out var message))
+        {
+            lock (message)
+            {
+                if (_IsRecognizedLane(message.Lane))
+                {
+                    return ValueTask.FromResult<MediumMessage?>(InMemoryDataStorage.ToMonitoringSnapshot(message));
+                }
+            }
+        }
+
+        return ValueTask.FromResult<MediumMessage?>(null);
     }
 
     public ValueTask<IReadOnlyList<MediumMessage>> GetPublishedMessagesAsync(
@@ -32,9 +39,15 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var id in storageIds)
         {
-            if (storage.PublishedMessages.TryGetValue(id, out var message) && _IsRecognizedLane(message.Lane))
+            if (storage.PublishedMessages.TryGetValue(id, out var message))
             {
-                result.Add(message);
+                lock (message)
+                {
+                    if (_IsRecognizedLane(message.Lane))
+                    {
+                        result.Add(InMemoryDataStorage.ToMonitoringSnapshot(message));
+                    }
+                }
             }
         }
 
@@ -44,11 +57,18 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
     public ValueTask<MediumMessage?> GetReceivedMessageAsync(Guid id, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(
-            storage.ReceivedMessages.TryGetValue(id, out var message) && _IsRecognizedLane(message.Lane)
-                ? (MediumMessage?)message
-                : null
-        );
+        if (storage.ReceivedMessages.TryGetValue(id, out var message))
+        {
+            lock (message)
+            {
+                if (_IsRecognizedLane(message.Lane))
+                {
+                    return ValueTask.FromResult<MediumMessage?>(InMemoryDataStorage.ToMonitoringSnapshot(message));
+                }
+            }
+        }
+
+        return ValueTask.FromResult<MediumMessage?>(null);
     }
 
     public ValueTask<IReadOnlyList<MediumMessage>> GetReceivedMessagesAsync(
@@ -61,9 +81,15 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var id in storageIds)
         {
-            if (storage.ReceivedMessages.TryGetValue(id, out var message) && _IsRecognizedLane(message.Lane))
+            if (storage.ReceivedMessages.TryGetValue(id, out var message))
             {
-                result.Add(message);
+                lock (message)
+                {
+                    if (_IsRecognizedLane(message.Lane))
+                    {
+                        result.Add(InMemoryDataStorage.ToMonitoringSnapshot(message));
+                    }
+                }
             }
         }
 
@@ -83,16 +109,19 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var id in storageIds)
         {
-            if (source.TryGetValue(id, out var message) && _IsRecognizedLane(message.Lane))
+            if (source.TryGetValue(id, out var message))
             {
                 lock (message)
                 {
-                    result.Add(
-                        new StoredMessageView(
-                            _ToMessageView(message, received),
-                            message.StatusName == StatusName.Failed ? message.ExceptionInfo : null
-                        )
-                    );
+                    if (_IsRecognizedLane(message.Lane))
+                    {
+                        result.Add(
+                            new StoredMessageView(
+                                _ToMessageView(message, received),
+                                message.StatusName == StatusName.Failed ? message.ExceptionInfo : null
+                            )
+                        );
+                    }
                 }
             }
         }
@@ -113,27 +142,30 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         // dictionary up to 4× per side; this collapses it to 1×.
         foreach (var msg in storage.PublishedMessages.Values)
         {
-            if (!_IsRecognizedLane(msg.Lane))
+            lock (msg)
             {
-                continue;
-            }
+                if (!_IsRecognizedLane(msg.Lane))
+                {
+                    continue;
+                }
 
-            switch (msg.StatusName)
-            {
-                case StatusName.Succeeded:
-                    publishedSucceeded++;
-                    break;
-                case StatusName.Failed:
-                    publishedFailed++;
-                    break;
-                case StatusName.Delayed:
-                    publishedDelayed++;
-                    break;
-            }
+                switch (msg.StatusName)
+                {
+                    case StatusName.Succeeded:
+                        publishedSucceeded++;
+                        break;
+                    case StatusName.Failed:
+                        publishedFailed++;
+                        break;
+                    case StatusName.Delayed:
+                        publishedDelayed++;
+                        break;
+                }
 
-            if (msg.NextRetryAt is not null)
-            {
-                publishedPendingRetry++;
+                if (msg.NextRetryAt is not null)
+                {
+                    publishedPendingRetry++;
+                }
             }
         }
 
@@ -143,24 +175,27 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var msg in storage.ReceivedMessages.Values)
         {
-            if (!_IsRecognizedLane(msg.Lane))
+            lock (msg)
             {
-                continue;
-            }
+                if (!_IsRecognizedLane(msg.Lane))
+                {
+                    continue;
+                }
 
-            switch (msg.StatusName)
-            {
-                case StatusName.Succeeded:
-                    receivedSucceeded++;
-                    break;
-                case StatusName.Failed:
-                    receivedFailed++;
-                    break;
-            }
+                switch (msg.StatusName)
+                {
+                    case StatusName.Succeeded:
+                        receivedSucceeded++;
+                        break;
+                    case StatusName.Failed:
+                        receivedFailed++;
+                        break;
+                }
 
-            if (msg.NextRetryAt is not null)
-            {
-                receivedPendingRetry++;
+                if (msg.NextRetryAt is not null)
+                {
+                    receivedPendingRetry++;
+                }
             }
         }
 
@@ -207,18 +242,23 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var message in messages)
         {
-            if (!_IsRecognizedLane(message.Lane))
+            DateTimeOffset? since;
+            lock (message)
             {
-                continue;
+                if (!_IsRecognizedLane(message.Lane))
+                {
+                    continue;
+                }
+
+                since = MessageBacklogState.PendingSince(
+                    message.StatusName,
+                    message.Added,
+                    message.ExpiresAt,
+                    message.NextRetryAt,
+                    now
+                );
             }
 
-            var since = MessageBacklogState.PendingSince(
-                message.StatusName,
-                message.Added,
-                message.ExpiresAt,
-                message.NextRetryAt,
-                now
-            );
             if (since is not { } pendingSince)
             {
                 continue;
@@ -271,48 +311,63 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         var currentPage = Math.Max(query.CurrentPage, 0);
         var offset = (int)Math.Min((long)currentPage * query.PageSize, int.MaxValue);
 
-        if (query.MessageType == MessageType.Publish)
+        if (query.Lane is { } queryLane)
         {
-            var expression = storage.PublishedMessages.Values.Where(x => _IsRecognizedLane(x.Lane));
+            _ = MessageLaneCompatibility.ToPersistedValue(queryLane);
+        }
 
-            if (query.StatusName is not null)
+        var received = query.MessageType != MessageType.Publish;
+        var source = received ? storage.ReceivedMessages.Values : storage.PublishedMessages.Values;
+        var filtered = new List<MessageView>();
+
+        foreach (var x in source)
+        {
+            lock (x)
             {
-                expression = expression.Where(x => x.StatusName == query.StatusName);
-            }
-
-            if (!string.IsNullOrEmpty(query.Name))
-            {
-                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.Ordinal));
-            }
-
-            if (!string.IsNullOrEmpty(query.Content))
-            {
-                expression = expression.Where(x =>
-                    x.Content.Contains(query.Content, StringComparison.OrdinalIgnoreCase)
-                );
-            }
-
-            if (query.Lane is { } lane)
-            {
-                _ = MessageLaneCompatibility.ToPersistedValue(lane);
-                expression = expression.Where(x => x.Lane == lane);
-            }
-
-            var size = query.PageSize;
-
-            // Materialize the filtered list once, then sort newest first and skip/take to project only the requested
-            // page — avoids allocating MessageView instances for the rows we discard.
-            var filtered = expression.ToList();
-            var pageItems = filtered
-                .OrderByDescending(static x => x.Added)
-                .Skip(offset)
-                .Take(size)
-                .Select(x =>
+                if (!_IsRecognizedLane(x.Lane))
                 {
-                    var delivery = DeliveryMetadata.ReadStoredHeaders(x.Origin.Headers);
-                    return new MessageView
+                    continue;
+                }
+
+                if (query.StatusName is not null && x.StatusName != query.StatusName)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(query.Name) && !x.Name.Equals(query.Name, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                // Identities compare ordinally, matching the binary collation the SQL providers store them under.
+                if (
+                    received
+                    && !string.IsNullOrEmpty(query.ConsumerIdentity)
+                    && !string.Equals(x.ConsumerIdentity, query.ConsumerIdentity, StringComparison.Ordinal)
+                )
+                {
+                    continue;
+                }
+
+                if (
+                    !string.IsNullOrEmpty(query.Content)
+                    && !x.Content.Contains(query.Content, StringComparison.OrdinalIgnoreCase)
+                )
+                {
+                    continue;
+                }
+
+                if (query.Lane is { } lane && x.Lane != lane)
+                {
+                    continue;
+                }
+
+                var delivery = DeliveryMetadata.ReadStoredHeaders(x.Origin.Headers);
+                filtered.Add(
+                    new MessageView
                     {
                         Added = x.Added,
+                        ConsumerIdentity = received ? x.ConsumerIdentity : null,
                         StorageId = x.StorageId,
                         MessageId = x.Origin.Id,
                         Content = x.Content,
@@ -326,84 +381,14 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                         StatusName = x.StatusName,
                         NextRetryAt = x.NextRetryAt,
                         LockedUntil = x.Lease.State == RowLeaseState.Active ? x.Lease.ExpiresAt : null,
-                    };
-                })
-                .ToList();
-
-            return ValueTask.FromResult(
-                new IndexPage<MessageView>(pageItems, currentPage, query.PageSize, filtered.Count)
-            );
-        }
-
-        {
-            var expression = storage.ReceivedMessages.Values.Where(x => _IsRecognizedLane(x.Lane));
-
-            if (query.StatusName is not null)
-            {
-                expression = expression.Where(x => x.StatusName == query.StatusName);
-            }
-
-            if (!string.IsNullOrEmpty(query.Name))
-            {
-                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.Ordinal));
-            }
-
-            // Identities compare ordinally, matching the binary collation the SQL providers store them under.
-            if (!string.IsNullOrEmpty(query.ConsumerIdentity))
-            {
-                expression = expression.Where(x =>
-                    string.Equals(x.ConsumerIdentity, query.ConsumerIdentity, StringComparison.Ordinal)
+                    }
                 );
             }
-
-            if (!string.IsNullOrEmpty(query.Content))
-            {
-                expression = expression.Where(x =>
-                    x.Content.Contains(query.Content, StringComparison.OrdinalIgnoreCase)
-                );
-            }
-
-            if (query.Lane is { } lane)
-            {
-                _ = MessageLaneCompatibility.ToPersistedValue(lane);
-                expression = expression.Where(x => x.Lane == lane);
-            }
-
-            var size = query.PageSize;
-
-            var filtered = expression.ToList();
-            var pageItems = filtered
-                .OrderByDescending(static x => x.Added)
-                .Skip(offset)
-                .Take(size)
-                .Select(x =>
-                {
-                    var delivery = DeliveryMetadata.ReadStoredHeaders(x.Origin.Headers);
-                    return new MessageView
-                    {
-                        Added = x.Added,
-                        ConsumerIdentity = x.ConsumerIdentity,
-                        StorageId = x.StorageId,
-                        MessageId = x.Origin.Id,
-                        Content = x.Content,
-                        Lane = x.Lane,
-                        RequestedDeliveryMode = delivery.RequestedDeliveryMode,
-                        ResolvedDeliveryMode = delivery.ResolvedDeliveryMode,
-                        IsEnlisted = delivery.IsEnlisted,
-                        ExpiresAt = x.ExpiresAt,
-                        Name = x.Name,
-                        Retries = x.Retries,
-                        StatusName = x.StatusName,
-                        NextRetryAt = x.NextRetryAt,
-                        LockedUntil = x.Lease.State == RowLeaseState.Active ? x.Lease.ExpiresAt : null,
-                    };
-                })
-                .ToList();
-
-            return ValueTask.FromResult(
-                new IndexPage<MessageView>(pageItems, currentPage, query.PageSize, filtered.Count)
-            );
         }
+
+        var pageItems = filtered.OrderByDescending(static x => x.Added).Skip(offset).Take(query.PageSize).ToList();
+
+        return ValueTask.FromResult(new IndexPage<MessageView>(pageItems, currentPage, query.PageSize, filtered.Count));
     }
 
     public ValueTask<MessageListPage> ListMessagesAsync(
@@ -431,18 +416,34 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
             return key != 0 ? key : message.StorageId.CompareTo(position.Id);
         }
 
-        var filtered = _Rows(query)
-            .Where(message => after is not { } position || sign * compare(message, position) > 0);
+        InMemoryMessageFilter.Validate(query);
+        var source = received ? storage.ReceivedMessages.Values : storage.PublishedMessages.Values;
+        var matched = new List<MessageView>();
+
+        foreach (var message in source)
+        {
+            lock (message)
+            {
+                if (
+                    InMemoryMessageFilter.Matches(message, query)
+                    && (after is not { } position || sign * compare(message, position) > 0)
+                )
+                {
+                    matched.Add(_ToMessageView(message, received));
+                }
+            }
+        }
+
         var ordered = byName
             ? (
                 query.Descending
-                    ? filtered.OrderByDescending(static message => message.Name, StringComparer.Ordinal)
-                    : filtered.OrderBy(static message => message.Name, StringComparer.Ordinal)
+                    ? matched.OrderByDescending(static message => message.Name, StringComparer.Ordinal)
+                    : matched.OrderBy(static message => message.Name, StringComparer.Ordinal)
             )
             : (
                 query.Descending
-                    ? filtered.OrderByDescending(static message => message.Added)
-                    : filtered.OrderBy(static message => message.Added)
+                    ? matched.OrderByDescending(static message => message.Added)
+                    : matched.OrderBy(static message => message.Added)
             );
         var rows = (
             query.Descending
@@ -450,7 +451,6 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                 : ordered.ThenBy(static message => message.StorageId)
         )
             .Take(pageSize + 1)
-            .Select(message => _ToMessageView(message, received))
             .ToList();
 
         var page = rows.Count > pageSize ? rows.GetRange(0, pageSize) : rows;
@@ -491,12 +491,16 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         Argument.IsInclusiveBetween(query.Limit, 1, int.MaxValue - 1);
         cancellationToken.ThrowIfCancellationRequested();
 
-        IReadOnlyList<MessageTraceRow> read(IEnumerable<MemoryMessage> source, bool received) =>
-            [
-                .. source
+        IReadOnlyList<MessageTraceRow> read(IEnumerable<MemoryMessage> source, bool received)
+        {
+            var matched = new List<MessageTraceRow>();
+            foreach (var message in source)
+            {
+                lock (message)
+                {
                     // The relational read keeps only the two recognized lanes (IntentType IN (0, 1)); a row on another
                     // lane surfaces through GetUnknownLaneMessagesAsync alone.
-                    .Where(message =>
+                    if (
                         InMemoryMessageFilter.IsRecognizedLane(message.Lane)
                         && string.Equals(
                             StoredCorrelation.CorrelationId(message.Origin.Headers),
@@ -504,25 +508,36 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                             StringComparison.Ordinal
                         )
                     )
+                    {
+                        matched.Add(
+                            new MessageTraceRow
+                            {
+                                StorageId = message.StorageId,
+                                MessageId = message.Origin.Id,
+                                Name = message.Name,
+                                CausationId = StoredCorrelation.CausationId(message.Origin.Headers),
+                                Added = message.Added,
+                                Status = message.StatusName,
+                                DueAt = MessageTraceRows.DueAt(
+                                    received,
+                                    message.StatusName,
+                                    message.ExpiresAt,
+                                    message.NextRetryAt
+                                ),
+                            }
+                        );
+                    }
+                }
+            }
+
+            return
+            [
+                .. matched
                     .OrderBy(static message => message.Added)
                     .ThenBy(static message => message.StorageId)
-                    .Take(query.Limit + 1)
-                    .Select(message => new MessageTraceRow
-                    {
-                        StorageId = message.StorageId,
-                        MessageId = message.Origin.Id,
-                        Name = message.Name,
-                        CausationId = StoredCorrelation.CausationId(message.Origin.Headers),
-                        Added = message.Added,
-                        Status = message.StatusName,
-                        DueAt = MessageTraceRows.DueAt(
-                            received,
-                            message.StatusName,
-                            message.ExpiresAt,
-                            message.NextRetryAt
-                        ),
-                    }),
+                    .Take(query.Limit + 1),
             ];
+        }
 
         return ValueTask.FromResult(
             new MessageTraceResult
@@ -543,7 +558,29 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         Argument.IsPositive(cap);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ValueTask.FromResult(MessageCount.Of(_Rows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap));
+        InMemoryMessageFilter.Validate(query);
+        var source =
+            query.MessageType == MessageType.Subscribe
+                ? storage.ReceivedMessages.Values
+                : storage.PublishedMessages.Values;
+        var limit = MessageCount.ProbeLimit(cap);
+        var count = 0;
+
+        foreach (var message in source)
+        {
+            bool matches;
+            lock (message)
+            {
+                matches = InMemoryMessageFilter.Matches(message, query);
+            }
+
+            if (matches && ++count >= limit)
+            {
+                break;
+            }
+        }
+
+        return ValueTask.FromResult(MessageCount.Of(count, cap));
     }
 
     public ValueTask<IReadOnlyList<MessageFailureGroup>> GetFailureGroupsAsync(
@@ -556,42 +593,43 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         var received = messageType == MessageType.Subscribe;
         var source = received ? storage.ReceivedMessages.Values : storage.PublishedMessages.Values;
-        var groups = source
-            .Where(message =>
-                InMemoryMessageFilter.IsRecognizedLane(message.Lane)
-                && message.StatusName == StatusName.Failed
-                && message.NextRetryAt is null
-                && (!received || message.IsCurrentGeneration)
-                && (
-                    !received
-                    || consumerIdentity is null
-                    || string.Equals(message.ConsumerIdentity, consumerIdentity, StringComparison.Ordinal)
+        var entries = new List<(string? Fingerprint, string? Consumer, DateTimeOffset ChangedAt)>();
+
+        foreach (var message in source)
+        {
+            lock (message)
+            {
+                if (
+                    InMemoryMessageFilter.IsRecognizedLane(message.Lane)
+                    && message.StatusName == StatusName.Failed
+                    && message.NextRetryAt is null
+                    && (!received || message.IsCurrentGeneration)
+                    && (
+                        !received
+                        || consumerIdentity is null
+                        || string.Equals(message.ConsumerIdentity, consumerIdentity, StringComparison.Ordinal)
+                    )
                 )
-            )
-            .GroupBy(message =>
-                (Fingerprint: message.FailureFingerprint, Consumer: received ? message.ConsumerIdentity : null)
-            )
+                {
+                    entries.Add(
+                        (message.FailureFingerprint, received ? message.ConsumerIdentity : null, message.ChangedAt)
+                    );
+                }
+            }
+        }
+
+        var groups = entries
+            .GroupBy(static entry => (entry.Fingerprint, entry.Consumer))
             .Select(group => new MessageFailureGroup
             {
                 MessageType = messageType,
                 FailureFingerprint = group.Key.Fingerprint,
                 ConsumerIdentity = group.Key.Consumer,
                 Count = group.Count(),
-                LastFailedAt = group.Max(static message => message.ChangedAt),
+                LastFailedAt = group.Max(static entry => entry.ChangedAt),
             });
 
         return ValueTask.FromResult(MessageFailureGroupOrder.Sort(groups));
-    }
-
-    private IEnumerable<MemoryMessage> _Rows(MessageListQuery query)
-    {
-        InMemoryMessageFilter.Validate(query);
-        var source =
-            query.MessageType == MessageType.Subscribe
-                ? storage.ReceivedMessages.Values
-                : storage.PublishedMessages.Values;
-
-        return source.Where(message => InMemoryMessageFilter.Matches(message, query));
     }
 
     public ValueTask<IndexPage<UnknownLaneMessageView>> GetUnknownLaneMessagesAsync(
@@ -613,66 +651,78 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                 "Unknown-lane diagnostics require Publish or Subscribe."
             ),
         };
-        var unknown = source
-            .Where(message => message.Lane is not (MessageLane.Bus or MessageLane.Queue))
-            .OrderBy(message => message.Added)
-            .ThenBy(message => message.StorageId)
-            .ToList();
-        var offset = (long)(currentPage - 1) * pageSize;
-        var pageRows = offset >= unknown.Count ? [] : unknown.Skip((int)offset).Take(pageSize);
-        var items = pageRows
-            .Select(message => new UnknownLaneMessageView
+        var unknown = new List<UnknownLaneMessageView>();
+        foreach (var message in source)
+        {
+            lock (message)
             {
-                StorageId = message.StorageId,
-                MessageType = query.MessageType,
-                RawLane = (short)message.Lane,
-                Name = message.Name,
-                StatusName = message.StatusName,
-                Added = message.Added,
-                NextRetryAt = message.NextRetryAt,
-                LockedUntil = message.Lease.State == RowLeaseState.Active ? message.Lease.ExpiresAt : null,
-            })
-            .ToList();
+                if (message.Lane is not (MessageLane.Bus or MessageLane.Queue))
+                {
+                    unknown.Add(
+                        new UnknownLaneMessageView
+                        {
+                            StorageId = message.StorageId,
+                            MessageType = query.MessageType,
+                            RawLane = (short)message.Lane,
+                            Name = message.Name,
+                            StatusName = message.StatusName,
+                            Added = message.Added,
+                            NextRetryAt = message.NextRetryAt,
+                            LockedUntil = message.Lease.State == RowLeaseState.Active ? message.Lease.ExpiresAt : null,
+                        }
+                    );
+                }
+            }
+        }
+
+        var ordered = unknown.OrderBy(static m => m.Added).ThenBy(static m => m.StorageId).ToList();
+        var offset = (long)(currentPage - 1) * pageSize;
+        var items = offset >= ordered.Count ? [] : ordered.Skip((int)offset).Take(pageSize).ToList();
 
         return ValueTask.FromResult(
-            new IndexPage<UnknownLaneMessageView>(items, currentPage - 1, pageSize, unknown.Count)
+            new IndexPage<UnknownLaneMessageView>(items, currentPage - 1, pageSize, ordered.Count)
         );
     }
 
     public ValueTask<long> GetPublishedFailedCountAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new ValueTask<long>(
-            storage.PublishedMessages.Values.Count(x => _IsRecognizedLane(x.Lane) && x.StatusName == StatusName.Failed)
-        );
+        return new ValueTask<long>(_CountByStatus(storage.PublishedMessages.Values, StatusName.Failed));
     }
 
     public ValueTask<long> GetPublishedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new ValueTask<long>(
-            storage.PublishedMessages.Values.Count(x =>
-                _IsRecognizedLane(x.Lane) && x.StatusName == StatusName.Succeeded
-            )
-        );
+        return new ValueTask<long>(_CountByStatus(storage.PublishedMessages.Values, StatusName.Succeeded));
     }
 
     public ValueTask<long> GetReceivedFailedCountAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new ValueTask<long>(
-            storage.ReceivedMessages.Values.Count(x => _IsRecognizedLane(x.Lane) && x.StatusName == StatusName.Failed)
-        );
+        return new ValueTask<long>(_CountByStatus(storage.ReceivedMessages.Values, StatusName.Failed));
     }
 
     public ValueTask<long> GetReceivedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new ValueTask<long>(
-            storage.ReceivedMessages.Values.Count(x =>
-                _IsRecognizedLane(x.Lane) && x.StatusName == StatusName.Succeeded
-            )
-        );
+        return new ValueTask<long>(_CountByStatus(storage.ReceivedMessages.Values, StatusName.Succeeded));
+    }
+
+    private static long _CountByStatus(IEnumerable<MemoryMessage> messages, StatusName status)
+    {
+        long count = 0;
+        foreach (var message in messages)
+        {
+            lock (message)
+            {
+                if (_IsRecognizedLane(message.Lane) && message.StatusName == status)
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
     }
 
     private ValueTask<IReadOnlyDictionary<DateTimeOffset, int>> _GetHourlyTimelineStats(
@@ -696,12 +746,18 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
         foreach (var message in messages)
         {
-            if (!_IsRecognizedLane(message.Lane) || message.StatusName != statusName)
+            DateTimeOffset added;
+            lock (message)
             {
-                continue;
+                if (!_IsRecognizedLane(message.Lane) || message.StatusName != statusName)
+                {
+                    continue;
+                }
+
+                added = message.Added;
             }
 
-            var bucket = message.Added.ToUniversalTime().TruncateToHours();
+            var bucket = added.ToUniversalTime().TruncateToHours();
 
             if (bucket >= oldestHour && bucket <= currentHour)
             {

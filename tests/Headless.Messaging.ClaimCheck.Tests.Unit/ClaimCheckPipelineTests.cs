@@ -157,6 +157,25 @@ public sealed class ClaimCheckPipelineTests : TestBase
         window.Should().Be(TimeSpan.FromDays(45));
     }
 
+    [Fact]
+    public async Task should_fail_startup_with_invalid_operation_when_deliver_within_is_max_value()
+    {
+        // given
+        await using var host = await _StartAsync(deliverWithin: TimeSpan.MaxValue);
+        var validator = host
+            .Services.GetServices<Headless.Hosting.IHeadlessStartupValidator>()
+            .OfType<ClaimCheckStartupValidator>()
+            .Single();
+
+        // when
+        var validate = () => validator.ValidateAsync(AbortToken);
+
+        // then
+        (await validate.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .Contain("ClaimCheckOptions.Retention");
+    }
+
     private Task<SimulationHost> _StartAsync(
         Action<IServiceCollection>? configureServices = null,
         Action<MessagingSetupBuilder>? configure = null,

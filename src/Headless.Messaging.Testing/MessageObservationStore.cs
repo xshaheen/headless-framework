@@ -31,6 +31,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
     private readonly List<WaiterEntry> _waiters = [];
     private readonly List<StorageWaiterEntry> _storageWaiters = [];
+    private readonly Lock _stateLock = new();
     private readonly Lock _waitersLock = new();
 
     private readonly Lock _publishedArrivalsLock = new();
@@ -64,30 +65,43 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
     public IReadOnlyCollection<RecordedStorageTransition> InboxTransitions => _inboxTransitions.ToArray();
 
     /// <summary>Records a message and signals any waiting tasks that match.</summary>
-    public void Record(RecordedMessage message, MessageObservationType type)
+    public void Record(RecordedMessage message, MessageObservationType type, long? expectedGeneration = null)
     {
-        var queue = _GetQueue(type);
-        queue.Enqueue(message);
-        _typeIndex.GetOrAdd((message.MessageType, type, message.Lane), static _ => new()).Enqueue(message);
-        _typeOnlyIndex.GetOrAdd((message.MessageType, type), static _ => new()).Enqueue(message);
+        long recordedGeneration;
+        lock (_stateLock)
+        {
+            recordedGeneration = Volatile.Read(ref _generation);
+            if (expectedGeneration is { } expected && recordedGeneration != expected)
+            {
+                return;
+            }
+
+            var queue = _GetQueue(type);
+            queue.Enqueue(message);
+            _typeIndex.GetOrAdd((message.MessageType, type, message.Lane), static _ => new()).Enqueue(message);
+            _typeOnlyIndex.GetOrAdd((message.MessageType, type), static _ => new()).Enqueue(message);
+        }
 
         if (type is MessageObservationType.Published && message.MessageId.Length > 0)
         {
             // Keep the arrival entry signaled for the round until Clear(): the send thread can record Published before
             // a consumer waits, and fan-out consumers or retries on the same MessageId all wait on the same record.
-            PublishedArrival arrival;
+            PublishedArrival? arrival = null;
             lock (_publishedArrivalsLock)
             {
-                if (!_publishedArrivals.TryGetValue(message.MessageId, out arrival!))
+                if (Generation == recordedGeneration)
                 {
-                    arrival = new PublishedArrival();
-                    _publishedArrivals[message.MessageId] = arrival;
-                }
+                    if (!_publishedArrivals.TryGetValue(message.MessageId, out arrival))
+                    {
+                        arrival = new PublishedArrival();
+                        _publishedArrivals[message.MessageId] = arrival;
+                    }
 
-                arrival.IsPublished = true;
+                    arrival.IsPublished = true;
+                }
             }
 
-            arrival.Signal.TrySetResult();
+            arrival?.Signal.TrySetResult();
         }
 
         // Snapshot candidates under lock, evaluate predicates outside to avoid
@@ -96,6 +110,11 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
         lock (_waitersLock)
         {
+            if (Generation != recordedGeneration)
+            {
+                return;
+            }
+
             candidates = _waiters.Count == 0 ? null : [.. _waiters];
         }
 
@@ -107,33 +126,69 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         foreach (var waiter in candidates)
         {
             if (
-                waiter.Type == type
-                && (waiter.Lane is null || waiter.Lane == message.Lane)
-                && waiter.MessageType.IsAssignableFrom(message.MessageType)
-                && (waiter.Predicate == null || waiter.Predicate(message.Message))
+                waiter.Type != type
+                || (waiter.Lane is not null && waiter.Lane != message.Lane)
+                || !waiter.MessageType.IsAssignableFrom(message.MessageType)
             )
             {
-                if (waiter.Tcs.TrySetResult(message))
+                continue;
+            }
+
+            bool matched;
+            try
+            {
+                matched = waiter.Predicate is null || waiter.Predicate(message.Message);
+            }
+#pragma warning disable CA1031 // Caller predicate faults belong to that waiter, never to the delivery thread or sibling waiters.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                if (waiter.Tcs.TrySetException(ex))
                 {
                     lock (_waitersLock)
                     {
                         _waiters.Remove(waiter);
                     }
                 }
+
+                continue;
+            }
+
+            if (matched && waiter.Tcs.TrySetResult(message))
+            {
+                lock (_waitersLock)
+                {
+                    _waiters.Remove(waiter);
+                }
             }
         }
     }
 
     /// <summary>Records a post-commit storage status transition and signals any matching waiters.</summary>
-    public void RecordStorageTransition(RecordedStorageTransition transition)
+    public void RecordStorageTransition(RecordedStorageTransition transition, long? expectedGeneration = null)
     {
-        var queue = _GetStorageQueue(transition.Direction);
-        queue.Enqueue(transition);
+        long recordedGeneration;
+        lock (_stateLock)
+        {
+            recordedGeneration = Volatile.Read(ref _generation);
+            if (expectedGeneration is { } expected && recordedGeneration != expected)
+            {
+                return;
+            }
+
+            var queue = _GetStorageQueue(transition.Direction);
+            queue.Enqueue(transition);
+        }
 
         List<StorageWaiterEntry>? candidates;
 
         lock (_waitersLock)
         {
+            if (Generation != recordedGeneration)
+            {
+                return;
+            }
+
             candidates = _storageWaiters.Count == 0 ? null : [.. _storageWaiters];
         }
 
@@ -145,19 +200,40 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
         foreach (var waiter in candidates)
         {
             if (
-                waiter.Direction == transition.Direction
-                && waiter.Status == transition.Status
-                && (waiter.Lane is null || waiter.Lane == transition.Lane)
-                && waiter.MessageType.IsAssignableFrom(transition.MessageType)
-                && (waiter.Predicate == null || waiter.Predicate(transition))
+                waiter.Direction != transition.Direction
+                || waiter.Status != transition.Status
+                || (waiter.Lane is not null && waiter.Lane != transition.Lane)
+                || !waiter.MessageType.IsAssignableFrom(transition.MessageType)
             )
             {
-                if (waiter.Tcs.TrySetResult(transition))
+                continue;
+            }
+
+            bool matched;
+            try
+            {
+                matched = waiter.Predicate is null || waiter.Predicate(transition);
+            }
+#pragma warning disable CA1031 // Caller predicate faults belong to that waiter, never to the storage observer or sibling waiters.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                if (waiter.Tcs.TrySetException(ex))
                 {
                     lock (_waitersLock)
                     {
                         _storageWaiters.Remove(waiter);
                     }
+                }
+
+                continue;
+            }
+
+            if (matched && waiter.Tcs.TrySetResult(transition))
+            {
+                lock (_waitersLock)
+                {
+                    _storageWaiters.Remove(waiter);
                 }
             }
         }
@@ -194,10 +270,6 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
         var entry = new WaiterEntry(messageType, type, lane, predicate, tcs);
 
-        // Create CTS before registering waiter to ensure timeout is armed before Record() can signal.
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(timeout);
-
         lock (_waitersLock)
         {
             // Double-check after acquiring lock to avoid a race with Record()
@@ -210,22 +282,15 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
             _waiters.Add(entry);
         }
 
-        var startTime = _timeProvider.GetUtcNow();
+        var startedAt = _timeProvider.GetTimestamp();
 
         try
         {
-            // The registration is disposed when this `using` block exits (line below), which always happens before
-            // the outer `using var cts` disposes in the finally, so the callback cannot fire on a disposed CTS.
-            // ReSharper disable once AccessToDisposedClosure
-            await using (cts.Token.Register(() => tcs.TrySetCanceled(cts.Token)))
-            {
-                return await tcs.Task.ConfigureAwait(false);
-            }
+            return await tcs.Task.WaitAsync(timeout, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
-            // Timeout — not cancelled externally
-            var elapsed = _timeProvider.GetUtcNow() - startTime;
+            var elapsed = _timeProvider.GetElapsedTime(startedAt);
             var observed = _GetQueue(type).ToArray();
             throw new MessageObservationTimeoutException(
                 messageType,
@@ -270,9 +335,6 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
 
         var entry = new StorageWaiterEntry(messageType, direction, status, lane, predicate, tcs);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(timeout);
-
         lock (_waitersLock)
         {
             existing = _FindExistingStorageTransition(messageType, direction, status, lane, predicate);
@@ -284,19 +346,15 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
             _storageWaiters.Add(entry);
         }
 
-        var startTime = _timeProvider.GetUtcNow();
+        var startedAt = _timeProvider.GetTimestamp();
 
         try
         {
-            // ReSharper disable once AccessToDisposedClosure
-            await using (cts.Token.Register(() => tcs.TrySetCanceled(cts.Token)))
-            {
-                return await tcs.Task.ConfigureAwait(false);
-            }
+            return await tcs.Task.WaitAsync(timeout, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (TimeoutException)
         {
-            var elapsed = _timeProvider.GetUtcNow() - startTime;
+            var elapsed = _timeProvider.GetElapsedTime(startedAt);
             var observed = _GetStorageQueue(direction).ToArray();
             var observationType =
                 direction == MessageType.Publish
@@ -411,7 +469,25 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
     /// <summary>Clears all recorded messages and cancels pending waiters.</summary>
     public void Clear()
     {
-        Interlocked.Increment(ref _generation);
+        lock (_stateLock)
+        {
+            Interlocked.Increment(ref _generation);
+
+            while (_published.TryDequeue(out _)) { }
+
+            while (_consumed.TryDequeue(out _)) { }
+
+            while (_faulted.TryDequeue(out _)) { }
+
+            while (_terminal.TryDequeue(out _)) { }
+
+            while (_outboxTransitions.TryDequeue(out _)) { }
+
+            while (_inboxTransitions.TryDequeue(out _)) { }
+
+            _typeIndex.Clear();
+            _typeOnlyIndex.Clear();
+        }
 
         // A consumer already waiting for a Published record belongs to the round being cleared; release it now so the
         // consumer thread is not held for the full wait budget by a record that can no longer arrive.
@@ -439,21 +515,6 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
                 signal.TrySetResult();
             }
         }
-
-        while (_published.TryDequeue(out _)) { }
-
-        while (_consumed.TryDequeue(out _)) { }
-
-        while (_faulted.TryDequeue(out _)) { }
-
-        while (_terminal.TryDequeue(out _)) { }
-
-        while (_outboxTransitions.TryDequeue(out _)) { }
-
-        while (_inboxTransitions.TryDequeue(out _)) { }
-
-        _typeIndex.Clear();
-        _typeOnlyIndex.Clear();
 
         lock (_waitersLock)
         {
