@@ -449,9 +449,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
     [Fact]
     public async Task saturated_long_running_admission_backlog_is_bounded()
     {
-        // The detached admission lane must not accumulate waiters without bound: under sustained saturation the
-        // fallback sweep re-dispatches still-parked jobs every lease cycle, so admissions beyond two per slot are
-        // rejected outright and rely on the sweep's re-dispatch instead of parking another waiter.
+        // The detached admission lane must not accumulate waiters without bound: every claimed job would hold a place
+        // and a lease, so admissions beyond two per slot are rejected outright and rely on a later claim.
         await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
         var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
         var executedCount = 0;
@@ -465,6 +464,119 @@ public sealed class JobsTaskSchedulerTests : TestBase
         release.SetResult();
         await _DrainAsync(scheduler);
         executedCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task a_newer_claim_of_a_waiting_long_running_job_takes_its_place_in_a_full_backlog()
+    {
+        // The scheduler and the post-commit path can both claim one job before it starts. The store then lets only the
+        // newer claim start it, so refusing that one at a full backlog left the job with nothing to run it.
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var ran = new ConcurrentQueue<string>();
+        var refused = new ConcurrentQueue<string>();
+
+        await _QueueClaimAsync(scheduler, first, generation: 1, "first-1", ran, refused);
+        await _QueueClaimAsync(scheduler, second, generation: 1, "second-1", ran, refused);
+        await _QueueClaimAsync(scheduler, first, generation: 3, "first-3", ran, refused);
+        await _QueueClaimAsync(scheduler, first, generation: 2, "first-2", ran, refused);
+        await _QueueClaimAsync(scheduler, Guid.NewGuid(), generation: 1, "third-1", ran, refused);
+
+        refused.Should().Equal("third-1");
+
+        release.SetResult();
+        await _DrainAsync(scheduler);
+        ran.Should().Equal("first-3", "second-1");
+
+        // A job that left the backlog holds no place in it.
+        await _QueueClaimAsync(scheduler, first, generation: 4, "first-4", ran, refused);
+        await _DrainAsync(scheduler);
+        ran.Should().Equal("first-3", "second-1", "first-4");
+        refused.Should().Equal("third-1");
+    }
+
+    [Fact]
+    public async Task the_caller_of_a_replaced_long_running_claim_cannot_end_the_wait_of_the_newer_one()
+    {
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        var job = Guid.NewGuid();
+        var ran = new ConcurrentQueue<string>();
+        var refused = new ConcurrentQueue<string>();
+        using var older = new CancellationTokenSource();
+
+        await _QueueClaimAsync(scheduler, job, generation: 1, "older", ran, refused, older.Token);
+        await _QueueClaimAsync(scheduler, job, generation: 2, "newest", ran, refused);
+        await older.CancelAsync();
+        release.SetResult();
+        await _DrainAsync(scheduler);
+
+        ran.Should().Equal("newest");
+        refused.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_long_running_claim_whose_caller_gave_up_never_starts_and_gives_its_slot_back(
+        bool olderCancelsToo
+    )
+    {
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        var job = Guid.NewGuid();
+        var ran = new ConcurrentQueue<string>();
+        var refused = new ConcurrentQueue<string>();
+        using var older = new CancellationTokenSource();
+        using var newest = new CancellationTokenSource();
+
+        await _QueueClaimAsync(scheduler, job, generation: 1, "older", ran, refused, older.Token);
+        await _QueueClaimAsync(scheduler, job, generation: 2, "newest", ran, refused, newest.Token);
+        await newest.CancelAsync();
+
+        if (olderCancelsToo)
+        {
+            await older.CancelAsync();
+        }
+
+        release.SetResult();
+        await Eventually.UntilAsync(() => !refused.IsEmpty, cancellationToken: AbortToken);
+        await _QueueClaimAsync(scheduler, Guid.NewGuid(), generation: 1, "next", ran, refused);
+        await _DrainAsync(scheduler);
+
+        ran.Should().Equal("next");
+        refused.Should().Equal("newest");
+    }
+
+    [Fact]
+    public async Task a_long_running_claim_of_a_new_start_does_not_take_the_place_of_one_the_stop_hands_back()
+    {
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        var job = Guid.NewGuid();
+        var ran = new ConcurrentQueue<string>();
+        var refused = new ConcurrentQueue<string>();
+        await _QueueClaimAsync(scheduler, job, generation: 1, "stopped", ran, refused);
+
+        // Resume opens the new run and then ends the old one, and the newest registration on a token runs first. So the
+        // new claim arrives while the old one still waits.
+        var queued = Task.CompletedTask;
+        scheduler.BeginDrain();
+        await using var registration = scheduler.ExecutionCancellationToken.Register(() =>
+            queued = _QueueClaimAsync(scheduler, job, generation: 2, "started", ran, refused)
+        );
+        scheduler.Resume();
+        await queued;
+
+        await Eventually.UntilAsync(() => !ran.IsEmpty, cancellationToken: AbortToken);
+        ran.Should().Equal("stopped");
+
+        release.SetResult();
+        await _DrainAsync(scheduler);
+        ran.Should().Equal("stopped", "started");
+        refused.Should().BeEmpty();
     }
 
     [Fact]
@@ -708,6 +820,38 @@ public sealed class JobsTaskSchedulerTests : TestBase
             },
             priority,
             cancellationToken ?? AbortToken
+        );
+
+    private static Task _QueueClaimAsync(
+        JobsTaskScheduler scheduler,
+        Guid jobId,
+        long generation,
+        string name,
+        ConcurrentQueue<string> ran,
+        ConcurrentQueue<string> refused,
+        CancellationToken? capacityCancellationToken = null
+    ) =>
+        scheduler.QueueAsync(
+            _ =>
+            {
+                ran.Enqueue(name);
+                return Task.CompletedTask;
+            },
+            JobPriority.LongRunning,
+            capacityCancellationToken ?? AbortToken,
+            AbortToken,
+            notAdmitted: () =>
+            {
+                refused.Enqueue(name);
+                return Task.CompletedTask;
+            },
+            claim: new JobExecutionState
+            {
+                FunctionName = "long-running",
+                Type = JobType.TimeJob,
+                JobId = jobId,
+                ClaimGeneration = generation,
+            }
         );
 
     private static async Task<TaskCompletionSource> _QueueSignalAsync(

@@ -407,7 +407,12 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                                     isDue: false
                                 ),
                                 function.CachedPriority,
-                                cancellationToken,
+                                // A restart ends this wake. It must not end the wait of a long-running job, which
+                                // goes on after this call returned: the row would stay claimed, with nothing to start
+                                // it, until its lease lapses.
+                                function.CachedPriority == JobPriority.LongRunning
+                                    ? stoppingToken
+                                    : cancellationToken,
                                 stoppingToken,
                                 semaphore,
                                 claim: function

@@ -81,6 +81,9 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     [];
     private volatile int _parkedCount;
 
+    // The claims that wait for a long-running slot, by job. Guarded by _parkLock.
+    private readonly Dictionary<(JobType Type, Guid Id), LongRunningAdmission> _waitingLongRunningClaims = [];
+
     /// <summary>
     /// Gets the pool's current run. Work that must obey the stop of the run it was queued under keeps this instance.
     /// </summary>
@@ -183,29 +186,33 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // blocks nothing but its own dedicated slot.
             work = _WithGate(work, concurrencyGate, lifetime);
 
-            // Bound the detached admission backlog at two parked waiters per slot. Under sustained saturation the
-            // fallback sweep re-claims a still-parked job every time its pickup lease lapses and dispatches it
-            // again, so an unbounded backlog would grow by one waiter per job per lease cycle. Beyond the cap the
-            // admission is rejected outright and the caller decides what happens to its claim through notAdmitted.
-            var pendingAdmissions = Interlocked.Increment(ref _pendingLongRunningAdmissions);
-            if (pendingAdmissions > _maxPendingLongRunningAdmissions)
-            {
-                Interlocked.Decrement(ref _pendingLongRunningAdmissions);
-                _logger.LongRunningAdmissionRejected(pendingAdmissions - 1, _maxPendingLongRunningAdmissions);
+            var longRunningWork = new LongRunningWork(
+                work,
+                notAdmitted,
+                claim is { ClaimGeneration: { } claimGeneration } ? (claim.Type, claim.JobId, claimGeneration) : null,
+                lifetime,
+                capacityCancellationToken,
+                workToken
+            );
 
+            if (!_TryParkLongRunning(longRunningWork, out var admission))
+            {
+                _logger.LongRunningAdmissionRejected(_pendingLongRunningAdmissions, _maxPendingLongRunningAdmissions);
                 await _ReportNotAdmittedAsync(notAdmitted).ConfigureAwait(false);
 
                 return;
             }
 
-            // Reserve the outstanding-operation count synchronously so a disposal that starts after this method
-            // returns cannot dispose the slot semaphore before the detached admission below observes it.
-            Interlocked.Increment(ref _outstandingLongRunningOperations);
+            if (admission is null)
+            {
+                // The job already waits in the backlog, and its newer claim now holds that place.
+                return;
+            }
 
             // Admission is decoupled from the caller: a saturated long-running pool must not head-of-line-block a
             // sequential dispatch batch that still has ordinary-priority work to queue. A dropped admission
             // (caller cancellation or shutdown while parked, outside a drain) never runs; notAdmitted reports it.
-            _ = _AdmitAndStartLongRunningAsync(work, notAdmitted, lifetime, capacityCancellationToken, workToken);
+            _ = _AdmitAndStartLongRunningAsync(admission);
 
             return;
         }
@@ -816,50 +823,147 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         }
     }
 
-    private async Task _AdmitAndStartLongRunningAsync(
-        Func<CancellationToken, Task> work,
-        Func<Task>? notAdmitted,
-        JobsPoolLifetime lifetime,
-        CancellationToken capacityCancellationToken,
-        CancellationToken executionCancellationToken
+    // Returns false when the backlog is full. A null admission means the job already waits: the newer of its two claims
+    // keeps the place, and the older one could not start anyway, because the store checks the claim's generation.
+    private bool _TryParkLongRunning(LongRunningWork work, out LongRunningAdmission? admission)
+    {
+        admission = null;
+
+        lock (_parkLock)
+        {
+            if (
+                work.Claim is { } claim
+                && _waitingLongRunningClaims.TryGetValue((claim.Type, claim.Id), out var waiting)
+                // The place of a claim from a stopped run is going away: its wait ends to hand the row back.
+                && ReferenceEquals(waiting.Work.Lifetime, work.Lifetime)
+            )
+            {
+                // Refusing the newer claim at a full backlog would hand the row back while the waiting copy no longer
+                // owns it, so nothing would start the job until the next fallback sweep.
+                if (waiting.Work.Claim is { } previous && claim.Generation > previous.Generation)
+                {
+                    waiting.Work = work;
+                }
+
+                return true;
+            }
+
+            // Bound the detached admission backlog at two parked jobs per slot. Beyond the cap the admission is
+            // rejected outright and the caller decides what happens to its claim through notAdmitted.
+            if (Interlocked.Increment(ref _pendingLongRunningAdmissions) > _maxPendingLongRunningAdmissions)
+            {
+                Interlocked.Decrement(ref _pendingLongRunningAdmissions);
+
+                return false;
+            }
+
+            admission = new LongRunningAdmission { Work = work };
+
+            if (work.Claim is { } parked)
+            {
+                _waitingLongRunningClaims[(parked.Type, parked.Id)] = admission;
+            }
+
+            // Reserve the outstanding-operation count synchronously so a disposal that starts after QueueAsync
+            // returns cannot dispose the slot semaphore before the detached admission observes it.
+            Interlocked.Increment(ref _outstandingLongRunningOperations);
+
+            return true;
+        }
+    }
+
+    // Ends the wait of an admission and returns the claim that holds its place now. Returns null when the wait must go
+    // on: the caller that cancelled it belongs to a claim that a newer one has replaced.
+    private LongRunningWork? _TryEndLongRunningWait(
+        LongRunningAdmission admission,
+        LongRunningWork waitedFor,
+        bool dropped
     )
     {
-        var admitted = false;
+        lock (_parkLock)
+        {
+            if (dropped && !ReferenceEquals(admission.Work, waitedFor) && !waitedFor.Lifetime.IsCancelled)
+            {
+                return null;
+            }
+
+            if (
+                admission.Work.Claim is { } claim
+                && _waitingLongRunningClaims.TryGetValue((claim.Type, claim.Id), out var holder)
+                && ReferenceEquals(holder, admission)
+            )
+            {
+                _waitingLongRunningClaims.Remove((claim.Type, claim.Id));
+            }
+
+            return admission.Work;
+        }
+    }
+
+    private async Task _AdmitAndStartLongRunningAsync(LongRunningAdmission admission)
+    {
         var drained = false;
-        var dropped = false;
+        bool dropped;
+        LongRunningWork? admittedWork;
+
+        do
+        {
+            // Read without the lock: _TryEndLongRunningWait notices a replacement that this read missed.
+            var waitedFor = admission.Work;
+            dropped = false;
 
 #pragma warning disable ERP022 // A detached admission has no caller to observe faults; dropping it lets the reclaim sweep recover the job.
-        try
-        {
-            using var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(
-                capacityCancellationToken,
-                lifetime.Token
-            );
-            await _longRunningSlots.WaitAsync(admissionCts.Token).ConfigureAwait(false);
-            admitted = true;
-            // Counted active before the backlog slot is freed, so a drain never sees a gap between the two.
-            Interlocked.Increment(ref _activeTasks);
-        }
-        catch when (lifetime.IsDraining)
-        {
-            // The stop cancelled the wait, but the work still has a claimed row to hand back.
-            drained = true;
-            Interlocked.Increment(ref _activeTasks);
-        }
-        catch
+            try
+            {
+                using var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    waitedFor.CapacityCancellationToken,
+                    waitedFor.Lifetime.Token
+                );
+                await _longRunningSlots.WaitAsync(admissionCts.Token).ConfigureAwait(false);
+                // Counted active before the backlog slot is freed, so a drain never sees a gap between the two.
+                Interlocked.Increment(ref _activeTasks);
+            }
+            catch when (waitedFor.Lifetime.IsDraining)
+            {
+                // The stop cancelled the wait, but the work still has a claimed row to hand back.
+                drained = true;
+                Interlocked.Increment(ref _activeTasks);
+            }
+            catch
+            {
+                dropped = true;
+            }
+#pragma warning restore ERP022
+
+            admittedWork = _TryEndLongRunningWait(admission, waitedFor, dropped);
+        } while (admittedWork is null);
+
+        // The slot can come to a claim whose caller has given up: the wait may have watched the caller of the claim
+        // that this one replaced. During a drain the work runs anyway, because it only hands its row back.
+        if (
+            !dropped
+            && !drained
+            && !admittedWork.Lifetime.IsDraining
+            && admittedWork.CapacityCancellationToken.IsCancellationRequested
+        )
         {
             dropped = true;
+            Interlocked.Decrement(ref _activeTasks);
+            _longRunningSlots.Release();
+        }
+
+        var (work, notAdmitted, _, lifetime, _, executionCancellationToken) = admittedWork;
+
+        if (dropped)
+        {
             Interlocked.Decrement(ref _outstandingLongRunningOperations);
             _logger.LongRunningAdmissionDropped(_pendingLongRunningAdmissions, _maxPendingLongRunningAdmissions);
             _TryDisposeLongRunningSlots();
         }
-        finally
-        {
-            // The waiter has resolved either way; free its backlog slot (running work is bounded by the slot
-            // semaphore, not the admission backlog).
-            Interlocked.Decrement(ref _pendingLongRunningAdmissions);
-        }
-#pragma warning restore ERP022
+
+        // The waiter has resolved either way; free its backlog slot (running work is bounded by the slot semaphore,
+        // not the admission backlog).
+        Interlocked.Decrement(ref _pendingLongRunningAdmissions);
 
         if (drained)
         {
@@ -870,11 +974,6 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         if (dropped)
         {
             await _ReportNotAdmittedAsync(notAdmitted).ConfigureAwait(false);
-            return;
-        }
-
-        if (!admitted)
-        {
             return;
         }
 
@@ -902,6 +1001,22 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             _TryDisposeLongRunningSlots();
         }
 #pragma warning restore ERP022
+    }
+
+    /// <summary>One claim's work for the long-running lane, with the tokens of the caller that queued it.</summary>
+    private sealed record LongRunningWork(
+        Func<CancellationToken, Task> Run,
+        Func<Task>? NotAdmitted,
+        (JobType Type, Guid Id, long Generation)? Claim,
+        JobsPoolLifetime Lifetime,
+        CancellationToken CapacityCancellationToken,
+        CancellationToken ExecutionCancellationToken
+    );
+
+    /// <summary>A place in the long-running backlog. A newer claim of the same job replaces its work.</summary>
+    private sealed class LongRunningAdmission
+    {
+        public required LongRunningWork Work { get; set; }
     }
 
     // A hand-back fault is logged, never thrown: the detached lane has no caller to surface it to, and a throw from

@@ -356,6 +356,54 @@ public sealed class JobsWakeClockDomainTests : TestBase
     }
 
     [Fact]
+    public async Task a_restart_does_not_end_the_wait_of_a_claimed_long_running_job()
+    {
+        // given: a claimed job that waits for the only long-running slot
+        var claimed = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "waits-for-a-slot",
+            CachedPriority = JobPriority.LongRunning,
+            ClaimGeneration = 1,
+        };
+        var slotTaken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var rig = SchedulerRig.Polling(
+            async (poll, _) =>
+            {
+                await slotTaken.Task;
+                return new JobsWakeSchedule(_StoreNow, poll == 1 ? _StoreNow : _StoreNow.AddMinutes(30));
+            },
+            poll => poll == 1 ? [claimed] : []
+        );
+        await rig.TaskScheduler.QueueAsync(
+            _ =>
+            {
+                slotTaken.SetResult();
+                return release.Task;
+            },
+            JobPriority.LongRunning,
+            AbortToken
+        );
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+        await rig.WaitForNextPlannedWakeAsync();
+
+        // when: an earlier job restarts the loop while the first one still waits
+        rig.Service.RestartIfNeeded(_StoreNow);
+        (await rig.WaitForRepollAsync(pollNumber: 3)).Should().BeTrue();
+        release.SetResult();
+
+        // then
+        (await rig.TaskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
+        await rig
+            .Manager.Received(1)
+            .SetTickersInProgress(
+                Arg.Is<JobExecutionState[]>(x => x.Single().JobId == claimed.JobId),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
     public async Task a_wake_that_arrives_after_its_job_left_the_peek_window_starts_a_fallback_pass()
     {
         // given: a loop asleep until 12:30
@@ -482,7 +530,6 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         private readonly FakeTimeProvider _nodeClock;
         private readonly ObservedNodeClock _serviceClock;
-        private readonly JobsTaskScheduler _taskScheduler;
         private readonly ServiceProvider _serviceProvider;
         private readonly CancellationTokenSource _stop = new();
 
@@ -514,6 +561,10 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         public JobsFallbackWake FallbackWake { get; } = new();
 
+        public JobsTaskScheduler TaskScheduler { get; }
+
+        public IInternalJobManager Manager { get; } = Substitute.For<IInternalJobManager>();
+
         public static SchedulerRig Sleeping(DateTimeOffset storeNow, DateTimeOffset wakeAtStore) =>
             new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStore)));
 
@@ -530,8 +581,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
         {
             _nodeClock = new FakeTimeProvider(_NodeNow);
             _serviceClock = new ObservedNodeClock(_nodeClock);
-            _taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: _nodeClock);
-            var manager = Substitute.For<IInternalJobManager>();
+            TaskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: _nodeClock);
+            var manager = Manager;
             var executionContext = new JobsExecutionContext
             {
                 NotifyCoreAction = (value, type) =>
@@ -577,7 +628,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 executionContext,
                 registry,
                 handler,
-                _taskScheduler,
+                TaskScheduler,
                 manager,
                 new JobFunctionConcurrencyGate(),
                 _serviceClock,
@@ -678,7 +729,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             }
 
             Service.Dispose();
-            await _taskScheduler.DisposeAsync();
+            await TaskScheduler.DisposeAsync();
             await _serviceProvider.DisposeAsync();
             _stop.Dispose();
         }
