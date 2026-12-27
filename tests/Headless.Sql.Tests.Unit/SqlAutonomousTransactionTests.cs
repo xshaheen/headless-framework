@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using System.Transactions;
 using Headless.Sql;
 using Headless.Testing.Tests;
@@ -123,6 +124,83 @@ public sealed class SqlAutonomousTransactionTests : TestBase
 
         (await call).Should().Be(42);
         ranOutside.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_not_leave_a_disposed_ambient_transaction_after_a_callers_thread_bound_scope_ends(
+        bool isCompleted
+    )
+    {
+        ExceptionDispatchInfo? failure = null;
+
+        // Run on a dedicated thread so a regression cannot poison a shared ThreadPool thread for other tests.
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource();
+                var ranOutside = false;
+                Task<int> call;
+
+                using (var outer = new TransactionScope())
+                {
+                    var callers = Transaction.Current;
+
+                    if (isCompleted)
+                    {
+                        outer.Complete();
+                    }
+
+                    call = SqlAutonomousTransaction
+                        .RetryAsync(
+                            "test.call",
+                            async (_, _) =>
+                            {
+                                ranOutside = Transaction.Current is null;
+                                started.SetResult();
+                                await release.Task.ConfigureAwait(false);
+
+                                return 42;
+                            },
+                            TimeProvider.System,
+                            cancellationToken: AbortToken
+                        )
+                        .AsTask();
+
+                    if (!isCompleted)
+                    {
+                        Transaction.Current.Should().Be(callers);
+                    }
+                }
+
+                started.Task.GetAwaiter().GetResult();
+                release.SetResult();
+
+                call.GetAwaiter().GetResult().Should().Be(42);
+                ranOutside.Should().BeTrue();
+                Transaction.Current.Should().BeNull();
+
+                // Constructing a new scope on the same thread must not observe the disposed outer transaction.
+                using var next = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+                Transaction.Current.Should().NotBeNull();
+            }
+#pragma warning disable CA1031 // Captured so the test thread rethrows the exact failure on Join.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                failure = ExceptionDispatchInfo.Capture(ex);
+            }
+        })
+        {
+            IsBackground = true,
+        };
+
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
     }
 
     public static TheoryData<string> TransientFaults => ["driver-flag", "40001", "40P01"];

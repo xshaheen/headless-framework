@@ -136,7 +136,7 @@ public static class SqlAutonomousTransaction
             : _RetryAsync(attempt, timeProvider, onRetry, observer: null, cancellationToken);
     }
 
-    private static async ValueTask<T> _RetryAsync<T>(
+    private static ValueTask<T> _RetryAsync<T>(
         Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
         TimeProvider timeProvider,
         Action<Exception, int>? onRetry,
@@ -144,10 +144,61 @@ public static class SqlAutonomousTransaction
         CancellationToken cancellationToken
     )
     {
-        // A connection opened inside the caller's scope would join it, and the caller's rollback would then undo a write
-        // this call already reported as committed.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        if (!_HasAmbientTransaction())
+        {
+            return _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken);
+        }
 
+        // A connection opened inside the caller's scope would join it, and the caller's rollback would then undo a
+        // write this call already reported as committed. Entering a suppressing TransactionScope directly on a thread
+        // holding a thread-bound TransactionScope (without AsyncFlowOption.Enabled) leaves Dispose() restoring that
+        // saved transaction into thread-local storage; when the outer scope has already disposed, that poisons the
+        // thread with a disposed Transaction. Moving to a ThreadPool thread first drops any thread-bound scope before
+        // suppressing any async-flowing one.
+        return new ValueTask<T>(
+            Task.Run(
+                async () =>
+                {
+                    if (!_HasAmbientTransaction())
+                    {
+                        return await _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    using var _ = new TransactionScope(
+                        TransactionScopeOption.Suppress,
+                        TransactionScopeAsyncFlowOption.Enabled
+                    );
+
+                    return await _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken)
+                        .ConfigureAwait(false);
+                },
+                CancellationToken.None
+            )
+        );
+    }
+
+    private static bool _HasAmbientTransaction()
+    {
+        try
+        {
+            return Transaction.Current is not null;
+        }
+        catch (InvalidOperationException)
+        {
+            // Reading Transaction.Current inside a completed TransactionScope throws InvalidOperationException.
+            return true;
+        }
+    }
+
+    private static async ValueTask<T> _ExecuteRetryAsync<T>(
+        Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
+        TimeProvider timeProvider,
+        Action<Exception, int>? onRetry,
+        SqlAutonomousTelemetry.Observer? observer,
+        CancellationToken cancellationToken
+    )
+    {
         // TransientRetry runs attempts one at a time and asks about a failure before starting the next, so the
         // attempt being judged is always the latest one.
         SqlAutonomousAttempt current = null!;
