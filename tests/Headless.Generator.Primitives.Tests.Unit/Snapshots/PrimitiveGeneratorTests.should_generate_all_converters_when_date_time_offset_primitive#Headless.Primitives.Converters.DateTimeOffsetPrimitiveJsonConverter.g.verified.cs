@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "DateTimeOffsetPrimitive"/></summary>
-public sealed class DateTimeOffsetPrimitiveJsonConverter : JsonConverter<DateTimeOffsetPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.DateTimeOffsetPrimitive"/></summary>
+public sealed class DateTimeOffsetPrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.DateTimeOffsetPrimitive>
 {
     /// <inheritdoc/>
-    public override DateTimeOffsetPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.DateTimeOffsetPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (DateTimeOffsetPrimitive)JsonInternalConverters.DateTimeOffsetConverter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.DateTimeOffsetPrimitive)JsonInternalConverters.DateTimeOffsetConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class DateTimeOffsetPrimitiveJsonConverter : JsonConverter<DateTim
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, DateTimeOffsetPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.DateTimeOffsetPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.DateTimeOffsetConverter.Write(writer, (DateTimeOffset)value, options);
     }
 
     /// <inheritdoc/>
-    public override DateTimeOffsetPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.DateTimeOffsetPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (DateTimeOffsetPrimitive)JsonInternalConverters.DateTimeOffsetConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.DateTimeOffsetPrimitive)JsonInternalConverters.DateTimeOffsetConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class DateTimeOffsetPrimitiveJsonConverter : JsonConverter<DateTim
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, DateTimeOffsetPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.DateTimeOffsetPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.DateTimeOffsetConverter.WriteAsPropertyName(writer, (DateTimeOffset)value, options);
     }

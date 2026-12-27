@@ -43,7 +43,7 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(uint);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(uint);
 
     /// <inheritdoc/>
     public uint GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -151,7 +151,7 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
         {
             null => 1,
             IntPrimitive c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a IntPrimitive", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a IntPrimitive", nameof(obj)),
         };
     }
 
@@ -263,7 +263,7 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(UInt32)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(UInt32)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(UInt32)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(UInt32)_valueOrThrow).ToUInt16(provider);
@@ -279,19 +279,24 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAs<uint>();
         ValidateOrThrow(value);
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteValue(((uint)_valueOrThrow).ToXmlString());
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue(((uint)_valueOrThrow).ToXmlString());
 
     #endregion
 

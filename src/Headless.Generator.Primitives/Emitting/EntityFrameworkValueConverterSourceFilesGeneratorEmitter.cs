@@ -30,7 +30,6 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
         builder.AppendSourceHeader("Primitives Generator");
 
         builder.AppendUsings([
-            data.Namespace,
             data.PrimitiveTypeNamespace,
             AbstractionConstants.Namespace,
             "Microsoft.EntityFrameworkCore",
@@ -40,16 +39,17 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
         builder.AppendNamespace(data.ConvertersNamespace);
 
         var converterName = _CreateConverterClassName(data.UnescapedClassName);
+        var primitiveName = $"global::{data.FullyQualifiedName}";
 
-        builder.AppendSummary($"ValueConverter for <see cref = \"{data.ClassName}\"/>");
+        builder.AppendSummary($"ValueConverter for <see cref = \"{primitiveName}\"/>");
         builder.AppendClass(
             isRecord: false,
-            "public sealed",
+            $"{data.ConverterAccessibility} sealed",
             converterName,
-            $"{TypeNames.ValueConverter}<{data.ClassName}, {data.PrimitiveTypeFriendlyName}>"
+            $"{TypeNames.ValueConverter}<{primitiveName}, {data.PrimitiveTypeFriendlyName}>"
         );
 
-        var conversions = $"v => ({data.PrimitiveTypeFriendlyName})v, v => ({data.ClassName})v";
+        var conversions = $"v => ({data.PrimitiveTypeFriendlyName})v, v => ({primitiveName})v";
 
         builder.AppendLine($"public {converterName}() : base({conversions})" + " { }");
         builder.NewLine();

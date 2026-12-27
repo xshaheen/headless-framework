@@ -39,7 +39,7 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(int);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(int);
 
     /// <inheritdoc/>
     public int GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -147,7 +147,7 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
         {
             null => 1,
             NonPartialPrimitive c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a NonPartialPrimitive", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a NonPartialPrimitive", nameof(obj)),
         };
     }
 
@@ -259,7 +259,7 @@ public struct NonPartialPrimitive : global::System.IEquatable<NonPartialPrimitiv
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Int32)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Int32)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Int32)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Int32)_valueOrThrow).ToUInt16(provider);

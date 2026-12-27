@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "UShortPrimitive"/></summary>
-public sealed class UShortPrimitiveJsonConverter : JsonConverter<UShortPrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.UShortPrimitive"/></summary>
+public sealed class UShortPrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.UShortPrimitive>
 {
     /// <inheritdoc/>
-    public override UShortPrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.UShortPrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (UShortPrimitive)JsonInternalConverters.UInt16Converter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.UShortPrimitive)JsonInternalConverters.UInt16Converter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class UShortPrimitiveJsonConverter : JsonConverter<UShortPrimitive
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, UShortPrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.UShortPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.UInt16Converter.Write(writer, (ushort)value, options);
     }
 
     /// <inheritdoc/>
-    public override UShortPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.UShortPrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (UShortPrimitive)JsonInternalConverters.UInt16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.UShortPrimitive)JsonInternalConverters.UInt16Converter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class UShortPrimitiveJsonConverter : JsonConverter<UShortPrimitive
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, UShortPrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.UShortPrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.UInt16Converter.WriteAsPropertyName(writer, (ushort)value, options);
     }

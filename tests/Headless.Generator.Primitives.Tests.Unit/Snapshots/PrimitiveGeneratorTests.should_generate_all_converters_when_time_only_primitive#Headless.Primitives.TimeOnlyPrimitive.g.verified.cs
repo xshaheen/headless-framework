@@ -39,7 +39,7 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(TimeOnly);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(TimeOnly);
 
     /// <inheritdoc/>
     public TimeOnly GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -147,7 +147,7 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
         {
             null => 1,
             TimeOnlyPrimitive c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a TimeOnlyPrimitive", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a TimeOnlyPrimitive", nameof(obj)),
         };
     }
 
@@ -274,7 +274,7 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)((TimeOnly)_valueOrThrow).ToDateTime()).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)((TimeOnly)_valueOrThrow).ToDateTime()).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)((TimeOnly)_valueOrThrow).ToDateTime()).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)((TimeOnly)_valueOrThrow).ToDateTime()).ToUInt16(provider);
@@ -290,19 +290,24 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAs<TimeOnly>();
         ValidateOrThrow(value);
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteValue(((TimeOnly)_valueOrThrow).ToXmlString());
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue(((TimeOnly)_valueOrThrow).ToXmlString());
 
     #endregion
 
@@ -328,11 +333,11 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
 
     /// <summary>Explicit conversion from <see cref = "TimeOnlyPrimitive"/> to <see cref = "DateTime"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static explicit operator DateTime(TimeOnlyPrimitive value) => ((TimeOnly)value._valueOrThrow).ToDateTime();
+    public static explicit operator global::System.DateTime(TimeOnlyPrimitive value) => ((TimeOnly)value._valueOrThrow).ToDateTime();
 
     /// <summary>Explicit conversion from <see cref = "DateTime"/> to <see cref = "TimeOnlyPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static explicit operator TimeOnlyPrimitive(DateTime value) => new(TimeOnly.FromDateTime(value));
+    public static explicit operator TimeOnlyPrimitive(global::System.DateTime value) => new(TimeOnly.FromDateTime(value));
 
     #endregion
 

@@ -10,25 +10,24 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "GuidPrimitive"/></summary>
-public sealed class GuidPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<GuidPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.GuidPrimitive"/></summary>
+public sealed class GuidPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.GuidPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, GuidPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.GuidPrimitive value)
     {
         parameter.Value = (Guid)value;
     }
 
-    public override GuidPrimitive Parse(object value)
+    public override global::Headless.Primitives.GuidPrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.Guid guidValue => new GuidPrimitive(guidValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.Guid.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new GuidPrimitive(result),
+            global::System.Guid guidValue => new global::Headless.Primitives.GuidPrimitive(guidValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.Guid.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.GuidPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to GuidPrimitive"),
         };
     }

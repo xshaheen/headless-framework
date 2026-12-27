@@ -151,6 +151,17 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
+        if (value is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary)
+        {
+            if (_IsRawStringLiteral(binary.LeftOperand, out _) || _IsRawStringLiteral(binary.RightOperand, out _))
+            {
+                literalText = binary.ConstantValue is { HasValue: true, Value: string folded }
+                    ? folded
+                    : binary.Syntax.ToString();
+                return true;
+            }
+        }
+
         literalText = string.Empty;
         return false;
     }
@@ -160,11 +171,13 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
         var codeOwners = new Dictionary<string, (string QualifiedName, Location? Location, bool IsGenerated)>(
             StringComparer.Ordinal
         );
-        _CollectErrorCodeTypes(context.Compilation.Assembly.GlobalNamespace, codeOwners, context);
+        var sqlErrorCodesType = context.Compilation.GetTypeByMetadataName("Headless.SqlErrorCodes");
+        _CollectErrorCodeTypes(context.Compilation.Assembly.GlobalNamespace, sqlErrorCodesType, codeOwners, context);
     }
 
     private static void _CollectErrorCodeTypes(
         INamespaceSymbol ns,
+        INamedTypeSymbol? sqlErrorCodesType,
         Dictionary<string, (string QualifiedName, Location? Location, bool IsGenerated)> codeOwners,
         CompilationAnalysisContext context
     )
@@ -193,7 +206,11 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (type.IsStatic && type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal))
+            if (
+                type.IsStatic
+                && type.Name.EndsWith("ErrorCodes", StringComparison.Ordinal)
+                && !SymbolEqualityComparer.Default.Equals(type, sqlErrorCodesType)
+            )
             {
                 _CollectConstantsRecursive(type, isGenerated: false, codeOwners, context);
             }
@@ -201,7 +218,7 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
 
         foreach (var childNs in ns.GetNamespaceMembers())
         {
-            _CollectErrorCodeTypes(childNs, codeOwners, context);
+            _CollectErrorCodeTypes(childNs, sqlErrorCodesType, codeOwners, context);
         }
     }
 
