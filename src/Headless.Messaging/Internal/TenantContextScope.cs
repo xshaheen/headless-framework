@@ -15,7 +15,7 @@ internal static class TenantContextScope
             return null;
         }
 
-        if (value.Length > MessageOptions.TenantIdMaxLength)
+        if (value.Length > MessageOptions.TenantIdMaxLength || Headers.HasControlCharacter(value))
         {
             logger?.TenantIdHeaderRejected(value.Length);
             return null;

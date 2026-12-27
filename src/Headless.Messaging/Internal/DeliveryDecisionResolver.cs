@@ -149,7 +149,7 @@ internal static class DeliveryDecisionResolver
 
             try
             {
-                publishAt = now.Add(value);
+                publishAt = now.Add(value).ToUniversalTime().Floor(TimeSpan.FromMicroseconds(1));
             }
             catch (ArgumentOutOfRangeException)
             {

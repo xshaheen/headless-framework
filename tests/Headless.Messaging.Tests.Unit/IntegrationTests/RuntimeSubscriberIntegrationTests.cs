@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Headless.Checks;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -299,6 +301,423 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         factory.ReleaseInitialListenerShutdown();
     }
 
+    [Fact]
+    public async Task should_roll_back_failed_runtime_subscription_so_retry_succeeds()
+    {
+        // given — the client factory rejects the first creation for this subscription, then succeeds
+        var factory = new ControllableConsumerClientFactory();
+        factory.FailNextCreate("runtime.retry-after-fail", new InvalidOperationException("broker refused topology"));
+
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+        var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
+        var options = new RuntimeSubscriptionOptions
+        {
+            MessageName = "runtime.retry-after-fail",
+            Identity = "runtime.retry-after-fail",
+            HandlerId = "runtime.retry-after-fail.handler",
+        };
+
+        // when — first subscribe fails when applying topology
+        var act = () =>
+            runtimeSubscriber.SubscribeAsync<RuntimeMessage>(probe.HandleAsync, options, AbortToken).AsTask();
+
+        // then — nothing remains registered and the host stays healthy
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("broker refused topology");
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+        consumerRegister.IsHealthy().Should().BeTrue();
+
+        // when — repeating the same subscription succeeds and consumes
+        await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            probe.HandleAsync,
+            options,
+            AbortToken
+        );
+        handle.IsAttached.Should().BeTrue();
+
+        var client = factory.LatestClient("runtime.retry-after-fail");
+        await client.DeliverAsync(_CreateTransportMessage("runtime.retry-after-fail", new RuntimeMessage("retried")));
+        var consumed = await probe.WaitForMessageAsync(AbortToken);
+
+        consumed.Message.Id.Should().Be("retried");
+    }
+
+    [Fact]
+    public async Task should_restore_replaced_runtime_subscription_when_replacement_topology_fails()
+    {
+        // given — first handler is attached and listening
+        var factory = new ControllableConsumerClientFactory();
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+        var firstProbe = provider.GetRequiredService<RecordingRuntimeProbe>();
+        var secondCalled = false;
+
+        await using var firstHandle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            firstProbe.HandleAsync,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.replace-rollback",
+                Identity = "runtime.replace-rollback",
+                HandlerId = "runtime.replace.first",
+            },
+            AbortToken
+        );
+
+        factory.FailNextCreate("runtime.replace-rollback", new InvalidOperationException("replacement refused"));
+
+        // when — Replace fails during topology rebuild
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    (_, _, _) =>
+                    {
+                        secondCalled = true;
+                        return ValueTask.CompletedTask;
+                    },
+                    new RuntimeSubscriptionOptions
+                    {
+                        MessageName = "runtime.replace-rollback",
+                        Identity = "runtime.replace-rollback",
+                        HandlerId = "runtime.replace.second",
+                        DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        // then — first handler is restored in the registry and actively consuming on a rebuilt client
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("replacement refused");
+        secondCalled.Should().BeFalse();
+        runtimeRegistry.GetDescriptors().Should().ContainSingle().Which.HandlerId.Should().Be("runtime.replace.first");
+        consumerRegister.IsHealthy().Should().BeTrue();
+
+        var client = factory.LatestClient("runtime.replace-rollback");
+        await client.DeliverAsync(
+            _CreateTransportMessage("runtime.replace-rollback", new RuntimeMessage("still-first"))
+        );
+        var consumed = await firstProbe.WaitForMessageAsync(AbortToken);
+
+        consumed.Message.Id.Should().Be("still-first");
+    }
+
+    [Fact]
+    public async Task should_roll_back_runtime_subscription_when_cancelled_while_waiting_for_restart_gate()
+    {
+        // given — a degraded subscription holds the restart gate during a partial rebuild while _state stays Running
+        var factory = new ControllableConsumerClientFactory();
+
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+
+        await using var holder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.gate-holder",
+                Identity = "runtime.gate-holder",
+                HandlerId = "runtime.gate-holder.handler",
+            },
+            AbortToken
+        );
+        var holderClient = factory.LatestClient("runtime.gate-holder");
+        await holderClient.WaitUntilListeningAsync(AbortToken);
+
+        holderClient.EmitLog(MqLogType.ConsumerCancelled, "hold gate");
+        factory.BlockNextShutdown("runtime.gate-holder");
+
+        var restartTask = consumerRegister.ReStartAsync(force: false, AbortToken).AsTask();
+        await factory.WaitUntilShutdownEnteredAsync("runtime.gate-holder", AbortToken);
+
+        using var callerCts = new CancellationTokenSource();
+
+        // when — SubscribeAsync registers synchronously then parks on the restart gate, where the caller cancels
+        var subscribeTask = runtimeSubscriber
+            .SubscribeAsync<RuntimeMessage>(
+                (_, _, _) => ValueTask.CompletedTask,
+                new RuntimeSubscriptionOptions
+                {
+                    MessageName = "runtime.cancelled-sub",
+                    Identity = "runtime.cancelled-sub",
+                    HandlerId = "runtime.cancelled-sub.handler",
+                },
+                callerCts.Token
+            )
+            .AsTask();
+
+        subscribeTask.IsCompleted.Should().BeFalse();
+        await callerCts.CancelAsync();
+
+        factory.ReleaseShutdown("runtime.gate-holder");
+        await restartTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then — the cancelled subscription threw and left nothing registered or running
+        var act = () => subscribeTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        runtimeRegistry
+            .GetDescriptors()
+            .Should()
+            .ContainSingle()
+            .Which.SubscriptionName.Should()
+            .Be("runtime.gate-holder");
+        factory.ClientsFor("runtime.cancelled-sub").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_competing_message_arriving_while_runtime_subscription_is_detaching()
+    {
+        // given — a competing runtime subscription whose client stays open while detach waits to retire it
+        var factory = new ControllableConsumerClientFactory();
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+        var storage = provider.GetRequiredService<IDataStorage>();
+
+        await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.detach-gate-holder",
+                Identity = "runtime.detach-gate-holder",
+                HandlerId = "runtime.detach-gate-holder.handler",
+            },
+            AbortToken
+        );
+        var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.detach-race",
+                Identity = "runtime.detach-race",
+                HandlerId = "runtime.detach-race.handler",
+            },
+            AbortToken
+        );
+
+        var holderClient = factory.LatestClient("runtime.detach-gate-holder");
+        var client = factory.LatestClient("runtime.detach-race");
+        await holderClient.WaitUntilListeningAsync(AbortToken);
+        await client.WaitUntilListeningAsync(AbortToken);
+
+        holderClient.EmitLog(MqLogType.ConsumerCancelled, "hold gate");
+        factory.BlockNextShutdown("runtime.detach-gate-holder");
+        var restartTask = consumerRegister.ReStartAsync(force: false, AbortToken).AsTask();
+        await factory.WaitUntilShutdownEnteredAsync("runtime.detach-gate-holder", AbortToken);
+
+        // when — detach removes the registration while the client is still open, and a message arrives on that client
+        var unsubscribeTask = runtimeSubscriber.UnsubscribeAsync(handle.SubscriptionId!, AbortToken).AsTask();
+        unsubscribeTask.IsCompleted.Should().BeFalse();
+
+        await client.DeliverAsync(_CreateTransportMessage("runtime.detach-race", new RuntimeMessage("late")));
+
+        factory.ReleaseShutdown("runtime.detach-gate-holder");
+        await restartTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        (await unsubscribeTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
+
+        // then — the message went back to the broker with no failed row, no commit, and no dead letter
+        client.RejectDelays.Should().ContainSingle().Which.Should().BeGreaterThan(TimeSpan.Zero);
+        client.CommitCount.Should().Be(0);
+        client.DeadLetterCount.Should().Be(0);
+
+        var received = await storage
+            .GetMonitoringApi()
+            .GetMessagesAsync(new MessageQuery { MessageType = MessageType.Subscribe, PageSize = 20 }, AbortToken);
+        received.Items.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_fail_and_dead_letter_message_name_never_attached_to_subscription()
+    {
+        // given — a competing runtime subscription started only for "runtime.known"
+        var factory = new ControllableConsumerClientFactory();
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var storage = provider.GetRequiredService<IDataStorage>();
+
+        await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.known",
+                Identity = "runtime.known",
+                HandlerId = "runtime.known.handler",
+            },
+            AbortToken
+        );
+
+        var client = factory.LatestClient("runtime.known");
+        await client.WaitUntilListeningAsync(AbortToken);
+
+        // when — a message whose name this subscription was never started for arrives on the client
+        await client.DeliverAsync(_CreateTransportMessage("runtime.never-attached", new RuntimeMessage("stranger")));
+
+        // then — it is dead-lettered and stored as a Failed row, not rejected for redelivery
+        client.DeadLetterCount.Should().Be(1);
+        client.RejectDelays.Should().BeEmpty();
+
+        var received = await storage
+            .GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    StatusName = StatusName.Failed,
+                    PageSize = 20,
+                },
+                AbortToken
+            );
+        received.Items.Should().ContainSingle().Which.Name.Should().Be("runtime.never-attached");
+    }
+
+    [Fact]
+    public async Task should_finish_stopping_client_when_unsubscribe_token_cancels_while_waiting_for_restart_gate()
+    {
+        // given — subscription B is degraded and holds the restart gate while its shutdown blocks; subscription A stays untouched
+        var factory = new ControllableConsumerClientFactory();
+        await using var provider = _CreateProvider(consumerClientFactory: factory);
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+
+        await using var handleB = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.degraded-holder",
+                Identity = "runtime.degraded-holder",
+                HandlerId = "runtime.degraded-holder.handler",
+            },
+            AbortToken
+        );
+        var handleA = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.cancel-detach",
+                Identity = "runtime.cancel-detach",
+                HandlerId = "runtime.cancel-detach.handler",
+            },
+            AbortToken
+        );
+
+        var clientA = factory.LatestClient("runtime.cancel-detach");
+        var clientB = factory.LatestClient("runtime.degraded-holder");
+        await clientA.WaitUntilListeningAsync(AbortToken);
+        await clientB.WaitUntilListeningAsync(AbortToken);
+
+        // Degrade B so a partial health restart takes the restart gate and retires only B.
+        clientB.EmitLog(MqLogType.ConsumerCancelled, "broker cancelled B");
+        factory.BlockNextShutdown("runtime.degraded-holder");
+
+        var restartTask = consumerRegister.ReStartAsync(force: false, AbortToken).AsTask();
+        await factory.WaitUntilShutdownEnteredAsync("runtime.degraded-holder", AbortToken);
+
+        // when — UnsubscribeAsync unregisters A synchronously then waits on the restart gate; the caller cancels
+        using var callerCts = new CancellationTokenSource();
+        var unsubscribeTask = runtimeSubscriber.UnsubscribeAsync(handleA.SubscriptionId!, callerCts.Token).AsTask();
+        unsubscribeTask.IsCompleted.Should().BeFalse();
+
+        await callerCts.CancelAsync();
+        factory.ReleaseShutdown("runtime.degraded-holder");
+        await restartTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then — the detach finishes stopping A's client instead of leaving it running with no handler
+        var detached = await unsubscribeTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        detached.Should().BeTrue();
+        clientA.ShutdownCalled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_complete_every_instance_delivery_matched_before_runtime_subscription_detaches()
+    {
+        // given — an every-instance runtime subscription paired with a receive middleware that pauses mid-delivery
+        var factory = new ControllableConsumerClientFactory();
+        var receiveGate = new PausingReceiveMiddlewareGate();
+        await using var provider = _CreateProvider(
+            consumerClientFactory: factory,
+            configureBuilder: builder => builder.AddReceiveMiddleware<PausingReceiveMiddleware>(),
+            configureServices: services => services.AddSingleton(receiveGate)
+        );
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
+        var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
+
+        // A second competing subscription holds the restart gate during detach so the every-instance group token stays
+        // uncancelled while the registration is already removed from the registry.
+        await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.ei-gate-holder",
+                Identity = "runtime.ei-gate-holder",
+                HandlerId = "runtime.ei-gate-holder.handler",
+            },
+            AbortToken
+        );
+        var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            probe.HandleAsync,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = "runtime.ei-detach-race",
+                Identity = "runtime.ei-detach-race",
+                HandlerId = "runtime.ei-detach-race.handler",
+                EveryInstance = true,
+            },
+            AbortToken
+        );
+
+        var holderClient = factory.LatestClient("runtime.ei-gate-holder");
+        var eiClient = factory.LatestClient("runtime.ei-detach-race");
+        await holderClient.WaitUntilListeningAsync(AbortToken);
+        await eiClient.WaitUntilListeningAsync(AbortToken);
+
+        // Hold the restart gate on a degraded rebuild of the holder subscription.
+        holderClient.EmitLog(MqLogType.ConsumerCancelled, "hold gate");
+        factory.BlockNextShutdown("runtime.ei-gate-holder");
+        var restartTask = consumerRegister.ReStartAsync(force: false, AbortToken).AsTask();
+        await factory.WaitUntilShutdownEnteredAsync("runtime.ei-gate-holder", AbortToken);
+
+        // when — delivery matches the handler, pauses in receive middleware, then UnsubscribeAsync removes the handler
+        var deliverTask = eiClient.DeliverAsync(
+            _CreateTransportMessage("runtime.ei-detach-race", new RuntimeMessage("matched-before-detach"))
+        );
+        await receiveGate.WaitUntilEnteredAsync(AbortToken);
+
+        var unsubscribeTask = runtimeSubscriber.UnsubscribeAsync(handle.SubscriptionId!, AbortToken).AsTask();
+        unsubscribeTask.IsCompleted.Should().BeFalse();
+
+        // Release the paused delivery while the registration is already gone from RuntimeConsumerRegistry.
+        receiveGate.Release();
+        await deliverTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        factory.ReleaseShutdown("runtime.ei-gate-holder");
+        await restartTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await unsubscribeTask.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then — the delivery ran the handler it was matched with instead of failing with "No handler is attached"
+        var consumed = await probe.WaitForMessageAsync(AbortToken);
+        consumed.Message.Id.Should().Be("matched-before-detach");
+        eiClient.CommitCount.Should().Be(1);
+    }
+
     private static async Task _AdvanceUntilCompletedAsync(Task task, TimerSignalingFakeTimeProvider timeProvider)
     {
         for (var advanced = 0; advanced < 10 && !task.IsCompleted; advanced++)
@@ -329,7 +748,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         IProcessingServer? additionalProcessor = null,
         IConsumerClientFactory? consumerClientFactory = null,
         TimeProvider? timeProvider = null,
-        bool useAsBackoffClock = false
+        bool useAsBackoffClock = false,
+        Action<MessagingBuilder>? configureBuilder = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var services = new ServiceCollection();
@@ -344,13 +765,15 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         services.AddSingleton<RecordingRuntimeProbe>();
         services.AddSingleton<BlockingRuntimeProbe>();
 
-        services
-            .AddHeadlessMessaging(options =>
-            {
-                options.UseInMemory();
-                options.UseProcessLocalInMemoryStorage();
-            })
-            .AddBusConsumeMiddleware<RecordingConsumeMiddleware>();
+        var messagingBuilder = services.AddHeadlessMessaging(options =>
+        {
+            options.UseInMemory();
+            options.UseProcessLocalInMemoryStorage();
+        });
+        messagingBuilder.AddBusConsumeMiddleware<RecordingConsumeMiddleware>();
+
+        configureBuilder?.Invoke(messagingBuilder);
+        configureServices?.Invoke(services);
 
         if (additionalProcessor is not null)
         {
@@ -372,6 +795,17 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         }
 
         return services.BuildServiceProvider();
+    }
+
+    private static TransportMessage _CreateTransportMessage(string messageName, RuntimeMessage payload)
+    {
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = Guid.NewGuid().ToString("N"),
+            [Headers.MessageName] = messageName,
+        };
+        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        return new TransportMessage(headers, body);
     }
 
     private sealed record RuntimeMessage(string Id);
@@ -724,6 +1158,238 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             {
                 return ValueTask.CompletedTask;
             }
+        }
+    }
+
+    private sealed class PausingReceiveMiddlewareGate
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask PauseAsync(CancellationToken cancellationToken)
+        {
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task WaitUntilEnteredAsync(CancellationToken cancellationToken)
+        {
+            return _entered.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+
+        public void Release()
+        {
+            _release.TrySetResult();
+        }
+    }
+
+    private sealed class PausingReceiveMiddleware(PausingReceiveMiddlewareGate gate) : IReceiveMiddleware
+    {
+        public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        {
+            await gate.PauseAsync(context.CancellationToken).ConfigureAwait(false);
+            await next().ConfigureAwait(false);
+        }
+    }
+
+    private sealed class ControllableConsumerClientFactory : IConsumerClientFactory
+    {
+        private readonly ConcurrentDictionary<string, ConcurrentQueue<Exception>> _nextFailures = new(
+            StringComparer.Ordinal
+        );
+
+        private readonly ConcurrentDictionary<string, ConcurrentQueue<ControllableConsumerClient>> _clients = new(
+            StringComparer.Ordinal
+        );
+
+        private readonly ConcurrentDictionary<string, ShutdownGate> _shutdownGates = new(StringComparer.Ordinal);
+
+        public void FailNextCreate(string subscriptionName, Exception exception)
+        {
+            _nextFailures.GetOrAdd(subscriptionName, static _ => new()).Enqueue(exception);
+        }
+
+        public void BlockNextShutdown(string subscriptionName)
+        {
+            _shutdownGates[subscriptionName] = new ShutdownGate();
+        }
+
+        public Task WaitUntilShutdownEnteredAsync(string subscriptionName, CancellationToken cancellationToken)
+        {
+            return _shutdownGates[subscriptionName].Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+
+        public void ReleaseShutdown(string subscriptionName)
+        {
+            if (_shutdownGates.TryRemove(subscriptionName, out var gate))
+            {
+                gate.Release.TrySetResult();
+            }
+        }
+
+        public ControllableConsumerClient LatestClient(string subscriptionName)
+        {
+            return _clients[subscriptionName].Last();
+        }
+
+        public ControllableConsumerClient[] ClientsFor(string subscriptionName)
+        {
+            return _clients.TryGetValue(subscriptionName, out var queue) ? [.. queue] : [];
+        }
+
+        public Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (
+                _nextFailures.TryGetValue(request.SubscriptionName, out var failures)
+                && failures.TryDequeue(out var failure)
+            )
+            {
+                return Task.FromException<IConsumerClient>(failure);
+            }
+
+            var client = new ControllableConsumerClient(this, request.SubscriptionName);
+            _clients.GetOrAdd(request.SubscriptionName, static _ => new()).Enqueue(client);
+            return Task.FromResult<IConsumerClient>(client);
+        }
+
+        internal ValueTask OnShutdownAsync(string subscriptionName)
+        {
+            if (_shutdownGates.TryGetValue(subscriptionName, out var gate))
+            {
+                gate.Entered.TrySetResult();
+                return new ValueTask(gate.Release.Task);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        private sealed class ShutdownGate
+        {
+            public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    private sealed class ControllableConsumerClient(ControllableConsumerClientFactory owner, string subscriptionName)
+        : IConsumerClient
+    {
+        private readonly TaskCompletionSource _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _commitCount;
+        private int _deadLetterCount;
+        private int _shutdownCalled;
+
+        public BrokerAddress BrokerAddress => new("test", "controllable");
+
+        public Func<TransportMessage, object?, Task>? OnMessageCallback { get; private set; }
+
+        public Action<LogMessageEventArgs>? OnLogCallback { get; private set; }
+
+        public ConcurrentQueue<TimeSpan> RejectDelays { get; } = [];
+
+        public int CommitCount => Volatile.Read(ref _commitCount);
+
+        public int DeadLetterCount => Volatile.Read(ref _deadLetterCount);
+
+        public bool ShutdownCalled => Volatile.Read(ref _shutdownCalled) == 1;
+
+        public void AttachCallbacks(
+            Func<TransportMessage, object?, Task>? onMessage,
+            Action<LogMessageEventArgs>? onLog
+        )
+        {
+            OnMessageCallback = onMessage;
+            OnLogCallback = onLog;
+        }
+
+        public Task WaitUntilListeningAsync(CancellationToken cancellationToken)
+        {
+            return _listening.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+
+        public Task DeliverAsync(TransportMessage message, object? sender = null)
+        {
+            return OnMessageCallback!(message, sender);
+        }
+
+        public void EmitLog(MqLogType logType, string reason)
+        {
+            OnLogCallback?.Invoke(new LogMessageEventArgs { LogType = logType, Reason = reason });
+        }
+
+        public ValueTask<ICollection<string>> FetchMessageNamesAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<ICollection<string>>(messageNames.ToArray());
+        }
+
+        public ValueTask SubscribeAsync(IEnumerable<string> messageNames, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.CompletedTask;
+        }
+
+        public async ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            _listening.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Exchange(ref _shutdownCalled, 1);
+            return owner.OnShutdownAsync(subscriptionName);
+        }
+
+        public ValueTask CommitAsync(object? sender, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _commitCount);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask RejectAsync(object? sender, CancellationToken cancellationToken = default)
+        {
+            RejectDelays.Enqueue(TimeSpan.Zero);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask RejectAsync(object? sender, TimeSpan redeliveryDelay, CancellationToken cancellationToken)
+        {
+            RejectDelays.Enqueue(redeliveryDelay);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DeadLetterAsync(
+            object? sender,
+            string reason,
+            string? description,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _deadLetterCount);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return ValueTask.CompletedTask;
         }
     }
 }

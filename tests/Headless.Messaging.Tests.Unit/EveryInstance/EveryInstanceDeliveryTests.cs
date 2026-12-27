@@ -485,7 +485,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_unhealthy_and_keep_unrelated_groups_when_a_changed_group_fails_to_start()
+    public async Task should_undo_a_runtime_subscription_and_keep_unrelated_groups_when_its_group_fails_to_start()
     {
         // given
         var factory = new RecordingFactory();
@@ -512,10 +512,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                     AbortToken
                 );
 
-        // then: the caller sees the failure, the health check's full rebuild owns the recovery, and the group that
-        // was not part of the change keeps its clients
+        // then: the caller sees the failure and nothing of the subscription stays, so the host is as healthy as
+        // before, and the group that was not part of the change keeps its clients
         await subscribe.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'{failing}'*");
-        provider.GetRequiredService<IConsumerRegister>().IsHealthy().Should().BeFalse();
+        provider.GetRequiredService<IRuntimeConsumerRegistry>().GetDescriptors().Should().BeEmpty();
+        provider.GetRequiredService<IConsumerRegister>().IsHealthy().Should().BeTrue();
         factory.ShutDownClients(PriceCache.Identity).Should().Be(0);
         probe.Established.Should().ContainSingle();
     }

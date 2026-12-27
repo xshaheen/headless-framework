@@ -73,15 +73,7 @@ internal sealed class BatchSubscribeExecutor(
     private readonly IConsumeBatchMiddlewarePipeline _pipeline = provider.GetService<IConsumeBatchMiddlewarePipeline>()
         ?? new ConsumeBatchMiddlewarePipeline(provider);
 
-    // The batch runs from the inbox, away from the transport that delivered its messages, so its messaging.system comes
-    // from the transport registered for the consumer's lane, as for a single message.
-    private readonly Lazy<string?> _busMessagingSystem = new(() =>
-        provider.GetService<IBusTransport>()?.BrokerAddress.Name
-    );
-
-    private readonly Lazy<string?> _queueMessagingSystem = new(() =>
-        provider.GetService<IQueueTransport>()?.BrokerAddress.Name
-    );
+    private readonly Lazy<MessagingTransports?> _transports = new(provider.GetService<MessagingTransports>);
 
 #pragma warning disable CA2213 // False positive: the container owns the host's limiters and disposes them, not this executor.
     private readonly ConsumerRateLimiters? _rateLimiters = provider.GetService<ConsumerRateLimiters>();
@@ -780,11 +772,15 @@ internal sealed class BatchSubscribeExecutor(
         var batch = binding.CreateBatchContext(contexts, run.TenantId);
         batch.UnitOfWork = unitOfWork;
 
-        var messagingSystem = _MessagingSystem(descriptor.Lane);
+        // The batch runs from the inbox, away from the transport that delivered its messages, so its messaging.system
+        // comes from the transport the consumer is bound to, as for a single message.
+        var messagingSystem = _telemetry.IsEnabled
+            ? _transports.Value?.FindSystemName(descriptor.TransportName, descriptor.Lane)
+            : null;
         var activity = _telemetry.IsEnabled
             ? _telemetry.ConsumeBatchStart(descriptor, rows, run.TenantId, run.Completion, messagingSystem)
             : null;
-        var startedAt = Stopwatch.GetTimestamp();
+        var startedAt = timeProvider.GetTimestamp();
 
         try
         {
@@ -831,17 +827,7 @@ internal sealed class BatchSubscribeExecutor(
         return new BatchInvocation(batch, contexts, members);
     }
 
-    private static long _ElapsedMs(long startedAt) => (long)Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
-
-    private string? _MessagingSystem(MessageLane lane)
-    {
-        return lane switch
-        {
-            MessageLane.Bus => _busMessagingSystem.Value,
-            MessageLane.Queue => _queueMessagingSystem.Value,
-            _ => null,
-        };
-    }
+    private long _ElapsedMs(long startedAt) => (long)timeProvider.GetElapsedTime(startedAt).TotalMilliseconds;
 
     // The tenant scope follows the single-message path: it opens only where tenant propagation is configured for the
     // message, so a host without tenancy pays nothing for it.

@@ -196,6 +196,7 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
         });
         services.AddHeadlessMessaging(setup =>
         {
+            setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
             if (consumeOnly is not null)
             {

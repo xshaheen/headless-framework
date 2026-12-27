@@ -64,6 +64,31 @@ internal sealed partial class ConsumerRegister
             // Replaces whatever the publisher sent, so the header always names the consumer that received it.
             transportMessage.Headers[Headers.ConsumerIdentity] = consumerIdentity;
 
+            if (!canFindSubscriber && clientHandle.WasStartedFor(name))
+            {
+                // The handle was started for this message name, so its runtime handler detached while the client was
+                // still stopping. Send the delivery back to the broker instead of poisoning it, so another host with
+                // the subscription can handle it.
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.DetachedSubscriptionDeliveryRejected(
+                        LogSanitizer.Sanitize(transportMessage.Id),
+                        LogSanitizer.Sanitize(name),
+                        LogSanitizer.Sanitize(subscription)
+                    );
+                }
+
+                await client
+                    .RejectAsync(
+                        sender,
+                        RedeliveryBackoff.RedeliveryDelay(failures: 1, Random.Shared),
+                        hostShutdownToken
+                    )
+                    .ConfigureAwait(false);
+
+                return;
+            }
+
             if (executor is not null)
             {
                 circuitKey = CircuitBreakerKeys.For(executor);

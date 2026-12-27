@@ -453,6 +453,48 @@ public sealed class ConsumerHostControlTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void should_match_competing_consumer_when_every_instance_consumer_shares_its_identity(
+        bool everyInstanceFirst,
+        bool useWildcard
+    )
+    {
+        // given — an every-instance Bus consumer and a competing Queue consumer share one identity
+        var entry = useWildcard ? "billing.*" : _SharedIdentity;
+        using var provider = _BuildProvider(services =>
+            services.AddHeadlessMessaging(setup =>
+            {
+                if (everyInstanceFirst)
+                {
+                    setup
+                        .AddModule<SharedIdentityEveryInstanceModule>()
+                        .AddModule<SharedIdentityCompetingQueueModule>()
+                        .AddModule<BillingModule>();
+                }
+                else
+                {
+                    setup
+                        .AddModule<SharedIdentityCompetingQueueModule>()
+                        .AddModule<SharedIdentityEveryInstanceModule>()
+                        .AddModule<BillingModule>();
+                }
+
+                setup.ConsumeOnly(entry);
+            })
+        );
+
+        // when
+        var filter = provider.GetRequiredService<ConsumerRegistry>().ConsumeFilter;
+
+        // then
+        string[] expected = useWildcard ? [TestConsumers.InvoiceProjection, _SharedIdentity] : [_SharedIdentity];
+        filter.ConsumedIdentities.Should().BeEquivalentTo(expected);
+    }
+
     [Fact]
     public void should_fail_startup_when_a_consume_only_entry_matches_no_consumer()
     {
@@ -561,6 +603,27 @@ public sealed class ConsumerHostControlTests : TestBase
                 Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             }
         );
+    }
+
+    private const string _SharedIdentity = "billing.shared-worker";
+
+    private sealed class SharedIdentityEveryInstanceModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddBusConsumer<BillingPriceCache, PriceChanged>(
+                _SharedIdentity,
+                everyInstance: true,
+                TestConsumers.Dispatch<BillingPriceCache, PriceChanged>()
+            );
+    }
+
+    private sealed class SharedIdentityCompetingQueueModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog) =>
+            catalog.AddQueueConsumer<BillingIssueInvoice, IssueInvoiceCommand>(
+                _SharedIdentity,
+                TestConsumers.Dispatch<BillingIssueInvoice, IssueInvoiceCommand>()
+            );
     }
 
     private sealed class RecordingConsumerClientFactory

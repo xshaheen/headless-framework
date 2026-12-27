@@ -876,6 +876,30 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     }
 
     [Fact]
+    public async Task should_throw_send_failed_when_direct_transport_cancels_on_its_own()
+    {
+        var transportCancellation = new TaskCanceledException("SDK internal request timeout");
+        var transport = new SelfCancelingTransport(transportCancellation);
+        await using var harness = _CreateHarness(
+            new FakeTimeProvider(),
+            TimeSpan.FromHours(1),
+            transport,
+            backoffClock: new FakeTimeProvider()
+        );
+
+        var act = () =>
+            harness.PublishAsync(
+                MessageLane.Bus,
+                "self-canceled",
+                new PublishOptions { DeliveryMode = DeliveryMode.Direct }
+            );
+
+        var exception = await act.Should().ThrowAsync<MessageSendFailedException>();
+        exception.Which.Message.Should().Be("The transport cancelled the publish on its own.");
+        exception.Which.InnerException.Should().BeSameAs(transportCancellation);
+    }
+
+    [Fact]
     public async Task should_start_transport_timeout_only_after_serialization_completes()
     {
         var backoffClock = new FakeTimeProvider();
@@ -1242,6 +1266,16 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return OperateResult.Success;
         }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SelfCancelingTransport(OperationCanceledException exception) : ITransport
+    {
+        public BrokerAddress BrokerAddress { get; } = new("Test", "localhost");
+
+        public Task<OperateResult> SendAsync(TransportMessage message, CancellationToken cancellationToken = default) =>
+            Task.FromException<OperateResult>(exception);
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

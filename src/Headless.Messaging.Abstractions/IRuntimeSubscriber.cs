@@ -18,6 +18,11 @@ public interface IRuntimeSubscriber
     /// <param name="cancellationToken">The cancellation token for the registration operation.</param>
     /// <returns>A handle that can be disposed to detach the runtime subscription.</returns>
     /// <remarks>
+    /// A failed or cancelled registration leaves nothing attached, restores the previous handler when
+    /// <see cref="RuntimeSubscriptionDuplicateBehavior.Replace"/> was requested, and can be repeated.
+    /// Transports without the Bus lane (or without every-instance support when
+    /// <see cref="RuntimeSubscriptionOptions.EveryInstance"/> is set) reject the subscription with
+    /// <c>MessagingConfigurationException</c> before mutating state.
     /// Future deliveries stop as soon as the registration is detached.
     /// In-flight handler executions continue to completion with their existing scoped services.
     /// </remarks>
@@ -32,7 +37,11 @@ public interface IRuntimeSubscriber
     /// Detaches a previously attached runtime subscription.
     /// </summary>
     /// <param name="subscriptionId">The runtime subscription id returned by <see cref="SubscribeAsync{TMessage}" />.</param>
-    /// <param name="cancellationToken">The cancellation token for the detach operation.</param>
+    /// <param name="cancellationToken">
+    /// The cancellation token for acquiring the detach lock and removing the registration. Once the registration is
+    /// removed, stopping the broker client completes without honouring this token so no client stays open without a
+    /// handler.
+    /// </param>
     /// <returns><see langword="true"/> when a subscription was detached; otherwise <see langword="false"/>.</returns>
     /// <remarks>
     /// Detach is atomic for future deliveries and does not cancel handlers that are already in flight.

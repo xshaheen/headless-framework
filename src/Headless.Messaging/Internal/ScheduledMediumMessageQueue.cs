@@ -10,19 +10,20 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
 {
     private readonly int _capacity = Argument.IsPositive(capacity);
 
-    private readonly SortedSet<(long, MediumMessage)> _queue =
+    private readonly SortedSet<QueueEntry> _queue =
     [
         with(
-            Comparer<(long, MediumMessage)>.Create(
-                (a, b) =>
+            Comparer<QueueEntry>.Create(
+                static (a, b) =>
                 {
-                    var result = a.Item1.CompareTo(b.Item1);
-                    return result == 0 ? a.Item2.StorageId.CompareTo(b.Item2.StorageId) : result;
+                    var result = a.SendTime.CompareTo(b.SendTime);
+                    return result != 0 ? result : a.StorageId.CompareTo(b.StorageId);
                 }
             )
         ),
     ];
 
+    private readonly Dictionary<Guid, QueueEntry> _byStorageId = [];
     private readonly SemaphoreSlim _changedSignal = new(0);
     private readonly Lock _lock = new();
     private bool _isDisposed;
@@ -36,15 +37,33 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
                 return false;
             }
 
-            if (_queue.TryGetValue((sendTime, message), out var queued))
+            var storageId = message.StorageId;
+            if (_byStorageId.TryGetValue(storageId, out var queued))
             {
                 // The sender's success write is fenced on the lease the queued instance carries, so a row re-claimed
-                // since it was queued must carry the newer lease; otherwise every send is rejected as stale and the
-                // row goes out again each lease cycle. An older or unleased copy arriving late changes nothing.
-                if (_HoldsNewerLease(message, queued.Item2))
+                // since it was queued must carry the newer lease (and its updated send time); otherwise every send is
+                // rejected as stale and the row goes out again each lease cycle. When neither copy holds an active
+                // lease, the earlier time wins so a storage without lease claims can move a row forward.
+                var replace =
+                    _HoldsNewerLease(message, queued.Message)
+                    || (
+                        message.Lease.State is not RowLeaseState.Active
+                        && queued.Message.Lease.State is not RowLeaseState.Active
+                        && sendTime < queued.SendTime
+                    );
+
+                if (replace)
                 {
+                    var previousEarliest = _queue.Min.SendTime;
+                    var updated = new QueueEntry(sendTime, storageId, message);
                     _queue.Remove(queued);
-                    _queue.Add((sendTime, message));
+                    _queue.Add(updated);
+                    _byStorageId[storageId] = updated;
+
+                    if (_queue.Min.SendTime < previousEarliest)
+                    {
+                        _changedSignal.Release();
+                    }
                 }
 
                 return true;
@@ -55,14 +74,17 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
                 return false;
             }
 
-            var previousEarliest = _queue.Count > 0 ? _queue.Min.Item1 : (long?)null;
+            var earliestBeforeAdd = _queue.Count > 0 ? _queue.Min.SendTime : (long?)null;
+            var entry = new QueueEntry(sendTime, storageId, message);
 
-            if (!_queue.Add((sendTime, message)))
+            if (!_queue.Add(entry))
             {
                 return false;
             }
 
-            if (previousEarliest is null || sendTime < previousEarliest.Value)
+            _byStorageId.Add(storageId, entry);
+
+            if (earliestBeforeAdd is null || sendTime < earliestBeforeAdd.Value)
             {
                 // Keep signal release under the same lock as disposal. A committed acceleration can
                 // race shutdown, and releasing a disposed SemaphoreSlim must remain a benign drop.
@@ -101,7 +123,7 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
         {
             lock (_lock)
             {
-                return _queue.Select(x => x.Item2).ToList();
+                return _queue.Select(static x => x.Message).ToList();
             }
         }
     }
@@ -182,8 +204,8 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
                 return null;
             }
 
-            var topMessage = _queue.Min;
-            var ticksUntilDue = topMessage.Item1 - timeProvider.GetUtcNow().UtcDateTime.Ticks;
+            var topEntry = _queue.Min;
+            var ticksUntilDue = topEntry.SendTime - timeProvider.GetUtcNow().UtcDateTime.Ticks;
 
             if (ticksUntilDue > 0)
             {
@@ -191,12 +213,16 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
                 return null;
             }
 
-            _queue.Remove(topMessage);
+            _queue.Remove(topEntry);
+            _byStorageId.Remove(topEntry.StorageId);
+
             delay = null;
 
-            return topMessage.Item2;
+            return topEntry.Message;
         }
     }
+
+    private readonly record struct QueueEntry(long SendTime, Guid StorageId, MediumMessage Message);
 
     private async Task _WaitUntilDueOrChangedAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
@@ -205,6 +231,20 @@ internal sealed class ScheduledMediumMessageQueue(TimeProvider timeProvider, int
         var signalTask = _changedSignal.WaitAsync(waitCts.Token);
         var completedTask = await Task.WhenAny(delayTask, signalTask).ConfigureAwait(false);
         await waitCts.CancelAsync().ConfigureAwait(false);
+
+        // Wait for a cancelled SemaphoreSlim.WaitAsync to finish removing its waiter node before returning; otherwise
+        // a racing Release() can hand its permit to that dying node and strand the next wait.
+        if (!ReferenceEquals(completedTask, signalTask))
+        {
+            try
+            {
+                await signalTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Expected when the delay won and waitCts cancelled signalTask.
+            }
+        }
 
         await completedTask.ConfigureAwait(false);
     }

@@ -37,10 +37,26 @@ internal readonly record struct MessagingServerEndpoint(string? Address, int? Po
         if (
             first.Contains("://", StringComparison.Ordinal)
             && Uri.TryCreate(first, UriKind.Absolute, out var uri)
-            && !string.IsNullOrEmpty(uri.Host)
+            && !string.IsNullOrEmpty(uri.DnsSafeHost)
         )
         {
-            return new MessagingServerEndpoint(uri.Host, uri.IsDefaultPort || uri.Port < 0 ? null : uri.Port);
+            return new MessagingServerEndpoint(uri.DnsSafeHost, uri.IsDefaultPort || uri.Port < 0 ? null : uri.Port);
+        }
+
+        if (first[0] == '[')
+        {
+            var closeBracket = first.IndexOf(']', StringComparison.Ordinal);
+
+            if (closeBracket <= 1)
+            {
+                return default;
+            }
+
+            var address = first[1..closeBracket];
+            var rest = first.AsSpan(closeBracket + 1);
+            int? bracketedPort = rest.Length > 1 && rest[0] == ':' ? _ParsePort(rest[1..]) : null;
+
+            return new MessagingServerEndpoint(address, bracketedPort);
         }
 
         var separatorIndex = first.IndexOf(':', StringComparison.Ordinal);
@@ -50,16 +66,24 @@ internal readonly record struct MessagingServerEndpoint(string? Address, int? Po
             return new MessagingServerEndpoint(first, Port: null);
         }
 
-        var portSpan = first.AsSpan(separatorIndex + 1);
-        var portEnd = portSpan.IndexOf(':');
-
-        if (portEnd >= 0)
+        // An unbracketed literal with more than one colon is an IPv6 address (for example "::1" or "::1:5672"),
+        // never host:port, so keep the whole literal as the address without stripping a port.
+        if (first.AsSpan(separatorIndex + 1).Contains(':'))
         {
-            portSpan = portSpan[..portEnd];
+            return new MessagingServerEndpoint(first, Port: null);
         }
 
-        int? port = int.TryParse(portSpan, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+        var port = _ParsePort(first.AsSpan(separatorIndex + 1));
 
         return new MessagingServerEndpoint(first[..separatorIndex], port);
+    }
+
+    private static int? _ParsePort(ReadOnlySpan<char> portSpan)
+    {
+        return
+            int.TryParse(portSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            && parsed is > 0 and <= 65535
+            ? parsed
+            : null;
     }
 }

@@ -385,10 +385,15 @@ internal sealed class OutboxMessageWriter(
             return default;
         }
 
-        var now = _NowUnixTimeMilliseconds();
-        var activity = _telemetry.PersistStart(message, message.Name, lane, now);
+        var startedAt = timeProvider.GetTimestamp();
+        var activity = _telemetry.PersistStart(
+            message,
+            message.Name,
+            lane,
+            timeProvider.GetUtcNow().ToUnixTimeMilliseconds()
+        );
 
-        return new MessagingTraceHandle(activity, now);
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private void _TracingAfter(MessagingTraceHandle traceHandle, Message message, MessageLane lane)
@@ -398,12 +403,11 @@ internal sealed class OutboxMessageWriter(
             return;
         }
 
-        var now = _NowUnixTimeMilliseconds();
         _telemetry.PersistStop(
             traceHandle.Activity,
             message.Name,
-            traceHandle.StartTimestampMs!.Value,
-            now,
+            timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(timeProvider)!.Value,
             lane,
             DeliveryMetadata.Read(message.Headers)
         );
@@ -417,11 +421,6 @@ internal sealed class OutboxMessageWriter(
         }
 
         MessagingTelemetry.PersistError(traceHandle.Activity, ex, _telemetry.Masker);
-    }
-
-    private long _NowUnixTimeMilliseconds()
-    {
-        return timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
     }
 
     #endregion

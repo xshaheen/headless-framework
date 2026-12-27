@@ -92,6 +92,9 @@ internal sealed partial class ConsumerRegister(
     private readonly IMiddlewareDescriptorRegistry? _middlewareDescriptorRegistry =
         serviceProvider.GetService<IMiddlewareDescriptorRegistry>();
 
+    private readonly IRuntimeConsumerRegistry? _runtimeConsumers =
+        serviceProvider.GetService<IRuntimeConsumerRegistry>();
+
     private readonly string? _hostName = HostIdentity.GetInstanceHostname();
 
     private ResponderReplies? _responderReplies;
@@ -124,6 +127,11 @@ internal sealed partial class ConsumerRegister(
     // healthy until each replacement started or failed again.
     private int _healthRestarts;
     private int _pendingTopologyRefresh;
+    private int _initialStartInProgress;
+    private const int _PendingRestartNone = 0;
+    private const int _PendingRestartHealth = 1;
+    private const int _PendingRestartForced = 2;
+    private int _pendingRestart;
 
     private MethodMatcherCache _selector = null!;
     private IMessageSerializer _serializer = null!;
@@ -137,9 +145,14 @@ internal sealed partial class ConsumerRegister(
 
     public bool IsHealthy()
     {
-        if (_needsFullRestart || _needsPartialRestart || Volatile.Read(ref _healthRestarts) > 0)
+        return Volatile.Read(ref _healthRestarts) == 0 && !_HasUnhealthyState();
+    }
+
+    private bool _HasUnhealthyState()
+    {
+        if (_needsFullRestart || _needsPartialRestart)
         {
-            return false;
+            return true;
         }
 
         // Enumerating the dictionary itself takes no locks; its Values property locks every bucket and copies them.
@@ -147,11 +160,11 @@ internal sealed partial class ConsumerRegister(
         {
             if (handle.IsDegraded)
             {
-                return false;
+                return true;
             }
         }
 
-        return true;
+        return false;
     }
 
     public async ValueTask StartAsync(CancellationToken stoppingToken)
@@ -169,10 +182,11 @@ internal sealed partial class ConsumerRegister(
             _hostStoppingToken = stoppingToken;
             _stoppingCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             _stoppingCtsRegistration = _stoppingCts.Token.Register(_OnCancellationRequested);
+            Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
+            Interlocked.Exchange(ref _initialStartInProgress, 1);
             Interlocked.Exchange(ref _state, (int)LifecycleState.Starting);
         }
-
-        Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
 
         _selector = serviceProvider.GetRequiredService<MethodMatcherCache>();
         _dispatcher = serviceProvider.GetRequiredService<IDispatcher>();
@@ -199,12 +213,13 @@ internal sealed partial class ConsumerRegister(
             await _restartGate.WaitAsync(stoppingToken).ConfigureAwait(false);
             try
             {
+                Interlocked.Exchange(ref _initialStartInProgress, 0);
                 if (
                     Interlocked.CompareExchange(ref _state, (int)LifecycleState.Running, (int)LifecycleState.Starting)
                     == (int)LifecycleState.Starting
                 )
                 {
-                    await _DrainPendingTopologyRefreshesAsync().ConfigureAwait(false);
+                    await _DrainPendingWorkAsync().ConfigureAwait(false);
                 }
             }
             finally
@@ -245,6 +260,8 @@ internal sealed partial class ConsumerRegister(
             }
 
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
+            Interlocked.Exchange(ref _initialStartInProgress, 0);
             _ShutDownIfHostIsStopping();
             throw;
         }
@@ -257,62 +274,132 @@ internal sealed partial class ConsumerRegister(
     /// </summary>
     public async ValueTask ReStartAsync(bool force = false, CancellationToken cancellationToken = default)
     {
-        if ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+        var current = (LifecycleState)Volatile.Read(ref _state);
+        if (current is LifecycleState.Disposing or LifecycleState.Disposed)
         {
             return;
         }
 
         var restoringHealth = !IsHealthy();
-
-        if (restoringHealth || force)
+        if (!restoringHealth && !force)
         {
-            // Counted before the gate: the degraded handles still report the failure while this restart waits.
+            return;
+        }
+
+        if (Volatile.Read(ref _initialStartInProgress) == 1)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _RecordPendingRestart(force);
+
+            // A start that finished between the read above and the write may already have drained,
+            // and then nothing would run this restart. Claim the mark back and run it here.
+            if (
+                Volatile.Read(ref _initialStartInProgress) == 0
+                && (LifecycleState)Volatile.Read(ref _state) == LifecycleState.Running
+            )
+            {
+                var pending = Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
+                if (pending != _PendingRestartNone)
+                {
+                    await _ExecuteReStartAsync(force: pending == _PendingRestartForced, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return;
+        }
+
+        await _ExecuteReStartAsync(force, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask _ExecuteReStartAsync(bool force, CancellationToken cancellationToken)
+    {
+        var restoringHealth = !IsHealthy();
+        if (!restoringHealth && !force)
+        {
+            return;
+        }
+
+        // Counted before the gate: the degraded handles still report the failure while this restart waits.
+        if (restoringHealth)
+        {
+            Interlocked.Increment(ref _healthRestarts);
+        }
+
+        try
+        {
+            await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
             if (restoringHealth)
             {
-                Interlocked.Increment(ref _healthRestarts);
+                Interlocked.Decrement(ref _healthRestarts);
+            }
+
+            throw;
+        }
+
+        try
+        {
+            var current = (LifecycleState)Volatile.Read(ref _state);
+            if (current is LifecycleState.Disposing or LifecycleState.Disposed)
+            {
+                return;
+            }
+
+            // StartAsync sets Starting before taking _restartGate and must acquire this gate before transitioning
+            // to Running and draining pending work, so recording here guarantees it runs right after startup.
+            if (Volatile.Read(ref _initialStartInProgress) == 1 || current == LifecycleState.Starting)
+            {
+                _RecordPendingRestart(force);
+                return;
+            }
+
+            await _RebuildAsync(force).ConfigureAwait(false);
+            await _DrainPendingWorkAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (restoringHealth)
+            {
+                Interlocked.Decrement(ref _healthRestarts);
             }
 
             try
             {
-                await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                _restartGate.Release();
             }
-            catch
-            {
-                if (restoringHealth)
-                {
-                    Interlocked.Decrement(ref _healthRestarts);
-                }
+            catch (ObjectDisposedException) { }
+        }
+    }
 
-                throw;
+    /// <summary>
+    /// Rebuilds every subscription, or only the degraded ones when that is enough, under the restart gate. Rebuilding
+    /// single subscriptions needs a running generation to keep: before one runs, or once a failed rebuild discarded it,
+    /// only a full restart starts the consumers again.
+    /// </summary>
+    private ValueTask _RebuildAsync(bool force)
+    {
+        return force || _needsFullRestart || (LifecycleState)Volatile.Read(ref _state) != LifecycleState.Running
+            ? _RestartCoreAsync()
+            : _ApplyTopologyChangeAsync(rebuildDegraded: true);
+    }
+
+    private void _RecordPendingRestart(bool force)
+    {
+        var desired = force ? _PendingRestartForced : _PendingRestartHealth;
+        while (true)
+        {
+            var current = Volatile.Read(ref _pendingRestart);
+            if (current >= desired)
+            {
+                return;
             }
 
-            try
+            if (Interlocked.CompareExchange(ref _pendingRestart, desired, current) == current)
             {
-                // Rebuilding single subscriptions needs a running generation to keep. Before one runs, or once a
-                // failed rebuild discarded it, only a full restart starts the consumers again.
-                if (force || _needsFullRestart || (LifecycleState)Volatile.Read(ref _state) != LifecycleState.Running)
-                {
-                    await _RestartCoreAsync().ConfigureAwait(false);
-                }
-                else
-                {
-                    await _ApplyTopologyChangeAsync(rebuildDegraded: true).ConfigureAwait(false);
-                }
-
-                await _DrainPendingTopologyRefreshesAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                if (restoringHealth)
-                {
-                    Interlocked.Decrement(ref _healthRestarts);
-                }
-
-                try
-                {
-                    _restartGate.Release();
-                }
-                catch (ObjectDisposedException) { }
+                return;
             }
         }
     }
@@ -359,8 +446,11 @@ internal sealed partial class ConsumerRegister(
         await _restartGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // A wait that is cancelled just as the gate opens can still enter it, and the caller has withdrawn by then.
+            cancellationToken.ThrowIfCancellationRequested();
+
             await _ApplyTopologyChangeAsync().ConfigureAwait(false);
-            await _DrainPendingTopologyRefreshesAsync().ConfigureAwait(false);
+            await _DrainPendingWorkAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -1245,7 +1335,11 @@ internal sealed partial class ConsumerRegister(
                                     )
                                     .ConfigureAwait(false);
 
-                            await handle.AddClientAsync(innerClient).ConfigureAwait(false);
+                            if (!await handle.AddClientAsync(innerClient).ConfigureAwait(false))
+                            {
+                                startupReady.TrySetCanceled(groupToken);
+                                return;
+                            }
 
                             _RegisterMessageProcessor(innerClient, subscriptionKey, handle, groupToken);
 
@@ -1292,10 +1386,10 @@ internal sealed partial class ConsumerRegister(
                         }
                         catch (BrokerConnectionException e)
                         {
-                            startupReady.TrySetException(e);
                             handle.MarkClientLoopFailed();
                             connectivity.ReportBrokerFailure();
                             _logger.FailedToConnectToBroker(e);
+                            startupReady.TrySetResult();
                         }
                         catch (ResourceProvisioningException e) when (!provisionsTopology)
                         {
@@ -1333,6 +1427,7 @@ internal sealed partial class ConsumerRegister(
     )
     {
         var shape = _GetGroupShape(subscriptionKey, descriptors);
+        var messageNames = descriptors.Select(static x => x.MessageName).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
         FrozenSet<string> circuitKeys = everyInstance
             ? []
             : descriptors.Select(CircuitBreakerKeys.For).ToFrozenSet(StringComparer.Ordinal);
@@ -1354,6 +1449,7 @@ internal sealed partial class ConsumerRegister(
                 SubscriptionName = handleName,
                 Shape = shape,
                 Connectivity = connectivity,
+                MessageNames = messageNames,
                 CircuitKeys = circuitKeys,
             };
 
@@ -1393,10 +1489,15 @@ internal sealed partial class ConsumerRegister(
         IReadOnlyList<ConsumerExecutorDescriptor> descriptors
     )
     {
+        var capabilities =
+            subscriptionKey.TransportName is { } transportName && _transports is not null
+                ? _transports.Get(transportName).Capabilities
+                : _capabilityModel;
+
         return SequentialIntakeResolver.Resolve(
             subscriptionKey,
             descriptors,
-            _capabilityModel.Providers.FirstOrDefault(static p => p.Role is MessagingProviderRole.Transport),
+            capabilities.Providers.FirstOrDefault(static p => p.Role is MessagingProviderRole.Transport),
             _lockProvider is not null && SequentialIntakeResolver.IsDistributedLockConfigured(_lockProvider)
         );
     }
@@ -1422,7 +1523,7 @@ internal sealed partial class ConsumerRegister(
 
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (!stoppingToken.IsCancellationRequested && !handle.IsDisposing)
             {
                 var lease = await _TryAcquireActiveHostAsync(lockProvider, resource, handle, stoppingToken)
                     .ConfigureAwait(false);
@@ -1467,7 +1568,7 @@ internal sealed partial class ConsumerRegister(
                     lost = lease.IsLost;
                 }
 
-                if (stoppingToken.IsCancellationRequested)
+                if (stoppingToken.IsCancellationRequested || handle.IsDisposing)
                 {
                     break;
                 }
@@ -1492,10 +1593,10 @@ internal sealed partial class ConsumerRegister(
         }
         catch (BrokerConnectionException e)
         {
-            startupReady.TrySetException(e);
             handle.MarkClientLoopFailed();
             _ConnectivityOf(handle).ReportBrokerFailure();
             _logger.FailedToConnectToBroker(e);
+            startupReady.TrySetResult();
         }
         catch (ResourceProvisioningException e) when (!provisionsTopology)
         {
@@ -1586,7 +1687,11 @@ internal sealed partial class ConsumerRegister(
                 )
                 .ConfigureAwait(false);
 
-            await handle.AddClientAsync(client).ConfigureAwait(false);
+            if (!await handle.AddClientAsync(client).ConfigureAwait(false))
+            {
+                client = null;
+                return;
+            }
 
             // Admitted deliveries run on the host's token, so losing the lease stops intake but not their handlers.
             _RegisterMessageProcessor(client, subscriptionKey, handle, stoppingToken);
@@ -1733,17 +1838,18 @@ internal sealed partial class ConsumerRegister(
     private async ValueTask _RestartCoreAsync()
     {
         var current = (LifecycleState)Volatile.Read(ref _state);
-        if (current is LifecycleState.Disposing or LifecycleState.Disposed)
-        {
-            return;
-        }
-
-        if (Interlocked.CompareExchange(ref _state, (int)LifecycleState.Starting, (int)current) != (int)current)
+        if (current is LifecycleState.Disposing or LifecycleState.Disposed or LifecycleState.Starting)
         {
             return;
         }
 
         Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+        Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
+
+        if (Interlocked.CompareExchange(ref _state, (int)LifecycleState.Starting, (int)current) != (int)current)
+        {
+            return;
+        }
 
         // Preserve circuit breaker state across transport restarts — broker reconnects
         // are orthogonal to handler failures tracked by the circuit breaker.
@@ -1754,6 +1860,7 @@ internal sealed partial class ConsumerRegister(
                 new TimeoutException("The previous consumer generation did not stop before the restart deadline."),
                 nameof(ConsumerRegister)
             );
+            Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
             Interlocked.CompareExchange(ref _state, (int)LifecycleState.Running, (int)LifecycleState.Starting);
             return;
         }
@@ -1809,6 +1916,7 @@ internal sealed partial class ConsumerRegister(
             _needsFullRestart = true;
             Interlocked.CompareExchange(ref _state, (int)LifecycleState.NotStarted, (int)LifecycleState.Starting);
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
             _ShutDownIfHostIsStopping();
             throw;
         }
@@ -1816,11 +1924,50 @@ internal sealed partial class ConsumerRegister(
         Interlocked.CompareExchange(ref _state, (int)LifecycleState.Running, (int)LifecycleState.Starting);
     }
 
-    private async ValueTask _DrainPendingTopologyRefreshesAsync()
+    private async ValueTask _DrainPendingWorkAsync()
     {
-        while (Interlocked.Exchange(ref _pendingTopologyRefresh, 0) == 1)
+        while (true)
         {
-            await _ApplyTopologyChangeAsync().ConfigureAwait(false);
+            if ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+            {
+                return;
+            }
+
+            var pendingRestart = Interlocked.Exchange(ref _pendingRestart, _PendingRestartNone);
+            if (pendingRestart != _PendingRestartNone)
+            {
+                var force = pendingRestart == _PendingRestartForced;
+                var restoringHealth = _HasUnhealthyState();
+                if (force || restoringHealth)
+                {
+                    if (restoringHealth)
+                    {
+                        Interlocked.Increment(ref _healthRestarts);
+                    }
+
+                    try
+                    {
+                        await _RebuildAsync(force).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (restoringHealth)
+                        {
+                            Interlocked.Decrement(ref _healthRestarts);
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            if (Interlocked.Exchange(ref _pendingTopologyRefresh, 0) == 1)
+            {
+                await _ApplyTopologyChangeAsync().ConfigureAwait(false);
+                continue;
+            }
+
+            break;
         }
     }
 
@@ -2230,6 +2377,11 @@ internal sealed partial class ConsumerRegister(
         // The broker this subscription's clients report their sends and receives into; null reports into the default one.
         public TransportConnectivity? Connectivity { get; init; }
 
+        /// <summary>The message names this handle's clients were started for.</summary>
+        public FrozenSet<string> MessageNames { get; init; } = [];
+
+        public bool WasStartedFor(string messageName) => MessageNames.Contains(messageName);
+
         public FrozenSet<string> CircuitKeys { get; init; } = [];
         public ConcurrentBag<Task> ConsumerTasks { get; init; } = [];
 
@@ -2358,7 +2510,7 @@ internal sealed partial class ConsumerRegister(
             }
         }
 
-        public async ValueTask AddClientAsync(IConsumerClient client)
+        public async ValueTask<bool> AddClientAsync(IConsumerClient client)
         {
             bool shouldPause;
             bool shouldDispose;
@@ -2381,7 +2533,7 @@ internal sealed partial class ConsumerRegister(
             {
                 // Already shutting down — dispose outside the lock so we can properly await.
                 await client.DisposeAsync().ConfigureAwait(false);
-                return;
+                return false;
             }
 
             // The client is already in the list, so a circuit transition that runs while its pause is in flight reaches
@@ -2428,12 +2580,14 @@ internal sealed partial class ConsumerRegister(
                 {
                     if (_disposing)
                     {
-                        return;
+                        return false;
                     }
 
                     shouldPause = _isPaused;
                 }
             }
+
+            return true;
         }
 
         public IConsumerClient[] SnapshotClients()
@@ -2613,5 +2767,18 @@ internal static partial class ConsumerRegisterLog
         this ILogger logger,
         ResourceProvisioningException exception,
         string subscriptionName
+    );
+
+    [LoggerMessage(
+        EventId = 4164,
+        EventName = "DetachedSubscriptionDeliveryRejected",
+        Level = LogLevel.Debug,
+        Message = "Rejected message '{MessageId}' ({MessageName}) on subscription '{SubscriptionName}' because its runtime handler was detached while the client was stopping."
+    )]
+    internal static partial void DetachedSubscriptionDeliveryRejected(
+        this ILogger logger,
+        string? messageId,
+        string? messageName,
+        string? subscriptionName
     );
 }

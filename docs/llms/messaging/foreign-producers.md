@@ -112,8 +112,8 @@ These headers are a stable wire contract in both directions. A foreign producer 
 | `headless-msg-id` | Idempotency key; part of the inbox key | Non-blank, at most 200 characters, no control characters | Derived from the broker |
 | `headless-msg-name` | Logical message name | The contract's name, including `MessagingOptions.MessageNamePrefix` | The arrival address's contract |
 | `headless-contract-version` | Contract schema version | At most 100 characters, no whitespace or control characters | The contract's version |
-| `headless-tenant-id` | Tenant | At most 200 characters; a longer value is dropped with a log entry | None |
-| `headless-corr-id` | Root correlation | Non-blank | The message id |
+| `headless-tenant-id` | Tenant | At most 200 characters, no control characters; a longer value or one containing a control character is dropped with a log entry | None |
+| `headless-corr-id` | Root correlation | Non-blank, at most 200 characters, no control characters; the handler still reads an id outside these limits, but nothing it publishes or schedules inherits that id | The message id |
 | `headless-causation-id` | Immediate cause | Non-blank | None |
 | `headless-sent-time` | Send time | ISO 8601 with an offset, such as `2026-10-09T12:00:00.0000000+00:00` | The broker's storage time, else the receive time |
 | `traceparent`, `tracestate`, `baggage` | W3C trace context and baggage | W3C | A new trace |

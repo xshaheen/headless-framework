@@ -48,10 +48,6 @@ internal sealed class MessagePublisher(
             static registration => registration.DeliveryMode!.Value
         );
 
-    // Cached once: passing a method group as Func<long> allocates a fresh delegate on every publish,
-    // because the compiler only caches method-group conversions for static methods.
-    private readonly Func<long> _nowUnixTimeMilliseconds = () => timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-
     internal Task<PublishReceipt> PublishAsync<T>(
         MessageLane lane,
         T? content,
@@ -230,9 +226,16 @@ internal sealed class MessagePublisher(
                                 // An absolute schedule has no relative delay.
                                 decision.Delay,
                                 publishAt,
-                                lane
+                                lane,
+                                target?.Capabilities
                             )
-                        : publishRequestFactory.Create(content, declaredMessageType, middlewareOptions, lane: lane);
+                        : publishRequestFactory.Create(
+                            content,
+                            declaredMessageType,
+                            middlewareOptions,
+                            lane: lane,
+                            capabilityGate: target?.Capabilities
+                        );
 
                     if (decision.Path is DeliveryPath.Direct)
                     {
@@ -251,7 +254,6 @@ internal sealed class MessagePublisher(
                                 serializer,
                                 transport.BrokerAddress,
                                 transport.SendAsync,
-                                _nowUnixTimeMilliseconds,
                                 _telemetry,
                                 _transportPublishTimeout,
                                 timeProvider,

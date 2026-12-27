@@ -3,9 +3,11 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Tests.Internal;
 
@@ -85,6 +87,38 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
 
         // then
         recorder.Calls.Should().Contain("tenant:acme");
+    }
+
+    [Theory]
+    [InlineData("acme\t1")]
+    [InlineData("acme\r\n")]
+    public async Task should_drop_and_log_when_inbound_tenant_header_contains_control_character(string invalidTenantId)
+    {
+        // given
+        using var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Trace);
+            builder.AddProvider(logs);
+        });
+        var recorder = new MigratedConsumeRecorder();
+        var services = _CreateServices(recorder);
+        new MessagingBuilder(services).AddBusConsumeMiddleware<TenantObservingConsumeMiddleware>();
+        var pipeline = _BuildPipeline(services, logger: loggerFactory.CreateLogger<ConsumeMiddlewarePipeline>());
+
+        // when
+        await pipeline.ExecuteAsync(
+            _BuildConsumerContext(tenantHeader: invalidTenantId),
+            new MigratedConsumeMessage("order-1"),
+            AbortToken
+        );
+
+        // then
+        recorder.Calls.Should().Contain("tenant:");
+        var warning = logs.Entries.Should().ContainSingle(e => e.EventId.Id == 63).Subject;
+        warning.Level.Should().Be(LogLevel.Warning);
+        warning.Message.Should().Contain("control character").And.Contain(nameof(MessageOptions.TenantIdMaxLength));
+        warning.Rendered.Should().NotContain("acme");
     }
 
     [Fact]
@@ -282,7 +316,8 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
 
     private static IConsumeMiddlewarePipeline _BuildPipeline(
         ServiceCollection services,
-        IConsumeContextAccessor? consumeContextAccessor = null
+        IConsumeContextAccessor? consumeContextAccessor = null,
+        ILogger<ConsumeMiddlewarePipeline>? logger = null
     )
     {
         var provider = services.BuildServiceProvider();
@@ -291,7 +326,8 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
             provider,
             runtimeRegistry,
             provider.GetService<IMiddlewareDescriptorRegistry>(),
-            consumeContextAccessor: consumeContextAccessor
+            consumeContextAccessor: consumeContextAccessor,
+            logger: logger
         );
     }
 

@@ -118,16 +118,12 @@ public sealed class CorrelationPrecedenceTests : TestBase
     [Theory]
     [InlineData("explicit\r\ncorrelation", "explicit")]
     [InlineData("selector\r\ncorrelation", "selector")]
-    [InlineData("ambient\r\ncorrelation", "ambient")]
     public void should_reject_correlation_values_with_control_characters(string correlationId, string source)
     {
         // given
-        var accessor = string.Equals(source, "ambient", StringComparison.Ordinal)
-            ? new AsyncLocalConsumeContextAccessor { Current = _ConsumeContext(correlationId) }
-            : null;
         var factory = string.Equals(source, "selector", StringComparison.Ordinal)
             ? _CreateFactory(selector: _ => correlationId)
-            : _CreateFactory(accessor: accessor);
+            : _CreateFactory();
         var options = string.Equals(source, "explicit", StringComparison.Ordinal)
             ? new PublishOptions { CorrelationId = correlationId }
             : null;
@@ -396,6 +392,40 @@ public sealed class CorrelationPrecedenceTests : TestBase
         // then
         prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
         prepared.Message.Headers[Headers.CausationId].Should().Be("source-message");
+    }
+
+    [Theory]
+    [InlineData("order\r\n42")]
+    [InlineData("order\t42")]
+    public void should_start_its_own_correlation_when_the_consumed_correlation_holds_a_control_character(
+        string correlationId
+    )
+    {
+        // given a received foreign correlation id no header of an outgoing message can hold
+        var accessor = new AsyncLocalConsumeContextAccessor { Current = _ConsumeContext(correlationId) };
+        var factory = _CreateFactory(accessor: accessor);
+
+        // when
+        var prepared = factory.Create(new TestMessage(null));
+
+        // then
+        prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
+        prepared.Message.Headers[Headers.CausationId].Should().Be("source-message");
+    }
+
+    [Fact]
+    public void should_start_its_own_correlation_when_the_causal_scope_correlation_holds_a_control_character()
+    {
+        // given a running job, whose store keeps a correlation id that no message header can hold
+        var factory = _CreateFactory();
+        using var scope = CausalScope.Begin("order\r\n42", "run-1");
+
+        // when
+        var prepared = factory.Create(new TestMessage(null));
+
+        // then
+        prepared.Message.Headers[Headers.CorrelationId].Should().Be(prepared.Message.Headers[Headers.MessageId]);
+        prepared.Message.Headers[Headers.CausationId].Should().Be("run-1");
     }
 
     [Theory]
