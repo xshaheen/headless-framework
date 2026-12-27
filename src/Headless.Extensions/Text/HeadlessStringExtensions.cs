@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Headless.Checks;
@@ -10,6 +11,10 @@ namespace System;
 /// <summary>General-purpose extension methods for <see cref="string"/> and character sequences.</summary>
 public static class HeadlessStringExtensions
 {
+    private static readonly SearchValues<char> _InvisibleFormattingMarks = SearchValues.Create(
+        "\u061C\u200B\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2060\u2066\u2067\u2068\u2069\uFEFF"
+    );
+
     /// <summary>
     /// Limits string length to a specified value by discarding any trailing characters after the specified length.
     /// </summary>
@@ -513,6 +518,53 @@ public static class HeadlessStringExtensions
             var unwanted = stripWhitespace ? char.IsWhiteSpace(c) : unwantedCharacters.Contains(c);
 
             if (!unwanted)
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Removes the invisible Unicode formatting marks that pasted text often carries: the zero-width space,
+    /// non-joiner, and joiner (U+200B to U+200D), the word joiner (U+2060), the byte order mark (U+FEFF), and the
+    /// bidirectional marks, embeddings, overrides, and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, and
+    /// U+2066 to U+2069).
+    /// </summary>
+    /// <param name="input">The string.</param>
+    /// <returns>
+    /// <paramref name="input"/> without those marks, the same instance when it holds none, or
+    /// <see langword="null"/> if <paramref name="input"/> is <see langword="null"/>.
+    /// </returns>
+    /// <remarks>
+    /// Use it on identifiers and lookup keys, not on text a person reads: the joiners shape Persian and Indic words
+    /// and join emoji sequences, and the bidirectional marks order mixed-direction text.
+    /// </remarks>
+    [SystemPure]
+    [JetBrainsPure]
+    [return: NotNullIfNotNull(nameof(input))]
+    public static string? RemoveInvisibleFormattingMarks(this string? input)
+    {
+        if (input is null)
+        {
+            return null;
+        }
+
+        var first = input.AsSpan().IndexOfAny(_InvisibleFormattingMarks);
+
+        // Nothing to remove: return the original instance instead of rebuilding it.
+        if (first < 0)
+        {
+            return input;
+        }
+
+        var sb = new StringBuilder(input.Length);
+        sb.Append(input.AsSpan(0, first));
+
+        foreach (var c in input.AsSpan(first))
+        {
+            if (!_InvisibleFormattingMarks.Contains(c))
             {
                 sb.Append(c);
             }

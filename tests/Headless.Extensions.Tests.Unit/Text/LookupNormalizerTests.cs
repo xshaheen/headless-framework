@@ -230,4 +230,43 @@ public sealed class LookupNormalizerTests
         // then
         result.Should().Be(expected);
     }
+
+    // Invisible formatting marks
+
+    [Theory]
+    [InlineData("\u202A+20 100 123 4567\u202C", "+201001234567")]
+    [InlineData("\u200E 01001234567 \u200F", "01001234567")]
+    [InlineData("\u2066+966 50 123 4567\u2069", "+966501234567")]
+    [InlineData("\u061C\u0660\u0661\u0660\u2060\u0661\u0662\u0663", "010123")]
+    public void should_strip_invisible_marks_when_normalize_phone_number(string phoneNumber, string expected)
+    {
+        // when
+        var result = LookupNormalizer.NormalizePhoneNumber(phoneNumber);
+
+        // then
+        result.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("\uFEFF user@example.com \u200B", "USER@EXAMPLE.COM")]
+    [InlineData("\u2067 us\u200Cer\u200D@exam\u202Eple.com\u2069", "USER@EXAMPLE.COM")]
+    [InlineData("cafe\u200B\u0301", "CAF\u00C9")]
+    public void should_strip_invisible_marks_when_normalize_email(string email, string expected)
+    {
+        // when
+        var result = LookupNormalizer.NormalizeEmail(email);
+
+        // then
+        result.Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_return_null_when_normalize_username_input_is_only_invisible_marks()
+    {
+        // when
+        var result = LookupNormalizer.NormalizeUserName("\u200E \u200B\u200F");
+
+        // then
+        result.Should().BeNull();
+    }
 }
