@@ -322,7 +322,7 @@ internal sealed partial class ConsumerRegister
                 )
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!RetryHelper.IsCancellation(ex, hostShutdownToken))
         {
             // A contract-version mismatch or a deserialization failure with no receive middleware to convert it.
             receiveOutcome = new ReceiveRingOutcome(ReceiveRingResult.Rejected, Exception: ex);

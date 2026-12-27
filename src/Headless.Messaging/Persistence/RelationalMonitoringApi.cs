@@ -39,6 +39,8 @@ internal sealed class RelationalMonitoringApi(
     private int CommandTimeoutSeconds =>
         (int)Math.Min(Math.Ceiling(_messagingOptions.CommandTimeout.TotalSeconds), int.MaxValue);
 
+    private bool _HasNoRowsFor(MessageType type) => type == MessageType.Subscribe && !holdsReceived;
+
     /// <summary>Returns a single published message by its storage identifier, or <see langword="null"/> if not found.</summary>
     public async ValueTask<MediumMessage?> GetPublishedMessageAsync(
         Guid id,
@@ -64,6 +66,11 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
+        if (_HasNoRowsFor(MessageType.Subscribe))
+        {
+            return null;
+        }
+
         var messages = await _GetMessagesAsync(_receivedTable, [id], cancellationToken).ConfigureAwait(false);
         return messages.Count == 0 ? null : messages[0];
     }
@@ -74,6 +81,11 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
+        if (_HasNoRowsFor(MessageType.Subscribe))
+        {
+            return [];
+        }
+
         return await _GetMessagesAsync(_receivedTable, storageIds, cancellationToken).ConfigureAwait(false);
     }
 
@@ -84,25 +96,31 @@ internal sealed class RelationalMonitoringApi(
     public async ValueTask<StatisticsView> GetStatisticsAsync(CancellationToken cancellationToken = default)
     {
         var known = $"{_t.IntentType} IN (0, 1)";
+        var includeReceived = !_HasNoRowsFor(MessageType.Subscribe);
+        var receivedSucceeded = includeReceived
+            ? $"(SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.StatusName} = '{nameof(StatusName.Succeeded)}')"
+            : "0";
+        var receivedFailed = includeReceived
+            ? $"(SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.StatusName} = '{nameof(StatusName.Failed)}')"
+            : "0";
+        var receivedPendingRetry = includeReceived
+            ? $"(SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.NextRetryAt} IS NOT NULL)"
+            : "0";
         var sql = $"""
             SELECT
                 (SELECT COUNT(*) FROM {_publishedTable} WHERE {known} AND {_t.StatusName} = '{nameof(
                 StatusName.Succeeded
             )}'),
-                (SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.StatusName} = '{nameof(
-                StatusName.Succeeded
-            )}'),
+                {receivedSucceeded},
                 (SELECT COUNT(*) FROM {_publishedTable} WHERE {known} AND {_t.StatusName} = '{nameof(
                 StatusName.Failed
             )}'),
-                (SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.StatusName} = '{nameof(
-                StatusName.Failed
-            )}'),
+                {receivedFailed},
                 (SELECT COUNT(*) FROM {_publishedTable} WHERE {known} AND {_t.StatusName} = '{nameof(
                 StatusName.Delayed
             )}'),
                 (SELECT COUNT(*) FROM {_publishedTable} WHERE {known} AND {_t.NextRetryAt} IS NOT NULL),
-                (SELECT COUNT(*) FROM {_receivedTable} WHERE {known} AND {_t.NextRetryAt} IS NOT NULL);
+                {receivedPendingRetry};
             """;
 
         return await _storage
@@ -138,16 +156,7 @@ internal sealed class RelationalMonitoringApi(
     /// </summary>
     public ValueTask<BacklogView> GetBacklogAsync(CancellationToken cancellationToken = default)
     {
-        return _GetBacklogAsync(includeReceived: true, cancellationToken);
-    }
-
-    /// <summary>
-    /// The published half of <see cref="GetBacklogAsync"/>, for an additional outbox, whose database holds no
-    /// received table. <see cref="BacklogView.ReceivedPending"/> is always zero.
-    /// </summary>
-    internal ValueTask<BacklogView> GetPublishedBacklogAsync(CancellationToken cancellationToken)
-    {
-        return _GetBacklogAsync(includeReceived: false, cancellationToken);
+        return _GetBacklogAsync(includeReceived: !_HasNoRowsFor(MessageType.Subscribe), cancellationToken);
     }
 
     private async ValueTask<BacklogView> _GetBacklogAsync(bool includeReceived, CancellationToken cancellationToken)
@@ -231,6 +240,9 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(query);
+        Argument.IsPositive(query.PageSize, "The query page size must be positive.", nameof(query));
+
         var publish = query.MessageType == MessageType.Publish;
         var tableName = publish ? _publishedTable : _receivedTable;
         // Only received rows belong to a consumer; the published table has no identity column.
@@ -246,12 +258,12 @@ internal sealed class RelationalMonitoringApi(
 
         if (!string.IsNullOrEmpty(query.Name))
         {
-            where += $" AND {_t.Name} = @Name";
+            where += RelationalMessageFilter.ExactText(_t.Name, "Name");
         }
 
         if (!publish && !string.IsNullOrEmpty(query.ConsumerIdentity))
         {
-            where += $" AND {_t.ConsumerIdentity} = @ConsumerIdentity";
+            where += RelationalMessageFilter.ExactText(_t.ConsumerIdentity, "ConsumerIdentity");
         }
 
         if (!string.IsNullOrEmpty(query.Content))
@@ -267,11 +279,31 @@ internal sealed class RelationalMonitoringApi(
         // CurrentPage is zero-based (it is returned as IndexPage.Index). Clamping keeps a negative
         // index off the wire, where it would be rejected as a negative OFFSET.
         var currentPage = Math.Max(query.CurrentPage, 0);
+        var intentType = query.Lane is null ? (short)0 : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value);
+
+        if (_HasNoRowsFor(query.MessageType))
+        {
+            return new([], currentPage, query.PageSize, 0);
+        }
 
         void bind(DbCommand command)
         {
-            _dialect.AddParameter(command, "ConsumerIdentity", SqlColumnType.KeyText(200), query.ConsumerIdentity);
-            _dialect.AddParameter(command, "Name", SqlColumnType.Text(200), query.Name);
+            if (!publish && !string.IsNullOrEmpty(query.ConsumerIdentity))
+            {
+                RelationalMessageFilter.BindExactText(
+                    _dialect,
+                    command,
+                    "ConsumerIdentity",
+                    query.ConsumerIdentity,
+                    SqlColumnType.KeyText(200)
+                );
+            }
+
+            if (!string.IsNullOrEmpty(query.Name))
+            {
+                RelationalMessageFilter.BindExactText(_dialect, command, "Name", query.Name, SqlColumnType.Text(200));
+            }
+
             // Escaped so a literal %, _, [ or \\ in the user's search term matches literally instead of as a wildcard.
             _dialect.AddParameter(
                 command,
@@ -279,12 +311,7 @@ internal sealed class RelationalMonitoringApi(
                 SqlColumnType.Text(-1),
                 query.Content is null ? null : SqlLikePattern.Contains(query.Content)
             );
-            _dialect.AddParameter(
-                command,
-                "IntentType",
-                SqlColumnType.Int16,
-                query.Lane is null ? (short)0 : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value)
-            );
+            _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, intentType);
         }
 
         // Keep the total count in a separate query: COUNT(*) OVER() returns no count row when the page is past the
@@ -366,6 +393,11 @@ internal sealed class RelationalMonitoringApi(
         };
         var currentPage = Math.Max(query.CurrentPage, 1);
         var pageSize = query.PageSize <= 0 ? 50 : Math.Min(query.PageSize, 200);
+        if (_HasNoRowsFor(query.MessageType))
+        {
+            return new([], currentPage - 1, pageSize, 0);
+        }
+
         var offset = (long)(currentPage - 1) * pageSize;
 
         var totalCount = await _storage
@@ -436,6 +468,11 @@ internal sealed class RelationalMonitoringApi(
         var received = query.MessageType == MessageType.Subscribe;
         var table = received ? _receivedTable : _publishedTable;
         var (where, bind) = RelationalMessageFilter.Build(_t, _dialect, query);
+        if (_HasNoRowsFor(query.MessageType))
+        {
+            return new MessageListPage { Items = [] };
+        }
+
         var byName = query.SortBy == MessageListSortKey.Name;
         var keyColumn = byName ? _t.Name : _t.Added;
         var direction = query.Descending ? "DESC" : "ASC";
@@ -506,7 +543,7 @@ internal sealed class RelationalMonitoringApi(
     {
         var received = type == MessageType.Subscribe;
 
-        if (storageIds.Count == 0 || (received && !holdsReceived))
+        if (storageIds.Count == 0 || _HasNoRowsFor(type))
         {
             return [];
         }
@@ -604,15 +641,15 @@ internal sealed class RelationalMonitoringApi(
         Argument.IsNotNullOrEmpty(query.CorrelationId);
         Argument.IsInclusiveBetween(query.Limit, 1, int.MaxValue - 1);
 
-        if (query.CorrelationId.Length > StoredCorrelation.MaxLength)
+        if (!StoredCorrelation.CanStore(query.CorrelationId))
         {
             return new MessageTraceResult { Published = [], Received = [] };
         }
 
         var published = await _ReadTraceAsync(received: false, query, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<MessageTraceRow> receivedRows = holdsReceived
-            ? await _ReadTraceAsync(received: true, query, cancellationToken).ConfigureAwait(false)
-            : [];
+        IReadOnlyList<MessageTraceRow> receivedRows = _HasNoRowsFor(MessageType.Subscribe)
+            ? []
+            : await _ReadTraceAsync(received: true, query, cancellationToken).ConfigureAwait(false);
 
         return new MessageTraceResult { Published = published, Received = receivedRows };
     }
@@ -702,6 +739,11 @@ internal sealed class RelationalMonitoringApi(
         var table = query.MessageType == MessageType.Subscribe ? _receivedTable : _publishedTable;
         var (where, bind) = RelationalMessageFilter.Build(_t, _dialect, query);
 
+        if (_HasNoRowsFor(query.MessageType))
+        {
+            return MessageCount.Of(0, cap);
+        }
+
         var matched = await CountCappedAsync(
                 _storage,
                 "messaging.count_messages",
@@ -744,7 +786,12 @@ internal sealed class RelationalMonitoringApi(
                 command =>
                 {
                     bind?.Invoke(command);
-                    storage.Dialect.AddParameter(command, "CountLimit", SqlColumnType.Int32, cap + 1);
+                    storage.Dialect.AddParameter(
+                        command,
+                        "CountLimit",
+                        SqlColumnType.Int32,
+                        MessageCount.ProbeLimit(cap)
+                    );
                 },
                 cancellationToken
             )
@@ -758,6 +805,11 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
+        if (_HasNoRowsFor(messageType))
+        {
+            return [];
+        }
+
         var received = messageType == MessageType.Subscribe;
         // The predicate is written as the partial failure-groups index declares it, so each engine reads that index.
         var where =
@@ -853,13 +905,17 @@ internal sealed class RelationalMonitoringApi(
     /// <summary>Returns the total count of received messages in the <c>Failed</c> state.</summary>
     public ValueTask<long> GetReceivedFailedCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Failed, cancellationToken);
+        return _HasNoRowsFor(MessageType.Subscribe)
+            ? ValueTask.FromResult(0L)
+            : _GetNumberOfMessageAsync(_receivedTable, StatusName.Failed, cancellationToken);
     }
 
     /// <summary>Returns the total count of received messages in the <c>Succeeded</c> state.</summary>
     public ValueTask<long> GetReceivedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Succeeded, cancellationToken);
+        return _HasNoRowsFor(MessageType.Subscribe)
+            ? ValueTask.FromResult(0L)
+            : _GetNumberOfMessageAsync(_receivedTable, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -871,8 +927,7 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
-        var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, StatusName.Succeeded, cancellationToken);
+        return _GetHourlyTimelineAsync(type, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -884,8 +939,7 @@ internal sealed class RelationalMonitoringApi(
         CancellationToken cancellationToken = default
     )
     {
-        var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, StatusName.Failed, cancellationToken);
+        return _GetHourlyTimelineAsync(type, StatusName.Failed, cancellationToken);
     }
 
     private async ValueTask<long> _GetNumberOfMessageAsync(
@@ -911,7 +965,7 @@ internal sealed class RelationalMonitoringApi(
     /// a row was written with, and one range read of the (status, added) index serves all 24 buckets.
     /// </summary>
     private async ValueTask<IReadOnlyDictionary<DateTimeOffset, int>> _GetHourlyTimelineAsync(
-        string tableName,
+        MessageType type,
         StatusName statusName,
         CancellationToken cancellationToken
     )
@@ -923,6 +977,19 @@ internal sealed class RelationalMonitoringApi(
             // buckets[0] is the oldest hour's start; buckets[24] is the end of the current hour.
             buckets[i] = currentHour.AddHours(i - (_HourlyBuckets - 1));
         }
+
+        if (_HasNoRowsFor(type))
+        {
+            var empty = new Dictionary<DateTimeOffset, int>(capacity: _HourlyBuckets);
+            for (var i = _HourlyBuckets - 1; i >= 0; i--)
+            {
+                empty.Add(buckets[i], 0);
+            }
+
+            return empty;
+        }
+
+        var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
 
         var counts = string.Join(
             ',',
@@ -1020,7 +1087,7 @@ internal sealed class RelationalMonitoringApi(
                             new MediumMessage
                             {
                                 StorageId = reader.GetGuid(0),
-                                Origin = serializer.Deserialize(content)!,
+                                Origin = serializer.DeserializeRequired(content),
                                 Content = content,
                                 Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(2)),
                                 Added = await reader.GetFieldValueAsync<DateTimeOffset>(3, token).ConfigureAwait(false),

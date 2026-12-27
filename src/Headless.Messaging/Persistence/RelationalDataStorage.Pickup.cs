@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Retry;
 using Headless.Sql;
 
 namespace Headless.Messaging.Persistence;
@@ -261,7 +262,7 @@ internal sealed partial class RelationalDataStorage
                 mediumMessage = new MediumMessage
                 {
                     StorageId = storageId,
-                    Origin = _serializer.Deserialize(content)!,
+                    Origin = _serializer.DeserializeRequired(content),
                     Content = content,
                     Lane = persistedLane,
                     Retries = reader.GetInt32(5),
@@ -339,84 +340,93 @@ internal sealed partial class RelationalDataStorage
             return;
         }
 
+        // Each UPDATE binds four fixed parameters (@Ids, @StatusName, @ExpiresAfter, @PoisonFingerprint) plus two
+        // per poison row (@Poison{i}, @PoisonInfo{i}), so chunk under _MaxCommandParameters to stay below SQL Server's
+        // 2,100-parameter request limit. All chunks run inside one savepoint so either every row is marked or none.
+        const int fixedParameters = 4;
+        const int parametersPerRow = 2;
+        const int maxChunkSize = (_MaxCommandParameters - fixedParameters) / parametersPerRow;
+
         // Expiry is decided against the database clock by the purge, so the database clock also stamps it.
         var received = _IsReceived(table);
-        // Each poison row records its own failure text. Its fingerprint is the fixed poison cause: the exception says
-        // why this claim could not read the row, not what failed the message.
-        var exceptions = string.Join(
-            ' ',
-            poisonMessages.Select(
-                (_, index) =>
-                    string.Create(CultureInfo.InvariantCulture, $"WHEN @Poison{index} THEN @PoisonInfo{index}")
-            )
-        );
-        var set =
-            $"{_t.StatusName}=@StatusName, {_t.NextRetryAt}=NULL, {_RevokeAnyLeaseAssignments(ending: RowLeaseState.Settled)}, {_t.ExpiresAt}={_dialect.ShiftByDuration(SqlDialectTokens.Now, "ExpiresAfter")}, {_t.ExceptionInfo}=CASE {_t.Id} {exceptions} END, {_t.FailureFingerprint}=@PoisonFingerprint, {_t.StampChange}";
-        if (received)
-        {
+        var receivedAssignments = received
             // The inbox generation ends, and its retention starts, and the row stops holding its sequential key.
-            set += $", {_t.SequenceKey}=NULL";
-            set +=
-                $", {_t.AttemptId}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN NULL ELSE {_t.AttemptId} END, {_t.TerminalAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {SqlDialectTokens.Now} ELSE {_t.TerminalAt} END, {_t.EffectiveExpiresAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {_dialect.ShiftBySeconds(SqlDialectTokens.Now, _t.InboxRetentionSeconds)} ELSE {_t.EffectiveExpiresAt} END";
-        }
-
-        var sql = _dialect.Render(
-            new SqlClockedStatement(
-                $"UPDATE {table} SET {set} WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)} AND {_terminalGuard};"
-            )
-        );
+            ? $", {_t.SequenceKey}=NULL, {_t.AttemptId}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN NULL ELSE {_t.AttemptId} END, {_t.TerminalAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {SqlDialectTokens.Now} ELSE {_t.TerminalAt} END, {_t.EffectiveExpiresAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {_dialect.ShiftBySeconds(SqlDialectTokens.Now, _t.InboxRetentionSeconds)} ELSE {_t.EffectiveExpiresAt} END"
+            : string.Empty;
 
         const string savepointName = "headless_poison_mark_batch";
         await transaction.SaveAsync(savepointName, cancellationToken).ConfigureAwait(false);
 
         try
         {
-            await RelationalCommand
-                .ExecuteNonQueryAsync(
-                    connection,
-                    transaction,
-                    sql,
-                    CommandTimeoutSeconds,
-                    command =>
-                    {
-                        _dialect.AddListParameter(
-                            command,
-                            "Ids",
-                            SqlColumnType.Guid,
-                            poisonMessages.Select(static message => message.StorageId).ToArray()
-                        );
-                        _dialect.AddParameter(command, "StatusName", _StatusType, nameof(StatusName.Failed));
-                        _dialect.AddDuration(command, "ExpiresAfter", Options.FailedMessageRetention);
-                        _dialect.AddParameter(
-                            command,
-                            "PoisonFingerprint",
-                            _FingerprintType,
-                            MessagingFailureFingerprints.Poison
-                        );
+            foreach (var chunk in poisonMessages.Chunk(maxChunkSize))
+            {
+                // Each poison row records its own failure text. Its fingerprint is the fixed poison cause: the
+                // exception says why this claim could not read the row, not what failed the message.
+                var exceptions = string.Join(
+                    ' ',
+                    chunk.Select(
+                        (_, index) =>
+                            string.Create(CultureInfo.InvariantCulture, $"WHEN @Poison{index} THEN @PoisonInfo{index}")
+                    )
+                );
+                var set =
+                    $"{_t.StatusName}=@StatusName, {_t.NextRetryAt}=NULL, {_RevokeAnyLeaseAssignments(ending: RowLeaseState.Settled)}, {_t.ExpiresAt}={_dialect.ShiftByDuration(SqlDialectTokens.Now, "ExpiresAfter")}, {_t.ExceptionInfo}=CASE {_t.Id} {exceptions} END, {_t.FailureFingerprint}=@PoisonFingerprint, {_t.StampChange}{receivedAssignments}";
 
-                        for (var index = 0; index < poisonMessages.Count; index++)
+                var sql = _dialect.Render(
+                    new SqlClockedStatement(
+                        $"UPDATE {table} SET {set} WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)} AND {_terminalGuard};"
+                    )
+                );
+
+                await RelationalCommand
+                    .ExecuteNonQueryAsync(
+                        connection,
+                        transaction,
+                        sql,
+                        CommandTimeoutSeconds,
+                        command =>
                         {
-                            var suffix = index.ToString(CultureInfo.InvariantCulture);
-                            _dialect.AddParameter(
+                            _dialect.AddListParameter(
                                 command,
-                                "Poison" + suffix,
+                                "Ids",
                                 SqlColumnType.Guid,
-                                poisonMessages[index].StorageId
+                                chunk.Select(static message => message.StorageId).ToArray()
                             );
+                            _dialect.AddParameter(command, "StatusName", _StatusType, nameof(StatusName.Failed));
+                            _dialect.AddDuration(command, "ExpiresAfter", Options.FailedMessageRetention);
                             _dialect.AddParameter(
                                 command,
-                                "PoisonInfo" + suffix,
-                                _ContentType,
-                                poisonMessages[index].ExceptionInfo
+                                "PoisonFingerprint",
+                                _FingerprintType,
+                                MessagingFailureFingerprints.Poison
                             );
-                        }
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+
+                            for (var index = 0; index < chunk.Length; index++)
+                            {
+                                var suffix = index.ToString(CultureInfo.InvariantCulture);
+                                _dialect.AddParameter(
+                                    command,
+                                    "Poison" + suffix,
+                                    SqlColumnType.Guid,
+                                    chunk[index].StorageId
+                                );
+                                _dialect.AddParameter(
+                                    command,
+                                    "PoisonInfo" + suffix,
+                                    _ContentType,
+                                    chunk[index].ExceptionInfo
+                                );
+                            }
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
             await transaction.ReleaseAsync(savepointName, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!RetryHelper.IsCancellation(ex, cancellationToken))
         {
             foreach (var poisonMessage in poisonMessages)
             {
@@ -1046,7 +1056,7 @@ internal sealed partial class RelationalDataStorage
                     new MediumMessage
                     {
                         StorageId = storageId,
-                        Origin = _serializer.Deserialize(content)!,
+                        Origin = _serializer.DeserializeRequired(content),
                         Content = content,
                         Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(2)),
                         Retries = reader.GetInt32(3),
@@ -1244,7 +1254,7 @@ internal sealed partial class RelationalDataStorage
                     new MediumMessage
                     {
                         StorageId = storageId,
-                        Origin = _serializer.Deserialize(content)!,
+                        Origin = _serializer.DeserializeRequired(content),
                         Content = content,
                         Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(4)),
                         Retries = reader.GetInt32(5),

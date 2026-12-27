@@ -521,6 +521,82 @@ public sealed class ConsumerKeySequencersTests : TestBase
         _ReadWaiting(identity).Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_not_complete_before_a_concurrently_enqueued_unkeyed_message_finishes()
+    {
+        // given: many concurrent races between enqueueing unkeyed messages and StopAsync on an existing sequencer
+        const int rounds = 1_500;
+        const byte concurrency = 4;
+        for (var round = 0; round < rounds; round++)
+        {
+            var finished = new ConcurrentDictionary<SequencedWork, bool>(ReferenceEqualityComparer.Instance);
+            var observedCompletedDuringRun = 0;
+            ConsumerKeySequencers? sut = null;
+            sut = _CreateSut(async work =>
+            {
+                await Task.Yield();
+                if (sut!.Completion.IsCompleted)
+                {
+                    Volatile.Write(ref observedCompletedDuringRun, 1);
+                }
+
+                finished[work] = true;
+            });
+
+            // Warm the sequencer so StopAsync contends on the same sequencer.Sync lock as EnqueueAsync.
+            (await sut.EnqueueAsync(_Work("warm", key: null, concurrency), AbortToken)).Should().BeTrue();
+            await sut.WhenIdleAsync().Bounded();
+
+            var works = Enumerable
+                .Range(0, concurrency)
+                .Select(i => _Work($"u-{round}-{i}", key: null, concurrency))
+                .ToArray();
+            using var gate = new ManualResetEventSlim(initialState: false);
+
+            var enqueueTasks = works
+                .Select(work =>
+                    Task.Run(async () =>
+                    {
+                        gate.Wait(AbortToken);
+                        return await sut.EnqueueAsync(work, AbortToken);
+                    })
+                )
+                .ToArray();
+            var stopTask = Task.Run(async () =>
+            {
+                gate.Wait(AbortToken);
+                return await sut.StopAsync();
+            });
+
+            gate.Set();
+
+            var enqueued = await Task.WhenAll(enqueueTasks).Bounded();
+            var unstarted = await stopTask.Bounded();
+            await sut.Completion.Bounded();
+
+            // then: every message either finished before Completion, was returned unstarted, or was refused
+            Volatile
+                .Read(ref observedCompletedDuringRun)
+                .Should()
+                .Be(0, $"round {round}: Completion resolved while a runner was still executing");
+
+            for (var i = 0; i < works.Length; i++)
+            {
+                var handedBack = unstarted.Contains(works[i]);
+                var ran = finished.ContainsKey(works[i]);
+                if (!enqueued[i] || handedBack)
+                {
+                    ran.Should().BeFalse($"round {round}: a refused or returned message must not run");
+                }
+                else
+                {
+                    ran.Should()
+                        .BeTrue($"round {round}: an accepted unkeyed message must finish before Completion resolves");
+                }
+            }
+        }
+    }
+
     private ConsumerKeySequencers _CreateSut(Func<SequencedWork, Task>? run = null)
     {
         return new ConsumerKeySequencers(

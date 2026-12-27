@@ -113,7 +113,7 @@ internal sealed partial class RelationalDataStorage
                 {
                     bind(command);
                     _dialect.AddParameter(command, "PageSize", SqlColumnType.Int32, pageSize);
-                    _dialect.AddParameter(command, "Offset", SqlColumnType.Int32, checked(page * pageSize));
+                    _dialect.AddParameter(command, "Offset", SqlColumnType.Int64, (long)page * pageSize);
                 },
                 static async (reader, ct) =>
                 {
@@ -179,7 +179,7 @@ internal sealed partial class RelationalDataStorage
 
         if (!string.IsNullOrWhiteSpace(query.MessageName))
         {
-            where += $" AND {_t.Name}=@Name";
+            where += RelationalMessageFilter.ExactText(_t.Name, "Name");
         }
 
         if (query.Lane is not null)
@@ -207,12 +207,17 @@ internal sealed partial class RelationalDataStorage
             _BindVersion(command);
             if (!string.IsNullOrWhiteSpace(query.MessageName))
             {
-                _dialect.AddParameter(command, "Name", _NameType, query.MessageName);
+                RelationalMessageFilter.BindExactText(_dialect, command, "Name", query.MessageName, _NameType);
             }
 
             if (query.Lane is { } lane)
             {
-                _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, (short)lane);
+                _dialect.AddParameter(
+                    command,
+                    "IntentType",
+                    SqlColumnType.Int16,
+                    MessageLaneCompatibility.ToPersistedValue(lane)
+                );
             }
 
             if (query.DueFrom is { } dueFrom)
@@ -273,6 +278,7 @@ internal sealed partial class RelationalDataStorage
     )
     {
         request.Validate();
+        _EnsureOperatorLedger("a scheduled-delivery");
 
         var (result, row) = await SqlAutonomousTransaction
             .RunAsync(

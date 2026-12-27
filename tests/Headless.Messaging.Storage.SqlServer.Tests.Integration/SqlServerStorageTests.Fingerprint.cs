@@ -14,8 +14,8 @@ public partial class SqlServerStorageTests
     )
     {
         var sql = published
-            ? "SELECT CAST(NULL AS nvarchar(200)) AS ConsumerIdentity,ExceptionInfo,FailureFingerprint FROM headless.MessagingPublished WHERE Id=@Id;"
-            : "SELECT ConsumerIdentity,ExceptionInfo,FailureFingerprint FROM headless.MessagingReceived WHERE Id=@Id;";
+            ? "SELECT CAST(NULL AS nvarchar(200)) AS ConsumerIdentity,ExceptionInfo,FailureFingerprint,StatusName FROM headless.MessagingPublished WHERE Id=@Id;"
+            : "SELECT ConsumerIdentity,ExceptionInfo,FailureFingerprint,StatusName FROM headless.MessagingReceived WHERE Id=@Id;";
         await using var connection = new SqlConnection(fixture.ConnectionString);
 
         var rows = await connection.QueryAsync<PersistedFailure>(
@@ -33,7 +33,7 @@ public partial class SqlServerStorageTests
         await using var connection = new SqlConnection(fixture.ConnectionString);
         var rows = await connection.QueryAsync<PersistedFailure>(
             new CommandDefinition(
-                "SELECT ConsumerIdentity,ExceptionInfo,FailureFingerprint FROM headless.MessagingReceived WHERE MessageId=@MessageId;",
+                "SELECT ConsumerIdentity,ExceptionInfo,FailureFingerprint,StatusName FROM headless.MessagingReceived WHERE MessageId=@MessageId;",
                 new { MessageId = messageId },
                 cancellationToken: cancellationToken
             )
@@ -45,6 +45,7 @@ public partial class SqlServerStorageTests
     protected override async Task CorruptStoredContentAsync(
         bool published,
         Guid storageId,
+        string content,
         CancellationToken cancellationToken
     )
     {
@@ -52,16 +53,24 @@ public partial class SqlServerStorageTests
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.ExecuteAsync(
             new CommandDefinition(
-                $"UPDATE headless.{table} SET Content=N'not-json' WHERE Id=@Id;",
-                new { Id = storageId },
+                $"UPDATE headless.{table} SET Content=@Content WHERE Id=@Id;",
+                new { Id = storageId, Content = content },
                 cancellationToken: cancellationToken
             )
         );
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public override Task should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(bool published) =>
-        base.should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(published);
+    [InlineData(true, "not-json")]
+    [InlineData(false, "not-json")]
+    [InlineData(true, "null")]
+    [InlineData(false, "null")]
+    public override Task should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(
+        bool published,
+        string corruptedContent
+    ) => base.should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(published, corruptedContent);
+
+    [Fact]
+    public override Task should_mark_null_envelope_as_poison_and_return_healthy_row_on_delayed_claim() =>
+        base.should_mark_null_envelope_as_poison_and_return_healthy_row_on_delayed_claim();
 }

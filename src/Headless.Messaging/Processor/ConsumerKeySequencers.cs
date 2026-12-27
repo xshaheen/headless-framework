@@ -156,7 +156,6 @@ internal sealed class ConsumerKeySequencers
 
         await sequencer.Room.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        KeyQueue? start = null;
         lock (sequencer.Sync)
         {
             if (_stopped)
@@ -185,18 +184,16 @@ internal sealed class ConsumerKeySequencers
             if (sequencer.Running < sequencer.Concurrency)
             {
                 sequencer.Running++;
-                start = queue;
+                // Count the runner before releasing sequencer.Sync so a concurrent StopAsync cannot see _running == 0
+                // and complete Completion while this runner has not yet started. Lock order is always sequencer.Sync
+                // then _sync; neither StopAsync nor _RunAsync ever takes sequencer.Sync while holding _sync.
+                _StartRunner(sequencer, queue);
             }
             else
             {
                 sequencer.Ready.Enqueue(queue);
                 _waiting.Add(work.Waiting);
             }
-        }
-
-        if (start is not null)
-        {
-            _StartRunner(sequencer, start);
         }
 
         return true;

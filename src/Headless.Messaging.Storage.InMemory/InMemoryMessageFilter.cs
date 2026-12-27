@@ -9,11 +9,22 @@ namespace Headless.Messaging.Storage.InMemory;
 /// The in-memory form of a <see cref="MessageListQuery"/>'s filters, shared by the list, the capped count, and an
 /// Operation's scope read. Text compares ordinally, as the relational stores compare it byte for byte, except the
 /// content search, which ignores case as the relational stores' <c>LIKE</c> does. A correlation id is ordinal too, and
-/// a row whose id is too long for the relational stores' column is as unfindable here as there.
+/// a row whose id cannot be stored in the relational stores' column is as unfindable here as there.
 /// </summary>
 internal static class InMemoryMessageFilter
 {
     public static bool IsRecognizedLane(MessageLane lane) => lane is MessageLane.Bus or MessageLane.Queue;
+
+    /// <summary>
+    /// Refuses a lane the relational stores refuse. Call it once before the rows, so that an empty store answers the same.
+    /// </summary>
+    public static void Validate(MessageListQuery query)
+    {
+        if (query.Lane is { } lane)
+        {
+            _ = MessageLaneCompatibility.ToPersistedValue(lane);
+        }
+    }
 
     public static bool Matches(MemoryMessage message, MessageListQuery query)
     {
