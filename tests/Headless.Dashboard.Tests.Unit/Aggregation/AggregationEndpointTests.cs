@@ -1630,42 +1630,54 @@ public sealed class AggregationEndpointTests : TestBase
     {
         using var release = new ManualResetEventSlim(initialState: false);
         var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _diagA.Attention = token =>
+        var slowExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fastCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Attention = _ =>
         {
-            var registration = token.Register(
-                static state => ThreadPool.QueueUserWorkItem(static r => ((ManualResetEventSlim)r!).Set(), state),
-                release
-            );
+            slowStarted.TrySetResult();
             try
             {
-                slowStarted.TrySetResult();
                 release.Wait(AbortToken);
             }
             finally
             {
-                registration.Dispose();
+                slowExited.TrySetResult();
             }
 
             return _Items(_Item("a-1", count: 1));
         };
+        _diagB.Attention = _ =>
+        {
+            fastCalled.TrySetResult();
+            return _Items(_Item("b-1", count: 2));
+        };
 
-        await using var app = await _StartAsync(withDiagB: false);
+        await using var app = await _StartAsync();
         using var client = app.GetTestClient();
 
         try
         {
             var pending = client.GetAsync("/dash/api/needs-you", AbortToken);
-            await slowStarted.Task.WaitAsync(AbortToken);
+            await Task.WhenAll(slowStarted.Task, fastCalled.Task).WaitAsync(AbortToken);
+            // Wait until diag-b finishes and disposes its timeout timer so only diag-a's timer remains active.
+            await _time.WaitForActiveTimersAsync(1, AbortToken);
             _time.Advance(TimeSpan.FromSeconds(2));
             using var response = await pending;
 
             response.StatusCode.Should().Be(HttpStatusCode.OK);
             var body = await _ReadAsync(response);
             _ModuleSection(body, "diag-a").GetProperty("stale").GetBoolean().Should().BeTrue();
+            var healthy = _ModuleSection(body, "diag-b");
+            healthy.GetProperty("stale").GetBoolean().Should().BeFalse();
+            healthy.GetProperty("items")[0].GetProperty("id").GetString().Should().Be("b-1");
         }
         finally
         {
             release.Set();
+            if (slowStarted.Task.IsCompleted)
+            {
+                await slowExited.Task.WaitAsync(AbortToken);
+            }
         }
     }
 
@@ -1674,14 +1686,19 @@ public sealed class AggregationEndpointTests : TestBase
     {
         using var release = new ManualResetEventSlim(initialState: false);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _diagA.Payload = (_, token) =>
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Payload = (_, _) =>
         {
-            using var registration = token.Register(
-                static state => ThreadPool.QueueUserWorkItem(static r => ((ManualResetEventSlim)r!).Set(), state),
-                release
-            );
             started.TrySetResult();
-            release.Wait(AbortToken);
+            try
+            {
+                release.Wait(AbortToken);
+            }
+            finally
+            {
+                exited.TrySetResult();
+            }
+
             return Task.FromResult<DashboardPayload?>(
                 new DashboardPayload { Content = "late", ContentType = "text/plain" }
             );
@@ -1702,6 +1719,10 @@ public sealed class AggregationEndpointTests : TestBase
         finally
         {
             release.Set();
+            if (started.Task.IsCompleted)
+            {
+                await exited.Task.WaitAsync(AbortToken);
+            }
         }
     }
 
