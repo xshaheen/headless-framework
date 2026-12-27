@@ -25,6 +25,8 @@ public sealed class InMemoryTabularFixture : ITabularImportFixture
         services.AddSingleton<TimeProvider>(TimeProvider);
     }
 
+    public Task ResetAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task AdvanceStoreClockAsync(
         string tenantId,
         string importId,

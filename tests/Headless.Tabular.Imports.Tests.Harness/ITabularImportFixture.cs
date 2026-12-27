@@ -13,6 +13,9 @@ public interface ITabularImportFixture
 
     void ConfigureTabular(HeadlessTabularImportsSetupBuilder setup);
 
+    /// <summary>Clears ledger rows left by earlier tests sharing the fixture's store.</summary>
+    Task ResetAsync(CancellationToken cancellationToken);
+
     /// <summary>Advances the store's notion of time so expiry and lease deadlines elapse without real waits.</summary>
     Task AdvanceStoreClockAsync(string tenantId, string importId, TimeSpan by, CancellationToken cancellationToken);
 

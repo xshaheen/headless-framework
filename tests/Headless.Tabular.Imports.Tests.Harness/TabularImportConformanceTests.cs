@@ -1129,6 +1129,8 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             await new SchemaRunner(contributions).ApplyAsync(AbortToken);
         }
 
+        await Fixture.ResetAsync(AbortToken);
+
         return (sp, blobs, state);
     }
 

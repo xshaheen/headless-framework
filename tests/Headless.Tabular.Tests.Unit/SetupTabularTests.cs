@@ -37,6 +37,7 @@ public sealed class SetupTabularTests : TestBase
         {
             o.Limits.MaxRows = 0;
             o.Limits.Zip.MaxEntries = 0;
+            o.Limits.Zip.MaxCentralDirectoryBytes = 0;
         });
         await using var provider = services.BuildServiceProvider();
 
@@ -45,6 +46,7 @@ public sealed class SetupTabularTests : TestBase
         var ex = act.Should().Throw<OptionsValidationException>().Which;
         ex.Message.Should().Contain("Limits.MaxRows");
         ex.Message.Should().Contain("Limits.Zip.MaxEntries");
+        ex.Message.Should().Contain("Limits.Zip.MaxCentralDirectoryBytes");
     }
 
     [Fact]
@@ -84,6 +86,7 @@ public sealed class SetupTabularTests : TestBase
             new() { MaxColumns = 16_385 },
             new() { MaxRecordLength = 0 },
             new() { Zip = new TabularZipLimitsOptions { MaxEntries = 0 } },
+            new() { Zip = new TabularZipLimitsOptions { MaxCentralDirectoryBytes = 0 } },
             new() { Zip = new TabularZipLimitsOptions { MaxUncompressedBytes = 0 } },
             new() { Zip = new TabularZipLimitsOptions { MaxCompressionRatio = double.NaN } },
             new() { Zip = new TabularZipLimitsOptions { MaxCompressionRatio = double.PositiveInfinity } },

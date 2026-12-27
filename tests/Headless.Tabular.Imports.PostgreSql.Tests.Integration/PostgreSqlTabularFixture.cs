@@ -18,6 +18,7 @@ public sealed class PostgreSqlTabularFixture
         ITabularImportFixture
 {
     private const string _Table = $"\"{HeadlessStorageDefaults.Schema}\".tabular_import_runs";
+    private const string _RowResultsTable = $"\"{HeadlessStorageDefaults.Schema}\".tabular_import_row_results";
 
     private string PooledConnectionString =>
         new NpgsqlConnectionStringBuilder(ConnectionString) { MaxPoolSize = 30 }.ToString();
@@ -27,6 +28,14 @@ public sealed class PostgreSqlTabularFixture
     public void ConfigureTabular(HeadlessTabularImportsSetupBuilder setup)
     {
         setup.UsePostgreSql(PooledConnectionString);
+    }
+
+    public async Task ResetAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand($"TRUNCATE TABLE {_RowResultsTable}, {_Table};", connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task AdvanceStoreClockAsync(
