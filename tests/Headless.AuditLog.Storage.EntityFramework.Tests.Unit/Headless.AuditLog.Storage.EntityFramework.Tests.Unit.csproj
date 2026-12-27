@@ -11,4 +11,7 @@
     <ProjectReference Include="..\..\src\Headless.AuditLog.Storage.EntityFramework\Headless.AuditLog.Storage.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\SqliteFileBeingRead.cs" Link="SqliteFileBeingRead.cs" />
+  </ItemGroup>
 </Project>

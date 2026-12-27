@@ -13,5 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\CommandTimeoutInterceptor.cs" Link="CommandTimeoutInterceptor.cs" />
+    <Compile Include="..\SqliteFileBeingRead.cs" Link="SqliteFileBeingRead.cs" />
   </ItemGroup>
 </Project>

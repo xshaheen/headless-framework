@@ -597,6 +597,8 @@ modelBuilder.Entity<AuditLogEntry>().HasKey(e => e.Id);
 
 Then add a migration that creates the audit table, as for any entity.
 
+On SQLite, also run `PRAGMA journal_mode=WAL;` once on the database file. In WAL mode, `IAuditLogWriter<TContext>.WriteAsync` waits only for other writers. Without it, the call also waits for every read in progress on the file, so every call you make inside an `await foreach` over a query on that file fails. When a wait exceeds the connection's `Default Timeout` (30 seconds), the call throws `SqliteException` and stores nothing. See [sql.md](sql.md#sqlite-in-the-kit) for the trade-offs of WAL mode, and for your own `SaveChangesAsync` calls that write one row, which can lose that row without it.
+
 `ConfigureHeadlessAuditLog` maps `CorrelationId` with a 200-character limit. When your existing audit table has the earlier 128-character column, run `dotnet ef migrations add WidenAuditLogCorrelationId` and apply it before the new build writes. The scaffolded `AlterColumn` widens the column. On SQL Server, check that the generated SQL drops the `IX_{table}_Correlation` index before the `AlterColumn` and recreates it after, because SQL Server refuses to alter a column an index keys on. Until the migration runs, a correlation id longer than 128 characters fails the save.
 
 **Verify:** `dotnet app.dll check` fails with a message naming `modelBuilder.ConfigureHeadlessAuditLog(this)` when the call is missing. In an integration test, save a change to an audited entity and assert that `IReadAuditLog<AppDbContext>.QueryAsync(new AuditLogQuery { Action = "entity.updated" })` returns the entry, with sensitive values as `"***"`.
