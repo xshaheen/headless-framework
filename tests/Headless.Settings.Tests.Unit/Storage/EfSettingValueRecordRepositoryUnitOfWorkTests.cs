@@ -669,6 +669,29 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         updated!.Value.Should().Be("dark");
         updated.CreatedAt.Should().Be(t0);
         updated.UpdatedAt.Should().Be(t1);
+
+        // when updating through SaveIfVersionAsync with a detached record whose CreatedAt is default
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        var t2 = _clock.GetUtcNow();
+        var version = await _VersionAsync(["App.Theme"]);
+        var versionedDetached = new SettingValueRecord(record.Id, "App.Theme", "high-contrast", "Tenant", "t1");
+        await Repository.SaveIfVersionAsync(
+            ["App.Theme"],
+            "Tenant",
+            "t1",
+            version,
+            [],
+            [versionedDetached],
+            [],
+            AbortToken
+        );
+        var versionedUpdated = await Repository.FindAsync("App.Theme", "Tenant", "t1", AbortToken);
+
+        // then SaveIfVersionAsync also preserves CreatedAt and stamps UpdatedAt
+        versionedUpdated.Should().NotBeNull();
+        versionedUpdated!.Value.Should().Be("high-contrast");
+        versionedUpdated.CreatedAt.Should().Be(t0);
+        versionedUpdated.UpdatedAt.Should().Be(t2);
     }
 
     [Theory]

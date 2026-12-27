@@ -570,6 +570,57 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
     }
 
+    [Fact]
+    public async Task should_not_mix_tenant_and_edition_claims_across_different_authenticated_identities()
+    {
+        // given authenticated identity 1 matches current tenant (no edition) while authenticated identity 2 belongs to another tenant ("pro")
+        var crossTenantPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, _Tenant)], authenticationType: "test"),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, "tenant-other"), new Claim(UserClaimTypes.EditionId, "pro")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(crossTenantPrincipal);
+        _resolver.GetEditionIdAsync(_Tenant, AbortToken).Returns("basic");
+        var sut = _CreateManager(_resolver);
+
+        using var scope = _currentTenant.Change(_Tenant);
+        var crossTenantResult = await sut.GetAsync(_Feature, cancellationToken: AbortToken);
+
+        // then tenant-other's "pro" edition is never leaked to _Tenant; the resolver supplies _Tenant's real edition
+        crossTenantResult.Value.Should().Be("10");
+        await _resolver.Received(1).GetEditionIdAsync(_Tenant, AbortToken);
+
+        // given identity 1 belongs to another tenant while identity 2 matches _Tenant with "pro"
+        var secondMatchesPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, "tenant-other")], authenticationType: "test"),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, _Tenant), new Claim(UserClaimTypes.EditionId, "pro")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(secondMatchesPrincipal);
+        var noResolverSut = _CreateManager(editionResolver: null);
+        var secondMatchResult = await noResolverSut.GetAsync(_Feature, cancellationToken: AbortToken);
+
+        // then identity 2's matching edition is used
+        secondMatchResult.Value.Should().Be("50");
+        secondMatchResult.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+
+        // given identity 1 matches _Tenant (no edition) and identity 2 is an unscoped enrichment identity carrying "pro"
+        var enrichedPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, _Tenant)], authenticationType: "test"),
+            new ClaimsIdentity([new Claim(UserClaimTypes.EditionId, "pro")], authenticationType: "enrichment"),
+        ]);
+        _principalAccessor.Principal.Returns(enrichedPrincipal);
+        var enrichedResult = await noResolverSut.GetAsync(_Feature, cancellationToken: AbortToken);
+
+        // then the unscoped authenticated enrichment identity supplies the edition when no tenant conflicts
+        enrichedResult.Value.Should().Be("50");
+        enrichedResult.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+    }
+
     private FeatureManager _CreateManager(
         ITenantEditionResolver? editionResolver,
         IFeatureValueStore? store = null,

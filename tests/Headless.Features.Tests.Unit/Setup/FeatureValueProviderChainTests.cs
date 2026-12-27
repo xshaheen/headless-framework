@@ -133,6 +133,31 @@ public sealed class FeatureValueProviderChainTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*cycle*");
     }
 
+    [Fact]
+    public void should_preserve_sibling_registration_order_when_siblings_span_before_and_after_their_anchor()
+    {
+        // given two siblings targeting the same pending anchor, registered before and after that anchor
+        var services = new ServiceCollection();
+        services.AddFeatureValueProviderBelow<TierFeatureValueProvider, PlanFeatureValueProvider>();
+        services.AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>();
+        services.AddFeatureValueProviderBelow<UnregisteredFeatureValueProvider, PlanFeatureValueProvider>();
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // then the later sibling (Unregistered) lands directly below Plan, above the earlier sibling (Tier)
+        _ValueProviders(serviceProvider)
+            .Should()
+            .Equal(
+                typeof(DefaultValueFeatureValueProvider),
+                typeof(EditionFeatureValueProvider),
+                typeof(TierFeatureValueProvider),
+                typeof(UnregisteredFeatureValueProvider),
+                typeof(PlanFeatureValueProvider),
+                typeof(TenantFeatureValueProvider)
+            );
+    }
+
     private static List<Type> _ValueProviders(IServiceProvider serviceProvider)
     {
         return

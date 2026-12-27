@@ -64,7 +64,7 @@ public sealed record PermissionGrantCacheItem
 
         var span = cacheKey.AsSpan(_Prefix.Length);
 
-        if (!_TrySkipSegment(ref span, ":k") || !_TrySkipSegment(ref span, ",n"))
+        if (!_TrySkipSegment(ref span, ":k", allowNull: false) || !_TrySkipSegment(ref span, ",n", allowNull: true))
         {
             return null;
         }
@@ -84,9 +84,9 @@ public sealed record PermissionGrantCacheItem
         return remainder.Length == nameLength ? remainder.ToString() : null;
     }
 
-    private static bool _TrySkipSegment(ref ReadOnlySpan<char> span, ReadOnlySpan<char> delimiter)
+    private static bool _TrySkipSegment(ref ReadOnlySpan<char> span, ReadOnlySpan<char> delimiter, bool allowNull)
     {
-        if (span.StartsWith('-'))
+        if (allowNull && span.StartsWith('-'))
         {
             span = span[1..];
         }

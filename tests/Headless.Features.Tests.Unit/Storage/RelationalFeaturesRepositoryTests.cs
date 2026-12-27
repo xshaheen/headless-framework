@@ -94,6 +94,24 @@ public sealed class RelationalFeaturesRepositoryTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_not_translate_commit_fault_into_operation_canceled_exception()
+    {
+        // given a cancelled token where the failure happens during CommitAsync (outcome is unknown)
+        using var cts = new CancellationTokenSource();
+        var dialect = _CreateDialect(() => new FakeDbConnection(failOnCommit: true, commitCancelSource: cts));
+        var tables = new RelationalFeaturesTables(dialect, new FeaturesStorageOptions());
+        var options = new TestRelationalFeaturesOptions { ConnectionString = "test" };
+        var defRepo = new RelationalFeatureDefinitionRecordRepository(tables, options);
+        var group = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "ReportsGroup", "Reports");
+
+        // when
+        var act = () => defRepo.SaveAsync([group], [], [], [], [], [], cts.Token);
+
+        // then CommitAsync fault stays untranslated
+        await act.Should().ThrowAsync<SimulatedSqlCancelException>();
+    }
+
     private static ISqlDialect _CreateDialect(Func<DbConnection> createConnection)
     {
         var dialect = Substitute.For<ISqlDialect>();
@@ -115,7 +133,12 @@ public sealed class RelationalFeaturesRepositoryTests : TestBase
 
     private sealed class SimulatedSqlCancelException() : DbException("Operation cancelled by user.");
 
-    private sealed class FakeDbConnection(bool failOnCancel = false, int nonQueryResult = 1) : DbConnection
+    private sealed class FakeDbConnection(
+        bool failOnCancel = false,
+        int nonQueryResult = 1,
+        bool failOnCommit = false,
+        CancellationTokenSource? commitCancelSource = null
+    ) : DbConnection
     {
         private ConnectionState _state = ConnectionState.Closed;
 
@@ -139,22 +162,39 @@ public sealed class RelationalFeaturesRepositoryTests : TestBase
         }
 
         protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
-            new FakeDbTransaction(this);
+            new FakeDbTransaction(this, failOnCommit, commitCancelSource);
 
         protected override ValueTask<DbTransaction> BeginDbTransactionAsync(
             IsolationLevel isolationLevel,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult<DbTransaction>(new FakeDbTransaction(this));
+        ) => ValueTask.FromResult<DbTransaction>(new FakeDbTransaction(this, failOnCommit, commitCancelSource));
 
         protected override DbCommand CreateDbCommand() => new FakeDbCommand(this, failOnCancel, nonQueryResult);
     }
 
-    private sealed class FakeDbTransaction(DbConnection connection) : DbTransaction
+    private sealed class FakeDbTransaction(
+        DbConnection connection,
+        bool failOnCommit,
+        CancellationTokenSource? commitCancelSource
+    ) : DbTransaction
     {
         public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
         protected override DbConnection DbConnection => connection;
 
         public override void Commit() { }
+
+        public override async Task CommitAsync(CancellationToken cancellationToken = default)
+        {
+            if (failOnCommit)
+            {
+                if (commitCancelSource is not null)
+                {
+                    await commitCancelSource.CancelAsync().ConfigureAwait(false);
+                }
+
+                throw new SimulatedSqlCancelException();
+            }
+        }
 
         public override void Rollback() { }
     }

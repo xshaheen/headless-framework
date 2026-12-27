@@ -226,7 +226,6 @@ public static class SetupFeatures
                     providers.Remove(provider);
                     providers.Insert(providers.IndexOf(higher), provider);
                     pending.RemoveAt(i);
-                    pendingProviders.Remove(provider);
                     progressed = true;
                 }
 

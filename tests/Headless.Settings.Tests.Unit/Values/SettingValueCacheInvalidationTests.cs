@@ -183,6 +183,7 @@ public sealed class SettingValueCacheInvalidationTests : TestBase
         SettingValueCacheItem.GetSettingNameFromCacheKey(first).Should().Be("Y");
         SettingValueCacheItem.GetSettingNameFromCacheKey(second).Should().Be("X,name:Y");
         SettingValueCacheItem.GetSettingNameFromCacheKey("invalid").Should().BeNull();
+        SettingValueCacheItem.GetSettingNameFromCacheKey("settings:p-:k-,n3:foo").Should().BeNull();
     }
 
     private static string _CacheKey(string name)

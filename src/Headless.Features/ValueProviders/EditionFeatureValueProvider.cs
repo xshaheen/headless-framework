@@ -114,9 +114,9 @@ public sealed class EditionFeatureValueProvider(
             && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))
         )
         {
-            string? authenticatedTenant = null;
-            string? authenticatedEdition = null;
-            var hasAuthenticatedIdentity = false;
+            string? matchedEdition = null;
+            string? unscopedEdition = null;
+            var hasConflictingTenant = false;
 
             foreach (var identity in principal.Identities)
             {
@@ -125,21 +125,23 @@ public sealed class EditionFeatureValueProvider(
                     continue;
                 }
 
-                hasAuthenticatedIdentity = true;
-                authenticatedTenant ??= identity.GetTenantId();
-                authenticatedEdition ??= identity.GetEditionId();
+                var identityTenant = identity.GetTenantId();
+
+                if (identityTenant is null)
+                {
+                    unscopedEdition ??= identity.GetEditionId();
+                }
+                else if (string.Equals(identityTenant, tenantId, StringComparison.Ordinal))
+                {
+                    matchedEdition ??= identity.GetEditionId();
+                }
+                else
+                {
+                    hasConflictingTenant = true;
+                }
             }
 
-            if (
-                hasAuthenticatedIdentity
-                && (
-                    authenticatedTenant is null
-                    || string.Equals(authenticatedTenant, tenantId, StringComparison.Ordinal)
-                )
-            )
-            {
-                editionId = authenticatedEdition;
-            }
+            editionId = matchedEdition ?? (hasConflictingTenant ? null : unscopedEdition);
         }
 
         return editionId is not null || tenantId is null || editionResolver is null;

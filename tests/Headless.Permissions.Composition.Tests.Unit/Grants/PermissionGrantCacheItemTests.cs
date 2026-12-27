@@ -64,5 +64,6 @@ public sealed class PermissionGrantCacheItemTests : TestBase
 
         // then
         permissionName.Should().BeNull();
+        PermissionGrantCacheItem.GetPermissionNameFormCacheKeyOrDefault("permissions:p-:k-,n3:foo").Should().BeNull();
     }
 }

@@ -650,6 +650,29 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         updated!.Value.Should().Be("true");
         updated.CreatedAt.Should().Be(t0);
         updated.UpdatedAt.Should().Be(t1);
+
+        // when updating through SaveIfVersionAsync with a detached record whose CreatedAt is default
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        var t2 = _clock.GetUtcNow();
+        var version = await _VersionAsync(["Reports"]);
+        var versionedDetached = new FeatureValueRecord(record.Id, "Reports", "false", "Tenant", "t1");
+        await Repository.SaveIfVersionAsync(
+            ["Reports"],
+            "Tenant",
+            "t1",
+            version,
+            [],
+            [versionedDetached],
+            [],
+            AbortToken
+        );
+        var versionedUpdated = await Repository.FindAsync("Reports", "Tenant", "t1", AbortToken);
+
+        // then SaveIfVersionAsync also preserves CreatedAt and stamps UpdatedAt
+        versionedUpdated.Should().NotBeNull();
+        versionedUpdated!.Value.Should().Be("false");
+        versionedUpdated.CreatedAt.Should().Be(t0);
+        versionedUpdated.UpdatedAt.Should().Be(t2);
     }
 
     [Theory]

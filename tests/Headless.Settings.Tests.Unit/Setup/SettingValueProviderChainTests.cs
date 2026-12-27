@@ -172,6 +172,33 @@ public sealed class SettingValueProviderChainTests : TestBase
     }
 
     [Fact]
+    public void should_preserve_sibling_registration_order_when_siblings_span_before_and_after_their_anchor()
+    {
+        // given two siblings targeting the same pending anchor, registered before and after that anchor
+        var services = new ServiceCollection();
+        services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
+        services.AddSettingValueProviderBelow<AccountSettingValueProvider, GlobalSettingValueProvider>();
+        services.AddSettingValueProviderBelow<UnregisteredSettingValueProvider, AccountSettingValueProvider>();
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // then the later sibling (Unregistered) lands directly below Account, above the earlier sibling (Workspace)
+        _ValueProviders(serviceProvider)
+            .Should()
+            .Equal(
+                typeof(DefaultValueSettingValueProvider),
+                typeof(ConfigurationSettingValueProvider),
+                typeof(WorkspaceSettingValueProvider),
+                typeof(UnregisteredSettingValueProvider),
+                typeof(AccountSettingValueProvider),
+                typeof(GlobalSettingValueProvider),
+                typeof(TenantSettingValueProvider),
+                typeof(UserSettingValueProvider)
+            );
+    }
+
+    [Fact]
     public async Task should_fall_back_through_the_inserted_provider_to_lower_providers()
     {
         // given an Account provider below User, a stored global value, and an account value for one account only
