@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Fencing;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
@@ -114,6 +116,98 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);
         (await inspector.GetByIdAsync(rolledBackSendId, AbortToken)).Should().BeNull();
         (await _CountOutboxMessagesAsync(publishedTable, rolledBackSendId)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_seek_filtered_retention_index_and_avoid_deadlocks_under_rcsi_off_concurrent_callbacks()
+    {
+        await using var provider = await BuildServicesAsync(setup =>
+            setup.ConfigureOptions(o =>
+            {
+                o.Retention.Window = TimeSpan.FromDays(7);
+                o.Retention.BatchSize = 50;
+                o.Retention.MaxBatchesPerRun = 5;
+            })
+        );
+
+        var store = provider.GetRequiredService<INotificationLedgerInspector>();
+        _ = store;
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // Verify RCSI is OFF (SQL Server default) for this database.
+        await using (
+            var rcsiCmd = new SqlCommand(
+                "SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME();",
+                connection
+            )
+        )
+        {
+            Convert
+                .ToBoolean(await rcsiCmd.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture)
+                .Should()
+                .BeFalse();
+        }
+
+        // Verify FORCESEEK hits IX_NotificationSends_Retention.
+        var table = $"[{HeadlessStorageDefaults.Schema}].[NotificationSends]";
+        var sent = (short)NotificationSendStatus.Sent;
+        var failed = (short)NotificationSendStatus.Failed;
+        var unknown = (short)NotificationSendStatus.Unknown;
+        var denied = (short)NotificationSendStatus.Denied;
+        var active = (short)RowLeaseState.Active;
+
+        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        {
+            await xmlOn.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        string? planXml = null;
+        try
+        {
+            await using var query = new SqlCommand(
+                $"""
+                DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+                WITH doomed AS (
+                    SELECT TOP (50) *
+                    FROM {table} WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
+                    WHERE [SendStatus] IN ({sent}, {failed}, {unknown}, {denied})
+                      AND [LeaseState] <> {active}
+                      AND [UpdatedAt] <= DATEADD(day, -7, @now)
+                )
+                DELETE FROM doomed;
+                """,
+                connection
+            );
+
+            await using var reader = await query.ExecuteReaderAsync(AbortToken);
+            do
+            {
+                while (await reader.ReadAsync(AbortToken))
+                {
+                    if (
+                        reader.FieldCount == 1
+                        && reader.GetValue(0) is string xml
+                        && xml.Contains("ShowPlanXML", StringComparison.Ordinal)
+                    )
+                    {
+                        planXml = xml;
+                    }
+                }
+            } while (await reader.NextResultAsync(AbortToken));
+        }
+        finally
+        {
+            await using var xmlOff = new SqlCommand("SET STATISTICS XML OFF;", connection);
+            await xmlOff.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        planXml.Should().NotBeNull();
+        planXml.Should().Contain("IX_NotificationSends_Retention").And.Contain("Index Seek");
+
+        // Concurrent callback updates on live rows + retention purge of aged rows under RCSI = OFF must not deadlock.
+        await RunConcurrentCallbacksAndPurgeAsync(provider);
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

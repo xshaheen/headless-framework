@@ -15,6 +15,7 @@ internal static class PostgreSqlNotificationsSchemaContribution
 {
     public const string StepVersion = "1";
     public const string SendContextStepVersion = "2";
+    public const string RetentionIndexStepVersion = "3";
 
     public static SchemaContribution Create(
         RelationalNotificationsOptions options,
@@ -27,7 +28,10 @@ internal static class PostgreSqlNotificationsSchemaContribution
         var active = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Active);
         var revoked = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var pending = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Pending);
+        var sent = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Sent);
         var retrying = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Retrying);
+        var failed = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Failed);
+        var unknown = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Unknown);
         var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
@@ -110,6 +114,12 @@ internal static class PostgreSqlNotificationsSchemaContribution
                 ADD COLUMN IF NOT EXISTS {t.IsCritical} boolean NOT NULL DEFAULT false;
             """;
 
+        var retentionIndexSql = $"""
+            CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_Retention")}
+                ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                WHERE {t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active};
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -126,6 +136,11 @@ internal static class PostgreSqlNotificationsSchemaContribution
                     SendContextStepVersion,
                     "Add the sender name and critical flag a send reads from its row.",
                     sendContextSql
+                ),
+                new SchemaStep(
+                    RetentionIndexStepVersion,
+                    "Create the filtered retention index on terminal notification sends.",
+                    retentionIndexSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
