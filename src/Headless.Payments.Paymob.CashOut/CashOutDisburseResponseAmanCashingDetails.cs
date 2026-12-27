@@ -24,4 +24,10 @@ public sealed record CashOutDisburseResponseAmanCashingDetails
     // set (not init): [JsonExtensionData] cannot bind through init-only metadata and fails deserialization
     [JsonExtensionData]
     public IDictionary<string, object?>? ExtensionData { get; set; }
+
+    // Redact the cash pickup billing reference and extension payload so formatting cannot expose them.
+    public override string ToString()
+    {
+        return $"{nameof(CashOutDisburseResponseAmanCashingDetails)} {{ BillingReference = [redacted], IsPaid = {IsPaid} }}";
+    }
 }

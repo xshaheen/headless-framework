@@ -310,6 +310,187 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
         await act.Should().ThrowAsync<ObjectDisposedException>();
     }
 
+    [Fact]
+    public async Task should_throw_object_disposed_even_when_token_was_cached_and_allow_idempotent_dispose()
+    {
+        // given - populate cache before disposing
+        var (options, monitor) = _CreateOptions();
+        var accessToken = CashOutTestData.Text(Faker);
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(options)))
+            .RespondWith(Response.Create().WithBody(_AuthJson(accessToken)));
+
+        var authenticator = _CreateAuthenticator(monitor);
+        (await authenticator.GetAccessTokenAsync(AbortToken)).IsSucceeded.Should().BeTrue();
+
+        // when
+        authenticator.Dispose();
+        authenticator.Dispose();
+
+        // then - fast path must not return the cached token after disposal
+        var getAct = () => authenticator.GetAccessTokenAsync(AbortToken).AsTask();
+        var refreshAct = () => authenticator.RefreshTokenAsync("refresh-token", AbortToken);
+        await getAct.Should().ThrowAsync<ObjectDisposedException>();
+        await refreshAct.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task should_expire_cached_token_on_monotonic_time_even_if_wall_clock_steps_backward()
+    {
+        // given
+        var (options, monitor) = _CreateOptions();
+        var timeProvider = new SkewingTimeProvider(_ClockStart);
+        var callCount = 0;
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(options)))
+            .RespondWith(Response.Create().WithBody(_ => _AuthJson($"token-{Interlocked.Increment(ref callCount)}")));
+
+        // when - monotonic time passes the 10-minute buffer while wall clock jumps backward
+        using var authenticator = _CreateAuthenticator(monitor, timeProvider);
+        var first = await authenticator.GetAccessTokenAsync(AbortToken);
+        timeProvider.AdvanceMonotonicAndStepWallClockBackward(TimeSpan.FromMinutes(11), TimeSpan.FromMinutes(30));
+        var second = await authenticator.GetAccessTokenAsync(AbortToken);
+
+        // then
+        callCount.Should().Be(2);
+        first.Value.Should().Be("token-1");
+        second.Value.Should().Be("token-2");
+    }
+
+    private sealed class SkewingTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = start;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void AdvanceMonotonicAndStepWallClockBackward(TimeSpan monotonicDelta, TimeSpan wallStepBack)
+        {
+            _timestamp += monotonicDelta.Ticks;
+            _utcNow -= wallStepBack;
+        }
+    }
+
+    [Theory]
+    [InlineData(300, 301)]
+    [InlineData(0, 0)]
+    public async Task should_honor_server_expires_in_when_shorter_than_token_refresh_buffer(
+        int expiresInSeconds,
+        int advanceSeconds
+    )
+    {
+        // given
+        var (options, monitor) = _CreateOptions();
+        var timeProvider = new FakeTimeProvider(_ClockStart);
+        var callCount = 0;
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(options)))
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(_ =>
+                        _AuthJson($"token-{Interlocked.Increment(ref callCount)}", expiresIn: expiresInSeconds)
+                    )
+            );
+
+        // when
+        using var authenticator = _CreateAuthenticator(monitor, timeProvider);
+        var first = await authenticator.GetAccessTokenAsync(AbortToken);
+        if (advanceSeconds > 0)
+        {
+            timeProvider.Advance(TimeSpan.FromSeconds(advanceSeconds));
+        }
+
+        var second = await authenticator.GetAccessTokenAsync(AbortToken);
+
+        // then
+        callCount.Should().Be(2);
+        first.Value.Should().Be("token-1");
+        second.Value.Should().Be("token-2");
+    }
+
+    [Theory]
+    [InlineData("""{"access_token":"","refresh_token":"r","scope":"s","token_type":"Bearer","expires_in":3600}""")]
+    [InlineData("""{"access_token":"   ","refresh_token":"r","scope":"s","token_type":"Bearer","expires_in":3600}""")]
+    [InlineData("""{"access_token":null,"refresh_token":"r","scope":"s","token_type":"Bearer","expires_in":3600}""")]
+    public async Task should_return_unknown_and_cache_nothing_when_access_token_is_blank_or_null(string responseBody)
+    {
+        // given
+        var (options, monitor) = _CreateOptions();
+        var callCount = 0;
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(options)))
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(_ =>
+                    {
+                        Interlocked.Increment(ref callCount);
+                        return responseBody;
+                    })
+            );
+
+        // when
+        using var authenticator = _CreateAuthenticator(monitor);
+        var first = await authenticator.GetAccessTokenAsync(AbortToken);
+        var second = await authenticator.GetAccessTokenAsync(AbortToken);
+
+        // then
+        first.IsUnknown.Should().BeTrue();
+        second.IsUnknown.Should().BeTrue();
+        callCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_cache_stale_token_when_options_change_during_in_flight_fetch()
+    {
+        // given
+        var (optionsV1, _) = _CreateOptions();
+        var (optionsV2, _) = _CreateOptions();
+        var monitor = new ChangeableOptionsMonitor(optionsV1);
+        using var requestReceived = new ManualResetEventSlim();
+        using var releaseV1 = new ManualResetEventSlim();
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(optionsV1)))
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(request =>
+                    {
+                        requestReceived.Set();
+                        _ = releaseV1.Wait(TimeSpan.FromSeconds(30));
+                        return _AuthJson("stale-v1");
+                    })
+            );
+
+        fixture
+            .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(optionsV2)))
+            .RespondWith(Response.Create().WithBody(_AuthJson("fresh-v2")));
+
+        // when
+        using var authenticator = _CreateAuthenticator(monitor);
+        var firstTask = authenticator.GetAccessTokenAsync(AbortToken).AsTask();
+        requestReceived.Wait(TimeSpan.FromSeconds(30), AbortToken).Should().BeTrue();
+        monitor.Change(optionsV2);
+        releaseV1.Set();
+        _ = await firstTask;
+
+        var afterRotation = await authenticator.GetAccessTokenAsync(AbortToken);
+
+        // then
+        afterRotation.IsSucceeded.Should().BeTrue();
+        afterRotation.Value.Should().Be("fresh-v2");
+    }
+
     private (PaymobCashOutOptions options, IOptionsMonitor<PaymobCashOutOptions> monitor) _CreateOptions()
     {
         var options = new PaymobCashOutOptions
@@ -349,7 +530,7 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
         return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ClientId}:{options.ClientSecret}"));
     }
 
-    private static string _AuthJson(string accessToken, string refreshToken = "refresh-token")
+    private static string _AuthJson(string accessToken, string refreshToken = "refresh-token", int expiresIn = 3600)
     {
         var response = new CashOutAuthenticationResponse
         {
@@ -357,7 +538,7 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
             RefreshToken = refreshToken,
             Scope = "read write",
             TokenType = "Bearer",
-            ExpiresIn = 3600,
+            ExpiresIn = expiresIn,
         };
 
         return JsonSerializer.Serialize(response);

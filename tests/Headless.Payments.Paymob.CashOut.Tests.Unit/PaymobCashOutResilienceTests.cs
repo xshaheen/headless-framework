@@ -70,7 +70,96 @@ public sealed class PaymobCashOutResilienceTests(PaymobCashOutFixture fixture)
         attempts.Should().HaveCountGreaterThan(1, "reads are safe to retry");
     }
 
-    private ServiceProvider _BuildProvider()
+    [Fact]
+    public async Task should_not_stall_on_long_retry_after_header_for_rate_limited_budget_get()
+    {
+        // given - Paymob rate-limits budget inquiries to 5/min and may answer 429 with Retry-After: 60.
+        // A short TotalRequestTimeout ensures that waiting on Retry-After: 60 surfaces immediately as Unknown
+        // on unpatched pipelines instead of blocking the test for 30 seconds.
+        const string prefix = "/retry-after-delta";
+        fixture
+            .Server.Given(Request.Create().WithPath($"{prefix}/budget/inquire/").UsingGet())
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithStatusCode(HttpStatusCode.TooManyRequests)
+                    .WithHeader("Retry-After", "60")
+                    .WithBody("throttled")
+            );
+
+        await using var provider = _BuildProvider(
+            options =>
+            {
+                options.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(200);
+                options.CircuitBreaker.SamplingDuration = TimeSpan.FromMilliseconds(500);
+                options.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(350);
+            },
+            prefix
+        );
+
+        // when
+        await using var scope = provider.CreateAsyncScope();
+        var broker = scope.ServiceProvider.GetRequiredService<IPaymobCashOutBroker>();
+        var result = await broker.GetBudgetAsync(AbortToken);
+
+        // then - long Retry-After is returned promptly as Rejected (429) in a single attempt
+        result.IsRejected.Should().BeTrue();
+        result.Error!.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        result.Error.Body.Should().Be("throttled");
+
+        var attempts = fixture
+            .Server.FindLogEntries(Request.Create().WithPath($"{prefix}/budget/inquire/").UsingGet())
+            .ToList();
+        attempts.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_not_stall_on_long_http_date_retry_after_header_for_rate_limited_budget_get()
+    {
+        // given - HTTP-date Retry-After 60 seconds past the response Date header
+        const string prefix = "/retry-after-date";
+        var sentAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        fixture
+            .Server.Given(Request.Create().WithPath($"{prefix}/budget/inquire/").UsingGet())
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithStatusCode(HttpStatusCode.TooManyRequests)
+                    .WithHeader("Date", sentAt.ToString("R"))
+                    .WithHeader("Retry-After", sentAt.AddMinutes(1).ToString("R"))
+                    .WithBody("throttled-date")
+            );
+
+        await using var provider = _BuildProvider(
+            options =>
+            {
+                options.AttemptTimeout.Timeout = TimeSpan.FromMilliseconds(200);
+                options.CircuitBreaker.SamplingDuration = TimeSpan.FromMilliseconds(500);
+                options.TotalRequestTimeout.Timeout = TimeSpan.FromMilliseconds(350);
+            },
+            prefix
+        );
+
+        // when
+        await using var scope = provider.CreateAsyncScope();
+        var broker = scope.ServiceProvider.GetRequiredService<IPaymobCashOutBroker>();
+        var result = await broker.GetBudgetAsync(AbortToken);
+
+        // then
+        result.IsRejected.Should().BeTrue();
+        result.Error!.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        result.Error.Body.Should().Be("throttled-date");
+
+        var attempts = fixture
+            .Server.FindLogEntries(Request.Create().WithPath($"{prefix}/budget/inquire/").UsingGet())
+            .ToList();
+        attempts.Should().ContainSingle();
+    }
+
+    private ServiceProvider _BuildProvider(
+        Action<Microsoft.Extensions.Http.Resilience.HttpStandardResilienceOptions>? configureResilience = null,
+        string pathPrefix = ""
+    )
     {
         var authenticator = Substitute.For<IPaymobCashOutAuthenticator>();
         authenticator.GetAccessTokenAsync(Arg.Any<CancellationToken>()).Returns(PaymobCashOutResult.Succeeded("token"));
@@ -79,7 +168,7 @@ public sealed class PaymobCashOutResilienceTests(PaymobCashOutFixture fixture)
             .AddInMemoryCollection(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
-                    ["ApiBaseUrl"] = fixture.Server.Urls[0],
+                    ["ApiBaseUrl"] = $"{fixture.Server.Urls[0]}{pathPrefix}",
                     ["UserName"] = "username",
                     ["Password"] = "password",
                     ["ClientId"] = "client_id",
@@ -90,7 +179,7 @@ public sealed class PaymobCashOutResilienceTests(PaymobCashOutFixture fixture)
 
         var services = new ServiceCollection();
 
-        services.AddPaymobCashOut(configuration);
+        services.AddPaymobCashOut(configuration, configureResilience: configureResilience);
         services.AddSingleton(authenticator);
 
         return services.BuildServiceProvider();

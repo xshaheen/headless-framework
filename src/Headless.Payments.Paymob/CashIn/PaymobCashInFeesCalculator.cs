@@ -9,13 +9,53 @@ namespace Headless.Payments.Paymob.CashIn;
 /// Construct directly with custom parameters when the merchant's negotiated rates differ from the defaults
 /// (6 EGP fixed fee, 2.5% percentage fee, 14% VAT on the fee).
 /// </summary>
-public sealed class PaymobCashInFeesCalculator(
-    decimal fixedFeesPerTransaction = 6,
-    decimal percentageFeesPerTransaction = 0.025m,
-    decimal vatPercentOnFees = 0.14m
-) : IPaymobCashInFeesCalculator
+public sealed class PaymobCashInFeesCalculator : IPaymobCashInFeesCalculator
 {
     private const MidpointRounding _Mode = MidpointRounding.ToPositiveInfinity;
+    private readonly decimal _fixedFeesPerTransaction;
+    private readonly decimal _percentageFeesPerTransaction;
+    private readonly decimal _vatPercentOnFees;
+
+    /// <summary>Creates a fees calculator with the merchant's Paymob rates.</summary>
+    /// <param name="fixedFeesPerTransaction">Fixed fee per transaction in EGP. Must be non-negative.</param>
+    /// <param name="percentageFeesPerTransaction">Percentage fee as a fraction (e.g. <c>0.025</c> for 2.5%). Must be non-negative and keep effective fee rate below 100%.</param>
+    /// <param name="vatPercentOnFees">VAT rate on fees as a fraction (e.g. <c>0.14</c> for 14%). Must be non-negative.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Any rate is negative or <c>percentageFeesPerTransaction * (1 + vatPercentOnFees) &gt;= 1</c>.</exception>
+    public PaymobCashInFeesCalculator(
+        decimal fixedFeesPerTransaction = 6,
+        decimal percentageFeesPerTransaction = 0.025m,
+        decimal vatPercentOnFees = 0.14m
+    )
+    {
+        Argument.IsPositiveOrZero(fixedFeesPerTransaction);
+        Argument.IsPositiveOrZero(percentageFeesPerTransaction);
+        Argument.IsPositiveOrZero(vatPercentOnFees);
+
+        if (vatPercentOnFees >= decimal.MaxValue - 1m)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(vatPercentOnFees),
+                vatPercentOnFees,
+                "VAT rate on fees must be less than decimal.MaxValue - 1."
+            );
+        }
+
+        if (
+            percentageFeesPerTransaction >= 1m
+            || (percentageFeesPerTransaction > 0m && percentageFeesPerTransaction * (1m + vatPercentOnFees) >= 1m)
+        )
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(percentageFeesPerTransaction),
+                percentageFeesPerTransaction,
+                "Effective percentage fee including VAT (percentageFeesPerTransaction * (1 + vatPercentOnFees)) must be less than 1."
+            );
+        }
+
+        _fixedFeesPerTransaction = fixedFeesPerTransaction;
+        _percentageFeesPerTransaction = percentageFeesPerTransaction;
+        _vatPercentOnFees = vatPercentOnFees;
+    }
 
     public decimal CalculateDeductFees(decimal amount)
     {
@@ -28,9 +68,9 @@ public sealed class PaymobCashInFeesCalculator(
     {
         Argument.IsPositive(amount);
 
-        var fees = decimal.Round((amount * percentageFeesPerTransaction) + fixedFeesPerTransaction, 2, _Mode);
+        var fees = decimal.Round((amount * _percentageFeesPerTransaction) + _fixedFeesPerTransaction, 2, _Mode);
 
-        var tax = decimal.Round(fees * vatPercentOnFees, 2, _Mode);
+        var tax = decimal.Round(fees * _vatPercentOnFees, 2, _Mode);
 
         return (fees, tax);
     }
@@ -39,9 +79,9 @@ public sealed class PaymobCashInFeesCalculator(
     {
         Argument.IsPositive(net);
 
-        var vatScaler = 1m + vatPercentOnFees;
-        var vatFixedFees = fixedFeesPerTransaction * vatScaler;
-        var vatPercentageFees = percentageFeesPerTransaction * vatScaler;
+        var vatScaler = 1m + _vatPercentOnFees;
+        var vatFixedFees = _fixedFeesPerTransaction * vatScaler;
+        var vatPercentageFees = _percentageFeesPerTransaction * vatScaler;
 
         var amount = decimal.Round((net + vatFixedFees) / (1 - vatPercentageFees), 2, _Mode);
 

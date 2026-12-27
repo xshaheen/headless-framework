@@ -83,8 +83,9 @@ internal static class PaymobCashOutHttp
 
         if (!response.IsSuccessStatusCode)
         {
-            // A 4xx is Paymob refusing the request; anything else (5xx, an unfollowed redirect) leaves it open.
-            var definite = (int)statusCode is >= 400 and < 500;
+            // A 4xx other than 408 Request Timeout is Paymob refusing the request; 408, 5xx, or an unfollowed redirect
+            // leaves the outcome open because an intermediary may have timed out after forwarding.
+            var definite = (int)statusCode is >= 400 and < 500 && statusCode is not HttpStatusCode.RequestTimeout;
             var error = new PaymobCashOutResultError(
                 definite
                     ? $"{_Prefix} - Paymob rejected the request with status code ({status})."
@@ -106,11 +107,13 @@ internal static class PaymobCashOutHttp
                     ? JsonSerializer.Deserialize<T>(body, CashOutJsonOptions.JsonOptions)
                     : default;
         }
-        catch (JsonException e)
+#pragma warning disable CA1031, ERP022 // Any fault parsing a 2xx body leaves the payout outcome unknown rather than throwing after Paymob accepted the request.
+        catch (Exception e)
         {
             readFault = e;
             value = default;
         }
+#pragma warning restore CA1031, ERP022
 
         if (value is null)
         {
@@ -124,7 +127,26 @@ internal static class PaymobCashOutHttp
             );
         }
 
-        var outcome = classify?.Invoke(value) ?? PaymobCashOutOutcome.Succeeded;
+        PaymobCashOutOutcome outcome;
+
+        try
+        {
+            outcome = classify?.Invoke(value) ?? PaymobCashOutOutcome.Succeeded;
+        }
+#pragma warning disable CA1031, ERP022 // A classification fault on a 2xx response must report Unknown rather than escape after Paymob accepted the request.
+        catch (Exception e)
+        {
+            return PaymobCashOutResult.Unknown(
+                new PaymobCashOutResultError(
+                    $"{_Prefix} - Paymob accepted the request with status code ({status}) but its response could not be classified.",
+                    statusCode,
+                    body,
+                    e
+                ),
+                value
+            );
+        }
+#pragma warning restore CA1031, ERP022
 
         return outcome switch
         {

@@ -10,13 +10,13 @@ public sealed class CashInWalletPayResponse
     public long Id { get; init; }
 
     [JsonPropertyName("pending")]
-    public bool Pending { get; init; }
+    public required bool Pending { get; init; }
 
     [JsonPropertyName("amount_cents")]
     public long AmountCents { get; init; }
 
     [JsonPropertyName("success")]
-    public bool Success { get; init; }
+    public required bool Success { get; init; }
 
     [JsonPropertyName("is_auth")]
     public bool IsAuth { get; init; }

@@ -28,6 +28,8 @@ internal partial class PaymobCashInBroker
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.TransactionId);
+        Argument.IsNotNullOrWhiteSpace(request.AmountCents);
 
         return await _PostWithTokenAuthAsync<CashInRefundRequest, CashInCallbackTransaction>(
                 Options.RefundUrl,
@@ -44,6 +46,7 @@ internal partial class PaymobCashInBroker
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.TransactionId);
 
         return await _PostWithTokenAuthAsync<CashInVoidRefundRequest, CashInCallbackTransaction>(
                 Options.VoidRefundUrl,

@@ -177,10 +177,12 @@ public sealed record CashOutDisburseRequest
     /// <param name="bankCode">
     /// One of "AUB", "CITI", "MIDB", "BDC", "HSBC", "CAE", "EGB", "UB", "QNB", "ARAB", "ENBD", "ABK", "NBK",
     /// "ABC", "FAB", "ADIB", "CIB", "HDB", "MISR", "AAIB", "EALB", "EDBE", "FAIB", "BLOM", "ADCB", "BOA", "SAIB",
-    /// "NBE", "ABRK", "POST", "NSB", "IDB", "SCB", "MASH", "AIB", "AUDI", "GASC", "ARIB", "PDAC", "NBG", "CBE", "BBE".
+    /// "NBE", "ABRK", "POST", "NSB", "IDB", "SCB", "MASH", "AIB", "AUDI", "GASC", "ARIB", "PDAC", "NBG", "CBE", "BBE", "EGPA".
     /// </param>
     /// <param name="transactionType"><see cref="BankTransactionTypes"/></param>
     /// <param name="fullName">Account owner full name.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="amount"/> is not positive.</exception>
+    /// <exception cref="ArgumentException">Any string parameter is null or whitespace.</exception>
     public static CashOutDisburseRequest BankCard(
         decimal amount,
         string cardNumber,
@@ -192,6 +194,7 @@ public sealed record CashOutDisburseRequest
         Argument.IsPositive(amount);
         Argument.IsNotNullOrWhiteSpace(cardNumber);
         Argument.IsNotNullOrWhiteSpace(bankCode);
+        Argument.IsNotNullOrWhiteSpace(transactionType);
         Argument.IsNotNullOrWhiteSpace(fullName);
 
         return new CashOutDisburseRequest
@@ -203,5 +206,11 @@ public sealed record CashOutDisburseRequest
             BankTransactionType = transactionType,
             FullName = fullName,
         };
+    }
+
+    // Redact recipient PII (phone, card/account number, names, email) so formatting the request cannot leak it.
+    public override string ToString()
+    {
+        return $"{nameof(CashOutDisburseRequest)} {{ Issuer = {Issuer}, Amount = {Amount}, BankCode = {BankCode}, BankTransactionType = {BankTransactionType}, Msisdn = [redacted], BankCardNumber = [redacted], FullName = [redacted], FirstName = [redacted], LastName = [redacted], Email = [redacted] }}";
     }
 }

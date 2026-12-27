@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Nodes;
+
 namespace Headless.Payments.Paymob.CashIn.Internal;
 
 [JsonSourceGenerationOptions(
@@ -85,8 +87,36 @@ namespace Headless.Payments.Paymob.CashIn.Internal;
 [JsonSerializable(typeof(CashInTransactionSourceData))]
 [JsonSerializable(typeof(CashInTransactionsPage))]
 [JsonSerializable(typeof(CashInTransactionsPageRequest))]
-// object/JsonElement metadata is required for [JsonExtensionData] values; without it
-// any unknown field in a Paymob response throws NotSupportedException.
+// object/JsonElement metadata is required for [JsonExtensionData] values; common scalar, collection,
+// and JsonNode types are registered so CashInCreateIntentionRequest.Extras and query discount_details
+// serialize/deserialize cleanly even under Native AOT.
 [JsonSerializable(typeof(object))]
+[JsonSerializable(typeof(object[]))]
 [JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(JsonNode))]
+[JsonSerializable(typeof(JsonObject))]
+[JsonSerializable(typeof(JsonArray))]
+[JsonSerializable(typeof(JsonValue))]
+[JsonSerializable(typeof(Guid))]
+[JsonSerializable(typeof(double))]
+[JsonSerializable(typeof(float))]
+[JsonSerializable(typeof(decimal))]
+[JsonSerializable(typeof(DateTime))]
+[JsonSerializable(typeof(DateTimeOffset))]
+[JsonSerializable(typeof(DateOnly))]
+[JsonSerializable(typeof(TimeOnly))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(int[]))]
+[JsonSerializable(typeof(long[]))]
+[JsonSerializable(typeof(decimal[]))]
+[JsonSerializable(typeof(double[]))]
+[JsonSerializable(typeof(bool[]))]
+[JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(List<int>))]
+[JsonSerializable(typeof(List<long>))]
+[JsonSerializable(typeof(List<object?>))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(Dictionary<string, string?>))]
+[JsonSerializable(typeof(Dictionary<string, object>))]
+[JsonSerializable(typeof(Dictionary<string, object?>))]
 internal sealed partial class PaymobCashInJsonSerializerContext : JsonSerializerContext;

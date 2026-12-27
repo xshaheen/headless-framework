@@ -36,14 +36,14 @@ public sealed class CashInCallbackTransaction
     /// </para>
     /// </summary>
     [JsonPropertyName("pending")]
-    public bool Pending { get; init; }
+    public required bool Pending { get; init; }
 
     /// <summary>
     /// A boolean-valued key indicating the status of the transaction whether it was successful
     /// or not, it would be true if your customer has successfully performed his payment.
     /// </summary>
     [JsonPropertyName("success")]
-    public bool Success { get; init; }
+    public required bool Success { get; init; }
 
     /// <summary>
     /// A boolean-valued key indicating if this was an authorized transaction, learn more about
@@ -197,7 +197,7 @@ public sealed class CashInCallbackTransaction
             + toString(IsRefunded)
             + toString(IsStandalonePayment)
             + toString(IsVoided)
-            + Order.Id.ToString(CultureInfo.InvariantCulture)
+            + Order?.Id.ToString(CultureInfo.InvariantCulture)
             + Owner.ToString(CultureInfo.InvariantCulture)
             + toString(Pending)
             + SourceData?.Pan?.ToLowerInvariant()
@@ -325,11 +325,16 @@ public sealed class CashInCallbackTransaction
 
     private string? _GetFromExtensions(string name)
     {
-        if (ExtensionData is null)
+        if (ExtensionData is null || !ExtensionData.TryGetValue(name, out var value))
         {
             return null;
         }
 
-        return ExtensionData.TryGetValue(name, out var value) ? ((JsonElement?)value)?.GetString() : null;
+        return value switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            _ => null,
+        };
     }
 }

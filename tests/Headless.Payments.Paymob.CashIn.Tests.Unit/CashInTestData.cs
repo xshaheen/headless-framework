@@ -345,7 +345,7 @@ internal static class CashInTestData
             SpecialReference = Text(f),
             Confirmed = true,
             Status = Text(f),
-            Created = f.Date.Recent(),
+            Created = _Date(f),
             CardTokens = [Text(f), Text(f)],
             Object = Text(f),
             IntentionDetail = new CashInCreateIntentionResponseIntentionDetail

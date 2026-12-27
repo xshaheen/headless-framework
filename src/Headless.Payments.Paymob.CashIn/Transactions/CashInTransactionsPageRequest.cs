@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Payments.Paymob.CashIn;
 
 public sealed class CashInTransactionsPageRequest
@@ -12,6 +14,8 @@ public sealed class CashInTransactionsPageRequest
 
     public CashInTransactionsPageRequest WithIndex(int index)
     {
+        Argument.IsPositive(index);
+
         Query["page"] = index.ToString(CultureInfo.InvariantCulture);
 
         return this;
@@ -19,6 +23,8 @@ public sealed class CashInTransactionsPageRequest
 
     public CashInTransactionsPageRequest WithPageSize(int size)
     {
+        Argument.IsPositive(size);
+
         Query["page_size"] = size.ToString(CultureInfo.InvariantCulture);
 
         return this;
@@ -26,40 +32,36 @@ public sealed class CashInTransactionsPageRequest
 
     public CashInTransactionsPageRequest WithOrderId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["order_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
+
+        Query["order_id"] = id;
 
         return this;
     }
 
     public CashInTransactionsPageRequest WithMerchantOrderId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["merchant_order_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
+
+        Query["merchant_order_id"] = id;
 
         return this;
     }
 
     public CashInTransactionsPageRequest WithIntegrationId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["integration_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
+
+        Query["integration_id"] = id;
 
         return this;
     }
 
     public CashInTransactionsPageRequest WithTransactionId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["transaction_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
+
+        Query["transaction_id"] = id;
 
         return this;
     }
@@ -78,24 +80,39 @@ public sealed class CashInTransactionsPageRequest
         return this;
     }
 
-    public CashInTransactionsPageRequest WithAmountFilter(int? from, int? to)
+    public CashInTransactionsPageRequest WithAmountFilter(long? from, long? to)
     {
-        if (from > to)
+        if (from.HasValue)
         {
-            throw new ArgumentException(
-                $"parameter 'from' must be less than parameter 'to' (from: {from.Value.ToString(CultureInfo.InvariantCulture)}, to: {to.Value.ToString(CultureInfo.InvariantCulture)}).",
-                nameof(from)
-            );
+            Argument.IsPositiveOrZero(from.Value, paramName: nameof(from));
+        }
+
+        if (to.HasValue)
+        {
+            Argument.IsPositiveOrZero(to.Value, paramName: nameof(to));
+        }
+
+        if (from.HasValue && to.HasValue)
+        {
+            Argument.Range(from.Value, to.Value);
         }
 
         if (from is not null)
         {
             Query["amount_from"] = from.Value.ToString(CultureInfo.InvariantCulture);
         }
+        else
+        {
+            Query.Remove("amount_from");
+        }
 
         if (to is not null)
         {
             Query["amount_to"] = to.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            Query.Remove("amount_to");
         }
 
         return this;

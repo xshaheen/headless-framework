@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Payments.Paymob.CashIn.Internal;
+
 namespace Headless.Payments.Paymob.CashIn;
 
 public sealed class CashInCreateIntentionResponse
@@ -26,7 +28,8 @@ public sealed class CashInCreateIntentionResponse
     public required string Status { get; init; }
 
     [JsonPropertyName("created")]
-    public DateTime Created { get; init; }
+    [JsonConverter(typeof(AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter))]
+    public DateTimeOffset Created { get; init; }
 
     [JsonPropertyName("card_detail")]
     public object? CardDetail { get; init; }
@@ -43,7 +46,12 @@ public sealed class CashInCreateIntentionResponse
     public required CashInCreateIntentionResponseIntentionDetail IntentionDetail { get; init; }
 
     [JsonPropertyName("payment_keys")]
-    public List<CashInCreateIntentionResponsePaymentKey> PaymentKeys { get; init; } = [];
+    [field: AllowNull, MaybeNull]
+    public List<CashInCreateIntentionResponsePaymentKey> PaymentKeys
+    {
+        get => field ?? [];
+        init => field = value ?? [];
+    } = [];
 
     [JsonPropertyName("payment_methods")]
     public required List<CashInCreateIntentionResponsePaymentMethod> PaymentMethods { get; init; }

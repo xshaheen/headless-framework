@@ -16,37 +16,92 @@ public sealed class CashInTransactionBillingData
     public required string LastName { get; init; }
 
     [JsonPropertyName("email")]
-    public string Email { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Email
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("phone_number")]
-    public string PhoneNumber { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string PhoneNumber
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("street")]
-    public string Street { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Street
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("building")]
-    public string Building { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Building
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("floor")]
-    public string Floor { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Floor
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("apartment")]
-    public string Apartment { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Apartment
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("city")]
-    public string City { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string City
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("state")]
-    public string State { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string State
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("country")]
-    public string Country { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Country
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("postal_code")]
-    public string PostalCode { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string PostalCode
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("ip_address")]
-    public string IpAddress { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string IpAddress
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("transaction_id")]
     public long TransactionId { get; init; }

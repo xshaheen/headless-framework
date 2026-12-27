@@ -26,11 +26,11 @@ public sealed class CashInTransactionsPage
 
     public bool HasPrevious()
     {
-        return Previous is not null;
+        return !string.IsNullOrWhiteSpace(Previous);
     }
 
     public bool HasNext()
     {
-        return Next is not null;
+        return !string.IsNullOrWhiteSpace(Next);
     }
 }

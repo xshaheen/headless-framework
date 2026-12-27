@@ -31,12 +31,16 @@ internal partial class PaymobCashInBroker
         var requestUrl = Url.Combine(Options.ApiBaseUrl, "acceptance/payment_keys");
         var internalRequest = new CashInPaymentKeyInternalRequest(request, authToken.Value, Options.PaymentKeyLifetime);
 
-        return await _PostAsync<CashInPaymentKeyInternalRequest, CashInPaymentKeyResponse>(
+        var result = await _PostAsync<CashInPaymentKeyInternalRequest, CashInPaymentKeyResponse>(
                 requestUrl,
                 internalRequest,
                 classify: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        _InvalidateTokenIfUnauthorized(result, authToken.Value);
+
+        return result;
     }
 }
