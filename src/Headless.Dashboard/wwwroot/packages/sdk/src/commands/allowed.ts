@@ -45,7 +45,7 @@ export function useAllowedActions(kind: string, objects: readonly { id: string; 
     if (commandId) {
       for (const object of objects) {
         const command = answer.data?.find((candidate) => candidate.id === object.id)?.commands.find((candidate) => candidate.id === commandId)
-        const reason = unknown ?? (command && !command.allowed ? (command.disabledReason ?? 'Not allowed now') : null)
+        const reason = unknown ?? (!command?.allowed ? (command?.disabledReason ?? 'Not allowed now') : null)
 
         if (reason) {
           reasons.set(object.id, reason)

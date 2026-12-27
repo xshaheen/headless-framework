@@ -59,4 +59,18 @@ describe('page lifecycle', () => {
   it('signs out on a channel every tab at the base path hears, whatever its user or permissions', () => {
     expect(stream.sessionChannel).toBe('headless-dashboard:/headless:session')
   })
+
+  it('renders an alert into #root instead of a blank page when startup fails', async () => {
+    vi.resetModules()
+    const root = document.createElement('div')
+    root.id = 'root'
+    document.body.replaceChildren(root)
+
+    await import('../src/main.tsx')
+
+    await vi.waitFor(() => {
+      const alert = root.querySelector('[role="alert"]')
+      expect(alert?.textContent).toContain('could not start')
+    })
+  })
 })

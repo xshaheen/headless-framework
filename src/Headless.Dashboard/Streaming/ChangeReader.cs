@@ -27,10 +27,12 @@ internal sealed class ChangeReader : IDisposable
     private readonly DashboardEventPublisher _publisher;
     private readonly ILogger _logger;
     private readonly PeriodicTimer _timer;
+    private readonly long _generation;
 #pragma warning disable CA2213 // False positive: Dispose hands it to a continuation that disposes it once the loop ends.
     private readonly CancellationTokenSource _stopping = new();
 #pragma warning restore CA2213
     private readonly Task _loop;
+    private int _disposed;
 
     /// <summary>Starts reading the changes of <paramref name="moduleId"/>.</summary>
     public ChangeReader(
@@ -47,6 +49,7 @@ internal sealed class ChangeReader : IDisposable
         _publisher = publisher;
         _logger = logger;
         _timer = new PeriodicTimer(interval, timeProvider);
+        _generation = _publisher.BeginReader(_moduleId);
         _loop = Task.Run(() => _RunAsync(_stopping.Token));
     }
 
@@ -55,13 +58,23 @@ internal sealed class ChangeReader : IDisposable
     /// </summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _stopping.Cancel();
         _timer.Dispose();
-        _publisher.ForgetStale(_moduleId);
+        _publisher.ForgetStale(_moduleId, _generation);
 
-        // The loop ends on its own once cancelled; the token source outlives it until the loop finishes.
+        // The loop ends on its own once cancelled; the token source outlives it until the loop finishes, and any fault
+        // is observed here so a shutting-down reader never surfaces as an unobserved task exception.
         _ = _loop.ContinueWith(
-            static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+            static (completed, state) =>
+            {
+                _ = completed.Exception;
+                ((CancellationTokenSource)state!).Dispose();
+            },
             _stopping,
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
@@ -121,7 +134,7 @@ internal sealed class ChangeReader : IDisposable
 
                             // A read that reached only some sources is still a success: the module stays live, and
                             // its views name the sources it missed.
-                            _publisher.ReportUnavailable(_moduleId, batch.UnavailableSources ?? []);
+                            _publisher.ReportUnavailable(_moduleId, batch.UnavailableSources ?? [], _generation);
 
                             if (!batch.HasMore || read >= MaxReadsPerTick)
                             {
@@ -130,11 +143,9 @@ internal sealed class ChangeReader : IDisposable
                         }
                     }
 
-                    // A reader that stopped mid-failure may have left the module marked stale after the stop forgot it,
-                    // so the first success of a new reader clears whatever it finds.
                     if (failures > 0 || (!succeeded && _publisher.IsStale(_moduleId)))
                     {
-                        _publisher.ReportStale(_moduleId, stale: false);
+                        _publisher.ReportStale(_moduleId, stale: false, _generation);
                     }
 
                     failures = 0;
@@ -150,14 +161,15 @@ internal sealed class ChangeReader : IDisposable
 
                     if (failures == 1)
                     {
-                        _publisher.ReportStale(_moduleId, stale: true);
+                        _publisher.ReportStale(_moduleId, stale: true, _generation);
                     }
                 }
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            // Stopped: the node's last stream closed or the host is stopping.
+            // Stopped: the node's last stream closed or the host is stopping, even if a store read faulted while
+            // shutting down.
         }
     }
 }

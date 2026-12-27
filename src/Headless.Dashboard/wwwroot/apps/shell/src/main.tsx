@@ -20,6 +20,7 @@ import {
 import { applyTheme, readTheme } from './layout/theme.tsx'
 import { createModuleLoader } from './module-loader.ts'
 import { buildRoutes } from './router.tsx'
+import { createSessionGate } from './session-gate.ts'
 
 function sessionStorageOrUndefined() {
   try {
@@ -59,6 +60,13 @@ async function renderSignIn(state: BootstrapState, root: HTMLElement) {
 }
 
 async function renderShell(state: BootstrapState, root: HTMLElement) {
+  // A signed-in shell load completed a host sign-in cycle, so a future session expiry may auto-redirect again.
+  try {
+    window.sessionStorage.removeItem(`headless-dashboard:session-ended-redirect:${state.basePath}`)
+  } catch {
+    // Storage may be blocked.
+  }
+
   if (isSignInPath(state)) {
     // Signed in already: the sign-in page has nothing to do, so go where it would have returned.
     const returnUrl = new URLSearchParams(location.search).get('returnUrl')
@@ -80,13 +88,14 @@ async function renderShell(state: BootstrapState, root: HTMLElement) {
       }),
     )
 
-  const api = withSessionEnd(createDashboardApi({ apiBase: state.apiBase }), () => toSignIn('session-ended'))
+  const sessionGate = createSessionGate(toSignIn)
+  const api = withSessionEnd(createDashboardApi({ apiBase: state.apiBase }), () => sessionGate.end('session-ended'))
   const stream = createStreamClient({
     url: state.streamUrl,
     scope: await streamScope(state),
     sessionChannel: sessionChannel(state),
     // Another tab signed out, or the stream's reconnect found the session expired: this tab follows, to the same page.
-    onSignedOut: toSignIn,
+    onSignedOut: (reason) => sessionGate.end(reason),
   })
   // A closed tab must leave the stream: its topics stay subscribed, and keep their readers polling, until the leader
   // hears `bye`. `pagehide` fires on every way a tab goes away, where `visibilitychange` also fires for a tab that is
@@ -121,6 +130,7 @@ async function renderShell(state: BootstrapState, root: HTMLElement) {
         stream={stream}
         loader={loader}
         signOut={signOut}
+        sessionGate={sessionGate}
       />
     </StrictMode>,
   )
@@ -156,4 +166,30 @@ async function start() {
   }
 }
 
-void start()
+function renderStartupError(error: unknown) {
+  console.error(error)
+  const target = document.getElementById('root') ?? document.body
+  const message = error instanceof Error && error.message ? error.message : 'An unexpected error prevented startup.'
+  const card = document.createElement('div')
+  card.setAttribute('role', 'alert')
+  card.className = 'mx-auto my-12 max-w-md rounded-lg border border-border bg-card p-6 text-foreground'
+
+  const heading = document.createElement('h1')
+  heading.className = 'text-base font-semibold'
+  heading.textContent = 'The dashboard could not start.'
+
+  const detail = document.createElement('p')
+  detail.className = 'mt-2 text-sm text-muted-foreground'
+  detail.textContent = message
+
+  const reload = document.createElement('button')
+  reload.type = 'button'
+  reload.className = 'mt-4 rounded-md border border-border bg-secondary px-3 py-1.5 text-sm'
+  reload.textContent = 'Reload'
+  reload.addEventListener('click', () => location.reload())
+
+  card.append(heading, detail, reload)
+  target.replaceChildren(card)
+}
+
+void start().catch(renderStartupError)

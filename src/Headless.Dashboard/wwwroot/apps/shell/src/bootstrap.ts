@@ -268,22 +268,45 @@ export function moduleSidebarEntries(state: BootstrapState, moduleId: string): B
   )
 }
 
+function fallbackFingerprint(bytes: Uint8Array) {
+  // Three seeded 32-bit FNV-1a passes produce a 24-hex-character fingerprint when SubtleCrypto is unavailable over
+  // plain HTTP, keeping scope names opaque and distinct across users and permissions.
+  const seeds = [0x811c9dc5, 0x9e3779b9, 0x517cc1b7]
+
+  return seeds
+    .map((seed) => {
+      let hash = seed >>> 0
+
+      for (const byte of bytes) {
+        hash ^= byte
+        hash = Math.imul(hash, 0x01000193) >>> 0
+      }
+
+      return hash.toString(16).padStart(8, '0')
+    })
+    .join('')
+}
+
 /**
  * The scope of the tabs that may share one live stream: the base path plus a fingerprint of the signed-in user and
  * what they may see. A user who signs out through the host app sends this dashboard no sign-out, so a new user's tab
  * opened in the same browser must not follow a tab still holding the previous user's stream and receive events
- * formatted for that user's permissions. The fingerprint is a truncated SHA-256, because lock and channel names are
- * readable by any script on the origin and must not carry the user's name.
+ * formatted for that user's permissions. The fingerprint is a truncated SHA-256 (or FNV-1a outside a secure context),
+ * because lock and channel names are readable by any script on the origin and must not carry the user's name.
  */
-export async function streamScope(state: BootstrapState, digest: SubtleCrypto = crypto.subtle) {
+export async function streamScope(state: BootstrapState, digest: SubtleCrypto | undefined = globalThis.crypto?.subtle) {
   const identity = JSON.stringify([
     state.authMode,
     state.session.authenticated,
     state.session.name ?? null,
     state.modules.map((module) => [module.id, module.canOperate, module.canReadPayload]).sort(),
   ])
-  const hash = new Uint8Array(await digest.digest('SHA-256', new TextEncoder().encode(identity)))
-  const fingerprint = [...hash.slice(0, 12)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const bytes = new TextEncoder().encode(identity)
+  const fingerprint = digest
+    ? [...new Uint8Array(await digest.digest('SHA-256', bytes)).slice(0, 12)]
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .join('')
+    : fallbackFingerprint(bytes)
 
   return `headless-dashboard:${state.basePath}:${fingerprint}`
 }
@@ -449,7 +472,17 @@ export async function settleSession(state: BootstrapState, options: SettleSessio
     return { status: 'ready', info }
   }
 
-  safely(() => storage?.setItem(marker, '1'))
+  // Only reload when session storage actually persists the guard; otherwise a lasting mismatch would reload forever.
+  const marked =
+    safely(() => {
+      storage?.setItem(marker, '1')
+      return storage?.getItem(marker)
+    }) === '1'
+
+  if (!marked) {
+    return { status: 'ready', info }
+  }
+
   options.reload()
 
   return { status: 'reloading' }
