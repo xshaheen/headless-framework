@@ -19,7 +19,6 @@ public static class LookupNormalizer
     /// The normalized user name, or <see langword="null"/> when <paramref name="name"/> is <see langword="null"/> or
     /// holds only whitespace and invisible marks.
     /// </returns>
-    [return: NotNullIfNotNull(nameof(name))]
     public static string? NormalizeUserName(string? name)
     {
         return name?.RemoveInvisibleFormattingMarks().NullableTrim()?.Normalize().ToUpperInvariant();
@@ -34,7 +33,6 @@ public static class LookupNormalizer
     /// The normalized email, or <see langword="null"/> when <paramref name="email"/> is <see langword="null"/> or holds
     /// only whitespace and invisible marks.
     /// </returns>
-    [return: NotNullIfNotNull(nameof(email))]
     public static string? NormalizeEmail(string? email)
     {
         return NormalizeUserName(email);
@@ -51,7 +49,6 @@ public static class LookupNormalizer
     /// The normalized phone number, or <see langword="null"/> when <paramref name="number"/> is <see langword="null"/>
     /// or holds only whitespace and invisible marks.
     /// </returns>
-    [return: NotNullIfNotNull(nameof(number))]
     public static string? NormalizePhoneNumber(string? number)
     {
         return number?.RemoveInvisibleFormattingMarks().NullableTrim()?.RemoveCharacter(' ').ToInvariantDigits();

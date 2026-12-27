@@ -58,9 +58,9 @@ public static class HeadlessPhoneNumberExtensions
         /// <returns>The normalized phone number string.</returns>
         public string Normalize()
         {
-            return LookupNormalizer.NormalizePhoneNumber(
-                phoneNumber.GetInternationalFormat() ?? phoneNumber.ToString()
-            );
+            var formatted = phoneNumber.GetInternationalFormat() ?? phoneNumber.ToString();
+
+            return LookupNormalizer.NormalizePhoneNumber(formatted) ?? formatted;
         }
 
         /// <summary>Converts this instance to libphonenumber's <see cref="UtilsPhoneNumber"/> by parsing its concatenated form.</summary>
@@ -126,10 +126,9 @@ public static class HeadlessPhoneNumberExtensions
         public static string Normalize(int code, string number)
         {
             var concatenated = $"+{code.ToString(CultureInfo.InvariantCulture)}{number}";
+            var formatted = PhoneNumber.GetInternationalFormat(concatenated) ?? concatenated;
 
-            return LookupNormalizer.NormalizePhoneNumber(
-                PhoneNumber.GetInternationalFormat(concatenated) ?? concatenated
-            );
+            return LookupNormalizer.NormalizePhoneNumber(formatted) ?? formatted;
         }
 
         /// <summary>Formats the given phone number string in its national format.</summary>
