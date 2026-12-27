@@ -871,7 +871,6 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             .GetListAsync(providerName, providerKey, AbortToken);
     }
 
-    [UsedImplicitly]
     private sealed class SeatsFeatureDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)

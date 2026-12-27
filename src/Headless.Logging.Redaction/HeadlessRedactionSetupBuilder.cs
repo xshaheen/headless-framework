@@ -16,7 +16,6 @@ namespace Headless.Logging;
 /// uses can each call it in any order: a library's bare call never undoes the app's <see cref="UseHmac(IConfigurationSection)"/>
 /// or its text patterns.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessRedactionSetupBuilder
 {
     // Microsoft's MatchTimeout default is infinite, and a text pattern runs on every log entry.

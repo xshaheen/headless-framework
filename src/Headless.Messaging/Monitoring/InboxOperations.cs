@@ -6,7 +6,6 @@ namespace Headless.Messaging;
 
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 /// <summary>Payload-free filters for retained inbox generations.</summary>
-[PublicAPI]
 public sealed class InboxGenerationQuery
 {
     public Guid? IncarnationId { get; set; }
@@ -30,7 +29,6 @@ public sealed class InboxGenerationQuery
 }
 
 /// <summary>Safe operator projection of one retained inbox generation.</summary>
-[PublicAPI]
 public sealed record InboxGenerationView(
     Guid StorageId,
     Guid IncarnationId,
@@ -55,7 +53,6 @@ public sealed record InboxGenerationView(
 );
 
 /// <summary>Target kind for generalized messaging operations.</summary>
-[PublicAPI]
 public enum MessagingOperationTargetKind
 {
     Inbox = 0,
@@ -66,7 +63,6 @@ public enum MessagingOperationTargetKind
 }
 
 /// <summary>Authenticated authority shared by safe queries and audited mutations.</summary>
-[PublicAPI]
 public sealed record OperatorAuthorizationContext(ClaimsPrincipal Principal)
 {
     internal const int ActorMaxLength = 200;
@@ -109,7 +105,6 @@ public sealed record OperatorAuthorizationContext(ClaimsPrincipal Principal)
 /// <see cref="Reason"/> is optional for a single-row request: an empty or whitespace reason is stored as
 /// <see langword="null"/>. A caller that runs an Operation over a filter is expected to require one.
 /// </remarks>
-[PublicAPI]
 public sealed record InboxOperationRequest(
     Guid OperationId,
     Guid ExpectedIncarnationId,
@@ -151,7 +146,6 @@ public sealed record InboxOperationRequest(
     }
 }
 
-[PublicAPI]
 public enum MessagingOperationType
 {
     Hold = 0,
@@ -166,7 +160,6 @@ public enum MessagingOperationType
     Resend = 7,
 }
 
-[PublicAPI]
 public enum InboxOperationOutcome
 {
     Applied = 0,
@@ -178,7 +171,6 @@ public enum InboxOperationOutcome
 }
 
 /// <summary>Durable result of an audited inbox mutation.</summary>
-[PublicAPI]
 public sealed record InboxOperationResult(
     Guid OperationId,
     MessagingOperationType OperationType,
@@ -207,7 +199,6 @@ internal static class OperatorReason
 /// left <see langword="null"/> matches every receipt; text filters compare ordinally.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessagingOperationReceiptQuery
 {
     /// <summary>The most receipts one read returns.</summary>
@@ -238,7 +229,6 @@ public sealed record MessagingOperationReceiptQuery
 /// <summary>The keyset position of one receipt in the ledger: its time, then its operation identifier.</summary>
 /// <param name="CreatedAt">The receipt's time.</param>
 /// <param name="OperationId">The receipt's operation identifier.</param>
-[PublicAPI]
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
 public readonly record struct MessagingOperationReceiptPosition(DateTimeOffset CreatedAt, Guid OperationId);
 
@@ -259,7 +249,6 @@ public readonly record struct MessagingOperationReceiptPosition(DateTimeOffset C
 /// The additional outbox whose row the operation changed, or <see langword="null"/> when the row is in the main store
 /// that holds this ledger.
 /// </param>
-[PublicAPI]
 public sealed record MessagingOperationReceiptView(
     Guid OperationId,
     MessagingOperationTargetKind TargetKind,
@@ -278,7 +267,6 @@ public sealed record MessagingOperationReceiptView(
 
 /// <summary>One page of the operator ledger, newest first, and the position of the next page.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessagingOperationReceiptPage
 {
     /// <summary>Gets the receipts, newest first.</summary>

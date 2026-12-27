@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Messaging.ClaimCheck;
 
 /// <summary>Configures where claimed message bodies are stored and how long they are kept.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class ClaimCheckOptions
 {

@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// Not sealed: storage providers may extend it with backend-specific row state
 /// (e.g., the in-memory provider's message row adds name/consumer identity/status columns).
 /// </remarks>
-[PublicAPI]
 public class MediumMessage
 {
     public required Guid StorageId { get; set; }

@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Blobs.FileSystem;
 
 /// <summary>Configuration for the file-system blob storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class FileSystemBlobStorageOptions
 {

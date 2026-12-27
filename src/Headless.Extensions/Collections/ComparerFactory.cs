@@ -4,7 +4,6 @@ using Headless.Checks;
 
 namespace Headless.Collections;
 
-[PublicAPI]
 public static class ComparerFactory
 {
     /// <summary>

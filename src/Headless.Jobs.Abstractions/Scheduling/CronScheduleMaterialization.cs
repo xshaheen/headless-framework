@@ -13,7 +13,6 @@ namespace Headless.Jobs;
 /// arbitrates that occurrence key and the schedule-position fence in one transaction or critical section. Claiming
 /// and leasing the resulting occurrence are deliberately separate operations.
 /// </remarks>
-[PublicAPI]
 public sealed record CronScheduleMaterialization
 {
     /// <summary>The fenced schedule-position transition to commit with the occurrence outcome.</summary>
@@ -28,7 +27,6 @@ public sealed record CronScheduleMaterialization
 /// New members may be added in future versions; consumers that <see langword="switch"/> on this enum should include
 /// a default arm.
 /// </remarks>
-[PublicAPI]
 public enum CronScheduleMaterializationOutcome
 {
     /// <summary>The expected watermark, revision, or active-definition fence no longer held; nothing changed.</summary>
@@ -55,7 +53,6 @@ public enum CronScheduleMaterializationOutcome
 }
 
 /// <summary>Explicit result of an atomic cron schedule-position and occurrence transition.</summary>
-[PublicAPI]
 public sealed record CronScheduleMaterializationResult
 {
     /// <summary>The durable outcome selected by the provider.</summary>

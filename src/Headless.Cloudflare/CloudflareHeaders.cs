@@ -10,7 +10,6 @@ namespace Headless.Cloudflare;
 /// Any client can send these request headers straight to an origin. Trust a value only after confirming the request
 /// came from a Cloudflare edge address, for example with <see cref="ICloudflareIpRangeProvider.IsCloudflareIp"/>.
 /// </remarks>
-[PublicAPI]
 public static class CloudflareHeaders
 {
     /// <summary>The visitor's IP address as Cloudflare saw it: <c>CF-Connecting-IP</c>.</summary>

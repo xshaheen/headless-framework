@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Public read-only view of a persisted session chain. Never exposes the per-session HMAC salt.</summary>
-[PublicAPI]
 public sealed record SessionRecord
 {
     /// <summary>Unique identifier of the session chain (maps to JWT <c>sid</c>).</summary>

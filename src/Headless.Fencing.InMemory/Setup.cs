@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Fencing;
 
 /// <summary>Chooses process memory as the fencing provider.</summary>
-[PublicAPI]
 public static class SetupFencingInMemory
 {
     extension(HeadlessFencingSetupBuilder setup)

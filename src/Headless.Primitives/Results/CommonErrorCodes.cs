@@ -12,7 +12,6 @@ namespace Headless.Primitives;
 /// error apart by <c>code</c> alone: <see cref="Unauthenticated"/> (401), <see cref="Forbidden"/> (403), and
 /// <see cref="Conflict"/> (409).
 /// </remarks>
-[PublicAPI]
 public static class CommonErrorCodes
 {
     /// <summary>

@@ -30,7 +30,6 @@ namespace Headless.Emails.Aws.Tracking;
 /// <param name="options">The accepted topics.</param>
 /// <param name="timeProvider">The clock the certificate's validity period is checked against.</param>
 /// <param name="logger">The logger.</param>
-[PublicAPI]
 public sealed class SesWebhookVerifier(
     IHttpClientFactory httpClientFactory,
     IOptionsMonitor<SesWebhookOptions> options,

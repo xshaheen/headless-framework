@@ -18,7 +18,6 @@ namespace Headless.HtmlRendering.Testing;
 /// <c>hsla()</c>, <c>oklch()</c>, <c>oklab()</c>), missing <c>&lt;img alt&gt;</c> attributes, unsafe or insecure URLs,
 /// external stylesheets, and missing <c>dir</c>/<c>lang</c> attributes on full HTML documents.
 /// </remarks>
-[PublicAPI]
 public static class EmailCompatibilityValidator
 {
     private static readonly FrozenSet<string> _UnsupportedElements = FrozenSet.ToFrozenSet(
@@ -45,7 +44,6 @@ public static class EmailCompatibilityValidator
     /// <param name="options">Optional validation settings; defaults to <see cref="EmailCompatibilityOptions.Default"/>.</param>
     /// <returns>An <see cref="EmailCompatibilityReport"/> detailing any errors and warnings.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="html"/> is <see langword="null"/>.</exception>
-    [Pure]
     public static EmailCompatibilityReport Validate(string html, EmailCompatibilityOptions? options = null)
     {
         Argument.IsNotNull(html);

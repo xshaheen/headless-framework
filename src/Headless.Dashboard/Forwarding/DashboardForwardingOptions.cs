@@ -24,7 +24,6 @@ namespace Headless.Dashboard;
 /// The key is never written to the manifest, logs, errors, or responses.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DashboardForwardingOptions
 {
@@ -109,7 +108,6 @@ public sealed class DashboardForwardingOptions
 }
 
 /// <summary>The most a peer lets a forwarded call do.</summary>
-[PublicAPI]
 public enum DashboardForwardedAccess
 {
     /// <summary>Forwarded calls read; every forwarded command is refused.</summary>

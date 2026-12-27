@@ -168,10 +168,7 @@ public static class BlobStorageHelpers
     /// <param name="items">The non-empty window.</param>
     /// <param name="keySelector">Selects an item's sort key.</param>
     /// <returns>The index of the max-key item.</returns>
-    public static int IndexOfMaxKey<T>(
-        IReadOnlyList<T> items,
-        [InstantHandle] [RequireStaticDelegate] Func<T, string> keySelector
-    )
+    public static int IndexOfMaxKey<T>(IReadOnlyList<T> items, Func<T, string> keySelector)
     {
         var maxIndex = 0;
 

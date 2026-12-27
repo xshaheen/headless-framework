@@ -3,7 +3,6 @@
 namespace Headless.Validators;
 
 /// <summary>Validates geographic latitude and longitude values against their valid ranges.</summary>
-[PublicAPI]
 public static class GeoCoordinateValidator
 {
     /// <summary>The minimum valid longitude, in degrees (<c>-180</c>).</summary>

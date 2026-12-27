@@ -194,7 +194,6 @@ internal sealed partial class TusExpiredUploadsCleanupService(
 /// <summary>
 /// Options for the job that removes expired incomplete uploads and finished uploads past their retention deadline.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class TusExpiredUploadsCleanupOptions
 {

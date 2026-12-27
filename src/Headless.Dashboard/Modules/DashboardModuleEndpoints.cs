@@ -9,7 +9,6 @@ namespace Headless.Dashboard;
 /// <summary>
 /// The API group a module maps its own endpoints on, at <c>{base}/api/{id}</c>, behind the module's view policy.
 /// </summary>
-[PublicAPI]
 public sealed class DashboardModuleEndpoints
 {
     internal DashboardModuleEndpoints(string moduleId, IEndpointRouteBuilder routes)

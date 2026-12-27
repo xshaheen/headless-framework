@@ -15,7 +15,6 @@ namespace Headless.Tus;
 /// preserved) with UTF-8 decoded values; the store's internal <c>tus_*</c> tracking keys are
 /// never included — allowing header derivation from file name or content-type hints.
 /// </remarks>
-[PublicAPI]
 public interface ITusAzureBlobHttpHeadersProvider
 {
     /// <summary>
@@ -30,7 +29,6 @@ public interface ITusAzureBlobHttpHeadersProvider
 /// Default implementation of <c>ITusAzureBlobHttpHeadersProvider</c> that sets
 /// <c>application/octet-stream</c> as the blob content type for every upload.
 /// </summary>
-[PublicAPI]
 public sealed class DefaultTusAzureBlobHttpHeadersProvider : ITusAzureBlobHttpHeadersProvider
 {
     /// <summary>

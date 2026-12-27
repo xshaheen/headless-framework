@@ -11,7 +11,6 @@ namespace Headless.Features;
 /// tenant (rather than the key) observes the requested one; when that is another tenant than the caller's,
 /// <see cref="EditionFeatureValueProvider"/> stops trusting the caller's edition claim for it.
 /// </summary>
-[PublicAPI]
 public sealed class TenantFeatureValueProvider(IFeatureValueStore store, ICurrentTenant currentTenant)
     : StoreFeatureValueProvider(store)
 {

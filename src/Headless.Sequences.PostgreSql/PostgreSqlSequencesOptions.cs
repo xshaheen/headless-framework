@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Sequences.PostgreSql;
 
 /// <summary>Connection, command, and table options for the PostgreSQL sequence provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlSequencesOptions() : RelationalSequencesOptions(DefaultTableName)
 {

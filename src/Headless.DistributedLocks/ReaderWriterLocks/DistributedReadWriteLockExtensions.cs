@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// all-or-nothing under one acquire budget, in a canonical order that prevents two composites over overlapping
 /// resource names from deadlocking against each other.
 /// </summary>
-[PublicAPI]
 public static class DistributedReadWriteLockExtensions
 {
     extension(IDistributedReadWriteLock provider)

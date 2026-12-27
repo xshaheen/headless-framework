@@ -11,7 +11,6 @@ namespace Headless.Reflection;
 /// Helpers for setting object properties by reflection, including non-public setters, with a per-type cache of the
 /// resolved <see cref="PropertyInfo"/> entries.
 /// </summary>
-[PublicAPI]
 public static class ObjectPropertiesHelper
 {
     private static readonly ConditionalWeakTable<

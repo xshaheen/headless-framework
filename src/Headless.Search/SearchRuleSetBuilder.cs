@@ -12,7 +12,6 @@ namespace Headless.Search;
 /// <see cref="Expand(string, ReadOnlySpan{int})" />, and <see cref="Delete(int, int)" /> rules. Every character outside
 /// those sets becomes a word separator.
 /// </remarks>
-[PublicAPI]
 public sealed class SearchRuleSetBuilder
 {
     private readonly SortedSet<char> _output = [];

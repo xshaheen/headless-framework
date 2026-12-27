@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Hashing;
 
 /// <summary>PBKDF2-SHA256 cost parameters, configured through <c>UsePbkdf2Sha256</c>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class Pbkdf2Sha256HashOptions
 {

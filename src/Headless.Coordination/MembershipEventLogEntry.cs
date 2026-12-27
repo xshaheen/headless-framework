@@ -3,7 +3,6 @@
 namespace Headless.Coordination;
 
 /// <summary>Represents one membership event this process published, as <see cref="IMembershipEventLog"/> keeps it.</summary>
-[PublicAPI]
 public sealed record MembershipEventLogEntry
 {
     /// <summary>Gets the event's position in this process's log: unique, gap-free, and starting at 1.</summary>

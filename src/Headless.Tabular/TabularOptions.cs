@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Tabular;
 
 /// <summary>Host-wide options for Headless tabular format guards and reading limits.</summary>
-[PublicAPI]
 public sealed class TabularOptions
 {
     /// <summary>Default per-open limits enforced on CSV and <c>.xlsx</c> reads.</summary>

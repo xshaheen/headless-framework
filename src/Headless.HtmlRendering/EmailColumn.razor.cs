@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// Email-safe table cell rendered inside an <see cref="EmailRow"/>.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailColumn : HtmlComponentBase
 {
     [CascadingParameter]

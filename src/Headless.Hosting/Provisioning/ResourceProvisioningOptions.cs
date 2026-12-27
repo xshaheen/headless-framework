@@ -8,7 +8,6 @@ namespace Headless.Hosting;
 /// What an application can change about how its provisioned resources are managed. Configure it with
 /// <c>services.ConfigureResourceProvisioning(options =&gt; ...)</c>.
 /// </summary>
-[PublicAPI]
 public sealed class ResourceProvisioningOptions
 {
     /// <summary>

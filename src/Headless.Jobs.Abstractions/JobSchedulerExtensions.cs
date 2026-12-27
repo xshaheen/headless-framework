@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// Each callback runs synchronously once on a fresh builder before delegating to the matching options overload.
 /// Async-void callbacks are unsupported. The scheduler retains ownership of validation, policy, and time handling.
 /// </remarks>
-[PublicAPI]
 public static class JobSchedulerExtensions
 {
     extension(IJobScheduler scheduler)

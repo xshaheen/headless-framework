@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Primitives;
 
 /// <summary>Identifies whether a resource catalog entry is an error code or a success/status message code.</summary>
-[PublicAPI]
 public enum ResourceCatalogKind
 {
     /// <summary>An error code emitted in <see cref="ErrorDescriptor"/> and problem-details responses.</summary>
@@ -26,7 +25,6 @@ public enum ResourceCatalogKind
 /// The group a client names the constant under: the catalog class and its nested groups, without the namespace or the
 /// <c>Codes</c> class, such as <c>OrderErrors</c> or <c>OrderErrors.Payment</c>.
 /// </param>
-[PublicAPI]
 public sealed record ResourceCatalogEntry(
     string Code,
     ResourceCatalogKind Kind,
@@ -44,7 +42,6 @@ public sealed record ResourceCatalogEntry(
 /// Exposes the error and message codes compiled into an assembly by <c>Headless.Generator.Resources</c>,
 /// enabling zero-reflection wire-contract discovery.
 /// </summary>
-[PublicAPI]
 public interface IResourceCatalog
 {
     /// <summary>Every error and message code entry generated in the assembly.</summary>
@@ -55,7 +52,6 @@ public interface IResourceCatalog
 /// Registers a generated <see cref="IResourceCatalog"/> implementation at the assembly level so
 /// <c>HeadlessWireContract</c> can read generated error and message codes without scanning exported types.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
 public sealed class ResourceCatalogAttribute(
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type catalogType
@@ -93,7 +89,6 @@ public sealed class ResourceCatalogAttribute(
 /// <c>ProblemDetails</c> edge. Primary application localization should call the generated <c>*Errors</c>,
 /// <c>*Messages</c>, and <c>*Text</c> catalogs directly.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class GenerateErrorLocalizerAttribute : Attribute
 {

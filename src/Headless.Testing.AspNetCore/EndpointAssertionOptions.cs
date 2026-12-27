@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Testing.AspNetCore;
 
 /// <summary>Turns on the optional checks of <see cref="EndpointAssertions.ShouldBeValid"/>.</summary>
-[PublicAPI]
 public sealed class EndpointAssertionOptions
 {
     internal EndpointAssertionOptions() { }

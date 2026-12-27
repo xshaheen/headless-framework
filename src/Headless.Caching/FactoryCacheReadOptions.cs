@@ -15,7 +15,6 @@ namespace Headless.Caching;
 /// from L1 (or a factory miss); both set reads neither tier (a miss, equivalent to
 /// <see cref="CacheEntryOptions.SkipCacheRead"/>).
 /// </remarks>
-[PublicAPI]
 public readonly record struct FactoryCacheReadOptions
 {
     /// <summary>Gets a value indicating whether the memory (L1) tier must not be read.</summary>
@@ -40,7 +39,6 @@ public readonly record struct FactoryCacheReadOptions
     /// <see cref="FactoryCacheReadOptions"/> value.
     /// </summary>
     /// <param name="options">The cache entry options whose read-skip flags are read.</param>
-    [Pure]
     public static FactoryCacheReadOptions FromEntryOptions(CacheEntryOptions options)
     {
         return new()

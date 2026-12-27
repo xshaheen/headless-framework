@@ -21,7 +21,6 @@ namespace Headless.Messaging;
 /// comparison (key/value sequence with <see cref="StringComparer.Ordinal" /> on keys).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record OutboxOptions : MessageOptions
 {
     /// <summary>

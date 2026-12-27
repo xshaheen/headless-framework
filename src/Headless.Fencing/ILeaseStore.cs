@@ -40,7 +40,6 @@ namespace Headless.Fencing;
 /// calls it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface ILeaseStore
 {

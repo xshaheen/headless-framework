@@ -26,7 +26,6 @@ namespace FluentValidation;
 /// other systems.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessFormFileValidators
 {
     extension<T, TFormFile>(IRuleBuilder<T, TFormFile?> builder)

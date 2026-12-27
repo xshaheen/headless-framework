@@ -23,7 +23,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardNodeTopicObserver
 {
     /// <summary>Called when the first stream on this node subscribes to <paramref name="topic"/>.</summary>
@@ -37,7 +36,6 @@ public interface IDashboardNodeTopicObserver
 
 /// <summary>One node topic, <c>{module}.{kind}@{node}</c>, that this node's streams watch.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardNodeTopic
 {
     /// <summary>Gets the module's id.</summary>

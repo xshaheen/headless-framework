@@ -8,6 +8,5 @@ namespace Tests.TestSetup;
 /// Collection fixture providing a SQL Server container for integration tests.
 /// Uses the shared <see cref="HeadlessSqlServerFixture"/> for ARM64/x64 compatibility.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerTestFixture : HeadlessSqlServerFixture, ICollectionFixture<SqlServerTestFixture>;

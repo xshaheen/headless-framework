@@ -10,7 +10,6 @@ namespace Headless.Hashing;
 /// Parallelism is fixed at 1 and the salt at 16 bytes: the libsodium implementation derives only that shape, and the
 /// OWASP baseline already uses a single lane.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class Argon2idHashOptions
 {

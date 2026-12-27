@@ -9,7 +9,6 @@ namespace Headless.Settings;
 /// <typeparamref name="T"/>, and how often it is re-read as a backstop.
 /// </summary>
 /// <typeparam name="T">The type the settings are bound to.</typeparam>
-[PublicAPI]
 public sealed class SettingsSnapshotBuilder<T>
 {
     /// <summary>The backstop re-read interval used when <see cref="Backstop"/> is not called: one minute.</summary>

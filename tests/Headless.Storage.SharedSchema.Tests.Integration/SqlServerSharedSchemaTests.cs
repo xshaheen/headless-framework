@@ -22,7 +22,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>One SQL Server instance; each test creates and drops its own database, derived from the fixture's.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerSharedSchemaFixture
     : HeadlessSqlServerFixture,

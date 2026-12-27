@@ -8,7 +8,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Internal;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Provider-neutral helpers for composing entity query filters.</summary>
-[PublicAPI]
 public static class HeadlessEntityTypeBuilderExtensions
 {
     /// <summary>

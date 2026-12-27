@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// Supports sequential reuse; concurrent mutation is not supported. Retry arrays are copied when supplied and
 /// on every <see cref="Build"/>. Building does not validate options or accept a job for execution.
 /// </remarks>
-[PublicAPI]
 public sealed class JobOptionsBuilder
 {
     private int? _retries;

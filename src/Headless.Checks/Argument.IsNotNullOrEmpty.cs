@@ -35,7 +35,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> IsNotNullOrEmpty<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
     )

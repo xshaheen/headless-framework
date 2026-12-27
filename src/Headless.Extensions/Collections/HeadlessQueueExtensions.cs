@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace System.Collections.Generic;
 
-[PublicAPI]
 public static class HeadlessQueueExtensions
 {
     extension<T>(Queue<T> queue)

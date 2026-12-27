@@ -19,7 +19,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupTwilioNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupTwilio
 {
     internal const string HttpClientName = "Headless:TwilioSms";
@@ -289,7 +288,6 @@ public static class SetupTwilio
 /// resilience pipeline), keyed <see cref="ITwilioRestClient"/>, and keyed sender; it never shares them with
 /// the default sender or other named instances.
 /// </summary>
-[PublicAPI]
 public static class SetupTwilioNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

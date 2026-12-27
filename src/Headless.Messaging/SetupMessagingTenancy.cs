@@ -8,7 +8,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging;
 
-[PublicAPI]
 public static class SetupMessagingTenancy
 {
     /// <summary>Configures messaging tenant posture through the root Headless tenancy builder.</summary>
@@ -62,7 +61,6 @@ public static class SetupMessagingTenancy
 }
 
 /// <summary>Records tenant posture for Headless messaging.</summary>
-[PublicAPI]
 public sealed class HeadlessMessagingTenancyBuilder
 {
     /// <summary>The seam name reported in the tenant posture manifest.</summary>

@@ -40,7 +40,6 @@ namespace Headless.Tus;
 /// offset.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class TusS3Store
     : ITusStore,
         ITusPipelineStore,

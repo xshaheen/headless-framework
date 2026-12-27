@@ -24,7 +24,6 @@ namespace Headless.Testing.Tests;
 /// async setup), and <see cref="DisposeAsync"/> runs after the test body.
 /// Override <see cref="DisposeAsyncCore"/> — not <see cref="DisposeAsync"/> — for teardown work.
 /// </remarks>
-[PublicAPI]
 public abstract class TestBase : IAsyncLifetime
 {
     private bool _disposed;

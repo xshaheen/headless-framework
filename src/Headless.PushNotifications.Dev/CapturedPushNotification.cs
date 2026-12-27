@@ -11,7 +11,6 @@ namespace Headless.PushNotifications;
 /// The capture is a snapshot: the client identifiers and data are copied when the send runs, so a caller that changes
 /// its request afterwards does not change what the store shows.
 /// </remarks>
-[PublicAPI]
 public sealed record CapturedPushNotification
 {
     /// <summary>

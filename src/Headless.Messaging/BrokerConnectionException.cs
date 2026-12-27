@@ -24,6 +24,5 @@ namespace Headless.Messaging;
 /// The underlying exception that caused the connection failure.
 /// This typically contains specific details about the connection error from the broker client library.
 /// </param>
-[PublicAPI]
 public sealed class BrokerConnectionException(Exception innerException)
     : MessagingException("Broker Unreachable", innerException);

@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// Register targets with <c>IServiceCollection.AddRetentionTarget&lt;TTarget&gt;()</c>. Targets are resolved inside a
 /// fresh service scope per run, so implementations may depend on scoped services.
 /// </remarks>
-[PublicAPI]
 public interface IRetentionTarget
 {
     /// <summary>
@@ -34,7 +33,6 @@ public interface IRetentionTarget
 }
 
 /// <summary>Counts returned by a single <see cref="IRetentionTarget.RunAsync"/> pass.</summary>
-[PublicAPI]
 public sealed record RetentionTargetResult
 {
     /// <summary>An empty pass result representing zero deletions and no remaining work.</summary>

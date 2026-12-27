@@ -9,7 +9,6 @@ namespace OpenTelemetry.Metrics;
 /// OpenTelemetry metrics registration for unified operational retention. Lives in <c>OpenTelemetry.Metrics</c> so it
 /// surfaces next to the provider builder without an extra import.
 /// </summary>
-[PublicAPI]
 public static class HeadlessRetentionMeteringExtensions
 {
     /// <summary>

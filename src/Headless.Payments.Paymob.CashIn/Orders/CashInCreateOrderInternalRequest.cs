@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 internal sealed class CashInCreateOrderInternalRequest(string authToken, CashInCreateOrderRequest request)
 {
     [JsonPropertyName("auth_token")]

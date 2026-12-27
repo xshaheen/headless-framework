@@ -14,7 +14,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Provides extension methods for configuring Google reCAPTCHA v2 and v3 on <see cref="HeadlessCaptchaSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupReCaptcha
 {
     extension(HeadlessCaptchaSetupBuilder setup)
@@ -255,7 +254,6 @@ public static class SetupReCaptcha
 /// Provides extension methods for configuring Google reCAPTCHA v2 and v3 for a named captcha instance on
 /// <see cref="HeadlessCaptchaInstanceBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupReCaptchaNamed
 {
     extension(HeadlessCaptchaInstanceBuilder instance)

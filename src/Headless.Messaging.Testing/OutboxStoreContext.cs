@@ -5,7 +5,6 @@ using System.Data.Common;
 namespace Headless.Messaging.Testing;
 
 /// <summary>One outbox insert, after serialization and storage id allocation.</summary>
-[PublicAPI]
 public sealed class OutboxStoreContext
 {
     internal OutboxStoreContext(string name, MediumMessage message, DbTransaction? transaction)

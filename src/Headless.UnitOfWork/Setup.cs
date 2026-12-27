@@ -12,7 +12,6 @@ namespace Headless.UnitOfWork;
 /// <summary>
 /// Registers the unit-of-work services.
 /// </summary>
-[PublicAPI]
 public static class SetupUnitOfWork
 {
     extension(IServiceCollection services)

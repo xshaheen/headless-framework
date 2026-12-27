@@ -9,7 +9,6 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests;
 
 /// <summary>Base class for consumer client implementation tests.</summary>
-[PublicAPI]
 public abstract class ConsumerClientTestsBase : TestBase
 {
     /// <summary>Gets the consumer client instance for testing.</summary>

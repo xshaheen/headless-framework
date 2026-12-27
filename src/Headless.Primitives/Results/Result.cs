@@ -26,7 +26,6 @@ namespace Headless.Primitives;
 /// throws <see cref="NotSupportedException"/>. Convert it to an HTTP response.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [JsonConverter(typeof(ResultJsonConverter))]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct Result : IResultFactory<Result>

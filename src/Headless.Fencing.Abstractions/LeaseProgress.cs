@@ -13,7 +13,6 @@ namespace Headless.Fencing;
 /// attempt refuse bytes an executor encoded differently, instead of misreading them. A renewal checks the payload and
 /// contract against the limits in <c>FencingFieldLimits</c> before it writes anything.
 /// </remarks>
-[PublicAPI]
 public sealed class LeaseProgress
 {
     private readonly byte[] _payload;

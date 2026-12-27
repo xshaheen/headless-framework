@@ -10,7 +10,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Api.Identity;
 
 /// <summary>Registration for shared Basic and API-key credential cache invalidation.</summary>
-[PublicAPI]
 public static class CredentialCacheRegistrationExtensions
 {
     /// <summary>Registers <see cref="CredentialCacheInvalidator"/> using the registered <see cref="IDistributedCache"/>.</summary>

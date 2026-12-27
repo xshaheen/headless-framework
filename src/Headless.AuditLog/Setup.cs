@@ -20,7 +20,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.AuditLog;
 
 /// <summary>Extension methods for registering the audit log.</summary>
-[PublicAPI]
 public static class SetupAuditLog
 {
     /// <summary>The canonical configuration section path for <see cref="AuditLogOptions"/> (<c>Headless:AuditLog</c>).</summary>

@@ -14,7 +14,6 @@ namespace Headless.Sequences;
 /// <see cref="SequenceMode.Reported" /> are refused here; take them through <c>unit.Sequences</c> on the unit of work
 /// that writes the number.
 /// </remarks>
-[PublicAPI]
 public interface ISequenceGenerator
 {
     /// <summary>Takes the counter's next value.</summary>

@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Caching;
 
 /// <summary>Provides <see cref="ICache{T}"/> extension methods that keep cache entries in step with their source.</summary>
-[PublicAPI]
 public static class CacheSourceSyncExtensions
 {
     /// <summary>How many compare-and-swap rounds run before the keys still contended are removed instead.</summary>

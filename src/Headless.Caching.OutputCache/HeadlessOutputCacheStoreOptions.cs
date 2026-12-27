@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Caching;
 
 /// <summary>Options for the Headless <c>IOutputCacheStore</c> adapter.</summary>
-[PublicAPI]
 public sealed class HeadlessOutputCacheStoreOptions
 {
     /// <summary>The default named cache instance used by the output-cache store adapter.</summary>

@@ -9,7 +9,6 @@ namespace Headless.Authentication;
 /// ASP.NET Core authorization requirement demanding a minimum authenticator assurance level, specific authentication
 /// methods, and/or recent factor proof timestamps.
 /// </summary>
-[PublicAPI]
 public sealed class StepUpAuthorizationRequirement(StepUpRequirement requirement) : IAuthorizationRequirement
 {
     /// <summary>The step-up criteria evaluated by <see cref="StepUpAuthorizationHandler"/>.</summary>

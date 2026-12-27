@@ -9,7 +9,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures purpose-bound verification challenges (OTPs, magic links, invitations, and contact verification).</summary>
-[PublicAPI]
 public sealed class ChallengeOptions
 {
     /// <summary>Default lifetime of newly issued challenges. Defaults to 10 minutes.</summary>

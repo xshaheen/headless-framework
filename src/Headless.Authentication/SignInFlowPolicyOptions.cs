@@ -7,7 +7,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures built-in sign-in flow policy rules such as role-based MFA requirements.</summary>
-[PublicAPI]
 public sealed class SignInFlowPolicyOptions
 {
     /// <summary>Role names whose bearers must achieve at least <see cref="RoleMfaAssuranceLevel"/>.</summary>

@@ -8,7 +8,6 @@ namespace Headless.Jobs;
 /// Fluent entry returned by <see cref="JobWorkflow.Named(string)"/> that carries the workflow's validated display
 /// name into any <c>Start</c> overload without conflicting with payload, option, or scheduled-time parameters.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowStarter
 {
     private readonly string _name;

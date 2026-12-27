@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Http;
 namespace Microsoft.AspNetCore.RateLimiting;
 
 /// <summary>Extension methods for <see cref="RateLimiterOptions"/>.</summary>
-[PublicAPI]
 public static class HeadlessRateLimiterOptionsExtensions
 {
     /// <summary>

@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures common relational database settings for authentication challenge, session, and TOTP stores.</summary>
-[PublicAPI]
 public abstract class RelationalAuthenticationOptions(
     string defaultChallengesTableName,
     string defaultSessionsTableName,

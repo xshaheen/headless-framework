@@ -4,7 +4,6 @@ namespace Headless.Jobs;
 
 /// <summary>A cron job's last run: its latest occurrence that started or ended.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record CronJobLastRun
 {
     /// <summary>Gets the cron job.</summary>

@@ -16,7 +16,6 @@ namespace Headless.Jobs;
 /// <c>JobsManager</c> tree walk, which can reach the typed <c>Children</c> that this
 /// <see cref="BaseJobEntity"/>-typed context cannot.
 /// </summary>
-[PublicAPI]
 public sealed class TenantPropagationScheduleMiddleware(
     ICurrentTenant currentTenant,
     IOptions<JobsTenancyOptions> options,

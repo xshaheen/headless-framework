@@ -18,7 +18,6 @@ namespace Tests;
 /// runs beside <see cref="RedisFaultCollection"/> and <see cref="RedisConnectivityCollection"/>, whose tests never
 /// reach this server.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class RedisMessagingFixture : HeadlessRedisFixture, ICollectionFixture<RedisMessagingFixture>
 {

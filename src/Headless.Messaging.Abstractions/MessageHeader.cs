@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 /// original source dictionary after construction has no effect. Direct key mutation is unsupported.
 /// Response and callback mutations are managed on <see cref="ConsumeContext"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class MessageHeader : ReadOnlyDictionary<string, string?>
 {
     /// <summary>Initializes a new snapshot from the supplied header dictionary.</summary>

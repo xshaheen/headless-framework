@@ -11,7 +11,6 @@ namespace Headless.Sql;
 /// Helpers for binding, querying with fallback, and reading <see cref="LocalizedText"/> JSON columns through
 /// <see cref="ISqlDialect"/>.
 /// </summary>
-[PublicAPI]
 public static class HeadlessLocalizedTextSqlExtensions
 {
     private const int _CultureKeyMaxLength = 64;
@@ -22,7 +21,6 @@ public static class HeadlessLocalizedTextSqlExtensions
     /// <paramref name="defaultCulture"/>, referencing parameters named <c>{parameterPrefix}_0</c>,
     /// <c>{parameterPrefix}_1</c>, and so on. Pair with <see cref="AddLocalizedPickParameters(ISqlDialect, DbCommand, string, string, string?)"/>.
     /// </summary>
-    [Pure]
     public static string LocalizedPick(
         this ISqlDialect dialect,
         string jsonExpression,
@@ -41,7 +39,6 @@ public static class HeadlessLocalizedTextSqlExtensions
     }
 
     /// <inheritdoc cref="LocalizedPick(ISqlDialect, string, string, string, string?)"/>
-    [Pure]
     public static string LocalizedPick(
         this ISqlDialect dialect,
         string jsonExpression,

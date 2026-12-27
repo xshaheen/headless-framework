@@ -25,7 +25,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardPeerAccess
 {
     /// <summary>Gets the authentication scheme that signs peer calls in, such as a shared-key or mTLS scheme.</summary>

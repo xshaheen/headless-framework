@@ -7,7 +7,6 @@ namespace Headless.Authentication.Identity;
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>Configures ASP.NET Core Identity credential verifiers.</summary>
-[PublicAPI]
 public sealed class IdentityVerifierOptions
 {
     /// <summary>Whether failed password verifications increment Identity lockout counters. Defaults to <see langword="true"/>.</summary>

@@ -15,7 +15,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// Never send that request again until the transaction callback or <c>IPaymobCashInBroker.GetOrderAsync</c> with
 /// <see cref="OrderId"/> shows that the first one did not apply.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInResult<T>
 {
     internal CashInResult(PaymobCashInOutcome outcome, T? data, ErrorDescriptor? error, string? orderId)
@@ -60,7 +59,6 @@ public sealed class CashInResult<T>
 }
 
 /// <summary>Creates <see cref="CashInResult{T}"/> values, for example to fake the service in a test.</summary>
-[PublicAPI]
 public static class CashInResult
 {
     /// <summary>Creates a result for a request Paymob accepted.</summary>

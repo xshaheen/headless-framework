@@ -8,7 +8,6 @@ namespace Headless.DevInbox.Dashboard;
 /// Contextual values passed to template sample-model, subject, and plain-text factories while rendering a preview in
 /// the Dev inbox dashboard.
 /// </summary>
-[PublicAPI]
 public sealed record DevInboxTemplateContext
 {
     /// <summary>Gets the scoped service provider for the preview request.</summary>

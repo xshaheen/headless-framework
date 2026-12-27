@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.FluentValidation;
 
 /// <summary>Registers the <see cref="IFileFormatInspector"/> that the file-signature validator rules take.</summary>
-[PublicAPI]
 public static class SetupFileFormatInspector
 {
     extension(IServiceCollection services)

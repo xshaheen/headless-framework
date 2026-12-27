@@ -10,7 +10,6 @@ namespace Headless.Search.PostgreSql;
 /// <see cref="Name"/> function that flattens a <c>LocalizedText</c> <c>jsonb</c> column into deterministic,
 /// space-separated text for stored generated search columns and trigram or Arabic normalization.
 /// </summary>
-[PublicAPI]
 public static class PostgreSqlLocalizedTextSearchFunction
 {
     /// <summary>The unqualified PostgreSQL function name (<c>localized_text_v1</c>).</summary>

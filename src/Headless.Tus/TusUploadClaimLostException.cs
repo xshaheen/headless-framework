@@ -12,7 +12,6 @@ namespace Headless.Tus;
 /// <param name="fileId">The upload's file id.</param>
 /// <param name="innerException">What the consumer's callback threw, if it threw.</param>
 /// <exception cref="ArgumentNullException"><paramref name="fileId"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class TusUploadClaimLostException(string fileId, Exception? innerException = null)
     : InvalidOperationException(
         $"The claim on upload '{Argument.IsNotNull(fileId)}' was lost before its consumer finished. Another "

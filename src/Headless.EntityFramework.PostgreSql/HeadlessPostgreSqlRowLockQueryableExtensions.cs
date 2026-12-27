@@ -7,7 +7,6 @@ using Microsoft.EntityFrameworkCore.Query;
 namespace System.Linq;
 
 /// <summary>The row lock only PostgreSQL has. Enable it with <c>UsePostgreSqlRowLocks</c>.</summary>
-[PublicAPI]
 public static class HeadlessPostgreSqlRowLockQueryableExtensions
 {
     /// <summary>
@@ -17,7 +16,6 @@ public static class HeadlessPostgreSqlRowLockQueryableExtensions
     /// </summary>
     /// <remarks>Prefer it over <c>ForUpdate</c> for a parent row, unless this transaction deletes the row or changes its key.</remarks>
     /// <inheritdoc cref="HeadlessRowLockQueryableExtensions.ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.NoKeyUpdate)]
     public static IQueryable<T> ForNoKeyUpdate<T>(this IQueryable<T> source)
         where T : class
@@ -29,7 +27,6 @@ public static class HeadlessPostgreSqlRowLockQueryableExtensions
     /// Locks the rows for a change that leaves their key alone, as <see cref="ForNoKeyUpdate{T}(IQueryable{T})" /> does.
     /// </summary>
     /// <inheritdoc cref="HeadlessRowLockQueryableExtensions.ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
-    [MustUseReturnValue]
     [RowLockOperator(RowLockStrength.NoKeyUpdate)]
     public static IQueryable<T> ForNoKeyUpdate<T>(this IQueryable<T> source, [NotParameterized] RowLockWait wait)
         where T : class

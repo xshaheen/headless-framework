@@ -12,7 +12,6 @@ namespace Headless.Hosting;
 /// Registers the dependency health checks that Headless provider packages contribute, and lets an application remove
 /// any health check registration.
 /// </summary>
-[PublicAPI]
 public static class HeadlessHealthCheckExtensions
 {
     extension(IServiceCollection services)

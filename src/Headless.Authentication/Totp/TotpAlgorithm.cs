@@ -12,7 +12,6 @@ namespace Headless.Authentication;
 /// 30-second time steps, unpadded RFC 4648 Base32 secrets, constant-time drift verification, and subject-bound
 /// SHA-256 recovery-code digests.
 /// </summary>
-[PublicAPI]
 public static class TotpAlgorithm
 {
     /// <summary>Number of decimal digits produced per TOTP code (6).</summary>

@@ -10,7 +10,6 @@ namespace Tests.Simulation;
 /// The settlement value of one delivery by the simulated broker. It settles that delivery only while the delivery is
 /// live: once the delivery is settled, or the connection or channel it came on is lost, the value is stale.
 /// </summary>
-[PublicAPI]
 public sealed class SimulatedDelivery
 {
     internal SimulatedDelivery(SimulatedPending pending, TransportMessage message, SimulatedConsumerClient client)
@@ -38,7 +37,6 @@ public sealed class SimulatedDelivery
 /// reports the recovery. Only this client's own failures end in its recovery report, so another client's healthy receives
 /// never clear its failure run.
 /// </summary>
-[PublicAPI]
 public sealed class SimulatedConsumerClient : IConsumerClient
 {
     private readonly SimulatedBroker _broker;

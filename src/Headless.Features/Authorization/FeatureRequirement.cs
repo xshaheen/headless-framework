@@ -24,7 +24,6 @@ namespace Headless.Features;
 /// <see cref="AuthorizationFailureReason"/>, which <c>Headless.Api</c> shows as the 403 problem's <c>detail</c>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class FeatureRequirement : IAuthorizationRequirement
 {
     /// <summary>Initializes the requirement.</summary>

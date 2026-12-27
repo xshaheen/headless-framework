@@ -11,7 +11,6 @@ namespace Headless.Sms;
 /// that one outcome to every recipient — in that case <see cref="AllSucceeded"/> reflects the batch status,
 /// but the per-recipient breakdown is identical for all entries.
 /// </remarks>
-[PublicAPI]
 public sealed class SendBulkSmsResponse
 {
     private SendBulkSmsResponse(IReadOnlyList<SmsRecipientResult> results, string? providerBatchId)
@@ -83,5 +82,4 @@ public sealed class SendBulkSmsResponse
 /// <summary>Represents the send outcome for one recipient within a bulk send.</summary>
 /// <param name="Destination">The recipient associated with the outcome.</param>
 /// <param name="Result">The single-send outcome for the recipient.</param>
-[PublicAPI]
 public sealed record SmsRecipientResult(SmsRequestDestination Destination, SendSingleSmsResponse Result);

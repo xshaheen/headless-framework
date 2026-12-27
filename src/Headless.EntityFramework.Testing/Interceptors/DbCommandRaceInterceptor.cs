@@ -28,7 +28,6 @@ namespace Headless.EntityFramework.Testing;
 /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
 /// <paramref name="faultPoint"/> is not a defined <see cref="DbFaultPoint"/> value.
 /// </exception>
-[PublicAPI]
 public sealed class DbCommandRaceInterceptor(
     Func<DbCommand, bool> match,
     DbCommandKinds kinds = DbCommandKinds.Reads,

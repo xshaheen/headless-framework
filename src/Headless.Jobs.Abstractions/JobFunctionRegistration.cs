@@ -20,7 +20,6 @@ namespace Headless.Jobs;
 /// optional.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public readonly record struct JobFunctionRegistration
 {
     /// <summary>

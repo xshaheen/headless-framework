@@ -10,7 +10,6 @@ namespace Headless.Messaging.Persistence;
 /// decides when the row is due by that same clock, so an application clock skewed from the store's cannot make the
 /// retry fire early or late.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct RetryDelay
 {

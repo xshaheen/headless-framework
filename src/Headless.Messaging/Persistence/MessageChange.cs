@@ -8,7 +8,6 @@ namespace Headless.Messaging.Persistence;
 
 /// <summary>One published or received message row whose change marker a change read returned.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageChange
 {
     /// <summary>Gets the table the row lives in.</summary>
@@ -34,7 +33,6 @@ public sealed record MessageChange
 }
 
 /// <summary>The messaging table a changed row lives in.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every changed row lives in a table, so a zero member would name none.
 public enum MessageChangeKind
 {
@@ -53,13 +51,11 @@ public enum MessageChangeKind
 /// </remarks>
 /// <param name="ChangedAt">The row's change marker.</param>
 /// <param name="Id">The row's storage identifier.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct MessageChangePosition(DateTimeOffset ChangedAt, Guid Id);
 
 /// <summary>One bounded change read: the changed rows and the cursor to read from next.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageChangePage
 {
     /// <summary>Gets the changed rows, in change-marker order within each table.</summary>
@@ -87,7 +83,6 @@ public sealed record MessageChangePage
 /// resume it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record MessageChangeCursor
 {
     private const string _FormatVersion = "v1";

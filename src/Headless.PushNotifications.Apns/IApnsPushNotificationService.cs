@@ -18,7 +18,6 @@ namespace Headless.PushNotifications.Apns;
 /// and invalid input throws before any request is sent.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IApnsPushNotificationService
 {
     /// <summary>Sends <paramref name="notification"/> to one device token.</summary>

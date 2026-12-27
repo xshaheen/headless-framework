@@ -15,7 +15,6 @@ namespace Headless.Tus;
 /// <c>IAmazonS3</c> client (without registering an ambient <c>IAmazonS3</c> in DI) and forces
 /// <see cref="TusS3Provider.R2"/>.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class TusCloudflareR2StoreOptions
 {
@@ -132,7 +131,6 @@ public sealed class TusCloudflareR2StoreOptions
 }
 
 /// <summary>Cloudflare R2 jurisdiction, selecting the geographic S3 endpoint for TUS uploads.</summary>
-[PublicAPI]
 public enum TusCloudflareR2Jurisdiction
 {
     /// <summary>Global endpoint: <c>https://{account}.r2.cloudflarestorage.com</c>.</summary>

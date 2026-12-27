@@ -199,7 +199,6 @@ internal class SignedUrlBlobStorage(IBlobStorage inner, string? store, BlobSigne
         return inner.ExistsAsync(location, cancellationToken);
     }
 
-    [MustDisposeResource]
     public ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
         BlobLocation location,
         CancellationToken cancellationToken = default

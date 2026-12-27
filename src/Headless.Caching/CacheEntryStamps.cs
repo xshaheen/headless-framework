@@ -14,7 +14,6 @@ namespace Headless.Caching;
 /// <param name="PhysicalExpiresAt">The timestamp after which the entry is no longer retained (UTC).</param>
 /// <param name="EagerRefreshAt">The optional timestamp after which a fresh read may trigger an eager background refresh (UTC).</param>
 /// <param name="CreatedAt">The timestamp at which a fresh value write is created (its birth time, UTC). A re-stamp preserves the source entry's original value instead of using this one.</param>
-[PublicAPI]
 public readonly record struct CacheEntryStamps(
     DateTime LogicalExpiresAt,
     DateTime PhysicalExpiresAt,

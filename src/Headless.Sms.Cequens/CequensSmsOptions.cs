@@ -12,7 +12,6 @@ namespace Headless.Sms.Cequens;
 /// 401 response. Supply <see cref="Token"/> to bypass dynamic token acquisition and use a static token
 /// instead (useful for testing or environments where outbound auth calls are restricted).
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CequensSmsOptions
 {
@@ -45,7 +44,6 @@ public sealed class CequensSmsOptions
     public string? Token { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed class CequensSmsOptionsValidator : AbstractValidator<CequensSmsOptions>
 {
     public CequensSmsOptionsValidator()

@@ -3,7 +3,6 @@
 namespace Headless.Sequences;
 
 /// <summary>What happened when a reported counter was moved forward to a value.</summary>
-[PublicAPI]
 public enum SequenceAdvanceStatus
 {
     /// <summary>The value was the next one expected (the policy's start for a new counter), and the counter moved to it.</summary>

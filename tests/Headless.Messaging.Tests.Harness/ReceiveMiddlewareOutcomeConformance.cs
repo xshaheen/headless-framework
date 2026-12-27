@@ -83,7 +83,6 @@ public sealed class ConformanceCancelReceiveMiddleware : IReceiveMiddleware
     }
 }
 
-[PublicAPI]
 public static class ReceiveMiddlewareOutcomeConformance
 {
     public static async Task AssertAcceptOutcomeAsync(

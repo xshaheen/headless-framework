@@ -13,7 +13,6 @@ namespace Headless.Notifications;
 /// To commit ledger rows and outbox messages atomically with business writes, dispatch through
 /// <c>unit.Notifications.DispatchAsync(...)</c> instead.
 /// </remarks>
-[PublicAPI]
 public interface INotificationDispatcher
 {
     /// <summary>
@@ -35,7 +34,6 @@ public interface INotificationDispatcher
 /// Unit-of-work feature that enlists notification ledger writes and outbox messages in the caller's transaction.
 /// Application code calls <c>unit.Notifications</c> rather than resolving this interface directly.
 /// </summary>
-[PublicAPI]
 public interface IUnitOfWorkNotifications : IUnitOfWorkFeature
 {
     /// <summary>
@@ -57,7 +55,6 @@ public interface IUnitOfWorkNotifications : IUnitOfWorkFeature
 /// Enlisted notification dispatcher bound to one <see cref="IUnitOfWork"/>. Every <see cref="DispatchAsync"/> call
 /// writes its ledger rows and outbox messages inside the unit's transaction so both commit or roll back together.
 /// </summary>
-[PublicAPI]
 public sealed class UnitOfWorkNotifications
 {
     private readonly IUnitOfWorkNotifications _feature;

@@ -19,7 +19,6 @@ namespace Headless.Api;
 /// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
 /// endpoints never inject the creator.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IResultOutcome
 {
     // A success carries nothing, so every request shares it.
@@ -78,7 +77,6 @@ public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusC
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
 /// <see langword="null"/> for a failure.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiHttpResult<T>
     : IResult,
         IEndpointMetadataProvider,
@@ -149,7 +147,6 @@ public sealed class ApiHttpResult<T>
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
 /// <see langword="null"/> for a failure.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiCreatedHttpResult<T>
     : IResult,
         IEndpointMetadataProvider,
@@ -226,7 +223,6 @@ public sealed class ApiCreatedHttpResult<T>
 /// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
 /// endpoints never inject the creator.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IResultOutcome
 {
     // A success without a location carries nothing, so every request shares it.
@@ -296,7 +292,6 @@ public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, 
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
 /// <see langword="null"/> for a failure.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiAcceptedHttpResult<T>
     : IResult,
         IEndpointMetadataProvider,

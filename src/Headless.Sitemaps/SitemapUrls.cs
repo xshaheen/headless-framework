@@ -9,7 +9,6 @@ namespace Headless.Sitemaps;
 /// Sitemap file builder.
 /// </summary>
 /// <remarks>https://developers.google.com/search/docs/advanced/sitemaps/build-sitemap</remarks>
-[PublicAPI]
 public static class SitemapUrls
 {
     /// <summary>

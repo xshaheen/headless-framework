@@ -17,7 +17,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupCequensNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupCequens
 {
     internal const string HttpClientName = "Headless:CequensSms";
@@ -176,7 +175,6 @@ public static class SetupCequens
 /// resilience pipeline), token cache, and keyed sender; it never shares them with the default sender or
 /// other named instances.
 /// </summary>
-[PublicAPI]
 public static class SetupCequensNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

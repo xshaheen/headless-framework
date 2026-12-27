@@ -16,7 +16,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="SetupDistributedLocks"/> completes; zero or multiple registrations throw
 /// <see cref="InvalidOperationException"/> at setup time.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDistributedLocksSetupBuilder
 {
     internal HeadlessDistributedLocksSetupBuilder(IServiceCollection services)

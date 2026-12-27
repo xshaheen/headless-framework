@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Reason a challenge verification attempt failed.</summary>
-[PublicAPI]
 public enum ChallengeVerifyFailureReason
 {
     /// <summary>No failure.</summary>

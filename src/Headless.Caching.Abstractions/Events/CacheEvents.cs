@@ -6,7 +6,6 @@ using Headless.Primitives;
 namespace Headless.Caching;
 
 /// <summary>Access to shared cache-event surface instances.</summary>
-[PublicAPI]
 public static class CacheEvents
 {
     /// <summary>

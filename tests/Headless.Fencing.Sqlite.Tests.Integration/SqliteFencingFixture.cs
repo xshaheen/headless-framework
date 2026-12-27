@@ -17,7 +17,6 @@ namespace Tests;
 /// collection gets its own instance of this fixture, and so its own pair of files in directories of their own, which
 /// lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteFencingFixture
     : ICollectionFixture<SqliteFencingFixture>,

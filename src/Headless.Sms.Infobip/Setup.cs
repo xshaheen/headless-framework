@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupInfobipNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupInfobip
 {
     internal const string HttpClientName = "Headless:InfobipSms";
@@ -170,7 +169,6 @@ public static class SetupInfobip
 /// resilience pipeline), and keyed sender; it never shares them with the default sender or other named
 /// instances.
 /// </summary>
-[PublicAPI]
 public static class SetupInfobipNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

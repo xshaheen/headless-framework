@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace System.Threading.Tasks;
 
 /// <summary>Extensions for fire-and-forget execution, exception aggregation, result probing, and delayed or bounded execution of <see cref="Task"/> instances.</summary>
-[PublicAPI]
 public static class HeadlessTaskExtensions
 {
     #region Forget

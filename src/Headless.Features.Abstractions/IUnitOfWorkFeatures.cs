@@ -16,7 +16,6 @@ namespace Headless.Features;
 /// <see cref="FeatureChangedMessage" /> is published only after the unit commits; a rolled-back unit does neither.
 /// Application code reaches it through <c>unit.Features</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
 {

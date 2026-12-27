@@ -14,7 +14,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// Use the helper methods (<c>IsCard</c>, <c>IsWallet</c>, <c>IsSuccess</c>, etc.) to interrogate
 /// the transaction's channel and outcome without string-matching raw field values directly.
 /// </remarks>
-[PublicAPI]
 public sealed class CashInCallbackTransaction
 {
     [JsonPropertyName("id")]

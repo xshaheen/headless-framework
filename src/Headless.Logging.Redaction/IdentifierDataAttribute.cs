@@ -7,7 +7,6 @@ namespace Headless.Logging;
 /// <summary>
 /// Marks a member as <see cref="HeadlessDataClassifications.Identifier"/>: a stable identifier operators correlate on (pseudonymized with an HMAC key, erased otherwise).
 /// </summary>
-[PublicAPI]
 [AttributeUsage(
     AttributeTargets.Property
         | AttributeTargets.Field

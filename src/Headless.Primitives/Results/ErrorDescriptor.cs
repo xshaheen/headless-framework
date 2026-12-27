@@ -6,18 +6,13 @@ namespace Headless.Primitives;
 /// Describes a single error with a machine-readable <see cref="Code"/>, a human-readable <see cref="Description"/>,
 /// a <see cref="Severity"/>, and an optional bag of <see cref="Params"/> used to format the description.
 /// </summary>
-[PublicAPI]
 public sealed class ErrorDescriptor
 {
     /// <summary>Initializes a new <see cref="ErrorDescriptor"/> without parameters.</summary>
     /// <param name="code">A distinct code indicating the cause of the error.</param>
     /// <param name="description">A human-readable description of the error.</param>
     /// <param name="severity">The severity of the error. Defaults to <see cref="ValidationSeverity.Error"/>.</param>
-    public ErrorDescriptor(
-        string code,
-        [LocalizationRequired] string description,
-        ValidationSeverity severity = ValidationSeverity.Error
-    )
+    public ErrorDescriptor(string code, string description, ValidationSeverity severity = ValidationSeverity.Error)
     {
         Code = code;
         Description = description;
@@ -34,7 +29,7 @@ public sealed class ErrorDescriptor
     /// <param name="severity">The severity of the error. Defaults to <see cref="ValidationSeverity.Error"/>.</param>
     public ErrorDescriptor(
         string code,
-        [LocalizationRequired] string description,
+        string description,
         IReadOnlyDictionary<string, object?> paramsDictionary,
         ValidationSeverity severity = ValidationSeverity.Error
     )
@@ -60,7 +55,7 @@ public sealed class ErrorDescriptor
     /// <param name="severity">The severity of the error. Defaults to <see cref="ValidationSeverity.Error"/>.</param>
     public ErrorDescriptor(
         string code,
-        [LocalizationRequired] string description,
+        string description,
         ReadOnlySpan<(string Key, object? Value)> parameters,
         ValidationSeverity severity = ValidationSeverity.Error
     )
@@ -76,7 +71,7 @@ public sealed class ErrorDescriptor
     /// <param name="additionalParameters">Additional parameters related to the error.</param>
     public ErrorDescriptor(
         string code,
-        [LocalizationRequired] string description,
+        string description,
         (string Key, object? Value) parameter,
         params ReadOnlySpan<(string Key, object? Value)> additionalParameters
     )
@@ -90,7 +85,7 @@ public sealed class ErrorDescriptor
     /// <param name="additionalParameters">Additional parameters related to the error.</param>
     public ErrorDescriptor(
         string code,
-        [LocalizationRequired] string description,
+        string description,
         ValidationSeverity severity,
         (string Key, object? Value) parameter,
         params ReadOnlySpan<(string Key, object? Value)> additionalParameters
@@ -139,7 +134,6 @@ public sealed class ErrorDescriptor
     /// <param name="key">The parameter key. Keys are compared case-insensitively.</param>
     /// <param name="value">The parameter value.</param>
     /// <returns>A new <see cref="ErrorDescriptor"/> carrying the updated parameter bag.</returns>
-    [Pure]
     public ErrorDescriptor WithParam(string key, object? value)
     {
         var copy = _params is null
@@ -160,7 +154,6 @@ public sealed class ErrorDescriptor
     /// A new <see cref="ErrorDescriptor"/> carrying the merged parameters, or this instance when
     /// <paramref name="values"/> is empty.
     /// </returns>
-    [Pure]
     public ErrorDescriptor WithParams(IReadOnlyDictionary<string, object?> values)
     {
         if (values.Count == 0)
@@ -238,7 +231,6 @@ public sealed class ErrorDescriptor
 }
 
 /// <summary>The severity assigned to an <see cref="ErrorDescriptor"/>.</summary>
-[PublicAPI]
 public enum ValidationSeverity
 {
     /// <summary>Informational message; does not indicate a failure.</summary>

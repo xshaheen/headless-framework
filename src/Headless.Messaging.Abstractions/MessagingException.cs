@@ -12,6 +12,5 @@ namespace Headless.Messaging;
 /// </remarks>
 /// <param name="message">A description of the failure, for the log.</param>
 /// <param name="innerException">The exception that caused the failure, if any.</param>
-[PublicAPI]
 public abstract class MessagingException(string message, Exception? innerException = null)
     : Exception(message, innerException);

@@ -8,7 +8,6 @@ namespace Headless.Domain;
 /// </summary>
 /// <param name="order">The relative execution position. Lower values execute earlier.</param>
 /// <remarks>Handlers are invoked in ascending order. Handlers without this attribute execute with default order zero.</remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class DomainEventHandlerOrderAttribute(int order) : Attribute
 {

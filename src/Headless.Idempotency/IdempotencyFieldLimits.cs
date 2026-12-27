@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// The tenant id and key form the record's primary key: 384 characters, 768 bytes as <c>nvarchar</c>, under SQL
 /// Server's 900-byte clustered-key limit.
 /// </remarks>
-[PublicAPI]
 public static class IdempotencyFieldLimits
 {
     /// <summary>The maximum length of a tenant id.</summary>

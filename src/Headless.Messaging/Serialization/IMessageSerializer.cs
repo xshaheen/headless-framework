@@ -19,7 +19,6 @@ namespace Headless.Messaging;
 /// defaults when they can do better.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IMessageSerializer
 {
     /// <summary>

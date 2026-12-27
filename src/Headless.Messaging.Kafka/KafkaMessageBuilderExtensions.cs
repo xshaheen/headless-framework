@@ -8,7 +8,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Extension methods that attach Kafka provider-specific options to a message contract or a tuned consumer.</summary>
-[PublicAPI]
 public static class KafkaMessageBuilderExtensions
 {
     /// <summary>Configures Kafka publish options for <typeparamref name="TMessage"/> on the queue lane.</summary>
@@ -59,7 +58,6 @@ public static class KafkaMessageBuilderExtensions
 
 /// <summary>Fluent builder for Kafka publish options applied to a single message type.</summary>
 /// <typeparam name="TMessage">The message type being configured.</typeparam>
-[PublicAPI]
 public sealed class KafkaMessageConfigBuilder<TMessage>
     where TMessage : class
 {
@@ -90,7 +88,6 @@ public sealed class KafkaMessageConfigBuilder<TMessage>
 }
 
 /// <summary>Fluent builder for Kafka consumer options applied to a consumer registration.</summary>
-[PublicAPI]
 public sealed class KafkaConsumerConfigBuilder
 {
     private IsolationLevel? _isolationLevel;

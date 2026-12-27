@@ -24,7 +24,6 @@ namespace Headless.Messaging;
 /// statement or an expression tree.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class MessagingFailureFingerprints
 {
     /// <summary>The prefix every version-1 fingerprint starts with.</summary>

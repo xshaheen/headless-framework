@@ -18,7 +18,6 @@ namespace Headless.PushNotifications.Apns;
 /// <see cref="Certificate"/> and <see cref="CertificatePassword"/> (a <c>.p12</c> provider certificate).
 /// Configuring neither or both fails startup validation.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ApnsOptions
 {
@@ -187,7 +186,6 @@ public sealed class ApnsOptions
 /// <summary>
 /// Specifies the target APNs server environment.
 /// </summary>
-[PublicAPI]
 public enum ApnsEnvironment
 {
     /// <summary>
@@ -205,7 +203,6 @@ public enum ApnsEnvironment
 /// <summary>
 /// Specifies the notification push type for APNs processing.
 /// </summary>
-[PublicAPI]
 public enum ApnsPushType
 {
     /// <summary>A user-visible notification with an alert.</summary>
@@ -219,7 +216,6 @@ public enum ApnsPushType
 /// Specifies the APNs delivery priority mapped to the <c>apns-priority</c> header.
 /// </summary>
 #pragma warning disable CA1008 // The values are the apns-priority header values, and APNs defines no zero priority.
-[PublicAPI]
 public enum ApnsPriority
 {
     /// <summary>Prioritizes device battery power. Notifications can be delayed.</summary>

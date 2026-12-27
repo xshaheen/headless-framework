@@ -258,7 +258,6 @@ using Xunit.Sdk;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class <Provider>Fixture(IMessageSink messageSink)
     : ContainerFixture<<Provider>Builder, <Provider>Container>(messageSink),

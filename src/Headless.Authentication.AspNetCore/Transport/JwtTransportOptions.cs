@@ -7,7 +7,6 @@ namespace Headless.Authentication.AspNetCore;
 #pragma warning disable MA0048 // Enum and validator live alongside JwtTransportOptions by repository convention.
 
 /// <summary>Where a Headless JWT bearer scheme reads incoming access tokens.</summary>
-[PublicAPI]
 [Flags]
 public enum JwtTokenSources
 {
@@ -26,7 +25,6 @@ public enum JwtTokenSources
 }
 
 /// <summary>Configures where a Headless JWT bearer scheme extracts incoming access tokens.</summary>
-[PublicAPI]
 public sealed class JwtTransportOptions
 {
     /// <summary>

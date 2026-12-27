@@ -19,7 +19,6 @@ namespace Headless.Dashboard;
 /// unauthenticated by omission. Module packages add themselves through their own <c>Add{Module}</c> extensions on this
 /// builder, which call <see cref="AddModule{TModule, TOptions}"/>.
 /// </remarks>
-[PublicAPI]
 public sealed partial class HeadlessDashboardSetupBuilder
 {
     private static readonly FrozenSet<string> _ReservedModuleIds = FrozenSet.Create(

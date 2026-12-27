@@ -11,7 +11,6 @@ namespace Headless.Emails;
 /// The capture is a snapshot: the recipient, attachment, and body values are copied when the send runs, so a caller
 /// that changes its request afterwards does not change what the store shows.
 /// </remarks>
-[PublicAPI]
 public sealed record CapturedEmail
 {
     /// <summary>Gets the capture identifier, unique within the process. Order captures by <see cref="Sequence"/>, not by this value.</summary>
@@ -111,7 +110,6 @@ public sealed record CapturedEmail
 }
 
 /// <summary>The metadata of an attachment on a <see cref="CapturedEmail"/>, and its content when it was kept.</summary>
-[PublicAPI]
 public sealed record CapturedEmailAttachment
 {
     /// <summary>Gets the file name displayed to the recipient.</summary>

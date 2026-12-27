@@ -20,7 +20,6 @@ namespace Headless.Messaging;
 /// database does not move it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class BacklogView
 {
     /// <summary>Gets the number of published (outbox) rows still waiting to reach the broker.</summary>

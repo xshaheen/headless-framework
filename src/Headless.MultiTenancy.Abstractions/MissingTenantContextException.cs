@@ -13,7 +13,6 @@ namespace Headless.MultiTenancy;
 /// The text for the logs, or <see langword="null"/> for one that explains how to set the tenant.
 /// </param>
 /// <param name="innerException">The exception that caused this one, if any.</param>
-[PublicAPI]
 public sealed class MissingTenantContextException(string? message = null, Exception? innerException = null)
     : ForbiddenException(Error.Forbidden(TenancyErrors.TenantRequired()), message ?? _DefaultMessage, innerException)
 {

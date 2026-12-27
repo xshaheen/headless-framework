@@ -13,7 +13,6 @@ namespace Headless.Payments.Paymob;
 /// <see cref="ICashOutService"/>, and <see cref="IPaymobCashInFeesCalculator"/> — that sits on top of
 /// the CashIn and CashOut brokers.
 /// </summary>
-[PublicAPI]
 public static class SetupPaymobServices
 {
     /// <summary>

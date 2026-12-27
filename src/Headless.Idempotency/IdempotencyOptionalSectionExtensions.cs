@@ -15,7 +15,6 @@ namespace Headless.Idempotency;
 /// Internal plumbing shared by Idempotency modules whose parameterless registration supports bare containers without
 /// <see cref="IConfiguration"/> while still binding and tracking reload tokens when configuration is registered.
 /// </summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class IdempotencyOptionalSectionExtensions
 {

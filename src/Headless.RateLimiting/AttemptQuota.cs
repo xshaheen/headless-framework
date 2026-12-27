@@ -9,7 +9,6 @@ namespace Headless.RateLimiting;
 /// Windows align to Unix time unless <see cref="Lockout"/> is set. Changing the window length or switching
 /// between fixed and rolling windows selects a separate budget. An active lockout retains its limit and duration.
 /// </remarks>
-[PublicAPI]
 public sealed record AttemptQuota
 {
     /// <summary>Initializes a quota.</summary>

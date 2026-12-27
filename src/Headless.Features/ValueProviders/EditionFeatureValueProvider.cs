@@ -18,7 +18,6 @@ namespace Headless.Features;
 /// all. All of them resolve through <see cref="ITenantEditionResolver"/>; without one registered, they see no edition
 /// value.
 /// </remarks>
-[PublicAPI]
 public sealed class EditionFeatureValueProvider(
     IFeatureValueStore store,
     ICurrentTenant currentTenant,

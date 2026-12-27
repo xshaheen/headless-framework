@@ -7,7 +7,6 @@ namespace Headless.Fencing;
 /// <summary>A count that stops at a cap: a count above it reports the cap with <see cref="Capped" /> set.</summary>
 /// <param name="Count">The count, at most the cap.</param>
 /// <param name="Capped">Whether more leases matched than the cap.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct LeaseCount(int Count, bool Capped)
 {

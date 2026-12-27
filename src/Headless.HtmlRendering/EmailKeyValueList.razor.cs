@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// Email-safe key-value summary table container for structured transactional details such as invoice totals,
 /// receipt breakdowns, or account metadata. Compose with <see cref="EmailKeyValueRow"/> children.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailKeyValueList : HtmlComponentBase
 {
     [CascadingParameter]

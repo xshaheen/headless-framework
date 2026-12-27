@@ -255,7 +255,6 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         }
     }
 
-    [UsedImplicitly]
     private sealed class FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)

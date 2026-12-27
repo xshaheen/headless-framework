@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.CancelWorkflowAsync"/>.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct WorkflowCancellationResult
 {

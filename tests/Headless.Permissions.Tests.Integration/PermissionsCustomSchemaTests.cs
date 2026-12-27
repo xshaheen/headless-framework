@@ -225,7 +225,6 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
         }
     }
 
-    [UsedImplicitly]
     private sealed class PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

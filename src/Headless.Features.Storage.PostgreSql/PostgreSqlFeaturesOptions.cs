@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Features.PostgreSql;
 
 /// <summary>Connection and command options for the PostgreSQL features storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PostgreSqlFeaturesOptions : RelationalFeaturesOptions
 {

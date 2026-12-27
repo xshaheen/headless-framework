@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 /// <summary>
 /// Single session-minting and lifecycle manager that every credential verifier feeds.
 /// </summary>
-[PublicAPI]
 public interface ISessionManager
 {
     /// <summary>Mints a new session chain, access JWT, and HMAC-derived counter refresh token for a verified subject.</summary>

@@ -17,7 +17,6 @@ public sealed class SettingValueRecord : AggregateRoot<Guid>, ICreateAudit, IUpd
 {
     /// <summary>Parameterless constructor for ORM/serializer use only.</summary>
     [SetsRequiredMembers]
-    [UsedImplicitly]
     private SettingValueRecord()
     {
         Name = null!;

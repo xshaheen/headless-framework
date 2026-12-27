@@ -9,7 +9,6 @@ using Microsoft.Extensions.Http.Resilience;
 
 namespace Headless.Payments.Paymob.CashOut;
 
-[PublicAPI]
 public static class SetupPaymobCashOut
 {
     internal const string HttpClientName = "Headless:PaymobCashOut";

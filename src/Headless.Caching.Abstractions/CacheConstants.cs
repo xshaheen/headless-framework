@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// services on the global keyed-service namespace. Named cache instances must not use a reserved name:
 /// <c>setup.AddNamed(…)</c> rejects them with <see cref="ArgumentException"/>.
 /// </summary>
-[PublicAPI]
 public static class CacheConstants
 {
     /// <summary>Keyed-DI service key under which the L2 remote cache (<see cref="IRemoteCache"/>) is registered by <c>UseRedis</c>.</summary>

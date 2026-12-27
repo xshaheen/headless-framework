@@ -49,7 +49,6 @@ internal sealed class ClientVisibleSettingsReader(
 /// Reads the values of every setting whose definition is <see cref="SettingDefinition.IsVisibleToClients"/>,
 /// for example to include in the configuration an application returns to its front end.
 /// </summary>
-[PublicAPI]
 public interface IClientVisibleSettingsReader
 {
     /// <summary>Resolves the client-visible setting values for the principal and tenant in <paramref name="context"/>.</summary>

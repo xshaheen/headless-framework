@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInPayPaymentKeyClaimsBillingData
 {
     [JsonPropertyName("first_name")]

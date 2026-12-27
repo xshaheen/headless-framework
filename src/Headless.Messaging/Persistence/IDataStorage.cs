@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace Headless.Messaging.Persistence;
 
-[PublicAPI]
 public interface IDataStorage
 {
     /// <summary>Returns the monitoring API for this storage provider, used by the dashboard and operator tooling.</summary>
@@ -1232,7 +1231,6 @@ public interface IDataStorage
 /// until this method completes because completion is the commit boundary.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDelayedMessageClaimStorage
 {
     /// <summary>Atomically claims and transitions a bounded batch of delayed messages.</summary>

@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerMembershipFixture
     : HeadlessSqlServerFixture,

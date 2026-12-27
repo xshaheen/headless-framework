@@ -34,7 +34,6 @@ namespace Headless.Tus;
 /// volume needs a file system whose exclusive create is atomic.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class TusFileSystemStore
     : ITusStore,
         ITusPipelineStore,

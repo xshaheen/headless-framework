@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Routing;
 namespace Headless.Api;
 
 /// <summary>Endpoint conventions for declaring where an If-Match write gets its entity tag.</summary>
-[PublicAPI]
 public static class EntityTagSourceEndpointConventionBuilderExtensions
 {
     /// <summary>Names the GET operation that returns the strong entity tag this If-Match write accepts.</summary>

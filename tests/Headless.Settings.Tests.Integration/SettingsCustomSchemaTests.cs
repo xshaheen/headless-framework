@@ -219,7 +219,6 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         }
     }
 
-    [UsedImplicitly]
     private sealed class SettingsDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

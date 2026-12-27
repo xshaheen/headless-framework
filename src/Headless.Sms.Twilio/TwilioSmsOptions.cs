@@ -23,7 +23,6 @@ namespace Headless.Sms.Twilio;
 /// <see cref="From"/> is omitted from the request.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TwilioSmsOptions
 {
@@ -139,7 +138,6 @@ public sealed class TwilioSmsOptions
     public bool? ShortenUrls { get; set; }
 }
 
-[UsedImplicitly]
 internal sealed partial class TwilioSmsOptionsValidator : AbstractValidator<TwilioSmsOptions>
 {
     public TwilioSmsOptionsValidator()

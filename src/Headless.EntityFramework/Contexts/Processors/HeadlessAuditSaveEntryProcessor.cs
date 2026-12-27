@@ -24,7 +24,6 @@ namespace Headless.EntityFramework;
 /// <see cref="ICurrentUser"/>. An update or transition with no actor records a
 /// null actor id rather than keep the previous actor.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessAuditSaveEntryProcessor(
     TimeProvider timeProvider,
     ICurrentStampActor stampActor,

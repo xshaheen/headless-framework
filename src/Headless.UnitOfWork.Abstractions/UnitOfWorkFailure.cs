@@ -11,13 +11,11 @@ namespace Headless.UnitOfWork;
 /// The originating fault, when one exists: the commit fault (for <see cref="UnitOfWorkFailureReason.InDoubt" />, the
 /// <see cref="UnitOfWorkInDoubtException" /> the commit threw) or the abandoning exception.
 /// </param>
-[PublicAPI]
 public sealed record UnitOfWorkFailure(UnitOfWorkFailureReason Reason, Exception? Exception = null);
 
 /// <summary>
 /// Why a unit of work reached its failed terminal state.
 /// </summary>
-[PublicAPI]
 public enum UnitOfWorkFailureReason
 {
     /// <summary>

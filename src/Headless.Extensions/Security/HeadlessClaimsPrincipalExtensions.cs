@@ -9,7 +9,6 @@ using UserId = Headless.Primitives.UserId;
 namespace System.Security.Claims;
 
 /// <summary>Extensions for reading well-known claims and mutating identities on <see cref="ClaimsPrincipal"/> and <see cref="ClaimsIdentity"/>.</summary>
-[PublicAPI]
 public static class HeadlessClaimsPrincipalExtensions
 {
     /// <summary>Determines whether <paramref name="principal"/> has an identity authenticated with the given scheme.</summary>
@@ -203,7 +202,6 @@ public static class HeadlessClaimsPrincipalExtensions
 }
 
 /// <summary>Extensions for reading well-known claims from an <see cref="IIdentity"/>.</summary>
-[PublicAPI]
 public static class HeadlessIdentityClaimsExtensions
 {
     extension(IIdentity identity)

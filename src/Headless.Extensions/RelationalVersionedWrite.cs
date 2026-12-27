@@ -35,7 +35,6 @@ namespace Headless;
 /// the strategy never replays an uncertain commit.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class RelationalVersionedWrite
 {
     /// <summary>The number of attempts a write gets while conflicts leave the group's version unchanged.</summary>

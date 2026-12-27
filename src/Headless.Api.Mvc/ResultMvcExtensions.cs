@@ -25,7 +25,6 @@ namespace Headless.Api;
 ///   </item>
 /// </list>
 /// </summary>
-[PublicAPI]
 public static class ResultMvcExtensions
 {
     /// <summary>

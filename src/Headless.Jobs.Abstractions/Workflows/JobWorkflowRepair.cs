@@ -13,7 +13,6 @@ namespace Headless.Jobs;
 /// <see cref="Actor"/> is trusted host input: the caller (or dashboard authorization layer) fills it from its
 /// authenticated principal. This record grows by <see langword="init"/> properties.
 /// </remarks>
-[PublicAPI]
 public sealed record JobWorkflowRepair
 {
     /// <summary>Maximum allowed length of <see cref="Actor"/>.</summary>

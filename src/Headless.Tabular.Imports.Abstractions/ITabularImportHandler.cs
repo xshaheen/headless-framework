@@ -7,7 +7,6 @@ using Headless.UnitOfWork;
 namespace Headless.Tabular;
 
 /// <summary>Non-generic base contract for registered tabular import handlers.</summary>
-[PublicAPI]
 public interface ITabularImportHandler
 {
     /// <summary>Unique logical name identifying this import type (for example, <c>"catalog.products"</c>).</summary>
@@ -16,7 +15,6 @@ public interface ITabularImportHandler
 
 /// <summary>Result of parsing and validating one raw tabular row into a typed record.</summary>
 /// <typeparam name="TRow">The domain import row record type.</typeparam>
-[PublicAPI]
 public sealed class TabularImportValidationResult<TRow>
 {
     private TabularImportValidationResult(
@@ -70,7 +68,6 @@ public sealed class TabularImportValidationResult<TRow>
 
 /// <summary>A validated row paired with its 1-based row number and declared match key for batch classification or commit.</summary>
 /// <typeparam name="TRow">The domain import row record type.</typeparam>
-[PublicAPI]
 public sealed record TabularImportRowMatch<TRow>
 {
     public required int RowNumber { get; init; }
@@ -85,7 +82,6 @@ public sealed record TabularImportRowMatch<TRow>
 
 /// <summary>One chunk of classified rows passed to <see cref="ITabularImportHandler{TRow}.CommitChunkAsync" />.</summary>
 /// <typeparam name="TRow">The domain import row record type.</typeparam>
-[PublicAPI]
 public sealed class TabularImportChunk<TRow>
 {
     private readonly Func<IUnitOfWork, TabularImportCheckpoint, CancellationToken, ValueTask> _commitCheckpoint;
@@ -257,7 +253,6 @@ public sealed class TabularImportChunk<TRow>
 /// <see cref="ITabularImportHandler.ImportType" />.
 /// </summary>
 /// <typeparam name="TRow">The domain import row record type.</typeparam>
-[PublicAPI]
 public interface ITabularImportHandler<TRow> : ITabularImportHandler
 {
     /// <summary>Parses and validates one row using the run's explicit <paramref name="culture" />, without mutating domain state.</summary>

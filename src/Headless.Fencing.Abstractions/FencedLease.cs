@@ -16,5 +16,4 @@ namespace Headless.Fencing;
 /// <param name="Kind">The lease kind, which groups leases for sweeping and purging.</param>
 /// <param name="Resource">The leased resource within the kind.</param>
 /// <param name="Generation">The generation this grant issued; strictly greater than any earlier grant's.</param>
-[PublicAPI]
 public sealed record FencedLease(string? TenantId, string Kind, string Resource, long Generation);

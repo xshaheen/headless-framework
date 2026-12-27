@@ -13,7 +13,6 @@ namespace Tests;
 /// A sequential consumer against a provider's real transport: one host publishes keyed messages and consumes them
 /// through the real pipeline, with in-memory storage, so only the transport varies between providers.
 /// </summary>
-[PublicAPI]
 public static class TransportKeySequencingConformance
 {
     private const byte _Concurrency = 4;

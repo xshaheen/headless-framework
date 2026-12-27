@@ -15,7 +15,6 @@ namespace Headless.Hosting;
 /// The list applies to the whole host, in every environment the configuration reaches. Allow a rule in an
 /// environment-specific source, such as <c>appsettings.Staging.json</c>, so it is not allowed in Production too.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DevelopmentOnlyRuleOptions
 {

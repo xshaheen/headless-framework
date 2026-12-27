@@ -16,7 +16,6 @@ namespace Headless.Jobs;
 /// <c>Tune</c> calls name the same identity, they apply in registration order, so a later value wins, and
 /// <c>Headless:Jobs:Jobs:{identity}</c> configuration applies after all of them.
 /// </remarks>
-[PublicAPI]
 public sealed class JobTuningBuilder
 {
     private readonly List<JobScheduleMiddlewareRegistration> _schedule = [];
@@ -99,7 +98,7 @@ public sealed class JobTuningBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public JobTuningBuilder FailurePolicy([InstantHandle] Action<FailurePolicyBuilder> configure)
+    public JobTuningBuilder FailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         _failurePolicy = FailurePolicyDefinition.Create(configure);
         return this;

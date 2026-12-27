@@ -18,7 +18,6 @@ namespace Headless.Testing.Testcontainers;
 /// <see cref="SharedTestContainers.IsEnabled"/> is also <see langword="true"/>, concurrent runs share one long-lived
 /// LocalStack container per image under a process lease and leave it running on dispose.
 /// </remarks>
-[PublicAPI]
 public class HeadlessLocalStackFixture : IAsyncLifetime
 {
     private LocalStackContainer? _container;

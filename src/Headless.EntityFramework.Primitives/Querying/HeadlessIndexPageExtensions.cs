@@ -18,7 +18,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// projecting. Only the overloads without page arguments read the full result set, so an optional page parameter can
 /// never turn into an unbounded read.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessIndexPageExtensions
 {
     extension<T>(IQueryable<T> source)

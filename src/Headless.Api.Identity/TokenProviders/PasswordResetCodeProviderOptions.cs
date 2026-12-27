@@ -7,7 +7,6 @@ namespace Headless.Api.Identity;
 /// Inherits all TOTP settings from <see cref="TotpTokenProviderOptions"/> and sets the
 /// default provider name to <c>"PasswordReset"</c>.
 /// </summary>
-[PublicAPI]
 public sealed class PasswordResetCodeProviderOptions : TotpTokenProviderOptions
 {
     /// <summary>Default provider name (<c>"PasswordReset"</c>).</summary>

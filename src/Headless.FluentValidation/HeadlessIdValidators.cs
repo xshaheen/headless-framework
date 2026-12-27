@@ -3,7 +3,6 @@
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for identifier properties.</summary>
-[PublicAPI]
 public static class HeadlessIdValidators
 {
     /// <summary>Validates that the <see cref="Guid"/> value is not <see cref="Guid.Empty"/>.</summary>

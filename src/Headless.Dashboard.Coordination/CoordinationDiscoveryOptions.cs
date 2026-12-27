@@ -10,7 +10,6 @@ namespace Headless.Dashboard.Coordination;
 /// Controls the dashboard address this node publishes in its Coordination membership descriptor and the endpoint key
 /// used to discover peer nodes.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CoordinationDiscoveryOptions
 {

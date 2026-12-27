@@ -10,6 +10,5 @@ namespace Headless.Hosting;
 /// A single failing validator surfaces its own exception unwrapped, so a typed exception such as
 /// <c>MissingRequiredServiceException</c> reaches the host as is.
 /// </remarks>
-[PublicAPI]
 public sealed class StartupValidationException(string message, IEnumerable<Exception> failures)
     : AggregateException(message, failures);

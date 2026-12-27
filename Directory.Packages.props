@@ -34,7 +34,6 @@
     <!-- Arabic satellite resources for Humanizer.Core; keep on the same version. -->
     <PackageVersion Include="Humanizer.Core.ar" Version="3.0.10" />
     <PackageVersion Include="Infobip.Api.Client" Version="5.0.0" />
-    <PackageVersion Include="JetBrains.Annotations" Version="2026.2.0" />
     <PackageVersion Include="KubernetesClient" Version="21.0.41" />
     <PackageVersion Include="libphonenumber-csharp" Version="9.0.46" />
     <PackageVersion Include="Linq2Couchbase" Version="2.2.0" />

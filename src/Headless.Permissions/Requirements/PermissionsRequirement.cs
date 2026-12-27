@@ -10,7 +10,6 @@ namespace Headless.Permissions;
 /// <see cref="PermissionRequirementHandler"/>. When <see cref="RequiresAll"/> is <see langword="true"/>
 /// all listed permissions must be granted; when <see langword="false"/> at least one must be granted.
 /// </summary>
-[PublicAPI]
 public sealed class PermissionsRequirement : IAuthorizationRequirement
 {
     /// <summary>Initializes the requirement.</summary>

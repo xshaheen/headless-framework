@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// <see cref="MessagingOptions"/> property silently drops out of the DI-resolved
 /// instance if the maintainer forgets to update <c>CopyTo</c>.
 /// </remarks>
-[PublicAPI]
 public sealed partial class MessagingSetupBuilder : IMessagingBuilder
 {
     /// <summary>
@@ -359,7 +358,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public MessagingSetupBuilder Tune(string identity, [InstantHandle] Action<ConsumerTuningBuilder> configure)
+    public MessagingSetupBuilder Tune(string identity, Action<ConsumerTuningBuilder> configure)
     {
         Services.AddConsumerTuning(identity, configure);
         return this;
@@ -393,7 +392,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public MessagingSetupBuilder DefaultFailurePolicy([InstantHandle] Action<FailurePolicyBuilder> configure)
+    public MessagingSetupBuilder DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         Options.DefaultFailurePolicy = FailurePolicyDefinition.Create(configure);
         return this;

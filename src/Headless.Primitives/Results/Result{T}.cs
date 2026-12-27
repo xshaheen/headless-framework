@@ -32,7 +32,6 @@ namespace Headless.Primitives;
 /// response, or serialize the value.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [Union]
 [JsonConverter(typeof(ResultJsonConverter))]
 [StructLayout(LayoutKind.Auto)]
@@ -209,7 +208,6 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
 /// <remarks>
 /// It is public because the JSON source generator constructs it from the application's own assembly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResultJsonConverter : JsonConverterFactory
 {

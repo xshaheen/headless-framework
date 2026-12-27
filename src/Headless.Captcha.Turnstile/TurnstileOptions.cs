@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// Configuration for a Cloudflare Turnstile provider instance. The <see cref="VerifyBaseUrl"/> is the base address
 /// for both the siteverify endpoint and the client API script, so it can be repointed at a test stub.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TurnstileOptions
 {

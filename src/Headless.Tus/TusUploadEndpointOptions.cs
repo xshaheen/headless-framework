@@ -10,7 +10,6 @@ namespace Headless.Tus;
 /// Options for one upload endpoint declared through <c>AddUploadEndpoint</c> and served by
 /// <c>MapHeadlessTus</c>. Every endpoint has its own instance, validated when the host starts.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TusUploadEndpointOptions
 {

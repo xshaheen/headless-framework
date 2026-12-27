@@ -17,7 +17,6 @@ namespace Headless.UI;
 /// <c>onError</c> handler, or swallowed when none is supplied; they never propagate out of the timer callback to
 /// crash the thread pool. The returned wrapper is safe to invoke concurrently.
 /// </remarks>
-[PublicAPI]
 public static class DebounceExtensions
 {
     /// <summary>Wraps <paramref name="action"/> so it runs only after <paramref name="interval"/> elapses without a newer call.</summary>

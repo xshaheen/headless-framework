@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// copy durable job identities. A job with arguments is addressed by its argument type, and a job without arguments
 /// by its class.
 /// </summary>
-[PublicAPI]
 public interface IJobScheduler
 {
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>

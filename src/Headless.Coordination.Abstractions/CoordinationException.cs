@@ -3,7 +3,6 @@
 namespace Headless.Coordination;
 
 /// <summary>Represents errors that occur during coordination membership operations.</summary>
-[PublicAPI]
 public abstract class CoordinationException : Exception
 {
     /// <inheritdoc cref="Exception()"/>

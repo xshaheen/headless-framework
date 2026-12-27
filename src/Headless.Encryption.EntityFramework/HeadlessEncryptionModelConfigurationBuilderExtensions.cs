@@ -6,7 +6,6 @@ using Headless.Encryption;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Maps <see cref="EncryptedValue" /> and <see cref="BlindIndex" /> properties for a whole model.</summary>
-[PublicAPI]
 public static class HeadlessEncryptionModelConfigurationBuilderExtensions
 {
     /// <summary>

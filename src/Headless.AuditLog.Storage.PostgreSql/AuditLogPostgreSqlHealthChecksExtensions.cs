@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.AuditLog;
 
 /// <summary>Health-check registration extensions for PostgreSQL monthly-partitioned audit logs.</summary>
-[PublicAPI]
 public static class AuditLogPostgreSqlHealthChecksExtensions
 {
     /// <summary>The default registration name of the PostgreSQL audit-log partitions health check.</summary>

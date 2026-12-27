@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// counts are what the sweep wrote, so a row another node had already moved is not counted. The scheduler meters them
 /// as <c>headless.jobs.reclaims</c>.
 /// </remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobReclaimCounts
 {

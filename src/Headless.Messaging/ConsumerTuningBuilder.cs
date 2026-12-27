@@ -18,7 +18,6 @@ namespace Headless.Messaging;
 /// <c>Headless:Messaging:Consumers:{identity}</c> configuration applies after all of them. A consumer that handles
 /// several messages takes the settings for every one of them.
 /// </remarks>
-[PublicAPI]
 public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
 {
     /// <summary>The most messages a batch consumer receives in one batch when it is not tuned.</summary>
@@ -139,7 +138,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public ConsumerTuningBuilder FailurePolicy([InstantHandle] Action<FailurePolicyBuilder> configure)
+    public ConsumerTuningBuilder FailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         _failurePolicy = FailurePolicyDefinition.Create(configure);
         return this;

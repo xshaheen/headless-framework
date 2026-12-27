@@ -25,7 +25,6 @@ namespace Headless.Testing.Testcontainers;
 /// fixture runs only when tests execute, never during discovery, so listing tests needs no Docker.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessResourceReaperFixture : IAsyncLifetime
 {
     private const int _MaxAttempts = 2;

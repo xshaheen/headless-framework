@@ -302,7 +302,6 @@ public sealed class ConstraintFaultDbContext(DbContextOptions<ConstraintFaultDbC
     }
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture, IConstraintFaultFixture
 {
     // btree_gist lets the GiST index compare the plain integer room with =, beside the range overlap.
@@ -330,7 +329,6 @@ public sealed class PostgreSqlConstraintFaultFixture : HeadlessPostgreSqlFixture
     }
 }
 
-[UsedImplicitly]
 public sealed class SqlServerConstraintFaultFixture : HeadlessSqlServerFixture, IConstraintFaultFixture
 {
     public bool ReportsConstraintNames => true;
@@ -351,7 +349,6 @@ public sealed class SqlServerConstraintFaultFixture : HeadlessSqlServerFixture, 
 }
 
 /// <summary>An in-memory database kept alive by one open connection, which EF Core opens with foreign keys on.</summary>
-[UsedImplicitly]
 public sealed class SqliteConstraintFaultFixture : IConstraintFaultFixture, IAsyncLifetime
 {
     private readonly SqliteConnection _connection = new("Data Source=:memory:");

@@ -7,7 +7,6 @@ namespace Headless.Encryption;
 /// wrapped key to this context (authenticated data, a KMS encryption context), so a wrapped key copied to another row,
 /// or a row whose version was changed, fails to unwrap.
 /// </summary>
-[PublicAPI]
 public sealed class KeyWrapContext
 {
     /// <summary>Gets the data key's scope.</summary>

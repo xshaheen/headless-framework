@@ -10,7 +10,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Hashing;
 
 /// <summary>Selects Argon2id as the algorithm that writes new secret hashes.</summary>
-[PublicAPI]
 public static class SetupArgon2SecretHashing
 {
     extension(HeadlessSecretHasherSetupBuilder setup)

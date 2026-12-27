@@ -8,7 +8,6 @@ namespace Headless.Domain;
 /// <param name="CorrelationId">The root business correlation identifier, independent of distributed tracing identifiers.</param>
 /// <param name="CausationId">The immediate parent message or occurrence identifier, or <see langword="null"/> if none exists.</param>
 /// <param name="TenantId">The tenant identifier, or <see langword="null"/> for system scope.</param>
-[PublicAPI]
 public sealed record EventEmissionContext(string CorrelationId, string? CausationId = null, string? TenantId = null)
 {
     /// <summary>Gets the root business correlation identifier.</summary>

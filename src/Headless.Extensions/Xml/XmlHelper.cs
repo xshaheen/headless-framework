@@ -8,7 +8,6 @@ using System.Xml.Serialization;
 namespace Headless.Xml;
 
 /// <summary>Helpers for XML-encoding and decoding text, serializing values, and validating XML safely.</summary>
-[PublicAPI]
 public static class XmlHelper
 {
     // Hardened reader shared by every overload: DtdProcessing.Ignore + XmlResolver=null skip any inline DTD,

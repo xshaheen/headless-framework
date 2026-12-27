@@ -18,7 +18,6 @@ namespace Headless.Authentication;
 /// <c>IAuthorizationMiddlewareResultHandler</c> implementations can return typed problem details without parsing
 /// localized error strings.
 /// </summary>
-[PublicAPI]
 public sealed class StepUpAuthorizationFailureReason(
     IAuthorizationHandler handler,
     string errorCode,

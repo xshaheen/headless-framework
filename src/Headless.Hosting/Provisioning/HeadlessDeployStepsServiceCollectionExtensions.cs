@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// Runs the deploy steps, <c>resources provision</c> and <c>seed</c>, when the host starts, so a development or test
 /// host needs no separate deploy step.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDeployStepsServiceCollectionExtensions
 {
     /// <summary>
@@ -95,7 +94,6 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
 }
 
 /// <summary>Which deploy steps <c>AddDeployStepsOnStartup</c> runs when the host starts.</summary>
-[PublicAPI]
 public sealed class DeployStepsOnStartupOptions
 {
     /// <summary>What to do to the provisioned resources. Default: <see cref="ResourceStartupAction.Provision" />.</summary>

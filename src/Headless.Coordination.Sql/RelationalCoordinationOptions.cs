@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// <remarks>
 /// The schema holding membership tables is configured through <see cref="CoordinationStorageOptions"/>.
 /// </remarks>
-[PublicAPI]
 public abstract class RelationalCoordinationOptions
 {
     /// <summary>Gets or sets the connection string of the database holding the membership tables.</summary>

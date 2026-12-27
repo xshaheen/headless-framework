@@ -8,5 +8,4 @@ namespace Headless.Captcha;
 /// <see cref="SkipCaptchaAttribute"/> and <c>SkipCaptcha()</c> add it; implement it on your own attribute to get the
 /// same effect.
 /// </summary>
-[PublicAPI]
 public interface ISkipCaptchaMetadata;

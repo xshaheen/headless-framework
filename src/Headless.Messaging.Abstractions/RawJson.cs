@@ -23,7 +23,6 @@ namespace Headless.Messaging;
 /// <see cref="Utf8Json"/> unchanged.
 /// </para>
 /// </remarks>
-[PublicAPI]
 [JsonConverter(typeof(RawJsonConverter))]
 public sealed class RawJson
 {

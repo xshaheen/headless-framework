@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api.Identity;
 
 /// <summary>Options for the API key authentication scheme.</summary>
-[PublicAPI]
 public sealed class ApiKeyAuthenticationSchemeOptions
     : AuthenticationSchemeOptions,
         IHttpCredentialSchemeOptions,

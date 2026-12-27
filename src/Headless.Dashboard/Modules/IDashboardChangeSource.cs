@@ -48,7 +48,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardChangeSource
 {
     /// <summary>
@@ -67,7 +66,6 @@ public interface IDashboardChangeSource
 
 /// <summary>One read of a module's changes.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardChangeBatch
 {
     /// <summary>Gets the changes, in marker order.</summary>
@@ -94,7 +92,6 @@ public sealed record DashboardChangeBatch
 
 /// <summary>One changed row, as live views patch it.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardChange
 {
     /// <summary>Gets the changed object.</summary>

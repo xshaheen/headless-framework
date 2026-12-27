@@ -11,7 +11,6 @@ namespace Headless.Primitives;
 /// <c>TResponse.Failure(error)</c>. A message whose handler returns a plain value does not meet the constraint, so a
 /// container that honors generic constraints skips the behavior for it.
 /// </remarks>
-[PublicAPI]
 public interface IResultFactory<TSelf> : IResultOutcome
     where TSelf : IResultFactory<TSelf>
 {

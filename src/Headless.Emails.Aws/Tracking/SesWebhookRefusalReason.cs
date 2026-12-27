@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>Why a body was refused.</summary>
-[PublicAPI]
 public enum SesWebhookRefusalReason
 {
     /// <summary>The body is not a complete Amazon SNS message. Raw message delivery on the subscription causes this.</summary>

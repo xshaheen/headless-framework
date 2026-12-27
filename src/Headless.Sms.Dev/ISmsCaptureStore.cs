@@ -18,7 +18,6 @@ namespace Headless.Sms;
 /// </para>
 /// <para>All members are thread-safe.</para>
 /// </remarks>
-[PublicAPI]
 public interface ISmsCaptureStore
 {
     /// <summary>Gets the maximum number of messages the store keeps.</summary>
@@ -63,7 +62,6 @@ public interface ISmsCaptureStore
 }
 
 /// <summary>Filters a <see cref="ISmsCaptureStore.Query"/> call. Every filter left <see langword="null"/> matches all messages.</summary>
-[PublicAPI]
 public sealed record SmsCaptureQuery
 {
     /// <summary>

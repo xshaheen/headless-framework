@@ -17,7 +17,6 @@ namespace Headless.Messaging;
 /// not define use the bespoke <c>headless.messaging.*</c> namespace (see <see cref="MessagingTags"/>). Only the
 /// Meter/ActivitySource itself carries the framework name <c>Headless.Messaging</c>.
 /// </remarks>
-[PublicAPI]
 public static class MessagingDiagnostics
 {
     /// <summary>The full activity-source / meter name used by the messaging subsystem (<c>Headless.Messaging</c>).</summary>

@@ -9,7 +9,6 @@ namespace Headless.Sql.SqlServer;
 /// <see cref="ISqlConnectionFactory"/> implementation that creates open <see cref="SqlConnection"/> instances.
 /// </summary>
 /// <param name="connectionString">The SQL Server connection string used for every created connection.</param>
-[PublicAPI]
 public sealed class SqlServerConnectionFactory(string connectionString) : ISqlConnectionFactory
 {
     /// <inheritdoc />

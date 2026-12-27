@@ -9,7 +9,6 @@ namespace Headless.Sql.Sqlite;
 /// <see cref="ISqlConnectionFactory"/> implementation that creates open <see cref="SqliteConnection"/> instances.
 /// </summary>
 /// <param name="connectionString">The SQLite connection string used for every created connection.</param>
-[PublicAPI]
 public sealed class SqliteConnectionFactory(string connectionString) : ISqlConnectionFactory
 {
     /// <inheritdoc />

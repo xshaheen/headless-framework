@@ -9,7 +9,6 @@ namespace Headless.Fencing;
 #pragma warning disable MA0048 // Companion retention options and validators live alongside FencingOptions.
 
 /// <summary>The bounds every grant and renewal duration must fall within, and when a takeover is worth a warning.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class FencingOptions
 {
@@ -52,7 +51,6 @@ public sealed class FencingOptions
 /// <summary>
 /// Bounded-batch draining limits and opt-in per-kind retention windows for ended fenced lease rows.
 /// </summary>
-[PublicAPI]
 public sealed class FencingRetentionOptions
 {
     /// <summary>

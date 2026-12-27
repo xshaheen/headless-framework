@@ -62,10 +62,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> Tune(
-        string identity,
-        [InstantHandle] Action<JobTuningBuilder> configure
-    )
+    public JobsOptionsBuilder<TTimeJob, TCronJob> Tune(string identity, Action<JobTuningBuilder> configure)
     {
         Services.AddJobTuning(identity, configure);
         return this;
@@ -124,9 +121,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy(
-        [InstantHandle] Action<FailurePolicyBuilder> configure
-    )
+    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         _defaultFailurePolicy = FailurePolicyDefinition.Create(configure);
         return this;

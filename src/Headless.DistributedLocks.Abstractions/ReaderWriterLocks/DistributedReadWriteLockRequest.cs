@@ -17,5 +17,4 @@ namespace Headless.DistributedLocks;
 /// <see cref="DistributedLockMode.Write"/> entry, so every resource is acquired exactly once — which is what lets the
 /// whole set be ordered by resource name alone and makes two composites over overlapping names unable to deadlock.
 /// </remarks>
-[PublicAPI]
 public sealed record DistributedReadWriteLockRequest(string Resource, DistributedLockMode Mode);

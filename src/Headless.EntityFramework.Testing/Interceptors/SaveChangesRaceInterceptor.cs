@@ -17,7 +17,6 @@ namespace Headless.EntityFramework.Testing;
 /// ambient tenant, user, or request context; open a fresh scope inside the callback. The interceptor disarms
 /// atomically before invoking the callback so the callback's own save never re-triggers it.
 /// </remarks>
-[PublicAPI]
 public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : SaveChangesInterceptor
 {
     private readonly Func<DbContext, bool> _shouldFire = Argument.IsNotNull(shouldFire);
@@ -90,7 +89,6 @@ public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : Save
 /// Optional filter over tracked <typeparamref name="TEntity"/> entries. Defaults to
 /// <see cref="EntityState.Added"/> or <see cref="EntityState.Modified"/>.
 /// </param>
-[PublicAPI]
 public sealed class SaveChangesRaceInterceptor<TEntity>(Func<EntityEntry<TEntity>, bool>? entryFilter = null)
     : SaveChangesRaceInterceptor(_CreatePredicate(entryFilter))
     where TEntity : class

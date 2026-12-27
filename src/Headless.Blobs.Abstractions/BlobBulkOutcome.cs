@@ -4,7 +4,6 @@ namespace Headless.Blobs;
 
 /// <summary>What happened to one entry of a bulk operation.</summary>
 #pragma warning disable CA1008 // Every entry has an outcome, so a zero member would name none.
-[PublicAPI]
 public enum BlobBulkOutcome
 {
     /// <summary>The blob was uploaded or deleted.</summary>

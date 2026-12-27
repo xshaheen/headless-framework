@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Topic file: TOTP setup, confirmation, status, and store envelopes.
 
 /// <summary>Request to start or resume a pending TOTP authenticator enrollment for a subject.</summary>
-[PublicAPI]
 public sealed record TotpSetupRequest
 {
     /// <summary>Subject identifier enrolling the authenticator.</summary>
@@ -29,7 +28,6 @@ public sealed record TotpSetupRequest
 }
 
 /// <summary>Enrollment payload returned once to display a QR code or manual key to the user.</summary>
-[PublicAPI]
 public sealed record TotpSetupResult
 {
     /// <summary>Unpadded RFC 4648 Base32 shared secret for manual entry into an authenticator app.</summary>
@@ -46,7 +44,6 @@ public sealed record TotpSetupResult
 }
 
 /// <summary>Reason confirming a pending TOTP authenticator setup failed.</summary>
-[PublicAPI]
 public enum TotpConfirmFailureReason
 {
     /// <summary>No failure.</summary>
@@ -66,7 +63,6 @@ public enum TotpConfirmFailureReason
 }
 
 /// <summary>Outcome of confirming a pending TOTP authenticator setup.</summary>
-[PublicAPI]
 public sealed record TotpConfirmResult
 {
     public required bool Succeeded { get; init; }
@@ -95,7 +91,6 @@ public sealed record TotpConfirmResult
 }
 
 /// <summary>Public enrollment status of a subject's TOTP authenticator and recovery codes.</summary>
-[PublicAPI]
 public sealed record TotpStatus
 {
     /// <summary>Whether the subject has a confirmed authenticator enabled.</summary>
@@ -115,7 +110,6 @@ public sealed record TotpStatus
 }
 
 /// <summary>Store-level authenticator row including the encrypted secret frame (never exposed on public status).</summary>
-[PublicAPI]
 public sealed record TotpAuthenticatorStoreRecord
 {
     public required string SubjectId { get; init; }
@@ -139,7 +133,6 @@ public sealed record TotpAuthenticatorStoreRecord
 }
 
 /// <summary>Store-level request to insert or replace a pending (unconfirmed) authenticator row.</summary>
-[PublicAPI]
 public sealed record TotpStorePendingRequest
 {
     public required string SubjectId { get; init; }
@@ -150,7 +143,6 @@ public sealed record TotpStorePendingRequest
 }
 
 /// <summary>Outcome of atomically beginning or resuming a pending TOTP setup.</summary>
-[PublicAPI]
 public enum TotpPendingUpsertStatus
 {
     /// <summary>The subject already has a confirmed authenticator; nothing was modified.</summary>
@@ -164,7 +156,6 @@ public enum TotpPendingUpsertStatus
 }
 
 /// <summary>Atomic result of <see cref="ITotpStore.BeginOrReusePendingAsync"/>.</summary>
-[PublicAPI]
 public sealed record TotpPendingUpsertResult
 {
     public required TotpPendingUpsertStatus Status { get; init; }
@@ -172,7 +163,6 @@ public sealed record TotpPendingUpsertResult
 }
 
 /// <summary>Atomic result of consuming one single-use recovery code against a confirmed enrollment.</summary>
-[PublicAPI]
 public sealed record TotpRecoveryCodeConsumeResult
 {
     public required string SubjectId { get; init; }

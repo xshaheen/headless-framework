@@ -14,7 +14,6 @@ namespace Headless.Reflection;
 /// <param name="Company">The assembly company, or <see langword="null"/> when not declared.</param>
 /// <param name="Version">The assembly file version, or <see langword="null"/> when not declared.</param>
 /// <param name="CommitNumber">The commit number parsed from the informational version, or <see langword="null"/> when not available.</param>
-[PublicAPI]
 public sealed record AssemblyInformation(
     string? Title,
     string? Product,

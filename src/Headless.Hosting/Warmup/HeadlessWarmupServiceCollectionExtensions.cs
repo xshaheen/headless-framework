@@ -9,7 +9,6 @@ using Microsoft.Extensions.Hosting;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IWarmup" />s, which the host runs in the background once it has started.</summary>
-[PublicAPI]
 public static class HeadlessWarmupServiceCollectionExtensions
 {
     extension(IServiceCollection services)

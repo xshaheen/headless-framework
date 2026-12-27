@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 /// Declares that an MVC controller/action or Minimal API handler requires a minimum authenticator assurance level,
 /// specific authentication methods, and/or a recent factor proof.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
 public sealed class RequiresStepUpAttribute : Attribute, IAuthorizationRequirementData
 {

@@ -18,7 +18,6 @@ namespace Headless.Messaging;
 /// property; <see cref="MessageOptions.Headers"/> uses structural comparison.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record QueueOptions : MessageOptions
 {
     /// <summary>

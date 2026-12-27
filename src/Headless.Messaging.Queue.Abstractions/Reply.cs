@@ -18,7 +18,6 @@ namespace Headless.Messaging;
 /// The values are wire data: treat them as input from another service, not as facts the framework checked.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record Reply<TResponse>
     where TResponse : class
 {

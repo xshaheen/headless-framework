@@ -14,7 +14,6 @@ namespace Headless.Sql.PostgreSql;
 /// the others. Take it inside the DDL transaction, after the feature's own lock, so the lock order is the same
 /// everywhere.
 /// </remarks>
-[PublicAPI]
 public static class PostgreSqlSchemaInitLock
 {
     /// <summary>

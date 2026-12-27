@@ -19,7 +19,6 @@ namespace Tests;
 /// beside them in the same database would wait on. Every collection gets its own instance of this fixture, and so its
 /// own pair of databases on the shared server, which lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerSequencesFixture
     : HeadlessSqlServerFixture,

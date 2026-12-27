@@ -11,7 +11,6 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests.Simulation;
 
 /// <summary>What happened at the simulated broker, recorded in <see cref="SimulatedBroker.Events"/>.</summary>
-[PublicAPI]
 public enum BrokerEventKind
 {
     /// <summary>The broker accepted a publish and routed it to every subscribed destination.</summary>
@@ -84,7 +83,6 @@ public enum BrokerEventKind
 /// <param name="MessageId">The message involved, or <see langword="null"/>.</param>
 /// <param name="DeliveryCount">How many times the message has been delivered, this delivery included; zero when none.</param>
 /// <param name="At">The simulated time it happened.</param>
-[PublicAPI]
 public sealed record BrokerEvent(
     BrokerEventKind Kind,
     string? Subscription,
@@ -94,7 +92,6 @@ public sealed record BrokerEvent(
 );
 
 /// <summary>A broker operation the simulation failed on purpose.</summary>
-[PublicAPI]
 public sealed class SimulatedBrokerException(string message) : Exception(message);
 
 /// <summary>
@@ -122,7 +119,6 @@ public sealed class SimulatedBrokerException(string message) : Exception(message
 /// <see cref="CreateTransport"/> and <see cref="CreateConsumerClient"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SimulatedBroker
 {
     /// <summary>The transport name the simulated broker registers under.</summary>
@@ -822,7 +818,6 @@ internal sealed class SimulatedConsumerClientFactory(SimulatedBroker broker) : I
 }
 
 /// <summary>Registers the <see cref="SimulatedBroker"/> as a host's message transport.</summary>
-[PublicAPI]
 public static class SetupSimulatedBroker
 {
     extension(MessagingSetupBuilder setup)

@@ -14,7 +14,6 @@ namespace Headless.Permissions;
 /// the unit commits, never at write time. The injected <see cref="IPermissionManager" /> stays autonomous: its writes
 /// never join a unit.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkPermissions
 {
     private readonly IUnitOfWorkPermissions _permissions;

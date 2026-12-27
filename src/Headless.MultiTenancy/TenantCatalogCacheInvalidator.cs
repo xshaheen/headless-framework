@@ -61,7 +61,6 @@ internal sealed class TenantCatalogCacheInvalidator(
 /// look like one that did; a hybrid cache's peer broadcast is best-effort, as described above.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITenantCatalogCacheInvalidator
 {
     /// <summary>Removes the cached identifier→id mapping, positive or negative, for <paramref name="identifier"/>.</summary>

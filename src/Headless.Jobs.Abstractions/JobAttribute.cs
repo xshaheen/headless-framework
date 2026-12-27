@@ -19,7 +19,6 @@ namespace Headless.Jobs;
 /// the owning module or service. The identity is persisted with every scheduled run, so renaming it orphans existing
 /// rows.
 /// </param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class JobAttribute(string identity) : Attribute
 {

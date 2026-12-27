@@ -193,7 +193,6 @@ public sealed class TypeSafePublishApiTests
         expectedErrorPattern.Should().Contain("OrderCreated");
     }
 
-    [UsedImplicitly]
     private sealed class OrderCreatedHandler : IConsume<OrderCreated>
     {
         public ValueTask ConsumeAsync(ConsumeContext<OrderCreated> context, CancellationToken cancellationToken)

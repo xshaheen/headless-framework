@@ -7,7 +7,6 @@ namespace Headless.Search;
 /// <see cref="Key" /> to that version's database function, so a query term is normalized by the database, with the same
 /// rules that built the stored keys.
 /// </summary>
-[PublicAPI]
 public static class ArabicSearchFunctions
 {
     /// <summary>

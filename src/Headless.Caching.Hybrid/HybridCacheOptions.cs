@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Caching;
 
 /// <summary>Configuration options for the hybrid cache.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HybridCacheOptions : CacheOptions
 {

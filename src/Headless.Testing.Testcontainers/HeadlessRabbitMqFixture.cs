@@ -27,7 +27,6 @@ namespace Headless.Testing.Testcontainers;
 /// <see langword="false"/>, as a fixture that stops or restarts its broker must.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessRabbitMqFixture : IAsyncLifetime
 {
     private static readonly TimeSpan _PollTimeout = TimeSpan.FromSeconds(30);

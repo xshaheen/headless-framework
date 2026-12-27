@@ -16,7 +16,6 @@ namespace Tests;
 /// write transaction per file. Every collection gets its own instance of this fixture, and so its own file in a
 /// directory of its own, which lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteIdempotencyFixture
     : ICollectionFixture<SqliteIdempotencyFixture>,

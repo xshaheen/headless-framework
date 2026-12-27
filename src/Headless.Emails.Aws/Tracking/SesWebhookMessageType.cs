@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>The kinds of message Amazon SNS posts to an HTTPS endpoint.</summary>
-[PublicAPI]
 public enum SesWebhookMessageType
 {
     /// <summary>A message published to the topic. Amazon SES events arrive as this type.</summary>

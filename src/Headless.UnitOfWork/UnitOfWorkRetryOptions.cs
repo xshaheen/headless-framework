@@ -28,7 +28,6 @@ namespace Headless.UnitOfWork;
 /// strategy (<c>EnableRetryOnFailure</c>). The overloads that take a caller-owned connection never replay.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkRetryOptions
 {
     /// <summary>

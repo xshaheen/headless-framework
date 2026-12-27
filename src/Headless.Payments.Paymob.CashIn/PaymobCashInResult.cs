@@ -18,7 +18,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// or <c>IPaymobCashInBroker.GetTransactionsPageAsync</c> shows that the first one did not apply.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PaymobCashInResult<T>
 {
     internal PaymobCashInResult(PaymobCashInOutcome outcome, T? value, PaymobCashInResultError? error)
@@ -95,7 +94,6 @@ public sealed class PaymobCashInResult<T>
 }
 
 /// <summary>Creates <see cref="PaymobCashInResult{T}"/> values, for example to fake the broker in a test.</summary>
-[PublicAPI]
 public static class PaymobCashInResult
 {
     /// <summary>Creates a result for a request Paymob accepted.</summary>

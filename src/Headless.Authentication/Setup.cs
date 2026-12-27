@@ -12,7 +12,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Authentication;
 
 /// <summary>Registers Headless sign-in infrastructure with opt-in capabilities.</summary>
-[PublicAPI]
 public static class SetupAuthentication
 {
     extension(IServiceCollection services)

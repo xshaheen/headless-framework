@@ -8,7 +8,6 @@ namespace Headless.DistributedLocks;
 /// <remarks>
 /// Members may be added in future versions; treat an unrecognized value as an error rather than assuming a default.
 /// </remarks>
-[PublicAPI]
 public enum DistributedLockMode
 {
     /// <summary>

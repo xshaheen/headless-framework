@@ -14,7 +14,6 @@ namespace Headless.Tus;
 /// multipart upload starts or the object is written in one request, and S3 cannot change them afterwards without
 /// copying the object.
 /// </remarks>
-[PublicAPI]
 public interface ITusS3ObjectHeadersProvider
 {
     /// <summary>Returns the headers the finished object of an upload carries.</summary>
@@ -27,7 +26,6 @@ public interface ITusS3ObjectHeadersProvider
 /// The standard HTTP headers S3 stores with an object and returns when the object is downloaded. A
 /// <see langword="null"/> value leaves that header unset.
 /// </summary>
-[PublicAPI]
 public sealed record TusS3ObjectHeaders
 {
     /// <summary>The <c>Content-Type</c> header; S3 answers <c>binary/octet-stream</c> or similar when unset.</summary>
@@ -55,7 +53,6 @@ public sealed record TusS3ObjectHeaders
 /// type a browser renders or runs when the object is opened from the bucket's or CDN's origin. Which types are safe to
 /// serve depends on where the app serves them from, so an app that wants the real type implements its own provider.
 /// </remarks>
-[PublicAPI]
 public sealed class DefaultTusS3ObjectHeadersProvider : ITusS3ObjectHeadersProvider
 {
     private static readonly TusS3ObjectHeaders _Headers = new() { ContentType = ContentTypes.Applications.OctetStream };

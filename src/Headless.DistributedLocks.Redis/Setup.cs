@@ -24,7 +24,6 @@ namespace Headless.DistributedLocks;
 /// <c>UseRedis</c> also contributes the <c>distributed-locks-redis</c> readiness health check, which pings Redis
 /// through the registered multiplexer.
 /// </remarks>
-[PublicAPI]
 public static class SetupDistributedLocksRedis
 {
     extension(HeadlessDistributedLocksSetupBuilder setup)

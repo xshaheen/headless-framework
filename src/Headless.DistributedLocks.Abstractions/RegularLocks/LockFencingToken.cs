@@ -27,7 +27,6 @@ namespace Headless.DistributedLocks;
 /// Use <see cref="Value"/> to persist a token and <see cref="LockFencingToken(long)"/> to read one back.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public readonly struct LockFencingToken : IEquatable<LockFencingToken>, IComparable<LockFencingToken>
 {
     /// <summary>Creates a token from a value previously read from <see cref="Value"/>.</summary>

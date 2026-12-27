@@ -10,7 +10,6 @@ namespace Headless.Fencing;
 /// <param name="Live">Active and unexpired leases.</param>
 /// <param name="Expired">Active leases past their expiry.</param>
 /// <param name="Ended">Settled, released, abandoned, and revoked leases.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct FencedLeaseCounts(LeaseCount Live, LeaseCount Expired, LeaseCount Ended)
 {

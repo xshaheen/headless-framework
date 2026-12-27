@@ -36,7 +36,6 @@ namespace Headless.DistributedLocks;
 /// EF Core <c>SavingChanges</c> interceptor, and block the calling thread for up to the wait.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkTransactionLocks
 {
     // One default on every provider, so a caller moving between engines keeps one wait budget; it matches the

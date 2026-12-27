@@ -30,7 +30,6 @@ namespace Headless.Sql;
 /// the scope has not committed yet.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlAutonomousRead
 {
     /// <summary>Runs <paramref name="body" /> on a new connection, retrying a transient fault.</summary>

@@ -29,7 +29,6 @@ namespace Headless.Messaging;
 /// through <see cref="OperationCanceledException"/> as elsewhere in the pipeline.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ReceiveContext
 {
     private readonly Dictionary<string, string?> _receivedHeaders;

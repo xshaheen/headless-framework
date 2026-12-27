@@ -3,7 +3,6 @@
 namespace System;
 
 /// <summary>Extension methods for <see cref="TimeProvider"/>.</summary>
-[PublicAPI]
 public static class HeadlessTimeProviderExtensions
 {
     extension(TimeProvider timeProvider)
@@ -38,7 +37,6 @@ public static class HeadlessTimeProviderExtensions
         /// <paramref name="delay"/> is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or is longer than the
         /// maximum supported delay.
         /// </exception>
-        [MustDisposeResource]
         public CancellationTokenSource CreateCancellationTokenSource(TimeSpan delay)
         {
             return new CancellationTokenSource(delay, timeProvider);

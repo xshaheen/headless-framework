@@ -11,7 +11,6 @@ namespace Headless.Permissions;
 /// policy; it is satisfied by <see cref="PermissionRequirementHandler"/>, which resolves the permission for the
 /// current user through <see cref="IPermissionManager"/>.
 /// </summary>
-[PublicAPI]
 public sealed class PermissionRequirement(string permissionName) : IAuthorizationRequirement
 {
     /// <summary>The permission name that the current user must be granted.</summary>
@@ -33,7 +32,6 @@ public sealed class PermissionRequirement(string permissionName) : IAuthorizatio
 /// requirement would repeat the grant cache reads once for each. An undefined or disabled permission is never granted.
 /// The handler never fails the evaluation, so a requirement it does not satisfy stays pending.
 /// </remarks>
-[PublicAPI]
 public sealed class PermissionRequirementHandler(IPermissionManager permissionManager) : IAuthorizationHandler
 {
     private readonly IPermissionManager _permissionManager = Argument.IsNotNull(permissionManager);

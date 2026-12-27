@@ -9,7 +9,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="IEndpointConventionBuilder" /> for forwarding endpoint conventions to only a subset
 /// of endpoints, such as MVC controller actions carrying (or omitting) a marker attribute or metadata item.
 /// </summary>
-[PublicAPI]
 public static class EndpointConventionBuilderFilteringExtensions
 {
     extension(IEndpointConventionBuilder builder)

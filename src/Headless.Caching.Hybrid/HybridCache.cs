@@ -34,7 +34,6 @@ namespace Headless.Caching;
 /// internal resources. DI-registered singletons are disposed automatically on host shutdown.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class HybridCache(
     IInMemoryCache l1Cache,
     IRemoteCache l2Cache,

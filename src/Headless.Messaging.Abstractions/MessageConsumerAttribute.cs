@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// class always names its lane explicitly. The messages a consumer handles are exactly the <see cref="IConsume{TMessage}"/>
 /// interfaces its class implements.
 /// </remarks>
-[PublicAPI]
 public abstract class MessageConsumerAttribute : Attribute
 {
     private protected MessageConsumerAttribute(string identity)

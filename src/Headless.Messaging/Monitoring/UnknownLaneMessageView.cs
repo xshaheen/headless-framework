@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// This projection deliberately excludes serialized content. Reading unknown-lane diagnostics never
 /// deserializes the stored envelope or attempts to repair the row.
 /// </remarks>
-[PublicAPI]
 public sealed class UnknownLaneMessageView
 {
     /// <summary>Gets or sets the internal storage row identifier.</summary>

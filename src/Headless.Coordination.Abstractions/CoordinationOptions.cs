@@ -7,7 +7,6 @@ namespace Headless.Coordination;
 /// liveness thresholds, dead-record retention, and behavior when the local node loses membership.
 /// Provider packages layer their own options on top.
 /// </summary>
-[PublicAPI]
 public sealed class CoordinationOptions
 {
     /// <summary>

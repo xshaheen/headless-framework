@@ -8,7 +8,6 @@ namespace Headless.Tabular;
 /// Framework-owned preview-then-confirm tabular import pipeline over Blobs staging, explicit <see cref="IUnitOfWork" />,
 /// fenced row leases, and Jobs or Messaging outbox confirm execution.
 /// </summary>
-[PublicAPI]
 public interface ITabularImportPipeline
 {
     /// <summary>Streams the upload into blob storage, computes its SHA-256 digest, and persists a staged import run.</summary>

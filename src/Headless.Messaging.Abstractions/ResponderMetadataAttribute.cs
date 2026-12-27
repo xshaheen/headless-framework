@@ -16,7 +16,6 @@ namespace Headless.Messaging;
 /// alone do not allow: the compiler does not read a referenced assembly's classes cheaply enough to scan them on every
 /// edit. Do not apply it by hand.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ResponderMetadataAttribute(Type requestType, Type responseType) : Attribute

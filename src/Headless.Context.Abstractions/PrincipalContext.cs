@@ -12,7 +12,6 @@ namespace Headless.Context;
 /// </summary>
 /// <param name="Principal">The principal to resolve for.</param>
 /// <param name="TenantId">The tenant to resolve for, or <see langword="null"/> for the host.</param>
-[PublicAPI]
 public sealed record PrincipalContext(ClaimsPrincipal Principal, string? TenantId)
 {
     /// <summary>The principal to resolve for.</summary>

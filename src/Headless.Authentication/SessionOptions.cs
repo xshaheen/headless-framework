@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 #pragma warning disable MA0048 // Validator and nested policy type live alongside SessionOptions by repository convention.
 
 /// <summary>Idle and absolute lifetime pair for one session lifetime class.</summary>
-[PublicAPI]
 public sealed class SessionLifetimePolicy
 {
     /// <summary>Maximum idle duration before the session expires without a refresh.</summary>
@@ -19,7 +18,6 @@ public sealed class SessionLifetimePolicy
 }
 
 /// <summary>Configures single-row rotating session chains, lifetimes, grace-window policy, and refresh-token HMAC keys.</summary>
-[PublicAPI]
 public sealed class SessionOptions
 {
     /// <summary>Idle lifetime for <see cref="SessionLifetimeClass.Standard"/> sessions. Defaults to 7 days.</summary>

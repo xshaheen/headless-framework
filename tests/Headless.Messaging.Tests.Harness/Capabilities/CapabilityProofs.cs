@@ -12,14 +12,12 @@ namespace Tests.Capabilities;
 /// The test method, or the shared assertion a provider's evidence test calls when the scenario needs the provider's
 /// driver.
 /// </param>
-[PublicAPI]
 public sealed record CapabilityProof(Type Owner, string Flag, Type Suite, string Test);
 
 /// <summary>
 /// Names, for every capability flag a provider can declare, the test that fails when the provider breaks it. A flag
 /// with no such test only lets a provider claim what nobody checks, so the catalogue policy test rejects it.
 /// </summary>
-[PublicAPI]
 public static class CapabilityProofs
 {
     public static IReadOnlyList<CapabilityProof> All { get; } =

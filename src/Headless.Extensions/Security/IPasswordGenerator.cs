@@ -17,7 +17,6 @@ public interface IPasswordGenerator
 
 /// <summary>Options controlling how <see cref="IPasswordGenerator.GeneratePassword"/> builds a password.</summary>
 /// <param name="Length">Total character count of the generated password. Must be positive and at least as large as the number of enabled required-character sets.</param>
-[PublicAPI]
 public sealed record GeneratePasswordOptions(int Length)
 {
     /// <summary>

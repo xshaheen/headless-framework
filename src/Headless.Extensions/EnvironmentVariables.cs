@@ -6,7 +6,6 @@ namespace Headless;
 /// Names of operating-system environment variables the framework reads for host, runtime, and
 /// orchestration detection (current environment, container/Kubernetes probes, hostname).
 /// </summary>
-[PublicAPI]
 public static class EnvironmentVariables
 {
     /// <summary>The host machine / container name (<c>HOSTNAME</c>), set by the OS or container runtime.</summary>

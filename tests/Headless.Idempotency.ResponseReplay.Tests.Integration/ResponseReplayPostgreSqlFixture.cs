@@ -12,7 +12,6 @@ namespace Tests;
 /// fenced leases and the idempotency records. Tests run serially because the concurrency scenarios measure how long
 /// a request blocks.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class ResponseReplayPostgreSqlFixture
     : HeadlessPostgreSqlFixture,

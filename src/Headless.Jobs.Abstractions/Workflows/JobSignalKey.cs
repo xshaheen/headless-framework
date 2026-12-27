@@ -14,7 +14,6 @@ namespace Headless.Jobs;
 /// <see cref="Version"/> and compares both ordinally; bump <see cref="Version"/> whenever the serialized schema changes
 /// incompatibly.
 /// </remarks>
-[PublicAPI]
 public sealed record JobSignalKey<T>
     where T : notnull
 {

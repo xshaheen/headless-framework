@@ -5,7 +5,6 @@ using System.Globalization;
 namespace Headless.Tabular;
 
 /// <summary>Options controlling a single tabular write or export operation.</summary>
-[PublicAPI]
 public sealed class TabularWriteOptions
 {
     /// <summary>Explicit format culture for CSV formatting. Default: <see cref="CultureInfo.InvariantCulture" />.</summary>
@@ -31,7 +30,6 @@ public sealed class TabularWriteOptions
 }
 
 /// <summary>Column definition used when streaming CSV or <c>.xlsx</c> output.</summary>
-[PublicAPI]
 public sealed record TabularColumn
 {
     /// <summary>Stable logical key identifying the column.</summary>
@@ -54,7 +52,6 @@ public sealed record TabularColumn
 }
 
 /// <summary>Worksheet-level formatting options for streaming <c>.xlsx</c> output.</summary>
-[PublicAPI]
 public sealed class TabularSheetOptions
 {
     /// <summary>Worksheet tab name (1 to 31 characters, excluding <c>: \ / ? * [ ]</c>, control characters, leading/trailing apostrophes, and reserved <c>History</c>). Default: <c>"Sheet1"</c>.</summary>

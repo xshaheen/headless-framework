@@ -3,7 +3,6 @@
 namespace Tests.Capabilities;
 
 /// <summary>Flags indicating data storage-specific capabilities for conditional test execution.</summary>
-[PublicAPI]
 public sealed class DataStorageCapabilities
 {
     public static DataStorageCapabilities Default { get; } = new();

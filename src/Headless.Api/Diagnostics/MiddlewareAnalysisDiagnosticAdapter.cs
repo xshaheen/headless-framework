@@ -16,7 +16,6 @@ namespace Headless.Api;
 /// <param name="pathRedactors">
 /// Replace a credential path, such as a signed URL's token, in the logged request path. Empty when no feature declares one.
 /// </param>
-[PublicAPI]
 public sealed partial class MiddlewareAnalysisDiagnosticAdapter(
     ILogger logger,
     IReadOnlyList<ILogPathRedactor>? pathRedactors = null

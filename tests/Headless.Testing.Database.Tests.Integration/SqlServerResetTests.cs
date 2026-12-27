@@ -8,7 +8,6 @@ using Microsoft.Data.SqlClient;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class ResetSqlServerFixture : HeadlessSqlServerFixture, ICollectionFixture<ResetSqlServerFixture>;
 

@@ -2,7 +2,6 @@
 
 namespace System;
 
-[PublicAPI]
 public static class HeadlessArrayExtensions
 {
     /// <summary>
@@ -20,7 +19,6 @@ public static class HeadlessArrayExtensions
     /// </returns>
     ///
     /// <exception cref="ArgumentNullException"><paramref name="array" /> is null.</exception>
-    [MustUseReturnValue]
     public static int IndexOf<T>(this T[] array, T? value)
     {
         return Array.IndexOf(array, value);
@@ -45,7 +43,6 @@ public static class HeadlessArrayExtensions
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="startIndex" /> is outside the range of valid indexes for <paramref name="array" />.
     /// </exception>
-    [MustUseReturnValue]
     public static int IndexOf<T>(this T[] array, T? value, int startIndex)
     {
         return Array.IndexOf(array, value, startIndex);
@@ -76,7 +73,6 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="startIndex" /> and <paramref name="count" /> do not specify a valid section in <paramref name="array" />.
     /// </exception>
-    [MustUseReturnValue]
     public static int IndexOf<T>(this T[] array, T? value, int startIndex, int count)
     {
         return Array.IndexOf(array, value, startIndex, count);
@@ -97,7 +93,6 @@ public static class HeadlessArrayExtensions
     /// </returns>
     ///
     /// <exception cref="ArgumentNullException"><paramref name="array" /> is null.</exception>
-    [MustUseReturnValue]
     public static int LastIndexOf<T>(this T[] array, T? value)
     {
         return Array.LastIndexOf(array, value);
@@ -123,7 +118,6 @@ public static class HeadlessArrayExtensions
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="startIndex" /> is outside the range of valid indexes for <paramref name="array" />.
     /// </exception>
-    [MustUseReturnValue]
     public static int LastIndexOf<T>(this T[] array, T? value, int startIndex)
     {
         return Array.LastIndexOf(array, value, startIndex);
@@ -154,13 +148,7 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="startIndex" /> and <paramref name="count" /> do not specify a valid section in <paramref name="array" />.
     /// </exception>
-    [MustUseReturnValue]
-    public static int LastIndexOf<T>(
-        this T[] array,
-        T? value,
-        [NonNegativeValue] int startIndex,
-        [NonNegativeValue] int count
-    )
+    public static int LastIndexOf<T>(this T[] array, T? value, int startIndex, int count)
     {
         return Array.LastIndexOf(array, value, startIndex, count);
     }
@@ -217,7 +205,7 @@ public static class HeadlessArrayExtensions
     /// The implementation of <paramref name="comparison" /> caused an error during the sort.
     /// For example, <paramref name="comparison" /> might not return 0 when comparing an item with itself.
     /// </exception>
-    public static void Sort<T>(this T[] array, [InstantHandle] Comparison<T> comparison)
+    public static void Sort<T>(this T[] array, Comparison<T> comparison)
     {
         Array.Sort(array, comparison);
     }
@@ -326,7 +314,6 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="match" /> is null.
     /// </exception>
-    [MustUseReturnValue]
     public static T? Find<T>(this T[] array, Predicate<T> match)
     {
         return Array.Find(array, match);
@@ -347,7 +334,6 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="match" /> is null.
     /// </exception>
-    [MustUseReturnValue]
     public static T[] FindAll<T>(this T[] array, Predicate<T> match)
     {
         return Array.FindAll(array, match);
@@ -366,7 +352,6 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="converter" /> is null.
     /// </exception>
-    [MustUseReturnValue]
     public static TOutput[] ConvertAll<TInput, TOutput>(this TInput[] array, Converter<TInput, TOutput> converter)
     {
         return Array.ConvertAll(array, converter);
@@ -388,7 +373,6 @@ public static class HeadlessArrayExtensions
     /// -or-
     /// <paramref name="converter" /> is null.
     /// </exception>
-    [MustUseReturnValue]
     public static bool Exists<TInput>(this TInput[] array, Predicate<TInput> converter)
     {
         return Array.Exists(array, converter);

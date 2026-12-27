@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// The problem body and the <c>Retry-After</c> and <c>Cache-Control</c> headers are built when the result executes, from
 /// the request's <see cref="IProblemDetailsCreator"/>, so code that returns it needs no <see cref="HttpContext"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiErrorHttpResult : IResult, IStatusCodeHttpResult, IResultOutcome
 {
     internal ApiErrorHttpResult(Error error)

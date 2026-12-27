@@ -11,7 +11,6 @@ using Npgsql;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlPermissionsFixture
     : HeadlessPostgreSqlFixture,

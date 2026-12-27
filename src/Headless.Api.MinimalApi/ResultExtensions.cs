@@ -28,7 +28,6 @@ namespace Headless.Api;
 /// The conversions build the problem body when the result executes, from the request's
 /// <see cref="IProblemDetailsCreator"/>, so an endpoint returns them without injecting the creator.
 /// </remarks>
-[PublicAPI]
 public static class ResultExtensions
 {
     /// <summary>

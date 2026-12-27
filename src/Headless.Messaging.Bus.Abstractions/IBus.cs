@@ -29,7 +29,6 @@ namespace Headless.Messaging;
 /// when the publisher is resolved.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IBus
 {
     /// <summary>

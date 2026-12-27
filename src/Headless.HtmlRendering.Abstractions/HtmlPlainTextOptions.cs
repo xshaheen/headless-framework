@@ -5,7 +5,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// Options controlling how <see cref="HtmlPlainText.Convert"/> derives plain text from rendered HTML.
 /// </summary>
-[PublicAPI]
 public sealed record HtmlPlainTextOptions
 {
     /// <summary>Gets the shared default plain-text conversion options.</summary>

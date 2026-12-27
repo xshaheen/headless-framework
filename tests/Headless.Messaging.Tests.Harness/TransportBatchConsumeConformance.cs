@@ -15,7 +15,6 @@ namespace Tests;
 /// A batch consumer against a provider's real transport: one host publishes and consumes through the real pipeline,
 /// with in-memory storage, so only the transport varies between providers.
 /// </summary>
-[PublicAPI]
 public static class TransportBatchConsumeConformance
 {
     private const int _MaxSize = 5;

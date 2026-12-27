@@ -9,7 +9,6 @@ namespace Headless.Api.Identity;
 /// Extension methods for converting between <see cref="IdentityError"/>/<see cref="IdentityResult"/>
 /// and the framework's <see cref="ErrorDescriptor"/>/<see cref="Result"/> types.
 /// </summary>
-[PublicAPI]
 public static class IdentityResultExtensions
 {
     /// <summary>Converts an <see cref="ErrorDescriptor"/> to a <see cref="ParamsIdentityError"/>.</summary>

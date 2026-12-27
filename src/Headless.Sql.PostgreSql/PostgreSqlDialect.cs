@@ -18,7 +18,6 @@ namespace Headless.Sql.PostgreSql;
 /// instead, which is the same single instant without the CTE's cost. Row locks
 /// are <c>FOR NO KEY UPDATE</c> (update intent, compatible with foreign-key share locks), and claims skip locked rows.
 /// </remarks>
-[PublicAPI]
 public sealed class PostgreSqlDialect : ISqlDialect
 {
     private const string _Clock = "WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)";

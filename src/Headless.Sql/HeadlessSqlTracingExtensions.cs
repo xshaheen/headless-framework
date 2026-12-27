@@ -10,7 +10,6 @@ namespace OpenTelemetry.Trace;
 /// surfaces next to the provider builder without an extra <c>using Headless.Sql</c> import; only
 /// <c>OpenTelemetry.Api</c> surface is used (no SDK dependency).
 /// </summary>
-[PublicAPI]
 public static class HeadlessSqlTracingExtensions
 {
     /// <summary>

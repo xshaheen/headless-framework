@@ -12,7 +12,6 @@ namespace Headless.Sql.PostgreSql;
 /// The PostgreSQL dialect of the Headless schema runner: a session advisory lock per database, polled with
 /// <c>pg_try_advisory_lock</c>, and the <c>PostgresException</c> states that mean another creator committed first.
 /// </summary>
-[PublicAPI]
 public sealed class PostgreSqlSchemaDialect : ISchemaDialect
 {
     /// <summary>The shared instance. The dialect holds no state.</summary>

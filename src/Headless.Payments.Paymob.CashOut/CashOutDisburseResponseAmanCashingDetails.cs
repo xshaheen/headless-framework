@@ -6,7 +6,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// Aman kiosk-specific details returned inside a CashOut disbursement response when the
 /// issuer is <c>aman</c> (Accept channel).
 /// </summary>
-[PublicAPI]
 public sealed record CashOutDisburseResponseAmanCashingDetails
 {
     /// <summary>

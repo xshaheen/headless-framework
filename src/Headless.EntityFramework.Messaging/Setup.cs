@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.EntityFramework;
 
-[PublicAPI]
 public static class SetupEntityFrameworkMessaging
 {
     /// <summary>

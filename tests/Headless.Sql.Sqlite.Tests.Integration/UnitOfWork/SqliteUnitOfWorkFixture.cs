@@ -12,7 +12,6 @@ namespace Tests;
 /// file. The probe table is created outside any unit of work and probe counting uses an independent connection so it
 /// observes committed state only. The tests share one probe table, so the collection runs serially.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqliteUnitOfWorkFixture
     : ICollectionFixture<SqliteUnitOfWorkFixture>,

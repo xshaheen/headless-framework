@@ -11,7 +11,6 @@ namespace Headless.Coordination;
 /// to every registered reclaimer; a feature that runs its own sweep on the same cadence calls it to get the value the
 /// bridge uses.
 /// </summary>
-[PublicAPI]
 public static class DeadOwnerReconcileInterval
 {
     /// <summary>Returns the effective reconcile interval.</summary>

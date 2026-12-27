@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// When <see cref="InMemoryCacheOptions.ShouldThrowOnMaxEntrySizeExceeded"/> is <see langword="false"/> (the
 /// default) the write is silently dropped instead.
 /// </summary>
-[PublicAPI]
 public sealed class MaxEntrySizeExceededException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="MaxEntrySizeExceededException"/> class.</summary>

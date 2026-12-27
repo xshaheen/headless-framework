@@ -89,7 +89,6 @@ namespace Headless.Testing.AspNetCore;
 /// endpoint fails the assertion with ASP.NET Core's own exception, one endpoint at a time.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class EndpointAssertions
 {
     /// <summary>

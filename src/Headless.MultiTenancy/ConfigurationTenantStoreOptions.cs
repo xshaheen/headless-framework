@@ -11,7 +11,6 @@ namespace Headless.MultiTenancy;
 /// Bound once via the options system at startup: a configuration change after startup does not affect
 /// already-resolved tenants — reload requires a process restart.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class ConfigurationTenantStoreOptions
 {
@@ -32,7 +31,6 @@ public sealed class ConfigurationTenantStoreOptions
 /// converts each bound seed into a <see cref="TenantInfo"/> through its normal validating constructor —
 /// the domain type itself is never constructed through uninitialized-object reflection.
 /// </summary>
-[PublicAPI]
 public sealed class ConfigurationTenantSeed
 {
     /// <summary>The canonical tenant id. See <see cref="TenantInfo.Id"/>.</summary>

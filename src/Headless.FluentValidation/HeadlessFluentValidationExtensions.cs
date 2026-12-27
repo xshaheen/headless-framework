@@ -7,7 +7,6 @@ using Headless.Primitives;
 namespace FluentValidation;
 
 /// <summary>FluentValidation integration helpers for the Headless error descriptor model.</summary>
-[PublicAPI]
 public static class HeadlessFluentValidationExtensions
 {
     /// <summary>

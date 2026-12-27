@@ -6,7 +6,6 @@ using Headless.Search.PostgreSql;
 namespace Headless.Search;
 
 /// <summary>Localized-text search extensions for <see cref="PostgreSqlSearchReadinessOptions" />.</summary>
-[PublicAPI]
 public static class PostgreSqlLocalizedTextSearchReadinessExtensions
 {
     private const string _ProbeInput = "{\"ar\":\"القاهرة\",\"en\":\"Cairo\"}";

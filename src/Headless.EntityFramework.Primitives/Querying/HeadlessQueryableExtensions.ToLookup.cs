@@ -2,7 +2,6 @@
 
 namespace Microsoft.EntityFrameworkCore;
 
-[PublicAPI]
 public static partial class HeadlessQueryableExtensions
 {
     /// <summary>

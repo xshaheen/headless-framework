@@ -22,7 +22,6 @@ namespace Headless.Hosting;
 /// and on a host whose configuration does not validate.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HostCommandSyntax
 {
     /// <summary>Initializes a new instance of the <see cref="HostCommandSyntax" /> class.</summary>
@@ -184,7 +183,6 @@ public sealed class HostCommandSyntax
 }
 
 /// <summary>An option or switch of a <see cref="HostCommandSyntax" />.</summary>
-[PublicAPI]
 public sealed class HostCommandOption
 {
     /// <summary>Initializes a new instance of the <see cref="HostCommandOption" /> class.</summary>
@@ -271,7 +269,6 @@ public sealed class HostCommandOption
 }
 
 /// <summary>What the arguments after a verb asked for, parsed by <see cref="HostCommandSyntax.TryParse" />.</summary>
-[PublicAPI]
 public sealed class HostCommandArguments
 {
     private readonly Dictionary<string, List<string>> _values;

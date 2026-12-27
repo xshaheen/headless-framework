@@ -11,7 +11,6 @@ namespace Tests;
 /// can afford, so the bodies live there and stay out of the fast tier. Declaring the cases here lets the guarantee
 /// catalogue see each binding, and the chaos project's evidence test proves every leaf runs them.
 /// </summary>
-[PublicAPI]
 public abstract class MultiHostGuaranteeSuiteBase : TestBase
 {
     /// <summary>

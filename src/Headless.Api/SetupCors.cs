@@ -15,7 +15,6 @@ namespace Headless.Api;
 /// for any policy (<c>AddHeadlessCorsOriginSource</c>). Select a policy with <c>app.UseCors(name)</c> or
 /// <c>RequireCors(name)</c>.
 /// </remarks>
-[PublicAPI]
 public static class SetupCors
 {
     extension(IServiceCollection services)

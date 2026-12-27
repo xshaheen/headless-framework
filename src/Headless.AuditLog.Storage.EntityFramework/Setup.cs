@@ -10,7 +10,6 @@ using Microsoft.Extensions.Hosting;
 
 namespace Headless.AuditLog;
 
-[PublicAPI]
 public static class SetupAuditLogEntityFramework
 {
     extension(HeadlessAuditLogSetupBuilder setup)

@@ -25,7 +25,6 @@ namespace Headless.Features;
 /// </para>
 /// </remarks>
 /// <param name="features">The feature names to check.</param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class RequiresFeatureAttribute(params string[]? features) : Attribute, IAuthorizationRequirementData
 {

@@ -217,7 +217,6 @@ public sealed class CollectionItemJsonConverterTests
         public string? Name { get; init; }
     }
 
-    [PublicAPI]
     private sealed class SampleConverter : JsonConverter<SampleType>
     {
         public override SampleType Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -233,7 +232,6 @@ public sealed class CollectionItemJsonConverterTests
         }
     }
 
-    [PublicAPI]
     private sealed class BoundedStringConverter : JsonConverter<string>
     {
         private int _reads;
@@ -254,7 +252,6 @@ public sealed class CollectionItemJsonConverterTests
         }
     }
 
-    [PublicAPI]
     private sealed class IntArrayConverter : JsonConverter<int[]>
     {
         public override int[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)

@@ -10,7 +10,6 @@ namespace Headless.Security;
 /// to <c>"name"</c>, and <see cref="Roles"/> maps to the singular key <c>"role"</c>. For the
 /// registered JWT/OIDC claim keys (<c>sub</c>, <c>iss</c>, …) see <see cref="JwtClaimTypes"/>.
 /// </summary>
-[PublicAPI]
 public static class UserClaimTypes
 {
     /// <summary>The account identifier claim (<c>account_id</c>).</summary>

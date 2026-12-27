@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Settings;
 
 /// <summary>Extension members that configure the SQL Server storage backend for the Headless settings feature.</summary>
-[PublicAPI]
 public static class SetupSettingsSqlServer
 {
     extension(HeadlessSettingsSetupBuilder setup)

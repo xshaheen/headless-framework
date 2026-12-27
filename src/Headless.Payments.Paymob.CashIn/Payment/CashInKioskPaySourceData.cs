@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInKioskPaySourceData
 {
     [JsonPropertyName("sub_type")]

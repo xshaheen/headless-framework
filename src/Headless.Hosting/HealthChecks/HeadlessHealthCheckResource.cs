@@ -23,7 +23,6 @@ namespace Headless.Hosting;
 /// alone.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessHealthCheckResource
 {
     private HeadlessHealthCheckResource(Func<IServiceProvider, string?> key, bool ownsConnection)

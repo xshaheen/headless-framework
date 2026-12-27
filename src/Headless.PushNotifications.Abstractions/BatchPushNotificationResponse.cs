@@ -5,7 +5,6 @@ namespace Headless.PushNotifications;
 /// <summary>
 /// Represents the aggregate result of a multicast send, combining overall counts with per-client outcomes.
 /// </summary>
-[PublicAPI]
 public sealed class BatchPushNotificationResponse
 {
     /// <summary>Gets the number of client identifiers the provider accepted for delivery.</summary>

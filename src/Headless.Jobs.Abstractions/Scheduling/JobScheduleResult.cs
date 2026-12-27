@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>Observed current run and generation; cancellation requests do not prove external effects stopped.</summary>
-[PublicAPI]
 public sealed record JobScheduleResult(
     JobScheduleDisposition Disposition,
     Guid? RunId,

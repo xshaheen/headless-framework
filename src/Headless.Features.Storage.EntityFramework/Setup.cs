@@ -11,7 +11,6 @@ using Microsoft.Extensions.Hosting;
 namespace Headless.Features;
 
 /// <summary>Registers the Entity Framework Core storage provider for Headless Features.</summary>
-[PublicAPI]
 public static class SetupFeaturesEntityFramework
 {
     extension(HeadlessFeaturesSetupBuilder setup)

@@ -2,7 +2,6 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public static class CashInOrderApiSource
 {
     public const string Iframe = "IFRAME";

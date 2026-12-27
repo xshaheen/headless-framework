@@ -18,7 +18,6 @@ namespace Headless.Fencing;
 /// writes nothing. To delete ended leases, call <see cref="IFencedLeases.PurgeAsync" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IFencedLeaseInspector
 {
     /// <summary>

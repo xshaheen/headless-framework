@@ -13,7 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests.Simulation;
 
 /// <summary>A storage failure the simulation raised on purpose. It is transient, as a dropped connection is.</summary>
-[PublicAPI]
 public sealed class SimulatedStoreException(string message) : DbException(message)
 {
     public override bool IsTransient => true;
@@ -25,7 +24,6 @@ public sealed class SimulatedStoreException(string message) : DbException(messag
 /// For <see cref="StoreFaultKind.LoseReply"/> and <see cref="StoreFaultKind.Freeze"/>, the result the store committed and
 /// the caller never saw; otherwise null.
 /// </param>
-[PublicAPI]
 public sealed record AppliedStoreFault(StoreFault Fault, object? WithheldResult);
 
 /// <summary>
@@ -49,7 +47,6 @@ public sealed record AppliedStoreFault(StoreFault Fault, object? WithheldResult)
 /// <param name="faults">The fault plan to follow.</param>
 /// <param name="clock">The simulated time delayed commits and lease lifetimes run on.</param>
 /// <exception cref="ArgumentException"><paramref name="inner"/> lacks a capability interface the decorator forwards.</exception>
-[PublicAPI]
 public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript faults, SimulationClock clock)
     : IDataStorage,
         IDelayedMessageClaimStorage,

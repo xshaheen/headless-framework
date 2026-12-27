@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupConnekioNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupConnekio
 {
     internal const string HttpClientName = "Headless:ConnekioSms";
@@ -170,7 +169,6 @@ public static class SetupConnekio
 /// resilience pipeline), and keyed sender; it never shares them with the default sender or other named
 /// instances.
 /// </summary>
-[PublicAPI]
 public static class SetupConnekioNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

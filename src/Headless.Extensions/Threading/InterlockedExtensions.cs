@@ -3,7 +3,6 @@
 namespace Headless.Threading;
 
 /// <summary>Lock-free helpers that complement <see cref="Interlocked"/>.</summary>
-[PublicAPI]
 public static class InterlockedExtensions
 {
     /// <summary>

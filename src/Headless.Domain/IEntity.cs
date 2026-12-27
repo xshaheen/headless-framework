@@ -4,7 +4,6 @@ namespace Headless.Domain;
 
 /// <summary>Defines an entity.</summary>
 /// <remarks>The entity primary key may be non-standard or composite.</remarks>
-[PublicAPI]
 public interface IEntity
 {
     /// <summary>Returns an ordered list of keys for this entity.</summary>
@@ -17,7 +16,6 @@ public interface IEntity
 }
 
 /// <summary>Provides a base implementation for entities that compare equality by ordered keys.</summary>
-[PublicAPI]
 public abstract class Entity : EqualityBase<Entity>, IEntity
 {
     /// <inheritdoc/>

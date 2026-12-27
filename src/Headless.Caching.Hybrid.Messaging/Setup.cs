@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Caching;
 
 /// <summary>DI registration for the messaging-backed hybrid cache backplane.</summary>
-[PublicAPI]
 public static class SetupHybridCacheMessaging
 {
     extension(HeadlessCachingSetupBuilder setup)

@@ -11,7 +11,6 @@ namespace Headless.PushNotifications.WebPush;
 /// <summary>
 /// Configuration options for the standard Web Push (VAPID / RFC 8292 / RFC 8291 / RFC 8030) provider.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class WebPushOptions
 {
@@ -84,7 +83,6 @@ public sealed class WebPushOptions
 /// <summary>
 /// Specifies the RFC 8030 Section 5.3 <c>Urgency</c> header value for a Web Push message.
 /// </summary>
-[PublicAPI]
 public enum WebPushUrgency
 {
     /// <summary>Maps to <c>very-low</c>. Suitable for messages that can wait for power and network.</summary>

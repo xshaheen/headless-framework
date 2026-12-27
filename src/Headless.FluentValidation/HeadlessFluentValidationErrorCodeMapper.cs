@@ -7,7 +7,6 @@ namespace FluentValidation;
 /// <summary>
 /// Maps FluentValidation built-in error codes to the framework's <c>g:snake_case</c> error code shape.
 /// </summary>
-[PublicAPI]
 public static class HeadlessFluentValidationErrorCodeMapper
 {
     /// <summary>

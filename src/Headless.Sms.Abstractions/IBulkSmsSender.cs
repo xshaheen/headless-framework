@@ -12,7 +12,6 @@ namespace Headless.Sms;
 /// and signals that the capability is unavailable. To fan a message out over such a provider, loop
 /// <see cref="ISmsSender.SendAsync"/>.
 /// </remarks>
-[PublicAPI]
 public interface IBulkSmsSender
 {
     /// <summary>Sends the message described by <paramref name="request"/> to all of its recipients.</summary>

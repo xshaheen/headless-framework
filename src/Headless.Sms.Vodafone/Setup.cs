@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupVodafoneNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupVodafone
 {
     internal const string HttpClientName = "Headless:VodafoneSms";
@@ -170,7 +169,6 @@ public static class SetupVodafone
 /// resilience pipeline), and keyed sender; it never shares them with the default sender or other named
 /// instances.
 /// </summary>
-[PublicAPI]
 public static class SetupVodafoneNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

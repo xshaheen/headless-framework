@@ -17,7 +17,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Dashboard;
 
 /// <summary>Registers the Headless dashboard and mounts it on the host's endpoints.</summary>
-[PublicAPI]
 public static class SetupDashboard
 {
     /// <summary>

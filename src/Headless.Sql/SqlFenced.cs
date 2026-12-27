@@ -12,7 +12,6 @@ namespace Headless.Sql;
 /// </summary>
 /// <typeparam name="TRow">The row the transition's locking read found; <see langword="null" /> when there was none.</typeparam>
 /// <typeparam name="TAccepted">What an accepted transition reports it wrote.</typeparam>
-[PublicAPI]
 public sealed class SqlFenced<TRow, TAccepted>
     where TRow : class
 {
@@ -38,7 +37,6 @@ public sealed class SqlFenced<TRow, TAccepted>
         new(isAccepted: false, before, accepted: default!);
 
     /// <summary>Returns <paramref name="accepted" />'s result for an applied transition, else <paramref name="rejected" />'s.</summary>
-    [MustUseReturnValue]
     public TResult Match<TResult>(Func<TAccepted, TRow?, TResult> accepted, Func<TRow?, TResult> rejected)
     {
         return IsAccepted ? accepted(_accepted, Before) : rejected(Before);
@@ -46,7 +44,6 @@ public sealed class SqlFenced<TRow, TAccepted>
 }
 
 /// <summary>Runs rendered fenced statements and reads them back in the shape the dialects agree on.</summary>
-[PublicAPI]
 public static class SqlFencedCommand
 {
     /// <summary>
@@ -58,7 +55,6 @@ public static class SqlFencedCommand
     /// <param name="readRow">Reads the locked row from ordinal 0.</param>
     /// <param name="readAccepted">Reads what the transition wrote, from ordinal 1 (ordinal 0 is the applied flag).</param>
     /// <param name="cancellationToken">Token used to cancel the command.</param>
-    [MustUseReturnValue("A fenced transition can be refused; handle the rejection through Match.")]
     public static async Task<SqlFenced<TRow, TAccepted>> ExecuteAsync<TRow, TAccepted>(
         DbCommand command,
         bool lockedRead,

@@ -11,7 +11,6 @@ namespace Headless.Domain;
 /// without boxing value-type components. Two instances of the same concrete type are equal when every component compares equal.
 /// </remarks>
 /// <typeparam name="T">The concrete subclass type.</typeparam>
-[PublicAPI]
 public abstract class EqualityBase<T> : IEquatable<T>
     where T : EqualityBase<T>
 {

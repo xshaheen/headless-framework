@@ -5,7 +5,6 @@ using System.Security.Claims;
 namespace Headless.Authentication;
 
 /// <summary>Request to mint a new session chain and token pair from a verified subject.</summary>
-[PublicAPI]
 public sealed record SessionIssueRequest
 {
     /// <summary>The verified subject produced by a credential verifier.</summary>

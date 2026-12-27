@@ -18,7 +18,6 @@ namespace Headless.Blobs;
 /// ASP.NET Core's hosting request logs. Resolve it to redact a path the framework does not log itself, such as one a
 /// third-party request-logging middleware writes.
 /// </remarks>
-[PublicAPI]
 public sealed class BlobSignedUrlPathRedactor : ILogPathRedactor
 {
     /// <summary>The text that replaces everything below the route prefix.</summary>

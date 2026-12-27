@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>A durable, ordinal business key. Keys are never trimmed, case-folded, or released.</summary>
-[PublicAPI]
 public sealed record JobKey
 {
     public const int MaxLength = 200;
@@ -14,7 +13,6 @@ public sealed record JobKey
 }
 
 /// <summary>The tenant and logical contract name owning a key; schema version is intentionally excluded.</summary>
-[PublicAPI]
 public sealed record JobKeyScope
 {
     public JobKeyScope(string function, string? tenantId = null)

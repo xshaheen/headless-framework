@@ -17,7 +17,6 @@ namespace Headless.Messaging.Persistence;
 /// it, so that one of them ends it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record ReceivedRetryFilter
 {
     /// <summary>

@@ -10,7 +10,6 @@ namespace Headless.Hosting;
 /// ambient scope via <see cref="Microsoft.Extensions.Logging.ILogger.BeginScope{TState}" />. Each property becomes a
 /// structured key/value pair visible to providers that read scopes, such as OpenTelemetry and the JSON console.
 /// </summary>
-[PublicAPI]
 public sealed class LogState : IEnumerable<KeyValuePair<string, object?>>
 {
     private readonly Dictionary<string, object?> _state = [with(StringComparer.Ordinal)];

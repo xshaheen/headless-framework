@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// callers to canonicalize them before using composite acquisition. Normalizing only inside
 /// <see cref="CreateSemaphore"/> is too late and can make one composite contend with itself.
 /// </remarks>
-[PublicAPI]
 public interface IDistributedSemaphoreProvider : IDistributedLockEnvironment
 {
     /// <summary>Creates a semaphore for <paramref name="resource"/> with a fixed maximum holder count.</summary>

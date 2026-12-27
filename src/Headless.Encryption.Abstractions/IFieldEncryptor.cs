@@ -18,7 +18,6 @@ namespace Headless.Encryption;
 /// </para>
 /// <para>Implemented by Headless; applications call it and do not implement it.</para>
 /// </remarks>
-[PublicAPI]
 public interface IFieldEncryptor
 {
     /// <summary>Encrypts <paramref name="plaintext" /> under the active data key of the context's scope.</summary>

@@ -9,7 +9,6 @@ namespace System.Data.Common;
 /// own connection options. Declared in the augmented type's namespace so the probe is discoverable wherever a
 /// <see cref="DbConnection" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDbConnectionPingExtensions
 {
     extension(DbConnection connection)

@@ -15,7 +15,6 @@ namespace Headless.Imaging;
 /// and compressor cannot process it, so a successful inspection means the pipeline accepts the format.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IImageInspector
 {
     /// <summary>Reads the format, displayed size, frame count, and transparency of the image in <paramref name="stream"/>.</summary>

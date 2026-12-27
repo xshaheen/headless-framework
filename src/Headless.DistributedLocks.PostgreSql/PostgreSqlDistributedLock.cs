@@ -31,7 +31,6 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// variant for the places EF Core only exposes synchronously, such as a <c>SavingChanges</c> interceptor.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class PostgreSqlDistributedLock
 {
     private const string _Savepoint = "headless_advisory_xact_lock";

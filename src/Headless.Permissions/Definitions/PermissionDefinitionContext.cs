@@ -80,7 +80,6 @@ internal sealed class PermissionDefinitionContext : IPermissionDefinitionContext
     }
 }
 
-[PublicAPI]
 public static class PermissionDefinitionContextExtensions
 {
     /// <summary>

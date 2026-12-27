@@ -4,7 +4,6 @@ namespace Headless.Encryption;
 
 /// <summary>Why <see cref="IFieldEncryptor.DecryptAsync" /> refused a value.</summary>
 #pragma warning disable CA1008 // Every refusal has a cause, so a zero member would name none.
-[PublicAPI]
 public enum FieldDecryptionFailure
 {
     /// <summary>

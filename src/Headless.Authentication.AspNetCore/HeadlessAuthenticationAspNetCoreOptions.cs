@@ -8,7 +8,6 @@ namespace Headless.Authentication.AspNetCore;
 #pragma warning disable MA0048 // Validator and enum live alongside options by repository convention.
 
 /// <summary>Controls how <see cref="StepUpAuthorizationHandler"/> sources factor proofs.</summary>
-[PublicAPI]
 public enum StepUpValidationMode
 {
     /// <summary>
@@ -27,7 +26,6 @@ public enum StepUpValidationMode
 /// <summary>
 /// Configures ASP.NET Core JWT bearer validation and session/impersonation liveness behavior.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessAuthenticationAspNetCoreOptions
 {
     /// <summary>Default authentication scheme configured for Headless JWT bearer tokens. Defaults to <c>"Bearer"</c>.</summary>

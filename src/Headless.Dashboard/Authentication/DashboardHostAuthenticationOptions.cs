@@ -25,7 +25,6 @@ namespace Headless.Dashboard;
 /// must share that key ring, or a session issued by one instance is refused by the next.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class DashboardHostAuthenticationOptions
 {
     /// <summary>The default <see cref="SessionIdleTimeout"/>: 30 minutes.</summary>

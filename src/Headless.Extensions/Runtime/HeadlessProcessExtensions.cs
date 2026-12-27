@@ -309,7 +309,6 @@ public sealed record ProcessStreamedOutput(ProcessStreamedOutputType Type, strin
 
 /// <summary>Identifies the kind of item produced by <see cref="HeadlessProcessExtensions.RunAndStreamAsync(ProcessStartInfo,CancellationToken)"/>.</summary>
 /// <remarks>Additional members may be added in future versions; consumers switching on this enum should include a default case.</remarks>
-[PublicAPI]
 public enum ProcessStreamedOutputType
 {
     /// <summary>A line written to standard output.</summary>
@@ -376,13 +375,11 @@ public sealed class ProcessOutputCollection : IReadOnlyList<ProcessOutput>
 
     /// <summary>Returns an enumerator over the captured output lines.</summary>
     /// <returns>An enumerator for the collection.</returns>
-    [MustDisposeResource]
     public IEnumerator<ProcessOutput> GetEnumerator()
     {
         return _output.GetEnumerator();
     }
 
-    [MustDisposeResource]
     IEnumerator IEnumerable.GetEnumerator()
     {
         return GetEnumerator();
@@ -405,7 +402,6 @@ public sealed class ProcessOutputCollection : IReadOnlyList<ProcessOutput>
 
 /// <summary>Identifies which standard stream a captured <see cref="ProcessOutput"/> line came from.</summary>
 /// <remarks>Additional members may be added in future versions; consumers switching on this enum should include a default case.</remarks>
-[PublicAPI]
 public enum ProcessOutputType
 {
     /// <summary>A line written to standard output.</summary>

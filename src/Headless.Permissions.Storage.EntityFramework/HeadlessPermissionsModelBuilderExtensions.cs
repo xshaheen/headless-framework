@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 
 namespace Microsoft.EntityFrameworkCore;
 
-[PublicAPI]
 public static class HeadlessPermissionsModelBuilderExtensions
 {
     extension(ModelBuilder modelBuilder)

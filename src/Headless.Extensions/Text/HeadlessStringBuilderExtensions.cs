@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace System.Text;
 
 /// <summary>Extension methods for <see cref="StringBuilder"/>.</summary>
-[PublicAPI]
 public static class HeadlessStringBuilderExtensions
 {
     /// <summary>Determines whether the contents of the builder start with the given character.</summary>
@@ -13,7 +12,6 @@ public static class HeadlessStringBuilderExtensions
     /// <param name="prefix">The character to look for at the start.</param>
     /// <returns><see langword="true"/> if the builder is non-empty and its first character equals <paramref name="prefix"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stringBuilder"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     public static bool StartsWith(this StringBuilder stringBuilder, char prefix)
     {
@@ -32,7 +30,6 @@ public static class HeadlessStringBuilderExtensions
     /// <param name="prefix">The string to look for at the start.</param>
     /// <returns><see langword="true"/> if the builder's leading characters equal <paramref name="prefix"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stringBuilder"/> or <paramref name="prefix"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     public static bool StartsWith(this StringBuilder stringBuilder, string prefix)
     {
@@ -60,7 +57,6 @@ public static class HeadlessStringBuilderExtensions
     /// <param name="suffix">The character to look for at the end.</param>
     /// <returns><see langword="true"/> if the builder is non-empty and its last character equals <paramref name="suffix"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stringBuilder"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     public static bool EndsWith(this StringBuilder stringBuilder, char suffix)
     {
@@ -79,7 +75,6 @@ public static class HeadlessStringBuilderExtensions
     /// <param name="suffix">The string to look for at the end.</param>
     /// <returns><see langword="true"/> if the builder's trailing characters equal <paramref name="suffix"/>; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stringBuilder"/> or <paramref name="suffix"/> is <see langword="null"/>.</exception>
-    [JetBrainsPure]
     [SystemPure]
     public static bool EndsWith(this StringBuilder stringBuilder, string suffix)
     {

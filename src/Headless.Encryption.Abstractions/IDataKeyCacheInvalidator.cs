@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>Invalidates the data keys cached by this host.</summary>
-[PublicAPI]
 public interface IDataKeyCacheInvalidator
 {
     /// <summary>

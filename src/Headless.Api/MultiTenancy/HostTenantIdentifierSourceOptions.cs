@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// docs. Options contributions accumulate across <c>AddHostSource</c> calls, so the string
 /// convenience overload appends to this list rather than replacing it.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class HostTenantIdentifierSourceOptions
 {

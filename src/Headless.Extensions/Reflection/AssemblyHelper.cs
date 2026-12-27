@@ -8,7 +8,6 @@ namespace Headless.Reflection;
 /// <summary>
 /// Helpers for discovering, loading, scanning, and invoking members on assemblies.
 /// </summary>
-[PublicAPI]
 public static class AssemblyHelper
 {
     /// <summary>

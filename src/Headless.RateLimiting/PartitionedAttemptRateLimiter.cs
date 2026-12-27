@@ -32,7 +32,6 @@ namespace Headless.RateLimiting;
 /// <see cref="ArgumentOutOfRangeException" /> rather than miscounting the budget.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PartitionedAttemptRateLimiter<TResource> : PartitionedRateLimiter<TResource>
 {
     private static readonly RateLimitLease _Admitted = new AttemptRateLimitLease(isAcquired: true);

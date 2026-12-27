@@ -9,7 +9,6 @@ namespace Headless.Reflection;
 /// (for example, a <see cref="System.Reflection.MethodInfo"/> lookup that may not find a match).
 /// </summary>
 /// <param name="value">The value to wrap; may be <see langword="null"/>.</param>
-[PublicAPI]
 public sealed class CachedResult<T>(T? value)
     where T : class
 {

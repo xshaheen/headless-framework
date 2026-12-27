@@ -4,7 +4,6 @@ namespace Headless.Fencing;
 
 /// <summary>The leases an <see cref="IFencedLeaseInspector" /> list or count reads.</summary>
 /// <remarks>Every filter that is set must match. This record grows by <see langword="init" /> members.</remarks>
-[PublicAPI]
 public sealed record FencedLeaseQuery
 {
     /// <summary>Gets the tenant whose leases are read; <see cref="LeaseTenantFilter.Any" /> by default.</summary>

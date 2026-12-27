@@ -4,6 +4,5 @@ using Headless.Testing.Testcontainers;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class RustFsFixture : HeadlessRustFsFixture, ICollectionFixture<RustFsFixture>;

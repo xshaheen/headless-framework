@@ -15,7 +15,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="IDistributedSemaphoreProvider.CreateSemaphore"/> is the only way to materialize the children, which is
 /// why each request carries its own <see cref="DistributedSemaphoreRequest.MaxCount"/>.
 /// </remarks>
-[PublicAPI]
 public static class DistributedSemaphoreProviderExtensions
 {
     extension(IDistributedSemaphoreProvider provider)

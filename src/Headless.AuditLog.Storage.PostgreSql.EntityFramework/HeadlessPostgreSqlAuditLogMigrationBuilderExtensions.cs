@@ -27,7 +27,6 @@ namespace Microsoft.EntityFrameworkCore.Migrations;
 /// both packages calls a helper through its class, because the compiler cannot choose between them.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
 {
     private const string _Package = "Headless.AuditLog.Storage.PostgreSql.EntityFramework";

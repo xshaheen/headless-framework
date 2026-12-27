@@ -17,7 +17,6 @@ namespace Headless.Encryption;
 /// filtering <see cref="ListScopeAsync" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDataKeyStore
 {
     /// <summary>Reads one key by id.</summary>

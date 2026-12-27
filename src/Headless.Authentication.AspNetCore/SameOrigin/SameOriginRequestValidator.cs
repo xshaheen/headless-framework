@@ -16,7 +16,6 @@ namespace Headless.Authentication.AspNetCore;
 /// Shared fail-closed same-origin evaluator used by <see cref="RequireSameOriginAttribute"/> (MVC) and
 /// <c>RequireSameOrigin()</c> (Minimal API) so cookie-bearing endpoints enforce identical CSRF rules everywhere.
 /// </summary>
-[PublicAPI]
 public static class SameOriginRequestValidator
 {
     /// <summary>The browser fetch-metadata header name (<c>Sec-Fetch-Site</c>).</summary>

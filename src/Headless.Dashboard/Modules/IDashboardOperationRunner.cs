@@ -51,7 +51,6 @@ namespace Headless.Dashboard;
 /// and the request records grow instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardOperationRunner
 {
     /// <summary>
@@ -93,7 +92,6 @@ public interface IDashboardOperationRunner
 
 /// <summary>A request to freeze an Operation's scope.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationScopeRequest
 {
     /// <summary>Gets the command's id.</summary>
@@ -127,7 +125,6 @@ public sealed record DashboardOperationScopeRequest
 
 /// <summary>An Operation's frozen scope, as the shell signs it into the Operation's token.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationScope
 {
     /// <summary>Gets the number of rows in scope, up to one past the request's limit.</summary>
@@ -153,7 +150,6 @@ public sealed record DashboardOperationScope
 
 /// <summary>A request to run one chunk of an Operation.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationChunkRequest
 {
     /// <summary>Gets the command's id.</summary>
@@ -191,7 +187,6 @@ public sealed record DashboardOperationChunkRequest
 
 /// <summary>The result of one Operation chunk.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardOperationChunk
 {
     /// <summary>Gets one result per row the chunk acted on or skipped.</summary>

@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Exposes the enlisted permission grant writes on <see cref="IUnitOfWork" />, so a grant or revoke commits or rolls
 /// back with the caller's business writes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkPermissionsExtensions
 {
     private const string _NotRegisteredMessage =

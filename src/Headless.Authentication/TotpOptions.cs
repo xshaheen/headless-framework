@@ -11,7 +11,6 @@ namespace Headless.Authentication;
 /// <summary>
 /// Configures encrypted RFC 6238 TOTP authenticator enrollment, verification drift, and single-use recovery codes.
 /// </summary>
-[PublicAPI]
 public sealed class TotpOptions
 {
     /// <summary>Default <see cref="IFieldEncryptor"/> purpose string for TOTP shared secrets.</summary>

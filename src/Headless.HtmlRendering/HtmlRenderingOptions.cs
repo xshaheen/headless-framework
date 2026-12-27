@@ -6,7 +6,6 @@ using FluentValidation;
 namespace Headless.HtmlRendering;
 
 /// <summary>Options that configure <see cref="IHtmlRenderer"/>.</summary>
-[PublicAPI]
 public sealed class HtmlRenderingOptions
 {
     /// <summary>

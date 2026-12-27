@@ -8,7 +8,6 @@ namespace Headless.Notifications;
 /// <summary>
 /// Read-only inspection surface over the notification send ledger for operator views, admin endpoints, and tests.
 /// </summary>
-[PublicAPI]
 public interface INotificationLedgerInspector
 {
     /// <summary>Reads a single send-ledger row by its <paramref name="id"/>, or <see langword="null"/> if absent.</summary>
@@ -43,7 +42,6 @@ public interface INotificationLedgerInspector
 }
 
 /// <summary>Read-only snapshot of one persisted send-ledger row.</summary>
-[PublicAPI]
 public sealed record NotificationSendRecord
 {
     /// <summary>Gets the unique identifier of the send-ledger row.</summary>
@@ -141,7 +139,6 @@ public sealed record NotificationSendRecord
 }
 
 /// <summary>Tenant filter for <see cref="INotificationLedgerInspector"/> queries.</summary>
-[PublicAPI]
 public sealed record NotificationTenantFilter
 {
     private NotificationTenantFilter(bool includeAll, string? tenantId)
@@ -173,7 +170,6 @@ public sealed record NotificationTenantFilter
 }
 
 /// <summary>Filter criteria for inspecting notification send-ledger rows.</summary>
-[PublicAPI]
 public sealed record NotificationLedgerQuery
 {
     /// <summary>Gets the tenant scope filter. Defaults to <see cref="NotificationTenantFilter.Any"/>.</summary>
@@ -205,7 +201,6 @@ public sealed record NotificationLedgerQuery
 }
 
 /// <summary>Keyset cursor for paging <see cref="INotificationLedgerInspector.ListAsync"/> in <c>(CreatedAt DESC, Id DESC)</c> order.</summary>
-[PublicAPI]
 public sealed record NotificationLedgerPosition
 {
     /// <summary>Gets the creation instant of the last item on the previous page.</summary>
@@ -216,7 +211,6 @@ public sealed record NotificationLedgerPosition
 }
 
 /// <summary>One page of send-ledger records.</summary>
-[PublicAPI]
 public sealed record NotificationLedgerPage
 {
     /// <summary>Maximum page size accepted by <see cref="INotificationLedgerInspector.ListAsync"/>.</summary>
@@ -230,7 +224,6 @@ public sealed record NotificationLedgerPage
 }
 
 /// <summary>A possibly capped count returned by <see cref="INotificationLedgerInspector.CountAsync"/>.</summary>
-[PublicAPI]
 public readonly record struct NotificationLedgerCount(int Count, bool Capped)
 {
     /// <summary>Default per-status counting cap.</summary>
@@ -238,7 +231,6 @@ public readonly record struct NotificationLedgerCount(int Count, bool Capped)
 }
 
 /// <summary>Per-status send-ledger counts matching a query.</summary>
-[PublicAPI]
 public sealed record NotificationLedgerCounts
 {
     /// <summary>Gets the count of <see cref="NotificationSendStatus.Pending"/> rows.</summary>

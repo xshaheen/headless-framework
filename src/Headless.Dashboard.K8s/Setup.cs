@@ -10,7 +10,6 @@ namespace Headless.Dashboard.K8s;
 
 /// <summary>Registers Kubernetes-based node discovery on the Headless dashboard.</summary>
 // ReSharper disable once InconsistentNaming
-[PublicAPI]
 public static class SetupK8sDiscovery
 {
     extension(HeadlessDashboardSetupBuilder dashboard)

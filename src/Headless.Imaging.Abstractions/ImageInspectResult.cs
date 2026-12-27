@@ -8,7 +8,6 @@ namespace Headless.Imaging;
 /// <remarks>
 /// Check <see cref="ImageProcessResult{T}.IsDone"/> before accessing <see cref="ImageProcessResult{T}.Result"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class ImageInspectResult : ImageProcessResult<ImageInfo>
 {
     private ImageInspectResult() { }

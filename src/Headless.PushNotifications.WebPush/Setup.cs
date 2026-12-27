@@ -33,7 +33,6 @@ namespace Headless.PushNotifications;
 /// Pass <c>configureResilience</c> to override it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupWebPushNotifications
 {
     internal const string HttpClientName = "Headless:WebPush";
@@ -396,7 +395,6 @@ public static class SetupWebPushNotifications
 /// <see cref="HeadlessPushNotificationsInstanceBuilder"/>. The instance owns its own named options, VAPID token
 /// cache, HTTP client, resilience pipeline, and keyed service.
 /// </summary>
-[PublicAPI]
 public static class SetupWebPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)

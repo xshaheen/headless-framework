@@ -18,5 +18,4 @@ namespace Headless.Checks;
 /// exception's <see cref="ArgumentException.ParamName"/>; unlike <see cref="Ensure"/>'s <c>expression</c>, it names
 /// the offending parameter rather than describing a checked condition.
 /// </remarks>
-[PublicAPI]
 public static partial class Argument;

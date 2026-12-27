@@ -34,7 +34,6 @@ namespace Headless.Caching;
 /// those probes are attributed to the L1 instance's own cache name.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class CachingDiagnostics
 {
     /// <summary>The full activity-source and meter name used by the caching subsystem (<c>Headless.Caching</c>).</summary>

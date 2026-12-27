@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// A page of items from a larger result set, used by dashboard query endpoints.
 /// </summary>
 /// <typeparam name="T">The element type of the page.</typeparam>
-[PublicAPI]
 public sealed class PaginationResult<T>
 {
     /// <summary>The items on the current page.</summary>

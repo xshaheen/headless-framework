@@ -18,7 +18,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// an unknown result until the payout callback or <c>IPaymobCashOutBroker.GetTransactionsAsync</c> shows that the
 /// first payout did not apply.
 /// </remarks>
-[PublicAPI]
 public sealed class CashOutResult<T>
 {
     internal CashOutResult(PaymobCashOutOutcome outcome, T? data, ErrorDescriptor? error, string? response)
@@ -62,7 +61,6 @@ public sealed class CashOutResult<T>
 }
 
 /// <summary>Creates <see cref="CashOutResult{T}"/> values, for example to fake the service in a test.</summary>
-[PublicAPI]
 public static class CashOutResult
 {
     /// <summary>Creates a result for a disbursement Paymob accepted.</summary>

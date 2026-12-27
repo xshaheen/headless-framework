@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Declares and reads hierarchy-wide tenant ownership.</summary>
-[PublicAPI]
 public static class HeadlessTenantPolicyExtensions
 {
     /// <summary>

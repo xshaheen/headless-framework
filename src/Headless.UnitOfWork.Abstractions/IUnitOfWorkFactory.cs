@@ -28,7 +28,6 @@ namespace Headless.UnitOfWork;
 /// the unit back, never silently.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IUnitOfWorkFactory
 {
     /// <summary>

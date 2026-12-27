@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// lifecycle status, and count; range-boundary entries identify the exact inclusive graph window without
 /// requiring providers to materialize occurrence entities for empty dates.
 /// </summary>
-[PublicAPI]
 public sealed record CronOccurrenceStatusCount
 {
     /// <summary>The UTC calendar date represented by this entry.</summary>

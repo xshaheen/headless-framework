@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Idempotency;
 
 /// <summary>Registers durable idempotency.</summary>
-[PublicAPI]
 public static class SetupHeadlessIdempotency
 {
     extension(IServiceCollection services)

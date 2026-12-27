@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// <remarks>
 /// Priority is generated from <c>[Job]</c> metadata and is intentionally not a per-definition option.
 /// </remarks>
-[PublicAPI]
 public sealed record RecurringJobOptions
 {
     /// <summary>Optional root business correlation captured by each materialized occurrence.</summary>

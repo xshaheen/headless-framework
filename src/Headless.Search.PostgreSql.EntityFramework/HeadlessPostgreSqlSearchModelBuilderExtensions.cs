@@ -10,7 +10,6 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Configures PostgreSQL <c>pg_trgm</c> trigram indexes and normalized search keys in an EF Core model.</summary>
-[PublicAPI]
 public static class HeadlessPostgreSqlSearchModelBuilderExtensions
 {
     /// <summary>

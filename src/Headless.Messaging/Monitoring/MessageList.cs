@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 
 /// <summary>The value a message list sorts on; rows with one value list in storage-identifier order.</summary>
-[PublicAPI]
 public enum MessageListSortKey
 {
     /// <summary>When the row was added.</summary>
@@ -28,7 +27,6 @@ public enum MessageListSortKey
 /// store, trailing spaces included.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageListQuery
 {
     /// <summary>Gets the table to read: published or received rows.</summary>
@@ -126,7 +124,6 @@ public sealed record MessageListQuery
 /// <param name="Added">The row's insert time.</param>
 /// <param name="Name">The row's message name.</param>
 /// <param name="Id">The row's storage identifier.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct MessageListPosition(DateTimeOffset Added, string Name, Guid Id)
 {
@@ -205,7 +202,6 @@ public readonly record struct MessageListPosition(DateTimeOffset Added, string N
 
 /// <summary>One page of a message list and the position of the next page.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageListPage
 {
     /// <summary>The most rows one list page returns.</summary>
@@ -223,7 +219,6 @@ public sealed record MessageListPage
 /// <summary>A count that stops at a cap: a count above it reports the cap with <see cref="Capped"/> set.</summary>
 /// <param name="Count">The count, at most the cap.</param>
 /// <param name="Capped">Whether more rows matched than the cap.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct MessageCount(int Count, bool Capped)
 {
@@ -243,7 +238,6 @@ public readonly record struct MessageCount(int Count, bool Capped)
 /// The failures that ended for good with one cause: one failure fingerprint and, for received rows, one consumer.
 /// </summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record MessageFailureGroup
 {
     /// <summary>Gets the table the failures live in.</summary>

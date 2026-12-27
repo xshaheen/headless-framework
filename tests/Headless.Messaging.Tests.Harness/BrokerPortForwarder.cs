@@ -24,7 +24,6 @@ namespace Tests;
 /// the connection fail, as it does through a container runtime's own port forwarder while a broker starts.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class BrokerPortForwarder : IAsyncDisposable
 {
     private readonly Func<IContainer> _container;

@@ -17,7 +17,6 @@ namespace Headless.Sms;
 /// <see cref="Measure"/> reproduces the standard concatenation rules. It does not model a carrier that refuses to
 /// split an extension character or a surrogate pair across parts, which can add one part at a boundary.
 /// </remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct SmsSegmentation(SmsEncoding Encoding, int Length, int SegmentCount)
 {

@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="ISeeder"/>s, which the deployment's <c>seed</c> verb runs.</summary>
-[PublicAPI]
 public static class HeadlessSeedingServiceCollectionExtensions
 {
     extension(IServiceCollection services)

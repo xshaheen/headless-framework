@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// native wire format); no serializer is applied. The named cache instance is separate from the default
 /// <see cref="ICache"/> registration so BCL consumers have their own keyspace.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDistributedCacheAdapterOptions
 {
     /// <summary>The default named cache instance name used by the BCL distributed-cache adapter.</summary>

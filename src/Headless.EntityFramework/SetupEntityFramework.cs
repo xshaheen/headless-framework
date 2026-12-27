@@ -18,7 +18,6 @@ namespace Headless.EntityFramework;
 /// Extension members for registering Headless EF Core contexts and infrastructure services
 /// on <see cref="IServiceCollection"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupEntityFramework
 {
     extension(IServiceCollection services)

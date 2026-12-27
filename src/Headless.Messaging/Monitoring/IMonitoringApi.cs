@@ -13,7 +13,6 @@ namespace Headless.Messaging;
 /// same underlying storage tables as the outbox and retry processors; results reflect the live
 /// state of those tables at query time.
 /// </remarks>
-[PublicAPI]
 public interface IMonitoringApi
 {
     /// <summary>

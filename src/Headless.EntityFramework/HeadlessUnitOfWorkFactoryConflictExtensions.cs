@@ -12,7 +12,6 @@ namespace Headless.UnitOfWork;
 /// Runs an owned EF Core unit of work whose constraint violation is resolved after the rollback, when the caller can
 /// read the row that won a lost race.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkFactoryConflictExtensions
 {
     extension(IUnitOfWorkFactory factory)

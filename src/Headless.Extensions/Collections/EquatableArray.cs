@@ -14,7 +14,6 @@ namespace Headless.Collections;
 /// </remarks>
 /// <param name="array">The underlying array to wrap. The instance keeps a reference to it rather than copying it.</param>
 /// <param name="equalityComparer">The comparer used for element equality and hashing, or <see langword="null"/> to use the default comparer for <typeparamref name="T"/>.</param>
-[PublicAPI]
 public readonly struct EquatableArray<T>(T[] array, IEqualityComparer<T>? equalityComparer = null)
     : IEquatable<EquatableArray<T>>,
         IEnumerable<T>

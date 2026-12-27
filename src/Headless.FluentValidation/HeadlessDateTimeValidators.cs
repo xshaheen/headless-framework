@@ -25,7 +25,6 @@ namespace FluentValidation;
 /// instant or earlier. <c>InThePast</c> / <c>InTheFuture</c> are strict (the present instant fails both).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessDateTimeValidators
 {
     extension<T>(IRuleBuilder<T, DateTimeOffset> rule)

@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted Jobs receivers to <see cref="IUnitOfWork" />, so a job scheduled inside a transaction is
 /// reached from the unit it enlists in and needs no second import to discover.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkJobsExtensions
 {
     private const string _NotRegisteredMessage =

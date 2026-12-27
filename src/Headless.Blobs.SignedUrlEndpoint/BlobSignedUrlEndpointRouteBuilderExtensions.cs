@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Blobs;
 
 /// <summary>Maps the signed-URL endpoint registered by <c>UseSignedUrlEndpoint</c>.</summary>
-[PublicAPI]
 public static class BlobSignedUrlEndpointRouteBuilderExtensions
 {
     extension(IEndpointRouteBuilder endpoints)

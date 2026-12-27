@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Jobs;
 
 /// <summary>Lets a module contribute Jobs registrations without owning the host's Jobs setup.</summary>
-[PublicAPI]
 public static class JobsContributionExtensions
 {
     /// <summary>
@@ -25,7 +24,7 @@ public static class JobsContributionExtensions
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     public static IServiceCollection ConfigureJobs(
         this IServiceCollection services,
-        [InstantHandle] Action<JobsContributionBuilder> configure
+        Action<JobsContributionBuilder> configure
     )
     {
         Argument.IsNotNull(services);

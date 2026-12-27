@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.AuditLog.SqlServer;
 
 /// <summary>Connection and command options for the SQL Server audit-log storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerAuditLogOptions : RelationalAuditLogOptions
 {

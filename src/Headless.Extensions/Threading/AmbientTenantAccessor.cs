@@ -15,6 +15,5 @@ internal static class AmbientTenantAccessor
 
     public static TenantInformation? Current => _Current.Current;
 
-    [MustDisposeResource]
     public static IDisposable Push(TenantInformation? tenant) => _Current.Push(tenant);
 }

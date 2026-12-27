@@ -21,7 +21,6 @@ namespace Headless.EntityFramework;
 /// <c>ITenantWriteGuardBypass.BeginBypass()</c> for intentional host or admin writes that must
 /// operate across tenants.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessEntitySaveEntryProcessor(
     IOptions<TenantGuardOptions> tenantGuardOptions,
     ITenantWriteGuardBypass tenantWriteGuardBypass

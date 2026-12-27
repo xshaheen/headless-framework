@@ -34,7 +34,6 @@ namespace Headless.Api;
 /// <param name="code">The machine-readable error code, such as <c>OrderErrors.Codes.AlreadyCancelled</c>.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is not between 400 and 599.</exception>
 /// <exception cref="ArgumentException"><paramref name="code"/> is <see langword="null"/>, empty, or white space.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true, Inherited = false)]
 public sealed class ProducesErrorCodeAttribute(int statusCode, string code) : Attribute
 {

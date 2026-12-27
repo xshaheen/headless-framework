@@ -8,7 +8,6 @@ namespace Headless.Authentication;
 /// Authenticated subject produced by a credential verifier and fed into the single session-minting path or an external
 /// token issuer (such as OpenIddict).
 /// </summary>
-[PublicAPI]
 public sealed record VerifiedSubject
 {
     /// <summary>Unique subject identifier (maps to <c>sub</c> and <c>user_id</c>).</summary>

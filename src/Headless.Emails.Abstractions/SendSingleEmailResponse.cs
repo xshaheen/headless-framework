@@ -13,7 +13,6 @@ namespace Headless.Emails;
 /// when the backend returns one, such as the SES message identifier, the Azure Communication Services
 /// operation identifier, or the SMTP server's final response.
 /// </remarks>
-[PublicAPI]
 public sealed class SendSingleEmailResponse
 {
     private SendSingleEmailResponse() { }
@@ -120,7 +119,6 @@ public sealed class SendSingleEmailResponse
 /// <see langword="switch"/> on this enum must always handle <see cref="Unknown"/> or the <see langword="default"/>
 /// case, so a newly added member degrades to treating the failure as unknown rather than falling through unhandled.
 /// </remarks>
-[PublicAPI]
 public enum EmailFailureKind
 {
     /// <summary>The send succeeded without error.</summary>

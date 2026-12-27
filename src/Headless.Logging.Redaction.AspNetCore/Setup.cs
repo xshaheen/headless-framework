@@ -15,7 +15,6 @@ using OpenTelemetry.Trace;
 namespace Headless.Logging;
 
 /// <summary>Registers credential-path redaction for ASP.NET Core's HTTP logging and for OpenTelemetry spans.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

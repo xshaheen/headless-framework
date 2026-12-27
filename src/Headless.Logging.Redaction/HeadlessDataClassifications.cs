@@ -14,7 +14,6 @@ namespace Headless.Logging;
 /// classifications are ordinary <see cref="DataClassification"/> values, so an app can map them to its own redactors
 /// with Microsoft's <c>AddRedaction</c> instead.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessDataClassifications
 {
     /// <summary>The taxonomy name every Headless classification carries.</summary>

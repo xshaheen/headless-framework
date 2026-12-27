@@ -21,7 +21,6 @@ namespace Tests;
 /// a second file, because SQLite allows one writer per file and a heartbeat would otherwise wait for the test's writes.
 /// Tests reset both files between runs, so the tests of one collection run one at a time.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteJobsCoordinationFixture
     : ICollectionFixture<SqliteJobsCoordinationFixture>,

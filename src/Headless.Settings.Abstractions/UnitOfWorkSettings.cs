@@ -15,7 +15,6 @@ namespace Headless.Settings;
 /// commits, never at write time. The injected <see cref="ISettingManager" /> stays autonomous: its writes never join a
 /// unit.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkSettings
 {
     private readonly IUnitOfWorkSettings _settings;

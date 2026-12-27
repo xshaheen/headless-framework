@@ -47,7 +47,6 @@ namespace Headless.Blobs;
 /// <c>blobs-azure-{name}</c> for a named one, which reads one page of the account's container list.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupAzureBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
@@ -304,7 +303,6 @@ public static class SetupAzureBlob
 /// <see cref="HeadlessBlobInstanceBuilder"/>. See <see cref="SetupAzureBlob"/> for the client-resolution and
 /// presigned-forwarding behavior.
 /// </summary>
-[PublicAPI]
 public static class SetupAzureBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

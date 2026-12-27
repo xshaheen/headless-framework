@@ -11,7 +11,6 @@ namespace Microsoft.Extensions.Logging;
 /// helpers: scoped property bags, level-gated log methods with inline scope building, and convenience
 /// tag/critical markers.
 /// </summary>
-[PublicAPI]
 public static class HeadlessLoggerExtensions
 {
     extension(ILogger logger)
@@ -64,11 +63,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogDebug(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogDebug(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Debug))
             {
@@ -91,11 +86,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogTrace(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogTrace(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Trace))
             {
@@ -118,11 +109,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogInformation(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogInformation(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Information))
             {
@@ -145,11 +132,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogWarning(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogWarning(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Warning))
             {
@@ -172,11 +155,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogError(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogError(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Error))
             {
@@ -203,7 +182,7 @@ public static class HeadlessLoggerExtensions
         public void LogError(
             Func<LogState, LogState> stateBuilder,
             Exception exception,
-            [StructuredMessageTemplate] string message,
+            string message,
             params object?[] args
         )
         {
@@ -228,11 +207,7 @@ public static class HeadlessLoggerExtensions
         /// </param>
         /// <param name="message">The structured message template.</param>
         /// <param name="args">Arguments to substitute into <paramref name="message" />.</param>
-        public void LogCritical(
-            Func<LogState, LogState> stateBuilder,
-            [StructuredMessageTemplate] string message,
-            params object?[] args
-        )
+        public void LogCritical(Func<LogState, LogState> stateBuilder, string message, params object?[] args)
         {
             if (!logger.IsEnabled(LogLevel.Critical))
             {

@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Idempotency;
 
 /// <summary>Single-tag convenience helpers over <see cref="IIdempotentOperations" /> and <see cref="UnitOfWorkIdempotency" />.</summary>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

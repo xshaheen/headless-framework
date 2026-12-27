@@ -20,7 +20,6 @@ namespace Headless.Media.Indexing;
 /// then runs synchronously with no further I/O.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class PresentationDocumentMediaFileTextProvider : IMediaFileTextProvider
 {
     /// <summary>

@@ -16,7 +16,6 @@ namespace Headless.Sql.PostgreSql;
 /// caught, logged as a warning, and surfaced through the returned tuple rather than re-thrown.
 /// </remarks>
 /// <param name="logger">Logger used to record connection errors at warning level.</param>
-[PublicAPI]
 public sealed class NpgsqlConnectionStringChecker(ILogger<NpgsqlConnectionStringChecker> logger)
     : IConnectionStringChecker
 {

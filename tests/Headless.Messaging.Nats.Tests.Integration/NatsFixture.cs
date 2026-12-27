@@ -16,7 +16,6 @@ using Testcontainers.Nats;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class NatsFixture : HeadlessNatsFixture
 {
     private const int _ConnectionAttempts = 10;

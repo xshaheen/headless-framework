@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// Registers the development (capturing) or no-op SMS providers as the default (unkeyed) SMS sender on
 /// <see cref="HeadlessSmsSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevSms
 {
     extension(HeadlessSmsSetupBuilder setup)
@@ -141,7 +140,6 @@ public static class SetupDevSms
 /// Registers the development (capturing) or no-op SMS providers as a named SMS sender on
 /// <see cref="HeadlessSmsInstanceBuilder"/>. The instance resolves as a keyed <see cref="ISmsSender"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupDevSmsNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

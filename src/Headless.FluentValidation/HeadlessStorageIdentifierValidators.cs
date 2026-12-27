@@ -11,7 +11,6 @@ namespace FluentValidation;
 /// <c>.NotEmpty().Matches(pattern).MaximumLength(maxLength)</c> trio so every provider setup validator stays
 /// one line and none drifts on rule order or message wording.
 /// </summary>
-[PublicAPI]
 public static class HeadlessStorageIdentifierValidators
 {
     /// <summary>

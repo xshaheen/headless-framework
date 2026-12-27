@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>A data key encrypted by a key-encryption key, as it is stored.</summary>
-[PublicAPI]
 public sealed class WrappedDataKey
 {
     /// <summary>

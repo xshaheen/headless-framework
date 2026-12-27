@@ -6,7 +6,6 @@ using Headless.MultiTenancy;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Extension methods on <see cref="ModelBuilder"/> for registering the Headless tenant catalog entity.</summary>
-[PublicAPI]
 public static class HeadlessMultiTenancyModelBuilderExtensions
 {
     extension(ModelBuilder modelBuilder)

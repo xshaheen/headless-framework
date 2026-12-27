@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Tabular;
 
 /// <summary>A single parsed data row streamed from a CSV or <c>.xlsx</c> file.</summary>
-[PublicAPI]
 public sealed class TabularRow
 {
     private readonly IReadOnlyDictionary<string, int> _headerIndex;
@@ -69,7 +68,6 @@ public sealed class TabularRow
 }
 
 /// <summary>A row- or cell-level parse or validation error suitable for problem details reporting.</summary>
-[PublicAPI]
 public sealed record TabularRowError
 {
     /// <summary>1-based data row number where the error occurred.</summary>

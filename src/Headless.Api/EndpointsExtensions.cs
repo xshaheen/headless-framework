@@ -9,7 +9,6 @@ namespace Headless.Api;
 /// <summary>
 /// Extension methods on <see cref="WebApplication"/> for mapping host-based permanent redirect routes.
 /// </summary>
-[PublicAPI]
 public static class EndpointsExtensions
 {
     /// <summary>

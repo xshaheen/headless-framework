@@ -26,7 +26,6 @@ namespace Headless.Sql.SqlServer;
 /// (<c>READPAST</c> is refused under a snapshot read, and the hint is the default otherwise).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SqlServerDialect : ISqlDialect
 {
     private const string _Clock = "DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);";

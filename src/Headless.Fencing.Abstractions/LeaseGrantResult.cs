@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Fencing;
 
 /// <summary>The result of a grant: the acquired lease, or the attempt that kept it.</summary>
-[PublicAPI]
 public sealed class LeaseGrantResult
 {
     private LeaseGrantResult(

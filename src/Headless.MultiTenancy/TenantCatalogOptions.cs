@@ -7,7 +7,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.MultiTenancy;
 
 /// <summary>Options controlling tenant catalog caching, identifier shape, and diagnostics.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(IdentifierPattern)])]
 public sealed class TenantCatalogOptions
 {

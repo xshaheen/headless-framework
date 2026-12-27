@@ -14,7 +14,6 @@ using Microsoft.Extensions.Logging.Console;
 namespace Headless.Logging;
 
 /// <summary>Registers the Headless logging profile.</summary>
-[PublicAPI]
 public static class SetupLogging
 {
     /// <summary>The timestamp every Headless console line starts with, in UTC.</summary>

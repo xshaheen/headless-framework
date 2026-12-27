@@ -9,7 +9,6 @@ using Microsoft.Data.SqlClient;
 
 namespace Tests.Stack;
 
-[UsedImplicitly]
 public sealed class SqlServerChaosFixture : ChaosStackFixture
 {
     private readonly SqlServerComponent _sqlServer = new();

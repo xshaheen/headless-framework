@@ -10,7 +10,6 @@ namespace Headless.Fencing.Sqlite;
 /// <see cref="RelationalFencingOptions.ConnectionString" /> is the SQLite connection string of the database that holds the leases. The schema that holds the lease table is
 /// shared by every fencing provider and configured through <see cref="FencingStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqliteFencingOptions : RelationalFencingOptions
 {

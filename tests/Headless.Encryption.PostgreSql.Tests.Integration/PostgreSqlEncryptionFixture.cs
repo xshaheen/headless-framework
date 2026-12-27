@@ -8,7 +8,6 @@ using Npgsql;
 namespace Tests;
 
 /// <summary>PostgreSQL leaf fixture for the encryption key-store conformance suite.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlEncryptionFixture
     : HeadlessPostgreSqlFixture,

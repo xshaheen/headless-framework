@@ -40,7 +40,6 @@ namespace Headless.Api;
 /// OpenAPI. A handler signals a failure by throwing, and the Headless exception handler writes the problem response.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
 {
     /// <summary>Maps a GET route that binds <typeparamref name="TRequest"/> from route and query values and returns 200 OK.</summary>

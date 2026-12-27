@@ -9,7 +9,6 @@ namespace Headless.Api;
 /// It carries no body type. An error status describes a problem-details response, which documentation renders with
 /// the body the Headless problem-details writer produces for that status.
 /// </remarks>
-[PublicAPI]
 public sealed record HttpResponseDescription
 {
     /// <summary>Initializes a response description.</summary>

@@ -11,7 +11,6 @@ namespace Headless.Caching;
 /// (unlimited, unique names), and cross-cutting extensions. Nothing is registered into
 /// <see cref="Services"/> until the setup gates pass; contributions are queued only.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCachingSetupBuilder
 {
     private readonly HashSet<string> _instanceNames = [with(StringComparer.Ordinal)];

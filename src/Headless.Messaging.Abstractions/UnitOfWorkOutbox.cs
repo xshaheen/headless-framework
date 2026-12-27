@@ -13,7 +13,6 @@ namespace Headless.Messaging;
 /// nothing to dispose. The handle's liveness is checked when a publish runs, so a binding retained past the
 /// unit's completion throws on its next publish.
 /// </remarks>
-[PublicAPI]
 public sealed class UnitOfWorkOutbox
 {
     private readonly IUnitOfWorkOutbox _outbox;

@@ -22,7 +22,6 @@ namespace Headless.Tus;
 /// interface, so an existing store keeps compiling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITusUploadLifecycleStore
 {
     /// <summary>

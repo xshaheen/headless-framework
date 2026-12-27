@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Authentication;
 
 /// <summary>Chooses the in-memory store for authentication challenges and sessions.</summary>
-[PublicAPI]
 public static class SetupAuthenticationInMemory
 {
     extension(HeadlessAuthenticationSetupBuilder setup)

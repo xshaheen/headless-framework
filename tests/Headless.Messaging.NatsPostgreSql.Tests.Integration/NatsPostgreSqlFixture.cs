@@ -10,7 +10,6 @@ using Tests.Fixtures;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class NatsPostgreSqlFixture : MessagingStackFixtureBase
 {
     private static readonly byte[] _NatsConfig = Encoding.UTF8.GetBytes(

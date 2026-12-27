@@ -6,7 +6,6 @@ namespace Headless.Fencing;
 
 /// <summary>Which tenant's leases an <see cref="IFencedLeaseInspector" /> list or count reads.</summary>
 /// <remarks>The default value is <see cref="Any" />.</remarks>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct LeaseTenantFilter
 {

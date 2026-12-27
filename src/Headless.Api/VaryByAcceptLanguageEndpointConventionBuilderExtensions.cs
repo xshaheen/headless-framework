@@ -11,7 +11,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="IEndpointConventionBuilder"/> that mark an endpoint's responses as varying by the
 /// request's <c>Accept-Language</c> header.
 /// </summary>
-[PublicAPI]
 public static class VaryByAcceptLanguageEndpointConventionBuilderExtensions
 {
     extension<TBuilder>(TBuilder builder)

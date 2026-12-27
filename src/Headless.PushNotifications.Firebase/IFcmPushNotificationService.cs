@@ -19,7 +19,6 @@ namespace Headless.PushNotifications.Firebase;
 /// <see cref="FirebaseRetryOptions"/>, on top of the FirebaseAdmin SDK's own 503 and network retries.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IFcmPushNotificationService
 {
     /// <summary>Sends <paramref name="message"/> to one device.</summary>

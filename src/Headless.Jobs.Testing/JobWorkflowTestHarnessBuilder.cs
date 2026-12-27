@@ -21,7 +21,6 @@ namespace Headless.Jobs.Testing;
 /// <c>DefaultFailurePolicy</c>, <see cref="Build"/> throws, so a test never runs a job under a policy its real host does
 /// not have.
 /// </remarks>
-[PublicAPI]
 public sealed class JobWorkflowTestHarnessBuilder
 {
     private static readonly DateTimeOffset _DefaultStartTime = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);

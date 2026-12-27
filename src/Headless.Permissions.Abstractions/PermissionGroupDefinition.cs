@@ -10,7 +10,6 @@ namespace Headless.Permissions;
 /// <see cref="AddChild"/> and may themselves nest further children to form a tree. Instances are created through
 /// <see cref="IPermissionDefinitionContext.AddGroup"/> rather than constructed directly.
 /// </summary>
-[PublicAPI]
 public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtraProperties
 {
     private readonly List<PermissionDefinition> _permissions;

@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Request to verify and consume a challenge by its identifier.</summary>
-[PublicAPI]
 public sealed record ChallengeVerifyRequest
 {
     /// <summary>Identifier of the challenge to verify.</summary>

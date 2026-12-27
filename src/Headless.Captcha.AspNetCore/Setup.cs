@@ -17,7 +17,6 @@ namespace Headless.Captcha;
 /// it, a protected request throws <see cref="InvalidOperationException"/> and never reaches the endpoint. The filters
 /// need no middleware and no <c>MvcOptions</c> change; without this call they use the option defaults.
 /// </remarks>
-[PublicAPI]
 public static class SetupCaptchaAspNetCore
 {
     extension(IServiceCollection services)

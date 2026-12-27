@@ -13,7 +13,6 @@ namespace Headless.Encryption;
 /// optional column as <see cref="Nullable{T}" /> of <see cref="BlindIndex" /> instead; EF Core stores null for it
 /// without calling the converter. Reading text that is not a blind index throws <see cref="FormatException" />.
 /// </remarks>
-[PublicAPI]
 public sealed class BlindIndexConverter : ValueConverter<BlindIndex, string>
 {
     /// <summary>Initializes the converter.</summary>

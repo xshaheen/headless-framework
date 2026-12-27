@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Settings;
 
 /// <summary>Configuration options for the settings storage layer (schema name, table names, and startup behaviour).</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SettingsStorageOptions
 {

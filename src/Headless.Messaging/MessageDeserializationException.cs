@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 /// a failed row with no retries during dispatch) instead of burning the retry budget. It wraps the
 /// underlying serializer exception when one exists.
 /// </remarks>
-[PublicAPI]
 public sealed class MessageDeserializationException(string message, Exception? innerException = null)
     : MessagingException(message, innerException)
 {

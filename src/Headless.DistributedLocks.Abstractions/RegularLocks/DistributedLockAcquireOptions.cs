@@ -7,7 +7,6 @@ namespace Headless.DistributedLocks;
 /// All fields are optional; pass <see langword="null"/> (or omit the argument) to use defaults.
 /// Records support <c>with</c> expressions for variants: <c>options with { Monitoring = LockMonitoringMode.AutoExtend }</c>.
 /// </remarks>
-[PublicAPI]
 public sealed record DistributedLockAcquireOptions
 {
     /// <summary>How long the storage row should be considered held before the lease expires. <see langword="null"/> uses the provider's finite default (20 minutes for the built-in providers). <see cref="Timeout.InfiniteTimeSpan"/> disables expiration only when monitoring is disabled; monitored modes require a finite lease duration.</summary>

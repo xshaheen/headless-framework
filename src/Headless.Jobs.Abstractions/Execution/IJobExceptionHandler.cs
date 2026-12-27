@@ -25,7 +25,6 @@ namespace Headless.Jobs;
 /// progression.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IJobExceptionHandler
 {
     /// <summary>

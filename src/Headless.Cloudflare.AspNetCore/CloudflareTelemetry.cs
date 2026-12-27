@@ -3,7 +3,6 @@
 namespace Headless.Cloudflare;
 
 /// <summary>The span tags <c>UseCloudflareProxy()</c> and <c>AddCloudflareInstrumentation()</c> write.</summary>
-[PublicAPI]
 public static class CloudflareTelemetry
 {
     /// <summary>The Cloudflare Ray ID of a verified request, without its data-center suffix.</summary>

@@ -19,7 +19,6 @@ namespace Headless.Api;
 /// </para>
 /// </remarks>
 /// <param name="enabled">Whether the endpoint documents the standard problem responses. Default is <see langword="true"/>.</param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class StandardProblemResponsesAttribute(bool enabled = true) : Attribute
 {

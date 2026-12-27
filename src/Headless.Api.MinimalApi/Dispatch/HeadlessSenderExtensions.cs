@@ -15,7 +15,6 @@ namespace Headless.Api;
 /// 400 Bad Request without reaching the mediator, as the MVC controller helpers do. The problem body is built when
 /// the result executes, from the request's <see cref="IProblemDetailsCreator"/>.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessSenderExtensions
 {
     /// <summary>

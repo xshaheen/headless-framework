@@ -27,7 +27,6 @@ namespace Headless.Testing.Database;
 /// <c>CreateAsync</c> and <see cref="ResetAsync"/> must already be open.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class DatabaseReset
 {
     internal const string EfMigrationsHistoryTableName = "__EFMigrationsHistory";

@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 /// <summary>
 /// Configures convention-based message naming for messaging.
 /// </summary>
-[PublicAPI]
 public sealed class MessagingConventions
 {
     /// <summary>
@@ -171,7 +170,6 @@ public sealed class MessagingConventions
 /// <summary>
 /// Defines the naming convention to use when generating message names from message types.
 /// </summary>
-[PublicAPI]
 public enum MessageNamingConvention
 {
     /// <summary>

@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// <see cref="ICache"/> members; see that interface for behavioral details.
 /// </summary>
 /// <typeparam name="T">The type of every value stored in and retrieved from this cache projection.</typeparam>
-[PublicAPI]
 public interface ICache<T>
 {
     /// <summary>
@@ -320,7 +319,6 @@ public interface ICache<T>
 /// </summary>
 /// <typeparam name="T">The type of every value stored and retrieved through this wrapper.</typeparam>
 /// <param name="cache">The underlying untyped cache to delegate all operations to.</param>
-[PublicAPI]
 public sealed class Cache<T>(ICache cache) : ICache<T>
 {
     /// <inheritdoc />

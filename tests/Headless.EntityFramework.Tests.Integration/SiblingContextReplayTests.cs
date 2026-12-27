@@ -167,7 +167,6 @@ public sealed class SiblingReplayDbContext(DbContextOptions<SiblingReplayDbConte
     public override string? DefaultSchema => null;
 }
 
-[UsedImplicitly]
 public sealed class PostgreSqlSiblingContextReplayFixture : HeadlessPostgreSqlFixture, ISiblingContextReplayFixture
 {
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);
@@ -176,7 +175,6 @@ public sealed class PostgreSqlSiblingContextReplayFixture : HeadlessPostgreSqlFi
         options.UseNpgsql(connection);
 }
 
-[UsedImplicitly]
 public sealed class SqlServerSiblingContextReplayFixture : HeadlessSqlServerFixture, ISiblingContextReplayFixture
 {
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);

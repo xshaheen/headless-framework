@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// oversleeps by exactly that node's skew. It is <see langword="null"/> only when no store read happened — this node
 /// holds no coordination membership, so it may not claim anything anyway.
 /// </remarks>
-[PublicAPI]
 public sealed record EarliestTimeJobs
 {
     /// <summary>Nothing pending and no store instant observed.</summary>

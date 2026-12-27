@@ -8,7 +8,6 @@ namespace Headless.DistributedLocks;
 /// (for example <c>rate(headless.lock.failed{reason="stalled"})</c>) have a compile-time
 /// anchor to the tag values instead of hard-coding the strings.
 /// </summary>
-[PublicAPI]
 public static class DistributedLockFailureReasons
 {
     /// <summary>Routine not-acquired outcome: the lock/slot was held by another holder, the

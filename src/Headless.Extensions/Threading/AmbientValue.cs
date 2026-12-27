@@ -27,7 +27,6 @@ namespace Headless.Threading;
 /// service, so every reader sees the scopes every writer opens.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class AmbientValue<T>
 {
     private readonly AsyncLocal<Frame?> _frame = new();
@@ -40,7 +39,6 @@ public sealed class AmbientValue<T>
     /// <summary>Makes <paramref name="value"/> current in this flow until the returned handle is disposed.</summary>
     /// <param name="value">The value to make current. <see langword="default"/> hides the value of an outer scope.</param>
     /// <returns>A handle that closes the scope in this flow and in every flow that inherited it.</returns>
-    [MustDisposeResource]
     public IDisposable Push(T? value)
     {
         // The new frame links to the nearest open frame, not to the raw slot, so a closed frame a child flow still

@@ -13,7 +13,6 @@ namespace Headless.FluentValidation;
 /// have no catalog entry. The Headless extension rules' codes are in <see cref="FluentValidatorErrors.Codes"/>. Branch on
 /// these constants rather than the localized description.
 /// </summary>
-[PublicAPI]
 public static class FluentValidatorErrorCodes
 {
     /// <summary>An invalid email address.</summary>

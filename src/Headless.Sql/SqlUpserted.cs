@@ -9,7 +9,6 @@ namespace Headless.Sql;
 /// wrote is reached only through <see cref="Match{TResult}" />, which also demands a refusal branch.
 /// </summary>
 /// <typeparam name="TWritten">What an applied upsert reports it wrote.</typeparam>
-[PublicAPI]
 public sealed class SqlUpserted<TWritten>
 {
     private readonly TWritten _written;
@@ -30,7 +29,6 @@ public sealed class SqlUpserted<TWritten>
     /// <summary>
     /// Returns <paramref name="applied" />'s result for an insert or an update, else <paramref name="refused" />'s.
     /// </summary>
-    [MustUseReturnValue]
     public TResult Match<TResult>(Func<TWritten, SqlUpsertOutcome, TResult> applied, Func<TResult> refused)
     {
         return Outcome == SqlUpsertOutcome.Refused ? refused() : applied(_written, Outcome);
@@ -38,14 +36,12 @@ public sealed class SqlUpserted<TWritten>
 }
 
 /// <summary>Runs a rendered <see cref="SqlUpsert" /> and reads its decision row.</summary>
-[PublicAPI]
 public static class SqlUpsertCommand
 {
     /// <summary>Runs the upsert and returns its outcome.</summary>
     /// <param name="command">The command, its text rendered and its parameters bound.</param>
     /// <param name="readWritten">Reads what the upsert wrote, from ordinal 1 (ordinal 0 is the outcome).</param>
     /// <param name="cancellationToken">Token used to cancel the command.</param>
-    [MustUseReturnValue("An upsert with a guard can be refused; handle the refusal through Match.")]
     public static async Task<SqlUpserted<TWritten>> ExecuteAsync<TWritten>(
         DbCommand command,
         Func<DbDataReader, CancellationToken, ValueTask<TWritten>> readWritten,

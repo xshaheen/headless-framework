@@ -8,7 +8,6 @@ namespace Headless.Payments.Paymob.CashIn;
 /// correct and send again, or <see cref="Unknown"/>, which may already have moved money.
 /// <see cref="Unknown"/> is the zero value, so an outcome that was never set reads as unknown, never as succeeded.
 /// </remarks>
-[PublicAPI]
 public enum PaymobCashInOutcome
 {
     /// <summary>

@@ -10,7 +10,6 @@ namespace Headless.UnitOfWork;
 /// inside it (transaction-scoped locks, gap-free sequences). Every refusal happens before any command runs and names
 /// what the caller must change.
 /// </summary>
-[PublicAPI]
 public static class UnitOfWorkTransactions
 {
     /// <summary>

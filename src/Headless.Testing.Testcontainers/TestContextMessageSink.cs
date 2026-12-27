@@ -10,7 +10,6 @@ namespace Headless.Testing.Testcontainers;
 /// messages to the ambient <see cref="TestContext.Current"/> so they appear in
 /// the test runner output.
 /// </summary>
-[PublicAPI]
 public sealed class TestContextMessageSink : IMessageSink
 {
     /// <summary>Singleton instance suitable for sharing across fixtures.</summary>

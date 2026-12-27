@@ -6,7 +6,6 @@ namespace Headless.Testing.Testcontainers;
 /// Single source of truth for container images used across integration tests.
 /// Every reference includes a reviewed manifest digest so a mutable registry tag cannot change test inputs.
 /// </summary>
-[PublicAPI]
 public static class TestImages
 {
     /// <summary>PostgreSQL image tag.</summary>

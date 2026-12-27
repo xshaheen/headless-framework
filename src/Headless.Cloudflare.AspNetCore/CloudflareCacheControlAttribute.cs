@@ -21,7 +21,6 @@ namespace Headless.Cloudflare;
 /// </remarks>
 /// <param name="maxAgeSeconds">How long Cloudflare may serve the response, in seconds.</param>
 /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAgeSeconds"/> is negative.</exception>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class CloudflareCacheControlAttribute(int maxAgeSeconds)
     : Attribute,
@@ -78,7 +77,6 @@ public sealed class CloudflareCacheControlAttribute(int maxAgeSeconds)
 /// convention on <c>MapControllers()</c>. For Minimal API endpoints and route groups, use
 /// <c>WithNoCloudflareCache()</c>.
 /// </summary>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
 public sealed class NoCloudflareCacheAttribute : Attribute, ICloudflareCacheControlMetadata, IResourceFilter
 {

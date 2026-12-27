@@ -6,7 +6,6 @@ using Headless.Collections;
 namespace Headless.Sms;
 
 /// <summary>Waits for a single SMS message captured by a development sender.</summary>
-[PublicAPI]
 public static class SmsCaptureStoreExtensions
 {
     extension(ISmsCaptureStore store)

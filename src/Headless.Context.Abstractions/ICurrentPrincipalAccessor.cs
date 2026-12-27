@@ -32,6 +32,5 @@ public interface ICurrentPrincipalAccessor
     /// A scope handle that restores the previous principal when disposed.
     /// Always dispose this value — prefer a <see langword="using"/> declaration.
     /// </returns>
-    [MustDisposeResource]
     IDisposable Change(ClaimsPrincipal? principal);
 }

@@ -14,7 +14,6 @@ namespace Headless.Idempotency;
 /// store-error handling. All options can be set globally via <c>AddHeadlessHttpIdempotency()</c> and
 /// overridden per endpoint via <c>WithIdempotency()</c>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(
     SectionPath,
     ExclusionPaths = [
@@ -255,7 +254,6 @@ public sealed class HttpIdempotencyOptions
     /// <c>RequireIdempotencyKey()</c>, <c>[RequireIdempotencyKey]</c>, and <c>WithIdempotency(...)</c> compose instead
     /// of the last one silently replacing the other.
     /// </summary>
-    [Pure]
     internal HttpIdempotencyOptions WithEndpointMetadata(IReadOnlyList<object> metadata)
     {
         HttpIdempotencyOptions? cloned = null;
@@ -283,7 +281,6 @@ public sealed class HttpIdempotencyOptions
     /// so per-endpoint delegates can mutate <see cref="Methods"/> and
     /// <see cref="ReplayHeaderAllowlist"/> without affecting the application-level options.
     /// </summary>
-    [Pure]
     internal HttpIdempotencyOptions Clone()
     {
         return new()

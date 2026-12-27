@@ -333,7 +333,6 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
 
     private const string _ThemeSetting = "App.Theme";
 
-    [UsedImplicitly]
     private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)

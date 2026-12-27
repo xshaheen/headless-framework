@@ -359,7 +359,6 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         return builder;
     }
 
-    [UsedImplicitly]
     private sealed class Host1SettingsDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)
@@ -368,7 +367,6 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         }
     }
 
-    [UsedImplicitly]
     private sealed class Host2SettingsDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)
@@ -377,7 +375,6 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         }
     }
 
-    [UsedImplicitly]
     [Fact]
     public async Task should_read_a_versioned_group_with_stored_decrypted_and_inherited_values()
     {

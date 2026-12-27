@@ -3,7 +3,6 @@
 namespace Headless.Settings;
 
 /// <summary>Extensions on <see cref="ISettingManager"/> that scope queries to the <see cref="SettingValueProviderNames.DefaultValue"/> provider.</summary>
-[PublicAPI]
 public static class DefaultSettingManagerExtensions
 {
     extension(ISettingManager settingManager)

@@ -19,7 +19,6 @@ namespace Headless.Testing;
 /// <typeparam name="TOptions">The options type.</typeparam>
 /// <param name="initialValue">The initial and default options instance restored by <see cref="Reset"/>.</param>
 /// <exception cref="ArgumentNullException"><paramref name="initialValue"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class SwitchableOptions<
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions
 >(TOptions initialValue) : IOptions<TOptions>, IOptionsSnapshot<TOptions>, IOptionsMonitor<TOptions>

@@ -20,7 +20,6 @@ namespace Headless.Messaging;
 /// (key/value sequence with <see cref="StringComparer.Ordinal"/> on keys).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public abstract record MessageOptions
 {
     /// <summary>

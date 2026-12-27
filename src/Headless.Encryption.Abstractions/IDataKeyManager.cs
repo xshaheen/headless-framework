@@ -11,7 +11,6 @@ namespace Headless.Encryption;
 /// scope holds a versioned key per <see cref="DataKeyKind" />; the highest version is active and encrypts new values,
 /// and older versions keep decrypting the values they encrypted. Implemented by Headless; applications call it.
 /// </remarks>
-[PublicAPI]
 public interface IDataKeyManager
 {
     /// <summary>

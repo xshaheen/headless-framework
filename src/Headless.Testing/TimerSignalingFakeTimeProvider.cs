@@ -29,7 +29,6 @@ namespace Headless.Testing;
 /// limit themselves.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class TimerSignalingFakeTimeProvider : FakeTimeProvider
 {
     private readonly Lock _lock = new();

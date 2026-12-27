@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Settings;
 
 /// <summary>Specifies the metadata used to create a setting definition.</summary>
-[PublicAPI]
 public sealed class SettingDefinitionCreateOptions
 {
     /// <summary>Gets the unique setting name.</summary>

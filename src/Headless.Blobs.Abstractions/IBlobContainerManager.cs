@@ -33,7 +33,6 @@ namespace Headless.Blobs;
 /// path directories required to write a blob, which is path creation, not container management.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IBlobContainerManager
 {
     /// <summary>Ensures the top-level container exists, creating it if necessary. Idempotent.</summary>

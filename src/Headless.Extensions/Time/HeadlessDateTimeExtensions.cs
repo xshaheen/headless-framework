@@ -4,7 +4,6 @@ using Headless.Checks;
 
 namespace System;
 
-[PublicAPI]
 public static class HeadlessDateTimeExtensions
 {
     /// <summary>
@@ -16,7 +15,6 @@ public static class HeadlessDateTimeExtensions
     /// <returns>A <see cref="DateTimeOffset"/> representing the same date and time in the specified timezone.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="timezone"/> is <see langword="null"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTimeOffset AsTimezone(this DateTime dateTime, TimeZoneInfo timezone)
     {
         Argument.IsNotNull(timezone);
@@ -30,7 +28,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="dateTime">The <see cref="DateTime"/> whose date portion is preserved.</param>
     /// <returns>A new <see cref="DateTime"/> at the start of the same day, retaining the original <see cref="DateTime.Kind"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime ClearTime(this DateTime dateTime)
     {
         // Date keeps the original Kind (Utc/Local/Unspecified); a new DateTime(y, m, d) would reset it to Unspecified.
@@ -50,7 +47,6 @@ public static class HeadlessDateTimeExtensions
     /// the value would be replaced with 10 milliseconds.
     /// </remarks>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime TruncateToMilliseconds(this DateTime date)
     {
         // Floor the ticks to the millisecond boundary; AddTicks preserves Kind and avoids re-validating calendar parts.
@@ -65,7 +61,6 @@ public static class HeadlessDateTimeExtensions
     /// An object that is equivalent to <paramref name="date" /> up to second precision, and empty beyond seconds.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime TruncateToSeconds(this DateTime date)
     {
         // Floor the ticks to the second boundary; AddTicks preserves Kind and avoids re-validating calendar parts.
@@ -80,7 +75,6 @@ public static class HeadlessDateTimeExtensions
     /// An object that is equivalent to <paramref name="date" /> up to minute precision, and empty beyond minutes.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime TruncateToMinutes(this DateTime date)
     {
         // Floor the ticks to the minute boundary; AddTicks preserves Kind and avoids re-validating calendar parts.
@@ -95,7 +89,6 @@ public static class HeadlessDateTimeExtensions
     /// An object that is equivalent to <paramref name="date" /> up to hour precision, and empty beyond hours.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime TruncateToHours(this DateTime date)
     {
         // Floor the ticks to the hour boundary; AddTicks preserves Kind and avoids re-validating calendar parts.
@@ -106,7 +99,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>The number of seconds that have elapsed since 1970-01-01T00:00:00Z.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static long ToUnixTimeSeconds(this DateTime date)
     {
         return new DateTimeOffset(date.ToUniversalTime()).ToUnixTimeSeconds();
@@ -116,7 +108,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>The number of milliseconds that have elapsed since 1970-01-01T00:00:00Z.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static long ToUnixTimeMilliseconds(this DateTime date)
     {
         return new DateTimeOffset(date.ToUniversalTime()).ToUnixTimeMilliseconds();
@@ -133,7 +124,6 @@ public static class HeadlessDateTimeExtensions
     /// If the result is greater than <see cref="DateTime.MaxValue"/>, <see cref="DateTime.MaxValue"/> is returned.
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime SafeAdd(this DateTime date, TimeSpan value)
     {
         // Compare against the bounds without computing date.Ticks + value.Ticks, which can overflow long
@@ -159,7 +149,6 @@ public static class HeadlessDateTimeExtensions
     /// <returns>A new <see cref="DateTime"/> floored to the nearest interval of the specified <paramref name="interval"/>.</returns>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime Floor(this DateTime date, TimeSpan interval)
     {
         return date.AddTicks(-(date.Ticks % interval.Ticks));
@@ -173,7 +162,6 @@ public static class HeadlessDateTimeExtensions
     /// <returns>A new <see cref="DateTime"/> ceiled to the nearest interval of the specified <paramref name="interval"/>.</returns>
     /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime Ceiling(this DateTime date, TimeSpan interval)
     {
         var remainder = date.Ticks % interval.Ticks;
@@ -186,7 +174,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>A <see cref="DateOnly"/> for the same calendar date, without any time-zone conversion.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateOnly ToDateOnly(this DateTime date)
     {
         return DateOnly.FromDateTime(date);
@@ -196,7 +183,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert to UTC before extracting the date.</param>
     /// <returns>A <see cref="DateOnly"/> for the UTC calendar date corresponding to <paramref name="date"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static DateOnly ToUtcDateOnly(this DateTime date)
     {
         return DateOnly.FromDateTime(date.ToUniversalTime());
@@ -206,7 +192,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>A <see cref="TimeOnly"/> for the same time-of-day, without any time-zone conversion.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeOnly ToTimeOnly(this DateTime date)
     {
         return TimeOnly.FromDateTime(date);
@@ -216,7 +201,6 @@ public static class HeadlessDateTimeExtensions
     /// <param name="date">The <see cref="DateTime"/> to convert to UTC before extracting the time-of-day.</param>
     /// <returns>A <see cref="TimeOnly"/> for the UTC time-of-day corresponding to <paramref name="date"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static TimeOnly ToUtcTimeOnly(this DateTime date)
     {
         return TimeOnly.FromDateTime(date.ToUniversalTime());
@@ -237,7 +221,6 @@ public static class HeadlessDateTimeExtensions
     /// read from the database by the host's UTC offset.
     /// </remarks>
     [SystemPure]
-    [JetBrainsPure]
     public static DateTime NormalizeToUtc(this DateTime date)
     {
         return date.Kind switch

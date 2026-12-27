@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Each callback runs synchronously once on a fresh builder before delegating to the existing options overload.
 /// Async-void callbacks are unsupported. The publisher retains ownership of validation and delivery policy.
 /// </remarks>
-[PublicAPI]
 public static class BusExtensions
 {
     extension(IBus bus)

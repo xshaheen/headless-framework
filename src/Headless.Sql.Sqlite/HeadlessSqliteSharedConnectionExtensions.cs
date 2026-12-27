@@ -11,7 +11,6 @@ namespace Headless.Sql;
 /// Reads the connection registered by <c>AddSqliteSql</c>, so a feature's SQLite provider can reuse it
 /// instead of repeating the connection string.
 /// </summary>
-[PublicAPI]
 public static class HeadlessSqliteSharedConnectionExtensions
 {
     extension(IServiceProvider services)

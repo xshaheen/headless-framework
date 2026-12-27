@@ -50,7 +50,6 @@ namespace Headless.Messaging.Testing;
 /// hands it to the delegate, so a test can exercise an enlisted publish against a live commit or rollback.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingTestHarness : IAsyncDisposable
 {
     /// <summary>Default timeout for <c>WaitFor*</c> methods when no explicit timeout is provided.</summary>

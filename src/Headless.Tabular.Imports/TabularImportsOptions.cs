@@ -7,7 +7,6 @@ using Headless.Hosting;
 namespace Headless.Tabular;
 
 /// <summary>Host-wide options for the stateful Headless tabular import pipeline and multi-part blob exports.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class TabularImportsOptions
 {

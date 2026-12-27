@@ -11,7 +11,6 @@ namespace Microsoft.Extensions.Options;
 /// <summary>
 /// Extension methods that wire FluentValidation validators into the <see cref="OptionsBuilder{TOptions}"/> pipeline.
 /// </summary>
-[PublicAPI]
 public static class OptionsBuilderFluentValidationExtensions
 {
     extension<TOptions>(OptionsBuilder<TOptions> optionsBuilder)

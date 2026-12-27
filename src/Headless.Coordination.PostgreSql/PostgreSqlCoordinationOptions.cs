@@ -12,7 +12,6 @@ namespace Headless.Coordination.PostgreSql;
 /// <see cref="DataSource" /> takes precedence when both are set. The schema that holds the membership tables is
 /// configured through <see cref="CoordinationStorageOptions" />.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlCoordinationOptions : RelationalCoordinationOptions
 {

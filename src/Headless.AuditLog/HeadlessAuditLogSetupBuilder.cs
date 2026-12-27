@@ -12,7 +12,6 @@ namespace Headless.AuditLog;
 /// (e.g., <c>UseEntityFramework</c>, <c>UsePostgreSql</c>, <c>UseSqlServer</c>) that selects
 /// and wires the storage backend.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessAuditLogSetupBuilder
 {
     internal HeadlessAuditLogSetupBuilder(IServiceCollection services)

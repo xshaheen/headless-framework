@@ -16,7 +16,6 @@ namespace Tests;
 /// The emulator and SQL Server start only after the user accepts their licenses by setting
 /// <see cref="EulaEnvironmentVariable"/> to <c>Y</c>. Without it every emulator test skips and no container starts.
 /// </remarks>
-[UsedImplicitly]
 public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
 {
     /// <summary>The manifest profile the emulator leaves report under.</summary>

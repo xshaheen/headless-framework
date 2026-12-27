@@ -7,7 +7,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Idempotency.Caching;
 
 /// <summary>Where the cache-backed idempotency provider keeps its entries.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CacheIdempotencyOptions
 {

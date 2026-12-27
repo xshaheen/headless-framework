@@ -5,7 +5,6 @@ using Headless.Serializer;
 namespace Headless.Settings;
 
 /// <summary>General-purpose convenience extensions on <see cref="ISettingManager"/>.</summary>
-[PublicAPI]
 public static class SettingManagerExtensions
 {
     extension(ISettingManager settingManager)

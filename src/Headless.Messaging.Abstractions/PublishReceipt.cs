@@ -12,5 +12,4 @@ namespace Headless.Messaging;
 /// A coordinated write remains subject to the enclosing transaction's commit or rollback.
 /// </param>
 /// <remarks>A receipt does not imply consumer completion or successful transaction commit.</remarks>
-[PublicAPI]
 public readonly record struct PublishReceipt(string? MessageId, Guid? StorageId);

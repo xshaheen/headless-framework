@@ -369,7 +369,6 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         return defaultFeatureValues;
     }
 
-    [UsedImplicitly]
     private sealed class Host1FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)
@@ -378,7 +377,6 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         }
     }
 
-    [UsedImplicitly]
     private sealed class Host2FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)
@@ -448,7 +446,6 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         current.Version.Should().NotBe(read.Version);
     }
 
-    [UsedImplicitly]
     private sealed class Feature1FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)
@@ -457,7 +454,6 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         }
     }
 
-    [UsedImplicitly]
     private sealed class TwoFeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)
@@ -468,7 +464,6 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         }
     }
 
-    [UsedImplicitly]
     private sealed class FeaturesDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)

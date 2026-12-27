@@ -8,7 +8,6 @@ using Npgsql;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class ResetPostgreSqlFixture : HeadlessPostgreSqlFixture, ICollectionFixture<ResetPostgreSqlFixture>;
 

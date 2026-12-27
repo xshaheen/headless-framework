@@ -21,7 +21,6 @@ namespace Headless.Blobs;
 /// not a server-side capability of this query.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record BlobQuery
 {
     /// <summary>Creates a query for one page of blobs in <paramref name="container"/>.</summary>

@@ -9,7 +9,6 @@ namespace Headless.PushNotifications.Apns;
 /// instant, or <see cref="DeliverOnce"/>.
 /// </summary>
 /// <remarks>Without an expiration APNs applies its own storage policy.</remarks>
-[PublicAPI]
 public sealed record ApnsExpiration
 {
     private ApnsExpiration(DateTimeOffset? expiresAt)

@@ -14,7 +14,6 @@ namespace Headless.Blobs;
 /// <see cref="Container"/> and <see cref="Path"/>; <see cref="Location"/> is populated only when the input successfully
 /// forms a validated <see cref="BlobLocation"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record BlobBulkResult
 {
     private BlobBulkResult(

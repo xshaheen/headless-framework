@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Hosting;
 
 /// <summary>Registers resource provisioners and configures how they run.</summary>
-[PublicAPI]
 public static class HeadlessResourceProvisioningServiceCollectionExtensions
 {
     /// <summary>Registers one resource provisioner, built from the service provider when an operation first needs it.</summary>

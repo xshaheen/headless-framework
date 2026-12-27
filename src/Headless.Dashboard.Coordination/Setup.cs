@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Dashboard.Coordination;
 
 /// <summary>Registers Coordination-membership-based node discovery on the Headless dashboard.</summary>
-[PublicAPI]
 public static class SetupCoordinationDiscovery
 {
     extension(HeadlessDashboardSetupBuilder dashboard)

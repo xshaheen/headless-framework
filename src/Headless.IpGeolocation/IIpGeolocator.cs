@@ -9,7 +9,6 @@ namespace Headless.IpGeolocation;
 /// Implementations are thread-safe singletons. A lookup reads a local database, so it is synchronous and does no
 /// network I/O.
 /// </remarks>
-[PublicAPI]
 public interface IIpGeolocator
 {
     /// <summary>Looks up <paramref name="address" /> in the configured databases.</summary>

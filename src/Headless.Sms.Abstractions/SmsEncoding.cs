@@ -3,7 +3,6 @@
 namespace Headless.Sms;
 
 /// <summary>Specifies the character encoding a carrier uses for an SMS text.</summary>
-[PublicAPI]
 public enum SmsEncoding
 {
     /// <summary>The GSM 03.38 7-bit alphabet: 160 characters in one part, 153 per part when split.</summary>

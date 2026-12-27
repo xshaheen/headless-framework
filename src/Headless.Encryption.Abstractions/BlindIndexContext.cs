@@ -17,7 +17,6 @@ namespace Headless.Encryption;
 /// <exception cref="ArgumentException">
 /// <paramref name="purpose" /> is <see langword="null" />, white space, or contains a lone surrogate.
 /// </exception>
-[PublicAPI]
 public sealed class BlindIndexContext(string purpose)
 {
     /// <summary>The smallest hash length, in bytes.</summary>

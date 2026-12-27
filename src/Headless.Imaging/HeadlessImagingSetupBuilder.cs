@@ -11,7 +11,6 @@ namespace Headless.Imaging;
 /// at least one provider chosen through a <c>Use…</c> call such as <c>UseNetVips</c> from
 /// <c>Headless.Imaging.NetVips</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessImagingSetupBuilder
 {
     internal HeadlessImagingSetupBuilder(IServiceCollection services)

@@ -6,7 +6,6 @@ using Headless.Tabular;
 namespace Headless.UnitOfWork;
 
 /// <summary>Adds the <c>unit.Tabular</c> enlisted checkpointing accessor to <see cref="IUnitOfWork" />.</summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkTabularExtensions
 {
     extension(IUnitOfWork unitOfWork)

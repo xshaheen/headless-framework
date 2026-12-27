@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Domain;
 
 /// <summary>Provides registration methods for the domain event dispatcher.</summary>
-[PublicAPI]
 public static class SetupDomainEventDispatcher
 {
     /// <summary>

@@ -17,7 +17,6 @@ namespace Headless.Messaging;
 /// A consumer declared with <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> has one entry per
 /// message it consumes.
 /// </remarks>
-[PublicAPI]
 public sealed record ConsumerMetadata(
     Type MessageType,
     Type ConsumerType,

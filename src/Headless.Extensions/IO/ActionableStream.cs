@@ -15,7 +15,6 @@ namespace Headless.IO;
 /// swallowed so the inner stream is still disposed.
 /// </param>
 /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> or <paramref name="disposeAction"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class ActionableStream(Stream stream, Action disposeAction) : Stream
 {
     private readonly Stream _stream = Argument.IsNotNull(stream);

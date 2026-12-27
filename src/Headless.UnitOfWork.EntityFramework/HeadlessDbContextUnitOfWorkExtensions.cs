@@ -12,7 +12,6 @@ namespace Microsoft.EntityFrameworkCore;
 /// reaches the unit that owns its transaction. Declared in the augmented type's namespace so the accessor is
 /// discoverable wherever a <see cref="DbContext" /> is in scope.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDbContextUnitOfWorkExtensions
 {
     extension(DbContext db)

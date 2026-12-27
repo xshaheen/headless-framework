@@ -20,7 +20,6 @@ namespace Headless.Authentication;
 /// <summary>
 /// Registers ASP.NET Core integration for Headless authentication on <see cref="HeadlessAuthenticationSetupBuilder"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupAuthenticationAspNetCore
 {
     extension(HeadlessAuthenticationSetupBuilder setup)
@@ -292,7 +291,6 @@ public static class SetupAuthenticationAspNetCore
 }
 
 /// <summary>Registers the Headless JWT bearer authentication scheme on <see cref="AuthenticationBuilder"/>.</summary>
-[PublicAPI]
 public static class SetupAuthenticationJwtBearer
 {
     extension(AuthenticationBuilder builder)

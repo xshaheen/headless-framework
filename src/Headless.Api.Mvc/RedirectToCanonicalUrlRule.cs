@@ -34,7 +34,6 @@ namespace Headless.Api;
 /// A one-time warning is logged the first time this happens so a misordered pipeline is visible in the logs.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed partial class RedirectToCanonicalUrlRule : IRule
 {
     private const char _SlashCharacter = '/';

@@ -134,14 +134,11 @@ public abstract partial class MessagingIntegrationTestsBase
     }
 }
 
-[PublicAPI]
 public sealed record ReplyOrderingRequest(string Sku);
 
-[PublicAPI]
 public sealed record ReplyOrderingAnswer(string Sku);
 
 /// <summary>Holds the reply-ordering responder until the scenario has locked the request's received row.</summary>
-[PublicAPI]
 public sealed class ReplyOrderingGate
 {
     public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -149,7 +146,6 @@ public sealed class ReplyOrderingGate
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
-[PublicAPI]
 public sealed class ReplyOrderingResponder(ReplyOrderingGate gate) : IRespond<ReplyOrderingRequest, ReplyOrderingAnswer>
 {
     public async ValueTask<ReplyOrderingAnswer> RespondAsync(

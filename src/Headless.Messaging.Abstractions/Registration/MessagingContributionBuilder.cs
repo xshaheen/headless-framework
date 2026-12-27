@@ -14,7 +14,6 @@ namespace Headless.Messaging;
 /// A contribution never configures the Messaging runtime itself: transports, storage, and host options stay with the
 /// single <c>AddHeadlessMessaging</c> call. In a host that never calls it, contributions stay inert.
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingContributionBuilder
 {
     private readonly List<MessageContractBuilder> _contracts = [];

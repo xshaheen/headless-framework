@@ -6,7 +6,6 @@ namespace Headless.Primitives;
 /// Well-known <c>System.Threading.RateLimiting.RateLimitLease</c> metadata keys for optional quota details published
 /// by rate limiters and read by <c>Headless.Api</c> when writing 429 responses.
 /// </summary>
-[PublicAPI]
 public static class RateLimitMetadataNames
 {
     /// <summary>

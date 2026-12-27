@@ -12,7 +12,6 @@ namespace System.Collections.Generic;
 /// Methods like ToListAsync, AnyAsync, CountAsync, FirstAsync, LastAsync, ContainsAsync, LongCountAsync
 /// are now provided by .NET's System.Linq.AsyncEnumerable and have been removed from this class.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessAsyncEnumerableExtensions
 {
     /// <summary>Concatenates two async sequences, yielding all elements of <paramref name="first"/> followed by all elements of <paramref name="second"/>.</summary>

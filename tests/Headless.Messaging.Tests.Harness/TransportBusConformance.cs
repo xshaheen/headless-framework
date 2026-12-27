@@ -6,7 +6,6 @@ using MessagingHeaders = Headless.Messaging.Headers;
 namespace Tests;
 
 /// <summary>Broker-observed Bus fan-out proof shared by provider integration leaves.</summary>
-[PublicAPI]
 public static class TransportBusConformance
 {
     public static async Task AssertFanOutAsync(

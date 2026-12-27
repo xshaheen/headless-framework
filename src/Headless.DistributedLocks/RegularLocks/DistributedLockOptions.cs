@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.DistributedLocks;
 
 /// <summary>Shared guardrail and timing options for distributed locks.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class DistributedLockOptions
 {

@@ -9,7 +9,6 @@ using DataAnnotationsPhoneAttribute = System.ComponentModel.DataAnnotations.Phon
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for phone number and country code properties.</summary>
-[PublicAPI]
 public static class HeadlessPhoneNumberValidators
 {
     private static readonly DataAnnotationsPhoneAttribute _PhoneAttribute = new();

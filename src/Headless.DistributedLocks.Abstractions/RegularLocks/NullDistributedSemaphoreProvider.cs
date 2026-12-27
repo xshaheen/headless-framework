@@ -12,7 +12,6 @@ namespace Headless.DistributedLocks;
 /// semaphore provider is absent. Register it explicitly (e.g. for tests or single-node scenarios
 /// that want a permissive semaphore) when this behavior is desired.
 /// </summary>
-[PublicAPI]
 public sealed class NullDistributedSemaphoreProvider(
     TimeProvider timeProvider,
     ILogger<NullDistributedSemaphoreProvider>? logger = null

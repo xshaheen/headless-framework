@@ -75,7 +75,6 @@ namespace Headless.Testing.AspNetCore;
 /// <c>seed: false</c>, and <c>verifyResources: false</c> for database-free host tests whose store-backed warm-ups
 /// cannot finish without a database.
 /// </param>
-[PublicAPI]
 public sealed class HeadlessTestServer<TProgram>(
     Action<IServiceCollection>? configureTestServices = null,
     Action<IWebHostBuilder>? configureWebHost = null,

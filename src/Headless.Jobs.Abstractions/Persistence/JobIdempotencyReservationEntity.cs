@@ -15,7 +15,6 @@ namespace Headless.Jobs;
 /// stored separately for audit and querying only. The payload is intentionally not part of the identity:
 /// idempotency here is an enqueue deduplication window, not exactly-once execution.
 /// </remarks>
-[PublicAPI]
 public class JobIdempotencyReservationEntity
 {
     /// <summary>Canonical non-null scope: <c>S</c> (system) or <c>T:{tenant-id}</c>.</summary>

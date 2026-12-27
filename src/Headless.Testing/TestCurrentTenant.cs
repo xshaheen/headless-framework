@@ -8,7 +8,6 @@ namespace Headless.Testing;
 /// Mutable <see cref="ICurrentTenant"/> implementation for tests. Allows direct assignment of
 /// <see cref="Id"/> and <see cref="Name"/>, or scoped changes via <see cref="Change"/>.
 /// </summary>
-[PublicAPI]
 public sealed class TestCurrentTenant : ICurrentTenant
 {
     /// <summary><see langword="true"/> when <see cref="Id"/> is non-null.</summary>

@@ -7,7 +7,6 @@ namespace Headless.Api;
 /// To read a tag the operation cannot proceed without, call
 /// <see cref="IfMatchContextExtensions.GetRequiredEntityTag(IIfMatchContext)"/>.
 /// </remarks>
-[PublicAPI]
 public interface IIfMatchContext
 {
     /// <summary>Gets the supplied entity tag, or <see langword="null"/> when no precondition was required.</summary>

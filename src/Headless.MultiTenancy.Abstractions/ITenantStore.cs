@@ -17,7 +17,6 @@ namespace Headless.MultiTenancy;
 /// state. Supply JSON-serializable metadata so the catalog can cache the result.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITenantStore
 {
     /// <summary>Finds the tenant whose identifier equals <paramref name="normalizedIdentifier"/>.</summary>

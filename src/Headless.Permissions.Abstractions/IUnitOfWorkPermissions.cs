@@ -16,7 +16,6 @@ namespace Headless.Permissions;
 /// <see cref="PermissionGrantChangedMessage" /> is published only after the unit commits; a rolled-back unit does
 /// neither. Application code reaches it through <c>unit.Permissions</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
 {

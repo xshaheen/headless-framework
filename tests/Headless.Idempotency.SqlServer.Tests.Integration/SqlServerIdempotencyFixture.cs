@@ -18,7 +18,6 @@ namespace Tests;
 /// record table. Every collection gets its own instance of a fixture, and so its own database on the shared server,
 /// which lets the collections in this file run beside each other.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerIdempotencyFixture
     : SqlServerIdempotencyFixtureBase,
@@ -31,7 +30,6 @@ public sealed class SqlServerIdempotencyFixture
 /// The idempotency fixture over a database with read committed snapshot isolation on, where <c>READPAST</c> at READ
 /// COMMITTED is refused unless the read also takes locks.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerRcsiIdempotencyFixture
     : SqlServerIdempotencyFixtureBase,

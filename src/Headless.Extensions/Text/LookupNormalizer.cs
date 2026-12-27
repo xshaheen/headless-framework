@@ -6,7 +6,6 @@ namespace Headless.Text;
 /// Normalizes user names, emails, and phone numbers into a canonical form suitable for case-insensitive lookups
 /// and uniqueness checks (for example as normalized index keys).
 /// </summary>
-[PublicAPI]
 public static class LookupNormalizer
 {
     /// <summary>

@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// <see cref="IDistributedLease"/> and for the acquire-run-release ("try-using") pattern that owns the
 /// handle lifetime so callers do not have to manage <c>await using</c> themselves.
 /// </summary>
-[PublicAPI]
 public static class DistributedLockExtensions
 {
     extension(IDistributedLock provider)

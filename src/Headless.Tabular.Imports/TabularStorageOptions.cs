@@ -8,7 +8,6 @@ namespace Headless.Tabular;
 /// Storage-layer naming shared by every relational tabular import provider. Provider packages validate the schema name
 /// against their engine's identifier rules.
 /// </summary>
-[PublicAPI]
 public sealed class TabularStorageOptions
 {
     /// <summary>

@@ -8,7 +8,6 @@ namespace Headless.Hosting;
 /// Runs registered <see cref="IRetentionTarget"/> instances with per-target fault isolation, count-only structured
 /// logging, and zero-PII OpenTelemetry metrics.
 /// </summary>
-[PublicAPI]
 public interface IRetentionRunner
 {
     /// <summary>
@@ -37,7 +36,6 @@ public interface IRetentionRunner
 }
 
 /// <summary>Static descriptor of a registered <see cref="IRetentionTarget"/>.</summary>
-[PublicAPI]
 public sealed record RetentionTargetInfo
 {
     /// <summary>Gets the target's canonical name.</summary>
@@ -48,7 +46,6 @@ public sealed record RetentionTargetInfo
 }
 
 /// <summary>Execution status of one retention target pass.</summary>
-[PublicAPI]
 public enum RetentionTargetStatus
 {
     /// <summary>The target completed its bounded pass without throwing.</summary>
@@ -62,7 +59,6 @@ public enum RetentionTargetStatus
 }
 
 /// <summary>Outcome recorded for one <see cref="IRetentionTarget"/> pass.</summary>
-[PublicAPI]
 public sealed record RetentionTargetOutcome
 {
     /// <summary>Gets the target's canonical name.</summary>
@@ -91,7 +87,6 @@ public sealed record RetentionTargetOutcome
 }
 
 /// <summary>Aggregate summary returned by <see cref="IRetentionRunner.RunAllAsync"/>.</summary>
-[PublicAPI]
 public sealed record RetentionRunSummary
 {
     /// <summary>Gets the individual outcomes for all registered targets.</summary>

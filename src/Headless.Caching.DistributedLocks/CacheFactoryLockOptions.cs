@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Caching;
 
 /// <summary>Options for the distributed factory-lock adapter bridging caching to <c>IDistributedLock</c>.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CacheFactoryLockOptions
 {

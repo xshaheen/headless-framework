@@ -10,7 +10,6 @@ namespace Headless.Validators;
 /// resolved once per (enum type, case sensitivity) and cached as a <see cref="FrozenSet{T}"/>, so
 /// repeated checks are O(1) lookups with no per-call reflection.
 /// </summary>
-[PublicAPI]
 public static class EnumNameValidator
 {
     private static readonly ConcurrentDictionary<Type, FrozenSet<string>> _OrdinalNames = new();

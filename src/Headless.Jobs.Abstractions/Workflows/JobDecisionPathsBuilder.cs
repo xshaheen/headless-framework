@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// continuation tree authored via <see cref="Path(JobDecisionPath, Action{JobDecisionPathBuilder})"/> or an empty path
 /// authored via <see cref="Path(JobDecisionPath)"/> that ends that line of the workflow.
 /// </summary>
-[PublicAPI]
 public sealed class JobDecisionPathsBuilder
 {
     private readonly JobWorkflowBuilder _owner;
@@ -69,7 +68,7 @@ public sealed class JobDecisionPathsBuilder
     /// <paramref name="path"/> was already declared on this decider, <paramref name="configure"/> added no step,
     /// <c>Decide(...)</c> has completed, or the owning workflow has already been built.
     /// </exception>
-    public JobDecisionPathsBuilder Path(JobDecisionPath path, [InstantHandle] Action<JobDecisionPathBuilder> configure)
+    public JobDecisionPathsBuilder Path(JobDecisionPath path, Action<JobDecisionPathBuilder> configure)
     {
         _EnsureOpen();
         Argument.IsNotNull(path);

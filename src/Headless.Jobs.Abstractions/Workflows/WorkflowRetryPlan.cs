@@ -7,7 +7,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Why <see cref="JobWorkflowOutcomeEvaluator.PlanRetry"/> refused to reopen a failed workflow.
 /// </summary>
-[PublicAPI]
 public enum WorkflowRetryRefusalReason
 {
     /// <summary>The workflow retry selection is valid and eligible.</summary>
@@ -36,7 +35,6 @@ public enum WorkflowRetryRefusalReason
 /// Minimal forward-member projection read under lock by <see cref="JobWorkflowOutcomeEvaluator.PlanRetry"/> to
 /// compute the causal frontier and reset set for <see cref="IJobScheduler.RetryWorkflowAsync"/>.
 /// </summary>
-[PublicAPI]
 public sealed record WorkflowRetryMember
 {
     /// <summary>Gets the member job's identifier.</summary>
@@ -73,7 +71,6 @@ public sealed record WorkflowRetryMember
 /// <summary>
 /// Authoritative selection and eligibility result produced by <see cref="JobWorkflowOutcomeEvaluator.PlanRetry"/>.
 /// </summary>
-[PublicAPI]
 public sealed record WorkflowRetryPlan
 {
     /// <summary>Gets whether the retry selection is valid and may be applied.</summary>

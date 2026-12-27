@@ -47,7 +47,6 @@ using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
 
 namespace Headless.Api.ServiceDefaults;
 
-[PublicAPI]
 public static class SetupApi
 {
     private const string _HeadlessWildcardSourceName = "Headless.*";

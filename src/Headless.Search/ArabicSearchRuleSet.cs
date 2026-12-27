@@ -18,7 +18,6 @@ namespace Headless.Search;
 /// <see cref="ArabicSearchVersion" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ArabicSearchRuleSet
 {
     internal ArabicSearchRuleSet(

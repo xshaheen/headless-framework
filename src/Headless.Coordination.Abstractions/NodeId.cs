@@ -13,7 +13,6 @@ namespace Headless.Coordination;
 /// because purging it would let a returning node reuse an incarnation, so every distinct identifier leaves a
 /// permanent entry and high-cardinality or generated identifiers grow the generation keyspace without bound.
 /// </remarks>
-[PublicAPI]
 public readonly record struct NodeId
 {
     /// <summary>

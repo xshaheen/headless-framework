@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Hosting.Schema;
 
 /// <summary>Registers schema contributions and the one hosted runner that verifies them at startup.</summary>
-[PublicAPI]
 public static class HeadlessSchemaRunnerServiceCollectionExtensions
 {
     /// <summary>

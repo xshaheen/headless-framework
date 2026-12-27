@@ -8,7 +8,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <remarks>
 /// Serialised as JSON and sent in the body of the GET request to the transaction inquiry URL.
 /// </remarks>
-[PublicAPI]
 public sealed class CashOutGetTransactionsRequest
 {
     /// <summary>The list of Paymob transaction IDs to look up.</summary>

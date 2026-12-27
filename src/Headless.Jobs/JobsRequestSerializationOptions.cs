@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// and registered as a singleton, so every <c>IHost</c> owns its own settings — there is no process-global
 /// serializer state shared across hosts.
 /// </summary>
-[PublicAPI]
 public sealed class JobsRequestSerializationOptions
 {
     /// <summary>Default maximum expanded size of a compressed job request: 64 MiB.</summary>

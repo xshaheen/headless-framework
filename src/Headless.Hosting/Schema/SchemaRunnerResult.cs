@@ -3,7 +3,6 @@
 namespace Headless.Hosting.Schema;
 
 /// <summary>What one <see cref="SchemaRunner.ApplyAsync"/> run did.</summary>
-[PublicAPI]
 public sealed record SchemaRunnerResult
 {
     /// <summary>The steps this run applied, in application order. Empty on a warm database.</summary>
@@ -26,11 +25,9 @@ public sealed record SchemaRunnerResult
 /// <param name="Schema">The schema the step was applied in.</param>
 /// <param name="Feature">The contributing feature.</param>
 /// <param name="Version">The step's version.</param>
-[PublicAPI]
 public sealed record SchemaAppliedStep(string Schema, string Feature, string Version);
 
 /// <summary>The kind of disagreement between the history table and the registered steps.</summary>
-[PublicAPI]
 public enum SchemaMismatchKind
 {
     /// <summary>A registered step has no history row: the database lacks it. Fails verify mode.</summary>
@@ -53,7 +50,6 @@ public enum SchemaMismatchKind
 /// <param name="Kind">The kind of disagreement.</param>
 /// <param name="ExpectedChecksum">The registered step's checksum, when a step is registered.</param>
 /// <param name="ActualChecksum">The recorded checksum, when a row exists.</param>
-[PublicAPI]
 public sealed record SchemaMismatch(
     string Schema,
     string Feature,
@@ -71,7 +67,6 @@ public sealed record SchemaMismatch(
 }
 
 /// <summary>Thrown when the schema runner cannot open a connection, take its lock, apply or record a step, or when startup finds a fatal history mismatch.</summary>
-[PublicAPI]
 public sealed class SchemaRunnerException(string message, Exception? innerException = null)
     : InvalidOperationException(message, innerException)
 {

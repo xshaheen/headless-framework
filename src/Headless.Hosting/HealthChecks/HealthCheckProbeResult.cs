@@ -5,7 +5,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace Headless.Hosting;
 
 /// <summary>Represents one recorded run of a health check.</summary>
-[PublicAPI]
 public sealed record HealthCheckProbeResult
 {
     /// <summary>Gets the status the run reported.</summary>

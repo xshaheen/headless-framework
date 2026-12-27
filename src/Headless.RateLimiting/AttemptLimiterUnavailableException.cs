@@ -14,7 +14,6 @@ namespace Headless.RateLimiting;
 /// </remarks>
 /// <param name="purpose">The limiter purpose the caller passed.</param>
 /// <param name="innerException">The counter store's failure.</param>
-[PublicAPI]
 public sealed class AttemptLimiterUnavailableException(string purpose, Exception innerException)
     : UnavailableException(Error.Unavailable(), $"The attempt limiter for '{purpose}' is unavailable.", innerException)
 {

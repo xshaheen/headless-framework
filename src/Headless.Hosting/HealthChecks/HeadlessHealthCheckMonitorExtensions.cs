@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Hosting;
 
 /// <summary>Registers the opt-in health check monitor.</summary>
-[PublicAPI]
 public static class HeadlessHealthCheckMonitorExtensions
 {
     private static readonly Func<IServiceProvider, object> _ConditionalFactory = _CreateIfRegistered;

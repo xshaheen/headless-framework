@@ -15,7 +15,6 @@ namespace Tests;
 /// records. Tests run serially because the blocking scenarios measure how long a call
 /// waits.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlIdempotencyFixture
     : HeadlessPostgreSqlFixture,

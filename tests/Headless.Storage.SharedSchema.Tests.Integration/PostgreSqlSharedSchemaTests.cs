@@ -21,7 +21,6 @@ using Npgsql;
 namespace Tests;
 
 /// <summary>One PostgreSQL server; each test creates and drops its own database, derived from the fixture's.</summary>
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlSharedSchemaFixture
     : HeadlessPostgreSqlFixture,

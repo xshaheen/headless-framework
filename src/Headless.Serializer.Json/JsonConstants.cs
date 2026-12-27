@@ -59,7 +59,6 @@ namespace Headless.Serializer;
 /// <see cref="CreatePrettyJsonOptions"/> instead of mutating a preset.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class JsonConstants
 {
     /// <summary>

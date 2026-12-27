@@ -6,7 +6,6 @@ using Headless.Validators;
 namespace Headless.Api;
 
 /// <summary>FluentValidation rule-builder extensions for <see cref="GeoCoordinateRequest"/>.</summary>
-[PublicAPI]
 public static class GeoCoordinateValidatorExtensions
 {
     /// <summary>

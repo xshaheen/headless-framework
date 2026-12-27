@@ -7,7 +7,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Blobs.Azure;
 
 /// <summary>Configuration for the Azure Blob Storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AzureStorageOptions
 {

@@ -17,7 +17,6 @@ namespace Headless.Jobs;
 /// workflow's rows, a chain with a member that is unfinished or still inside its own window, or the newest started or
 /// finished run of a cron definition. Workflows keep their own retention, set through <c>SetWorkflowRetention</c>.
 /// </remarks>
-[PublicAPI]
 public sealed class JobsRetentionOptions
 {
     /// <summary>

@@ -22,7 +22,6 @@ namespace Headless.Fencing;
 /// in the same unit. This interface never joins a caller's transaction.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IFencedLeases
 {
     /// <summary>Grants the lease on <paramref name="resource" /> for <paramref name="duration" />.</summary>

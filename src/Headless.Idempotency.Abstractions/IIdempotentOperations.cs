@@ -21,7 +21,6 @@ namespace Headless.Idempotency;
 /// caller's transaction.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IIdempotentOperations
 {
     /// <summary>Admits <paramref name="key" /> for the request <paramref name="fingerprint" /> identifies.</summary>

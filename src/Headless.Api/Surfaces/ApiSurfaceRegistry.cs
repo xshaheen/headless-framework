@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>One immutable surface snapshot shared by routing, telemetry, and document generation in a host.</summary>
-[PublicAPI]
 public sealed class ApiSurfaceRegistry
 {
     private readonly FrozenDictionary<string, ApiSurfaceDescriptor> _surfaces;

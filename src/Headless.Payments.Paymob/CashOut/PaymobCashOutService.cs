@@ -255,7 +255,6 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
 /// callback or <c>IPaymobCashOutBroker.GetTransactionsAsync</c> before you disburse again, or you can pay twice.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ICashOutService
 {
     /// <summary>Disburses funds to a Vodafone Cash mobile wallet.</summary>

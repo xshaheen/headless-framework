@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class SetupMinimalApi
 {
     /// <summary>

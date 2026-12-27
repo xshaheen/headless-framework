@@ -14,7 +14,6 @@ namespace Headless.Messaging.Transport;
 /// </remarks>
 /// <param name="timeout">The timeout passed to <see cref="IConsumerClient.ShutdownAsync"/>.</param>
 /// <param name="timeProvider">The clock the budget is measured on; use the one the drain waits on.</param>
-[PublicAPI]
 public sealed class TransportShutdownBudget(TimeSpan timeout, TimeProvider timeProvider)
 {
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);

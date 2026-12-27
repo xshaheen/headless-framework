@@ -3,7 +3,6 @@
 namespace Headless;
 
 /// <summary>Helpers for working with strings and their byte representations.</summary>
-[PublicAPI]
 public static class StringHelper
 {
     /// <summary>

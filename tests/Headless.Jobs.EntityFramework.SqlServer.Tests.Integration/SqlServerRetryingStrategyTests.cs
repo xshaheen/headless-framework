@@ -9,7 +9,6 @@ namespace Tests;
 /// fault and so replay under it. Every other suite runs once, on the default fixture, whose
 /// <see cref="StrategyOwnedTransactions" /> refuses what a retrying strategy would refuse.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqlServerRetryingStrategyFixture
     : SqlServerJobsCoordinationFixture,

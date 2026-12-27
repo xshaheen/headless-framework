@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Notifications;
 
 /// <summary>Registers the Headless notification dispatch layer.</summary>
-[PublicAPI]
 public static class SetupNotifications
 {
     extension(IServiceCollection services)

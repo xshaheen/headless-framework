@@ -5,7 +5,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// Immutable render-scoped metadata cascaded to every component rendered by <see cref="IHtmlRenderer"/>.
 /// </summary>
-[PublicAPI]
 public sealed record HtmlRenderContext
 {
     /// <summary>Gets the active formatting culture for this render.</summary>

@@ -39,7 +39,6 @@ namespace Headless.Testing.Testcontainers;
 /// and removing the idle server.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SharedTestContainers
 {
     /// <summary>The environment variable that turns container sharing off when set to <c>"false"</c>.</summary>

@@ -9,7 +9,6 @@ namespace Headless.Idempotency;
 #pragma warning disable MA0048 // Companion options and validators live together by repository convention.
 
 /// <summary>Defaults for admissions and the schedule of the retention purge.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class IdempotentOperationsOptions
 {
@@ -80,7 +79,6 @@ public sealed class IdempotentOperationsOptions
 }
 
 /// <summary>Bounded-batch draining limits for idempotency record retention passes.</summary>
-[PublicAPI]
 public sealed class IdempotencyRetentionOptions
 {
     /// <summary>Default maximum idempotency records deleted in a single database batch (1,000).</summary>

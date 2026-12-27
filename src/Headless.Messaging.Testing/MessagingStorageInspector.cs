@@ -10,7 +10,6 @@ namespace Headless.Messaging.Testing;
 
 /// <summary>Seeds and reads the host's primary in-memory, PostgreSQL or SQL Server storage.</summary>
 /// <remarks>Reads include all retained versions and generations. Use only against isolated test data.</remarks>
-[PublicAPI]
 public sealed class MessagingStorageInspector
 {
     private readonly IDataStorage _storage;

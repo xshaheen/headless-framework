@@ -39,7 +39,6 @@ namespace Headless.PushNotifications;
 /// circuit breaker. Pass <c>configureResilience</c> to change it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SetupApnsPushNotifications
 {
     internal const string HttpClientName = "Headless:Apns";
@@ -524,7 +523,6 @@ public static class SetupApnsPushNotifications
 /// <see cref="HeadlessPushNotificationsInstanceBuilder"/>. The instance owns its own named options, HTTP client,
 /// resilience pipeline, and keyed service; it shares only the provider-token cache, keyed by team id and key id.
 /// </summary>
-[PublicAPI]
 public static class SetupApnsPushNotificationsNamed
 {
     extension(HeadlessPushNotificationsInstanceBuilder instance)

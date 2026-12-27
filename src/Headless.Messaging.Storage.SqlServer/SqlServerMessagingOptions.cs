@@ -13,7 +13,6 @@ namespace Headless.Messaging.Storage.SqlServer;
 /// holds the messaging tables is not here: it belongs to the feature, on
 /// <see cref="Headless.Messaging.MessagingStorageOptions"/>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class SqlServerMessagingOptions
 {

@@ -3,7 +3,6 @@
 namespace Headless.Tabular;
 
 /// <summary>Opens guarded, streaming readers over CSV and <c>.xlsx</c> input streams.</summary>
-[PublicAPI]
 public interface ITabularReader
 {
     /// <summary>
@@ -15,7 +14,6 @@ public interface ITabularReader
     /// <param name="options">Optional read options (explicit culture, encoding/code page, delimiter, sheet, limits).</param>
     /// <param name="cancellationToken">Token used to cancel opening or pre-scanning the stream.</param>
     /// <returns>A disposable streaming row reader.</returns>
-    [MustDisposeResource]
     ValueTask<ITabularRowReader> OpenAsync(
         Stream stream,
         TabularFormat format,
@@ -25,7 +23,6 @@ public interface ITabularReader
 }
 
 /// <summary>Forward-only streaming reader over a single CSV file or <c>.xlsx</c> worksheet.</summary>
-[PublicAPI]
 public interface ITabularRowReader : IAsyncDisposable
 {
     /// <summary>Gets the format being read.</summary>

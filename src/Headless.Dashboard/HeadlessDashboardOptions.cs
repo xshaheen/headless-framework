@@ -13,7 +13,6 @@ namespace Headless.Dashboard;
 /// Set them through <see cref="HeadlessDashboardSetupBuilder"/> inside <c>AddHeadlessDashboard</c>. They are validated
 /// when the host starts.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDashboardOptions
 {
     /// <summary>The default <see cref="BasePath"/>: <c>/headless</c>.</summary>

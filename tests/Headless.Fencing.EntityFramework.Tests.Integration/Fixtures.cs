@@ -11,7 +11,6 @@ public interface IWorkDatabase
     WorkContext CreateContext();
 }
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class PostgreSqlWorkFixture
     : HeadlessPostgreSqlFixture,
@@ -33,7 +32,6 @@ public sealed class PostgreSqlWorkFixture
     }
 }
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerWorkFixture
     : HeadlessSqlServerFixture,
@@ -56,7 +54,6 @@ public sealed class SqlServerWorkFixture
     }
 }
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqliteWorkFixture : IAsyncLifetime, ICollectionFixture<SqliteWorkFixture>, IWorkDatabase
 {

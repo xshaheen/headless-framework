@@ -3,7 +3,6 @@
 namespace Headless.Tabular;
 
 /// <summary>Expires abandoned staged and previewed tabular imports and removes their staged blobs.</summary>
-[PublicAPI]
 public interface ITabularImportSweeper
 {
     /// <summary>

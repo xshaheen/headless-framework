@@ -23,7 +23,6 @@ namespace Headless.Text;
 /// a="x", b="y", c="z". This greedy-first-match behavior is intentional and not configurable.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class FormattedStringValueExtractor
 {
     /// <summary>Extracts dynamic values from a formatted string.</summary>
@@ -146,7 +145,6 @@ public static class FormattedStringValueExtractor
 
 #region Types
 
-[PublicAPI]
 public sealed class FormattedStringExtractionResult
 {
     private readonly List<NameValue> _matches = [];

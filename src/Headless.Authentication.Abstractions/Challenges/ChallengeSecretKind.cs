@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Kind of secret generated for a verification challenge.</summary>
-[PublicAPI]
 public enum ChallengeSecretKind
 {
     /// <summary>Cryptographically random decimal digits (e.g., 6-digit OTP).</summary>

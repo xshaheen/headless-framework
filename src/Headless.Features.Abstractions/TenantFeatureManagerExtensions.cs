@@ -3,7 +3,6 @@
 namespace Headless.Features;
 
 /// <summary>Extension members on <see cref="IFeatureManager"/> scoped to the tenant provider.</summary>
-[PublicAPI]
 public static class TenantFeatureManagerExtensions
 {
     extension(IFeatureManager featureManager)

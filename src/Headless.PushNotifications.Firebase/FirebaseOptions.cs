@@ -8,7 +8,6 @@ namespace Headless.PushNotifications.Firebase;
 /// <summary>
 /// Firebase configuration options.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class FirebaseOptions
 {
@@ -79,7 +78,6 @@ public sealed class FirebaseOptions
 /// is the single source of truth for the accepted ranges.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class FirebaseRetryOptions
 {
     /// <summary>

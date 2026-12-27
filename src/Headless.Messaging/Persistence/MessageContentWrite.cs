@@ -18,7 +18,6 @@ namespace Headless.Messaging.Persistence;
 /// never reaches storage and the invariant breaks on the next pickup.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public enum MessageContentWrite
 {
     /// <summary>

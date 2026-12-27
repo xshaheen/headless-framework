@@ -20,7 +20,6 @@ namespace Headless.Encryption;
 /// <exception cref="ArgumentException">
 /// <paramref name="purpose" /> is <see langword="null" />, white space, or contains a lone surrogate.
 /// </exception>
-[PublicAPI]
 public sealed class FieldContext(string purpose)
 {
     /// <summary>The scope of host-level data, which belongs to no tenant: the empty string.</summary>

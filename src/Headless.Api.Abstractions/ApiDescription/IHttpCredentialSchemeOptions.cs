@@ -10,7 +10,6 @@ namespace Headless.Api;
 /// Headless.OpenApi reads it from the named options of every registered authentication scheme and publishes one
 /// security scheme per credential. The API-key and Basic schemes of <c>Headless.Api.Identity</c> implement it.
 /// </remarks>
-[PublicAPI]
 public interface IHttpCredentialSchemeOptions
 {
     /// <summary>

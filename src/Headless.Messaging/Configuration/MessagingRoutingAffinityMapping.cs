@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Affinity requires stable broker topology. On its own it promises neither ordering nor handler exclusivity; a
 /// consumer tuned <see cref="ConsumerTuningBuilder.Sequential"/> handles one key's messages one at a time.
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingRoutingAffinityMapping
 {
     public MessagingRoutingAffinityMapping(
@@ -93,7 +92,6 @@ public sealed class MessagingRoutingAffinityMapping
 }
 
 /// <summary>A registered logical destination and its immutable native affinity mapping.</summary>
-[PublicAPI]
 public sealed record MessagingRoutingAffinityRoute(
     MessageLane Lane,
     string MessageName,

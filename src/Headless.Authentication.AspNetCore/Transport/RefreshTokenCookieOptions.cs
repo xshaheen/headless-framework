@@ -13,7 +13,6 @@ namespace Headless.Authentication.AspNetCore;
 /// <c>Secure</c>, <c>HttpOnly</c>, and <c>IsEssential</c> are always enabled and cannot be turned off: a refresh token
 /// must never travel over plain HTTP, be readable from browser script, or be suppressed by consent middleware.
 /// </remarks>
-[PublicAPI]
 public sealed class RefreshTokenCookieOptions
 {
     /// <summary>The prefix that locks a cookie to the exact host that set it, with path <c>/</c> and no domain.</summary>

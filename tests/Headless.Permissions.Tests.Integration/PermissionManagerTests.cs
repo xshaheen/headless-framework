@@ -553,7 +553,6 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         (await permissionManager.IsGrantedAsync(user, "Orders.Refund", AbortToken)).Should().BeFalse();
     }
 
-    [UsedImplicitly]
     private sealed class Host1PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
@@ -562,7 +561,6 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         }
     }
 
-    [UsedImplicitly]
     private sealed class Host2PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
@@ -584,7 +582,6 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         }
     }
 
-    [UsedImplicitly]
     private sealed class PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
@@ -596,7 +593,6 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         }
     }
 
-    [UsedImplicitly]
     private sealed class HierarchyAndDependencyPermissionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

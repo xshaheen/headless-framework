@@ -13,7 +13,6 @@ namespace Headless.Threading;
 /// succeed. Work running inside a caller's transaction must not use it, because the caller's transaction is already
 /// gone and only its owner can decide whether to run the whole unit again.
 /// </remarks>
-[PublicAPI]
 public static class TransientRetry
 {
     /// <summary>The number of attempts <see cref="RunAsync{T}(Func{CancellationToken, ValueTask{T}}, Func{Exception, bool}, TimeProvider, CancellationToken)" /> makes: the first attempt plus two retries.</summary>

@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace System.Linq;
 
 /// <summary>Extensions for conditionally applying <c>Where</c> filters to <see cref="IQueryable{T}"/> sources.</summary>
-[PublicAPI]
 public static class HeadlessQueryableExtensions
 {
     /// <summary>Filters a <see cref="IQueryable{T}"/> by given predicate if given condition is true.</summary>
@@ -16,7 +15,6 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static IQueryable<T> WhereIf<T>(
         this IQueryable<T> query,
         bool condition,
@@ -36,7 +34,6 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static TQueryable WhereIf<T, TQueryable>(
         this TQueryable query,
         bool condition,
@@ -56,7 +53,6 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate (with element index) to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static IQueryable<T> WhereIf<T>(
         this IQueryable<T> query,
         bool condition,
@@ -76,7 +72,6 @@ public static class HeadlessQueryableExtensions
     /// <param name="predicate">Predicate (with element index) to filter the query</param>
     /// <returns>Filtered or not filtered query based on <paramref name="condition"/></returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="query"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static TQueryable WhereIf<T, TQueryable>(
         this TQueryable query,
         bool condition,

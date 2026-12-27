@@ -9,7 +9,6 @@ namespace Tests.Helpers;
 /// a test can assert that a code path logged a given event, and what the event named. Assert on the event id where the
 /// template may change; assert on the message only for a value the template is meant to carry, such as a stream name.
 /// </summary>
-[PublicAPI]
 public sealed class CapturingLoggerProvider(List<(LogLevel Level, EventId EventId, string Message)> log)
     : ILoggerProvider
 {

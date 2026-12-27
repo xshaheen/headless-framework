@@ -12,7 +12,6 @@ namespace Headless.Permissions;
 /// (<c>UseEntityFramework</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>) and to tune storage
 /// and management options.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessPermissionsSetupBuilder
 {
     internal HeadlessPermissionsSetupBuilder(IServiceCollection services)

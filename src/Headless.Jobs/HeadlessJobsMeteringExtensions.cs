@@ -10,7 +10,6 @@ namespace OpenTelemetry.Metrics;
 /// surfaces next to the provider builder without an extra <c>using Headless.Jobs</c> import; only
 /// <c>OpenTelemetry.Api</c> surface is used (no SDK dependency).
 /// </summary>
-[PublicAPI]
 public static class HeadlessJobsMeteringExtensions
 {
     /// <summary>

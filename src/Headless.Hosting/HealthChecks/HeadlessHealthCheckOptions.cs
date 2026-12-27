@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// the check's name with <c>services.ConfigureHeadlessHealthCheck(name, options =&gt; ...)</c>, or in configuration under
 /// <c>Headless:HealthChecks:{name}</c>; a check nobody configures keeps the defaults. Code wins over configuration.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HeadlessHealthCheckOptions
 {
