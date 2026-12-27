@@ -4037,22 +4037,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
-
                     var roots = loadContext
                         .Set<TTimeJob>()
                         .AsNoTracking()
                         .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id));
 
                     // Only claimed nodes may run, so roots the walk leased nothing under need no descendant read.
-                    return claimedDescendants
-                        ? await _LoadWithDescendantsAsync(roots, loadContext, ct).ConfigureAwait(false)
-                        : await roots
-                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false);
+                    return await JobsHeldConnection
+                        .RunAsync(
+                            loadContext,
+                            attempt,
+                            token =>
+                                claimedDescendants
+                                    ? _LoadWithDescendantsAsync(roots, loadContext, token)
+                                    : roots.Select(MappingExtensions.ForFlatTimeJob<TTimeJob>()).ToArrayAsync(token),
+                            ct
+                        )
+                        .ConfigureAwait(false);
                 },
                 TimeProvider,
                 Logger,

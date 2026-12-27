@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Data.Common;
 using Headless.Fencing;
 using Headless.Jobs;
@@ -154,35 +153,12 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             start: false,
             cancellationToken: AbortToken
         );
-        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
 
         // when
         await host.Persistence.PurgeExpiredWorkflowsAsync(maxBatchSize: 1, AbortToken);
 
-        // then: the host runs no background work, so leasing this many at once reaches every context the purge returned.
-        var leased = new List<JobsDbContext>();
-
-        try
-        {
-            for (var i = 0; i < 8; i++)
-            {
-                var db = await dbFactory.CreateDbContextAsync(AbortToken);
-                leased.Add(db);
-                await db.Set<JobWorkflowInstanceEntity>().AnyAsync(AbortToken);
-            }
-
-            leased
-                .Select(db => db.Database.GetDbConnection().State)
-                .Should()
-                .AllBeEquivalentTo(ConnectionState.Closed, "a query must give its connection back when it ends");
-        }
-        finally
-        {
-            foreach (var db in leased)
-            {
-                await db.DisposeAsync();
-            }
-        }
+        // then
+        await JobsPooledContexts.ShouldHoldNoConnectionAsync(host.Services, AbortToken);
     }
 
     /// <summary>Throws a non-transient error when deleting the targeted workflow instance row.</summary>

@@ -2806,16 +2806,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
 
-                    return await loadContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .AsNoTracking()
-                        .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
-                        .Include(x => x.CronJob)
-                        .ToArrayAsync(ct)
+                    return await JobsHeldConnection
+                        .RunAsync(
+                            loadContext,
+                            attempt,
+                            token =>
+                                loadContext
+                                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                    .AsNoTracking()
+                                    .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
+                                    .Include(x => x.CronJob)
+                                    .ToArrayAsync(token),
+                            ct
+                        )
                         .ConfigureAwait(false);
                 },
                 TimeProvider,
