@@ -59,7 +59,7 @@ public sealed class SqlServerConnectionStringCheckerTests : TestBase
                 // Keep the socket open briefly until the client finishes tearing down on cancel.
                 try
                 {
-                    await accepted.GetStream().ReadAsync(new byte[1], AbortToken);
+                    await accepted.GetStream().ReadExactlyAsync(new byte[1], AbortToken);
                 }
                 catch (OperationCanceledException) { }
                 catch (IOException) { }

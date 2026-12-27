@@ -459,7 +459,8 @@ public sealed class PostgreSqlSearchWordSimilarityTests(PostgreSqlSearchFixture 
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
 
-        var act = () => PostgreSqlSearch.EnsureReadyAsync(connection, o => o.RequireArabicSearch(), AbortToken);
+        var act = async () =>
+            await PostgreSqlSearch.EnsureReadyAsync(connection, o => o.RequireArabicSearch(), AbortToken);
 
         await act.Should()
             .ThrowAsync<InvalidOperationException>()

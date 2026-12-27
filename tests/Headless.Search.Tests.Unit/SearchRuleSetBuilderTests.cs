@@ -51,6 +51,7 @@ public sealed class SearchRuleSetBuilderTests : TestBase
     [InlineData('\\')]
     [InlineData('\uD800')]
     [InlineData('\uDFFF')]
+    [InlineData('\u0085')]
     public void should_reject_invalid_characters_in_output_alphabet(char invalid)
     {
         var act = () => new SearchRuleSetBuilder().Output(invalid);

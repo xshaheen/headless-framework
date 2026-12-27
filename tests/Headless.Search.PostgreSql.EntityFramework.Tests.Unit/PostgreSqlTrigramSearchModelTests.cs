@@ -96,6 +96,53 @@ public sealed class PostgreSqlTrigramSearchModelTests : TestBase
     }
 
     [Fact]
+    public void should_hash_and_truncate_overlong_trigram_index_names_within_63_utf8_bytes_without_splitting_surrogates()
+    {
+        // "IX_" (3) + 43 ASCII bytes + "𝄞" (4 UTF-8 bytes, surrogate pair) puts the surrogate pair straddling
+        // the 49-byte prefix limit (63 - 8 hash - 1 underscore - 5 "_trgm" = 49).
+        var surrogateTable = new string('a', 43) + "\U0001D11E" + "_extra_table_name";
+        var asciiTable = new string('t', 70);
+
+        using var surrogateContext = new TrigramDbContext(entity =>
+        {
+            entity.ToTable(surrogateTable);
+            entity.HasTrigramIndex(a => a.Title);
+        });
+
+        using var asciiContext = new TrigramDbContext(entity =>
+        {
+            entity.ToTable(asciiTable);
+            entity.HasTrigramIndex(a => a.Title);
+        });
+
+        var surrogateIndex = surrogateContext
+            .GetService<IDesignTimeModel>()
+            .Model.FindEntityType(typeof(Article))!
+            .GetIndexes()
+            .Should()
+            .ContainSingle(i => i.GetMethod() == "gin")
+            .Which;
+        var surrogateName = surrogateIndex.GetDatabaseName()!;
+
+        System.Text.Encoding.UTF8.GetByteCount(surrogateName).Should().BeLessThanOrEqualTo(63);
+        surrogateName.Should().EndWith("_trgm");
+        surrogateName.Any(char.IsSurrogate).Should().BeFalse("truncation must not leave an unpaired UTF-16 surrogate");
+
+        var asciiIndex = asciiContext
+            .GetService<IDesignTimeModel>()
+            .Model.FindEntityType(typeof(Article))!
+            .GetIndexes()
+            .Should()
+            .ContainSingle(i => i.GetMethod() == "gin")
+            .Which;
+        var asciiName = asciiIndex.GetDatabaseName()!;
+
+        System.Text.Encoding.UTF8.GetByteCount(asciiName).Should().BeLessThanOrEqualTo(63);
+        asciiName.Should().EndWith("_trgm");
+        asciiName.Should().NotBe(surrogateName);
+    }
+
+    [Fact]
     public void should_translate_substring_trigram_match_with_ilike_and_escaped_wildcards()
     {
         using var context = new TrigramDbContext();

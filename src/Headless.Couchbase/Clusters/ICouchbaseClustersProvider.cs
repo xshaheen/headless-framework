@@ -112,6 +112,11 @@ public sealed class CouchbaseClustersProvider(
 
             try
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    throw new ObjectDisposedException(nameof(CouchbaseClustersProvider));
+                }
+
                 var clusterOptions = await clusterOptionsProvider
                     .GetAsync(clusterKey, CancellationToken.None)
                     .ConfigureAwait(false);
@@ -188,33 +193,41 @@ public sealed class CouchbaseClustersProvider(
                 continue;
             }
 
-            if (lazy.Task.IsCompletedSuccessfully)
+            var task = lazy.Task;
+
+            switch (task.Status)
             {
-                var connection = await lazy.ConfigureAwait(false);
-                await _DisposeConnectionCollectingErrorsAsync(
-                        connection.Transactions,
-                        connection.Cluster,
-                        exceptions ??= []
-                    )
-                    .ConfigureAwait(false);
-            }
-            else if (!lazy.Task.IsCompleted)
-            {
-                // Ensure any in-flight connect completing after DisposeAsync started still releases its resources.
-                _ = lazy.Task.ContinueWith(
-                    static async task =>
-                    {
-                        if (task.IsCompletedSuccessfully)
+                case TaskStatus.RanToCompletion:
+                {
+                    var connection = await task.ConfigureAwait(false);
+                    await _DisposeConnectionCollectingErrorsAsync(
+                            connection.Transactions,
+                            connection.Cluster,
+                            exceptions ??= []
+                        )
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                case TaskStatus.Faulted:
+                case TaskStatus.Canceled:
+                    break;
+
+                default:
+                    // Ensure any in-flight connect completing after DisposeAsync started still releases its resources.
+                    _ = task.ContinueWith(
+                        static async completedTask =>
                         {
-                            var connection = task.Result;
+                            var connection = await completedTask.ConfigureAwait(false);
                             await _DisposeConnectionSafeAsync(connection.Transactions, connection.Cluster)
                                 .ConfigureAwait(false);
-                        }
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion
+                            | TaskContinuationOptions.RunContinuationsAsynchronously,
+                        TaskScheduler.Default
+                    );
+                    break;
             }
         }
 
@@ -238,12 +251,12 @@ public sealed class CouchbaseClustersProvider(
                 // Transactions cleanup talks to the cluster, so it must finish before Cluster is disposed.
                 await transactions.DisposeAsync().ConfigureAwait(false);
             }
-#pragma warning disable CA1031 // Cleanup path: never skip cluster disposal or hide the primary failure.
+#pragma warning disable CA1031, ERP022 // Cleanup path: never skip cluster disposal or hide the primary failure.
             catch (Exception)
-#pragma warning restore CA1031
             {
                 // Best-effort cleanup on failure/shutdown path.
             }
+#pragma warning restore CA1031, ERP022
         }
 
         if (cluster is not null)
@@ -252,12 +265,12 @@ public sealed class CouchbaseClustersProvider(
             {
                 await cluster.DisposeAsync().ConfigureAwait(false);
             }
-#pragma warning disable CA1031 // Cleanup path: never hide the primary failure.
+#pragma warning disable CA1031, ERP022 // Cleanup path: never hide the primary failure.
             catch (Exception)
-#pragma warning restore CA1031
             {
                 // Best-effort cleanup on failure/shutdown path.
             }
+#pragma warning restore CA1031, ERP022
         }
     }
 

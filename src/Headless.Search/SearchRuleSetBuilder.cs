@@ -192,7 +192,7 @@ public sealed class SearchRuleSetBuilder
 
     private static void _ValidateOutputChar(char character)
     {
-        if (character <= ' ' || character == '\x7F')
+        if (char.IsControl(character) || character == ' ')
         {
             throw new ArgumentException(
                 $"Output alphabet character U+{(int)character:X4} cannot be a control character or space.",

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using Couchbase;
 using Couchbase.Core.Exceptions;
@@ -587,7 +586,11 @@ public sealed class CouchbaseManager : ICouchbaseManager
         return (scope, scopeCollections);
     }
 
-    private readonly ConcurrentDictionary<string, FrozenDictionary<string, FrozenSet<string>>> _scopesCache = [];
+    private readonly Lock _scopesCacheLock = new();
+    private readonly Dictionary<string, FrozenDictionary<string, FrozenSet<string>>> _scopesCache =
+    [
+        with(StringComparer.Ordinal),
+    ];
     private readonly CompositeFormat _scopesCacheKeyFormat = CompositeFormat.Parse("cluster:{0}:buckets:{1}");
     private long _scopesCacheVersion;
 
@@ -598,9 +601,13 @@ public sealed class CouchbaseManager : ICouchbaseManager
 
     private void _ClearScopesCache(string clusterKey, string bucketName)
     {
-        Interlocked.Increment(ref _scopesCacheVersion);
         var key = _GetScopesCacheKey(clusterKey, bucketName);
-        _scopesCache.TryRemove(key, out _);
+
+        lock (_scopesCacheLock)
+        {
+            _scopesCacheVersion++;
+            _scopesCache.Remove(key);
+        }
     }
 
     private async Task<FrozenDictionary<string, FrozenSet<string>>> _GetBucketScopeSpecsAsync(
@@ -610,13 +617,18 @@ public sealed class CouchbaseManager : ICouchbaseManager
     )
     {
         var key = _GetScopesCacheKey(clusterKey, bucket.Name);
+        long versionBefore;
 
-        if (_scopesCache.TryGetValue(key, out var scopes))
+        lock (_scopesCacheLock)
         {
-            return scopes;
+            if (_scopesCache.TryGetValue(key, out var scopes))
+            {
+                return scopes;
+            }
+
+            versionBefore = _scopesCacheVersion;
         }
 
-        var versionBefore = Volatile.Read(ref _scopesCacheVersion);
         var scopesEnumerable = await bucket
             .Collections.GetAllScopesAsync(GetAllScopesOptions.Default.CancellationToken(cancellationToken))
             .ConfigureAwait(false);
@@ -627,21 +639,22 @@ public sealed class CouchbaseManager : ICouchbaseManager
         );
 
         // Only cache the read if no invalidation occurred while GetAllScopesAsync was in flight.
-        if (Volatile.Read(ref _scopesCacheVersion) == versionBefore)
+        lock (_scopesCacheLock)
         {
-            var stored = _scopesCache.GetOrAdd(key, mapped);
-
-            if (Volatile.Read(ref _scopesCacheVersion) != versionBefore)
+            if (_scopesCacheVersion != versionBefore)
             {
-                _scopesCache.TryRemove(
-                    new KeyValuePair<string, FrozenDictionary<string, FrozenSet<string>>>(key, stored)
-                );
+                return mapped;
             }
 
-            return stored;
-        }
+            if (_scopesCache.TryGetValue(key, out var existing))
+            {
+                return existing;
+            }
 
-        return mapped;
+            _scopesCache[key] = mapped;
+
+            return mapped;
+        }
     }
 
     #endregion

@@ -174,7 +174,7 @@ public sealed class PostgreSqlSearchHealthCheckTests : TestBase
 
     private sealed class ReloadableMemoryConfigurationSource : IConfigurationSource
     {
-        public Dictionary<string, string?> Values { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string?> Values { get; init; } = [with(StringComparer.OrdinalIgnoreCase)];
 
         public IConfigurationProvider Build(IConfigurationBuilder builder) => new Provider(Values);
 

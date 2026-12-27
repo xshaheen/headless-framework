@@ -70,7 +70,9 @@ public static partial class HeadlessSqlConnectionExtensions
                 && builder.Authentication
                     is SqlAuthenticationMethod.NotSpecified
                         or SqlAuthenticationMethod.SqlPassword
+#pragma warning disable CS0618 // Still a valid SqlClient connection-string mode that requires a password when configured.
                         or SqlAuthenticationMethod.ActiveDirectoryPassword
+#pragma warning restore CS0618
                         or SqlAuthenticationMethod.ActiveDirectoryServicePrincipal
                 && !string.IsNullOrEmpty(builder.UserID)
                 && !_NamesPassword(connectionString)

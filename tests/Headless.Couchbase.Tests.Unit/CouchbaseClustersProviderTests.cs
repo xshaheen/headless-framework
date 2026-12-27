@@ -202,14 +202,19 @@ public sealed class CouchbaseClustersProviderTests : TestBase
         using var waiterCts = new CancellationTokenSource();
 
         var firstWait = sut.GetClusterAsync("primary", waiterCts.Token).AsTask();
+        var firstLazy = _GetCache(sut)["primary"];
         await waiterCts.CancelAsync();
         await FluentActions.Awaiting(() => firstWait).Should().ThrowAsync<OperationCanceledException>();
 
         // Now the abandoned in-flight connect faults with no waiter attached.
         firstAttempt.SetException(new InvalidOperationException("stale-first-error"));
 
-        // Yield once so the fault continuation runs before the next caller arrives.
-        await Task.Yield();
+        // Observing firstLazy.Task ensures the factory's catch block has evicted the slot and leaves no unobserved task.
+        await FluentActions
+            .Awaiting(() => firstLazy.Task)
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("stale-first-error");
 
         // Next caller must NOT receive the stale first error; it must trigger a fresh attempt.
         var secondWait = () => sut.GetClusterAsync("primary", AbortToken).AsTask();

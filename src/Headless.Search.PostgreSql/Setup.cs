@@ -157,7 +157,8 @@ public static class SetupSearchPostgreSql
         /// <param name="rules">The rule set compiled into the SQL function.</param>
         /// <returns>The builder, to allow chaining.</returns>
         /// <exception cref="ArgumentException">
-        /// <paramref name="feature" />, <paramref name="stepVersion" />, or <paramref name="functionName" /> is blank.
+        /// <paramref name="feature" /> or <paramref name="stepVersion" /> is blank, or <paramref name="functionName" />
+        /// is not a valid PostgreSQL identifier.
         /// </exception>
         /// <exception cref="ArgumentNullException"><paramref name="rules" /> is <see langword="null" />.</exception>
         public HeadlessSearchSetupBuilder AddSearchFunction(

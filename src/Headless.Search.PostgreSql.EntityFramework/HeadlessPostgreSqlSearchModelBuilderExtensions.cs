@@ -380,6 +380,14 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
 
         while (Encoding.UTF8.GetByteCount(prefix) > maxPrefixBytes)
         {
+            prefix =
+                prefix.Length >= 2 && char.IsLowSurrogate(prefix[^1]) && char.IsHighSurrogate(prefix[^2])
+                    ? prefix[..^2]
+                    : prefix[..^1];
+        }
+
+        if (prefix.Length > 0 && char.IsHighSurrogate(prefix[^1]))
+        {
             prefix = prefix[..^1];
         }
 

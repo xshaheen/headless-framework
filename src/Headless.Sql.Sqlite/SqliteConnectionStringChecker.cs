@@ -30,15 +30,7 @@ public sealed class SqliteConnectionStringChecker(ILogger<SqliteConnectionString
         try
         {
             var builder = new SqliteConnectionStringBuilder(connectionString);
-
-            if (
-                builder.Mode == SqliteOpenMode.ReadWriteCreate
-                && !string.Equals(builder.DataSource, ":memory:", StringComparison.Ordinal)
-                && !builder.DataSource.Contains("mode=memory", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                builder.Mode = SqliteOpenMode.ReadWrite;
-            }
+            _ApplyNoCreateProbeMode(builder);
 
             await using var connection = new SqliteConnection(builder.ConnectionString);
 
@@ -59,6 +51,68 @@ public sealed class SqliteConnectionStringChecker(ILogger<SqliteConnectionString
 
             return new ConnectionCheckResult(Connected: false, DatabaseExists: false);
         }
+    }
+
+    private static void _ApplyNoCreateProbeMode(SqliteConnectionStringBuilder builder)
+    {
+        if (
+            builder.Mode != SqliteOpenMode.ReadWriteCreate
+            || string.Equals(builder.DataSource, ":memory:", StringComparison.Ordinal)
+        )
+        {
+            return;
+        }
+
+        var dataSource = builder.DataSource;
+
+        if (!dataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Mode = SqliteOpenMode.ReadWrite;
+            return;
+        }
+
+        var fragmentIndex = dataSource.IndexOf('#', StringComparison.Ordinal);
+        var beforeFragment = fragmentIndex >= 0 ? dataSource[..fragmentIndex] : dataSource;
+        var fragment = fragmentIndex >= 0 ? dataSource[fragmentIndex..] : string.Empty;
+        var queryIndex = beforeFragment.IndexOf('?', StringComparison.Ordinal);
+        var pathPart = queryIndex >= 0 ? beforeFragment[5..queryIndex] : beforeFragment[5..];
+
+        if (string.Equals(pathPart, ":memory:", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (queryIndex < 0)
+        {
+            builder.Mode = SqliteOpenMode.ReadWrite;
+            return;
+        }
+
+        var query = beforeFragment[(queryIndex + 1)..];
+        var parts = query.Split('&');
+        var rewritten = false;
+
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (string.Equals(parts[i], "mode=memory", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (string.Equals(parts[i], "mode=rwc", StringComparison.OrdinalIgnoreCase))
+            {
+                // SQLite rejects URI mode=rwc unless SQLITE_OPEN_CREATE is set, so downgrade both to rw.
+                parts[i] = "mode=rw";
+                rewritten = true;
+            }
+        }
+
+        if (rewritten)
+        {
+            builder.DataSource = string.Concat(beforeFragment[..(queryIndex + 1)], string.Join('&', parts), fragment);
+        }
+
+        builder.Mode = SqliteOpenMode.ReadWrite;
     }
 }
 

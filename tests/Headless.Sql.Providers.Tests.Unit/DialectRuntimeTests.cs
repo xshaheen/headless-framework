@@ -410,17 +410,17 @@ public sealed class DialectRuntimeTests : TestBase
             .Invoking(() => new NpgsqlConnectionFactory(connectionString!))
             .Should()
             .Throw<ArgumentException>()
-            .WithParameterName("connectionString");
+            .WithParameterName(nameof(connectionString));
         FluentActions
             .Invoking(() => new SqlServerConnectionFactory(connectionString!))
             .Should()
             .Throw<ArgumentException>()
-            .WithParameterName("connectionString");
+            .WithParameterName(nameof(connectionString));
         FluentActions
             .Invoking(() => new SqliteConnectionFactory(connectionString!))
             .Should()
             .Throw<ArgumentException>()
-            .WithParameterName("connectionString");
+            .WithParameterName(nameof(connectionString));
     }
 
     [Fact]

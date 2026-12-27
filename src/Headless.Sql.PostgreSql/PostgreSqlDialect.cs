@@ -545,7 +545,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
 
         foreach (var row in rows)
         {
-            if (row.Count != elementTypes.Count || row.Any(static value => value is null))
+            if (row is null || row.Count != elementTypes.Count || row.Any(static value => value is null))
             {
                 throw new ArgumentException("Every tuple row needs one non-null value per element type.", nameof(rows));
             }
