@@ -69,6 +69,7 @@ internal sealed class FileSystemBlobStorage : IBlobStorage, IStorageJsonOptionsS
     )
     {
         Argument.IsNotNull(content);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var (container, key, fullPath) = _ResolveLocation(location);
         var containerDirectory = _ContainerDirectory(container);
@@ -419,6 +420,8 @@ internal sealed class FileSystemBlobStorage : IBlobStorage, IStorageJsonOptionsS
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (_, _, sourceFullPath) = _ResolveLocation(source);
         var (_, _, destinationFullPath) = _ResolveLocation(destination);
 
@@ -549,6 +552,8 @@ internal sealed class FileSystemBlobStorage : IBlobStorage, IStorageJsonOptionsS
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // H2 fold: resolve through the single seam (which re-checks the resolved full path for traversal) before
         // touching disk, so a name like "../../etc/passwd" is rejected instead of leaking existence/size/timestamps.
         var (_, key, fullPath) = _ResolveLocation(location);
@@ -576,6 +581,7 @@ internal sealed class FileSystemBlobStorage : IBlobStorage, IStorageJsonOptionsS
     public async ValueTask<BlobPage> ListAsync(BlobQuery query, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(query);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var (container, prefix) = BlobLocationResolver.ResolveQuery(query, _normalizer);
         var containerDirectory = _ContainerDirectory(container);

@@ -46,6 +46,6 @@ internal sealed class AzureStorageOptionsValidator : AbstractValidator<AzureStor
     {
         RuleFor(x => x.ContainerPublicAccessType).IsInEnum();
         RuleFor(x => x.MaxBulkParallelism).GreaterThan(0);
-        RuleFor(x => x.HealthCheckContainerName).NotEmpty().When(x => x.HealthCheckContainerName is not null);
+        RuleFor(x => x.HealthCheckContainerName).MustBeValidOptionalContainerName(new AzureBlobNamingNormalizer());
     }
 }

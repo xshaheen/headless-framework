@@ -51,7 +51,7 @@ internal sealed class TenantBlobScopingOptionsValidator : AbstractValidator<Tena
         RuleFor(x => x.ContainerPrefix)
             .NotNull()
             .MaximumLength(TenantBlobScope.MaxContainerNameLength - 1)
-            .Matches("^[a-z0-9-]*$")
+            .Matches(@"^[a-z0-9-]*\z")
             .WithMessage("ContainerPrefix may contain only lowercase letters, digits, and hyphens.");
 
         RuleForEach(x => x.UnscopedStores).NotEmpty();
