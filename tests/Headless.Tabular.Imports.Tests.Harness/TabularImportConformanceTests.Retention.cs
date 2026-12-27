@@ -68,6 +68,10 @@ public abstract partial class TabularImportConformanceTests<TFixture>
         var inspector = sp.GetRequiredService<ITabularImportInspector>();
         var retention = sp.GetRequiredService<ITabularImportRetention>();
         var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+
+        // Clear any aged terminal runs left by sibling tests sharing the relational fixture database.
+        while ((await retention.PurgeAsync(AbortToken)).HasMore) { }
+
         var tenantId = $"ret-{Guid.NewGuid():N}";
         using var __ = currentTenant.Change(tenantId);
 
@@ -178,6 +182,10 @@ public abstract partial class TabularImportConformanceTests<TFixture>
         var inspector = sp.GetRequiredService<ITabularImportInspector>();
         var retention = sp.GetRequiredService<ITabularImportRetention>();
         var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+
+        // Clear any aged terminal runs left by sibling tests sharing the relational fixture database.
+        while ((await retention.PurgeAsync(AbortToken)).HasMore) { }
+
         var tenantA = $"tenant-a-{Guid.NewGuid():N}";
         var tenantB = $"tenant-b-{Guid.NewGuid():N}";
 

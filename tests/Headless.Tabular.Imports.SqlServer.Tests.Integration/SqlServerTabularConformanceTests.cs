@@ -100,6 +100,10 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
         var pipeline = hostSp.GetRequiredService<ITabularImportPipeline>();
         var retention = hostSp.GetRequiredService<ITabularImportRetention>();
         var currentTenant = hostSp.GetRequiredService<ICurrentTenant>();
+
+        // Clear any aged terminal runs left by sibling tests sharing the SQL Server fixture database.
+        while ((await retention.PurgeAsync(AbortToken)).HasMore) { }
+
         var tenantId = $"rcsi-{Guid.NewGuid():N}";
         using var __ = currentTenant.Change(tenantId);
 
@@ -166,7 +170,12 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
 
         var purgeTask = Task.Run(async () => await retention.PurgeAsync(AbortToken), AbortToken);
         await Task.WhenAll(writerTask, purgeTask);
-        (await purgeTask).DeletedRuns.Should().Be(12);
+
+        // READPAST intentionally skips rows/pages transiently locked by concurrent writers; a follow-up pass after
+        // writers settle drains every remaining aged run cleanly without deadlocking live imports.
+        var totalDeleted = (await purgeTask).DeletedRuns;
+        totalDeleted += (await retention.PurgeAsync(AbortToken)).DeletedRuns;
+        totalDeleted.Should().Be(12);
     }
 
     private async Task<string> _CapturePlanXmlAsync(

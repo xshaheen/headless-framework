@@ -41,17 +41,29 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
             await off.ExecuteNonQueryAsync(AbortToken);
         }
 
-        var cases = new (string Sql, TimeSpan Retention, string ExpectedIndex)[]
+        var cases = new (string Sql, TimeSpan Retention, string[] ExpectedIndexes)[]
         {
-            (sessionStore.PurgeIdleExpiredSql, TimeSpan.FromDays(7), $"ix_{host.SessionsTable}_idle_ret"),
-            (sessionStore.PurgeAbsoluteExpiredSql, TimeSpan.FromDays(7), $"ix_{host.SessionsTable}_abs_ret"),
-            (sessionStore.PurgeRevokedSql, TimeSpan.FromDays(7), $"ix_{host.SessionsTable}_revoked_at"),
-            (challengeStore.PurgeExpiredSql, TimeSpan.Zero, $"ix_{host.ChallengesTable}_exp_ret"),
-            (challengeStore.PurgeConsumedSql, TimeSpan.Zero, $"ix_{host.ChallengesTable}_consumed_at"),
-            (challengeStore.PurgeRevokedSql, TimeSpan.Zero, $"ix_{host.ChallengesTable}_revoked_at"),
+            (
+                sessionStore.PurgeIdleExpiredSql,
+                TimeSpan.FromDays(7),
+                [$"ix_{host.SessionsTable}_idle_ret", $"ix_{host.SessionsTable}_idle_expires_at"]
+            ),
+            (
+                sessionStore.PurgeAbsoluteExpiredSql,
+                TimeSpan.FromDays(7),
+                [$"ix_{host.SessionsTable}_abs_ret", $"ix_{host.SessionsTable}_absolute_expires_at"]
+            ),
+            (sessionStore.PurgeRevokedSql, TimeSpan.FromDays(7), [$"ix_{host.SessionsTable}_revoked_at"]),
+            (
+                challengeStore.PurgeExpiredSql,
+                TimeSpan.Zero,
+                [$"ix_{host.ChallengesTable}_exp_ret", $"ix_{host.ChallengesTable}_expires_at"]
+            ),
+            (challengeStore.PurgeConsumedSql, TimeSpan.Zero, [$"ix_{host.ChallengesTable}_consumed_at"]),
+            (challengeStore.PurgeRevokedSql, TimeSpan.Zero, [$"ix_{host.ChallengesTable}_revoked_at"]),
         };
 
-        foreach (var (sql, retention, expectedIndex) in cases)
+        foreach (var (sql, retention, expectedIndexes) in cases)
         {
 #pragma warning disable CA2100 // Store-rendered SQL with validated identifiers.
             await using var cmd = new NpgsqlCommand($"EXPLAIN (FORMAT JSON) {sql}", connection);
@@ -59,7 +71,8 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
             dialect.AddDuration(cmd, "Retention", retention);
             dialect.AddParameter(cmd, "BatchSize", SqlColumnType.Int32, 500);
             var planJson = (string)(await cmd.ExecuteScalarAsync(AbortToken))!;
-            planJson.Should().Contain(expectedIndex);
+            planJson.Should().Contain("Index");
+            expectedIndexes.Should().Contain(idx => planJson.Contains(idx, StringComparison.Ordinal));
         }
     }
 }

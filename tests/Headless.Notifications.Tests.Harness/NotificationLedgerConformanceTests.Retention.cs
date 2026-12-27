@@ -69,6 +69,10 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
 
         var store = provider.GetRequiredService<INotificationLedgerStore>();
         var retention = provider.GetRequiredService<INotificationLedgerRetention>();
+
+        // Clear any aged terminal rows left by sibling tests sharing the relational fixture database.
+        while ((await retention.PurgeAsync(AbortToken)).HasMore) { }
+
         var tenantId = $"t-ret-{Guid.NewGuid():N}";
         var eventId = $"evt-ret-{Guid.NewGuid():N}";
 
@@ -181,11 +185,13 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
             liveTokens.Add(token);
         }
 
+        var agedIds = new List<Guid>(30);
         for (var i = 0; i < 30; i++)
         {
             var key = _Key(tenantId, eventId, NotificationChannels.Email, "user", $"aged-{i}");
             var id = await _InsertWithStatusAsync(store, key, NotificationSendStatus.Denied, token: null);
             await Fixture.ShiftUpdatedAtIntoPastAsync(id, TimeSpan.FromDays(14), AbortToken);
+            agedIds.Add(id);
         }
 
         var callbackTask = Task.Run(
@@ -212,7 +218,17 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
         var purgeTask = retention.PurgeAsync(AbortToken).AsTask();
         await Task.WhenAll(callbackTask, purgeTask);
 
-        (await purgeTask).DeletedCount.Should().BeGreaterThanOrEqualTo(30);
+        // READPAST intentionally skips rows/pages transiently locked by concurrent callbacks; a follow-up pass after
+        // callbacks settle must drain every remaining aged row without deadlocking or blocking callbacks.
+        var totalDeleted = (await purgeTask).DeletedCount;
+        var followUp = await retention.PurgeAsync(AbortToken);
+        totalDeleted += followUp.DeletedCount;
+
+        totalDeleted.Should().BeGreaterThanOrEqualTo(30);
+        foreach (var id in agedIds)
+        {
+            (await store.GetByIdAsync(id, AbortToken)).Should().BeNull();
+        }
     }
 
     private async Task<Guid> _InsertWithStatusAsync(
