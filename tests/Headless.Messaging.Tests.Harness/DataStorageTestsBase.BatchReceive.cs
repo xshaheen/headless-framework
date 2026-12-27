@@ -246,7 +246,7 @@ public abstract partial class DataStorageTestsBase
         NodeMembership.SetIdentity("bulk-stale-settled-owner-b");
         for (var i = 0; i < 3; i++)
         {
-            await _FinishAsync(storage, _CopyLease(rows[i]));
+            await _FinishAsync(storage, rows[i]);
         }
 
         // when: owner A calls each bulk operation with its stale generation copy vs its own settled copy
