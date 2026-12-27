@@ -13,4 +13,8 @@ public class TooManyRequestsException(
     TooManyRequestsError error,
     string? message = null,
     Exception? innerException = null
-) : ErrorException(error, message, innerException);
+) : ErrorException(error, message, innerException)
+{
+    /// <summary>How long the caller must wait before the budget reopens, from the thrown <see cref="TooManyRequestsError"/>.</summary>
+    public TimeSpan RetryAfter => ((TooManyRequestsError)Error).RetryAfter;
+}

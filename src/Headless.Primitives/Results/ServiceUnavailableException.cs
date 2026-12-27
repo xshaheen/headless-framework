@@ -17,4 +17,11 @@ public class ServiceUnavailableException(
     ServiceUnavailableError error,
     string? message = null,
     Exception? innerException = null
-) : ErrorException(error, message, innerException);
+) : ErrorException(error, message, innerException)
+{
+    /// <summary>
+    /// How long to wait before a retry, from the thrown <see cref="ServiceUnavailableError"/>, or <see langword="null"/>
+    /// when it is not known.
+    /// </summary>
+    public TimeSpan? RetryAfter => ((ServiceUnavailableError)Error).RetryAfter;
+}

@@ -13,4 +13,8 @@ namespace Headless.Primitives;
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 [PublicAPI]
 public class ValidationFailedException(ValidationError error, string? message = null, Exception? innerException = null)
-    : ErrorException(error, message, innerException);
+    : ErrorException(error, message, innerException)
+{
+    /// <summary>The descriptors of each field that broke a rule, by field name, from the thrown <see cref="ValidationError"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> Errors => ((ValidationError)Error).Errors;
+}
