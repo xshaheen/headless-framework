@@ -70,6 +70,8 @@ internal sealed class BatchSubscribeExecutor(
 
     private readonly IMessageClaimCheck? _claimCheck = provider.GetService<IMessageClaimCheck>();
 
+    private readonly IConsumeContextAccessor? _consumeContextAccessor = provider.GetService<IConsumeContextAccessor>();
+
     private readonly IConsumeBatchMiddlewarePipeline _pipeline = provider.GetService<IConsumeBatchMiddlewarePipeline>()
         ?? new ConsumeBatchMiddlewarePipeline(provider);
 
@@ -813,6 +815,15 @@ internal sealed class BatchSubscribeExecutor(
             ? _telemetry.ConsumeBatchStart(descriptor, rows, run.TenantId, run.Completion, messagingSystem)
             : null;
         var startedAt = timeProvider.GetTimestamp();
+        var previousTransactionalInboxUnit =
+            unitOfWork is not null && _consumeContextAccessor is not null
+                ? _consumeContextAccessor.HasActiveTransactionalInboxUnit
+                : (bool?)null;
+
+        if (previousTransactionalInboxUnit.HasValue)
+        {
+            _consumeContextAccessor!.HasActiveTransactionalInboxUnit = true;
+        }
 
         try
         {
@@ -842,6 +853,11 @@ internal sealed class BatchSubscribeExecutor(
         }
         finally
         {
+            if (previousTransactionalInboxUnit.HasValue)
+            {
+                _consumeContextAccessor!.HasActiveTransactionalInboxUnit = previousTransactionalInboxUnit.Value;
+            }
+
             // The pipeline seals the batch already; sealing here too keeps settlement safe from a pipeline that does not.
             batch.Seal();
         }
@@ -1270,7 +1286,13 @@ internal sealed class BatchSubscribeExecutor(
 
     private void _ReleaseProbe(MediumMessage row)
     {
-        circuitBreakerStateManager?.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(row), row.ProbeEpoch);
+        if (circuitBreakerStateManager is null)
+        {
+            return;
+        }
+
+        row.MarkProbeReleased();
+        circuitBreakerStateManager.ReleaseHalfOpenProbe(CircuitBreakerKeys.For(row), row.ProbeEpoch);
     }
 
     private void _ReleaseProbes(IEnumerable<MediumMessage> rows)

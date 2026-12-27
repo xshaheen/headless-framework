@@ -124,8 +124,10 @@ public sealed class ReplyListenerSupervisor : IAsyncDisposable
         Argument.IsNotNull(address);
         Argument.IsNotNull(isLive);
 
-        Address.Publish(address, isLive);
-        _OnReady(address);
+        if (Address.TryPublish(address, isLive))
+        {
+            _OnReady(address);
+        }
     }
 
     /// <summary>

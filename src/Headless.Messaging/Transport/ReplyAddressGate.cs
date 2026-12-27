@@ -53,15 +53,23 @@ public sealed class ReplyAddressGate
     /// </exception>
     public void Publish(string address, Func<bool> isLive)
     {
+        _ = TryPublish(address, isLive);
+    }
+
+    internal bool TryPublish(string address, Func<bool> isLive)
+    {
         Argument.IsNotNull(address);
         Argument.IsNotNull(isLive);
 
         lock (_lock)
         {
-            if (isLive())
+            if (_closed || !isLive())
             {
-                _address.TrySetResult(address);
+                return false;
             }
+
+            _address.TrySetResult(address);
+            return true;
         }
     }
 

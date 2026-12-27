@@ -2749,4 +2749,240 @@ public sealed class DispatcherTests : TestBase
             _stoppedCts.Dispose();
         }
     }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_retry_executor_throws()
+    {
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var services = new ServiceCollection();
+        services.AddSingleton(circuitBreaker);
+        await using var sp = services.BuildServiceProvider();
+
+        var (storage, _) = _CreateLeaseStorage();
+        var executor = Substitute.For<ISubscribeExecutor>();
+        executor
+            .ExecuteRetryAsync(default!, default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs<Task<OperateResult>>(_ =>
+                Task.FromException<OperateResult>(new InvalidOperationException("transient storage fault"))
+            );
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            executor: executor,
+            storage: storage,
+            serviceProvider: sp
+        );
+
+        var message = _CreateRetryMessage();
+        message.Origin.Headers[Headers.ConsumerIdentity] = "orders.worker";
+        message.ProbeEpoch = 7;
+
+        var abandonedHookCalled = false;
+        var dispatched = await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(
+            message,
+            onAbandonedBeforeExecution: () => abandonedHookCalled = true,
+            AbortToken
+        );
+
+        dispatched.Should().BeTrue();
+        await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
+
+        abandonedHookCalled.Should().BeFalse("execution started, so the pre-execution abandonment hook must not run");
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), 7);
+    }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_enqueue_to_execute_exits_on_cancellation_or_exception()
+    {
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var services = new ServiceCollection();
+        services.AddSingleton(circuitBreaker);
+        await using var sp = services.BuildServiceProvider();
+
+        var executor = Substitute.For<ISubscribeExecutor>();
+        executor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs<Task<OperateResult>>(_ =>
+                Task.FromException<OperateResult>(new InvalidOperationException("executor failed"))
+            );
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(executor: executor, serviceProvider: sp);
+
+        var cancelledMessage = _CreateTestMessage();
+        cancelledMessage.Origin.Headers[Headers.ConsumerIdentity] = "orders.worker";
+        cancelledMessage.ProbeEpoch = 11;
+        using var cancelledCts = new CancellationTokenSource();
+        await cancelledCts.CancelAsync();
+
+        await dispatcher.EnqueueToExecute(cancelledMessage, descriptor: null, cancelledCts.Token);
+
+        var faultedMessage = _CreateTestMessage();
+        faultedMessage.Origin.Headers[Headers.ConsumerIdentity] = "orders.worker";
+        faultedMessage.ProbeEpoch = 12;
+
+        await dispatcher.EnqueueToExecute(faultedMessage, descriptor: null, AbortToken);
+
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(cancelledMessage), 11);
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(faultedMessage), 12);
+    }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_first_dispatch_sequence_gate_is_cancelled()
+    {
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var services = new ServiceCollection();
+        services.AddSingleton(circuitBreaker);
+        await using var sp = services.BuildServiceProvider();
+
+        var gateEntered = _Tcs();
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .GetSequenceBlockAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                gateEntered.TrySetResult();
+                var ct = call.ArgAt<CancellationToken>(1);
+                var tcs = new TaskCompletionSource<SequenceBlock?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                ct.Register(static state => ((TaskCompletionSource<SequenceBlock?>)state!).TrySetCanceled(), tcs);
+                return new ValueTask<SequenceBlock?>(tcs.Task);
+            });
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage, serviceProvider: sp);
+
+        var message = _CreateTestMessage();
+        message.Origin.Headers[Headers.ConsumerIdentity] = "orders.sequential";
+        message.Origin.Headers[Headers.RoutingAffinityKey] = "order-99";
+        message.ProbeEpoch = 19;
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.created",
+            SubscriptionName = "orders.sequential",
+            ConsumerIdentity = "orders.sequential",
+            Sequential = true,
+            Concurrency = 1,
+        };
+
+        await dispatcher.EnqueueToExecute(message, descriptor, AbortToken);
+        await gateEntered.Task.Bounded();
+
+        await dispatcher.DisposeAsync(TimeSpan.FromSeconds(2), AbortToken);
+
+        circuitBreaker.Received(1).ReleaseHalfOpenProbe(CircuitBreakerKeys.For(message), 19);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_release_another_deliverys_half_open_probe_after_executor_already_released_its_own(
+        bool viaRetryQueue
+    )
+    {
+        // given: a real CircuitBreakerStateManager in HalfOpen state and a real SubscribeExecutor
+        var clock = new FakeTimeProvider(_FixedNow);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, clock);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.Options.CircuitBreaker.FailureThreshold = 1;
+            setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromSeconds(5);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var circuitBreaker = sp.GetRequiredService<ICircuitBreakerStateManager>();
+        var realExecutor = sp.GetRequiredService<ISubscribeExecutor>();
+        var (storage, _) = _CreateLeaseStorage();
+
+        var message = _CreateRetryMessage();
+        message.Origin.Headers[Headers.MessageName] = "orders.created";
+        message.Origin.Headers[Headers.ConsumerIdentity] = "orders.worker";
+        var circuitKey = CircuitBreakerKeys.For(message);
+
+        await circuitBreaker.ReportFailureAsync(
+            circuitKey,
+            admissionEpoch: 0,
+            new TimeoutException("transient"),
+            AbortToken
+        );
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        var firstProbeEpoch = circuitBreaker.TryAcquireHalfOpenProbe(circuitKey);
+        firstProbeEpoch.Should().NotBeNull("the circuit should be HalfOpen and grant the first probe");
+        message.ProbeEpoch = firstProbeEpoch!.Value;
+
+        // Intercept after the real SubscribeExecutor exits (its finally releases probe 1) and immediately acquire
+        // probe 2 on the same HalfOpen epoch before returning control to Dispatcher's own finally.
+        long? secondProbeEpoch = null;
+        var wrapperExecutor = Substitute.For<ISubscribeExecutor>();
+        wrapperExecutor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
+            {
+                try
+                {
+                    return await realExecutor
+                        .ExecuteAsync(
+                            call.ArgAt<MediumMessage>(0),
+                            call.ArgAt<IServiceProvider>(1),
+                            call.ArgAt<ConsumerExecutorDescriptor?>(2),
+                            call.ArgAt<CancellationToken>(3)
+                        )
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    secondProbeEpoch = circuitBreaker.TryAcquireHalfOpenProbe(circuitKey);
+                }
+            });
+        wrapperExecutor
+            .ExecuteRetryAsync(default!, default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
+            {
+                try
+                {
+                    return await realExecutor
+                        .ExecuteRetryAsync(
+                            call.ArgAt<MediumMessage>(0),
+                            call.ArgAt<IServiceProvider>(1),
+                            call.ArgAt<RetryExecutionState>(2),
+                            call.ArgAt<ConsumerExecutorDescriptor?>(3),
+                            call.ArgAt<CancellationToken>(4)
+                        )
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    secondProbeEpoch = circuitBreaker.TryAcquireHalfOpenProbe(circuitKey);
+                }
+            });
+
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            executor: wrapperExecutor,
+            storage: storage,
+            timeProvider: clock,
+            serviceProvider: sp
+        );
+
+        // when
+        if (viaRetryQueue)
+        {
+            (await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken)).Should().BeTrue();
+            await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
+        }
+        else
+        {
+            await dispatcher.EnqueueToExecute(message, descriptor: null, AbortToken);
+        }
+
+        // then: Dispatcher must not release again on the same HalfOpen epoch and clobber delivery 2's probe
+        secondProbeEpoch.Should().Be(firstProbeEpoch, "probe 2 was acquired in the same HalfOpen epoch");
+        circuitBreaker
+            .HoldsHalfOpenProbe(circuitKey, secondProbeEpoch!.Value)
+            .Should()
+            .BeTrue("Dispatcher must not double-release a probe already released by the executor");
+    }
 }

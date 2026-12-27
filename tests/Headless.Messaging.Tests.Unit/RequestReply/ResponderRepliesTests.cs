@@ -117,6 +117,27 @@ public sealed class ResponderRepliesTests : TestBase
         _SingleFault(host).Code.Should().Be(RequestFaultCodes.ResponseNotSent);
     }
 
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(OperationCanceledException))]
+    public async Task should_not_send_a_response_not_sent_fault_when_transport_throws_timeout_or_unlinked_cancellation(
+        Type transportExceptionType
+    )
+    {
+        // given — the transport SDK throws its own TimeoutException or unlinked OCE while sendTimeout has not fired
+        await using var host = ResponderExecutorHost.Create();
+        host.Replies.FailWith = (Exception)Activator.CreateInstance(transportExceptionType, "transport timed out")!;
+        host.Replies.FailOnlyStatus = ReplyProtocol.StatusOk;
+        var request = host.Request(TimeSpan.FromSeconds(30)).Origin;
+
+        // when
+        await _Replies(host)
+            .SendResponseAsync(request, new PriceQuote(1), typeof(PriceQuote), responseHeaders: null, default);
+
+        // then — outcome at the broker is ambiguous, so no ResponseNotSent fault may race the in-flight reply
+        host.Replies.Sent.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_not_send_a_fault_after_a_response_whose_reply_address_was_refused()
     {

@@ -105,6 +105,27 @@ public sealed class ReplySenderTests : TestBase
         sent.Should().Be(ReplySendOutcome.Failed);
     }
 
+    [Theory]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(OperationCanceledException))]
+    public async Task should_report_timed_out_when_transport_throws_timeout_or_unlinked_cancellation(
+        Type transportExceptionType
+    )
+    {
+        // given — transport SDK times out or cancels internally while the caller's token is still live
+        var transport = Substitute.For<IReplyTransport>();
+        transport.IsReplyAddress(_ValidAddress).Returns(true);
+        var failure = (Exception)Activator.CreateInstance(transportExceptionType, "transport timed out")!;
+        transport.SendAsync(default!, default, AbortToken).ReturnsForAnyArgs(_ => ValueTask.FromException(failure));
+        var sender = new ReplySender(transport, NullLogger<ReplySender>.Instance);
+
+        // when
+        var sent = await sender.SendAsync(_ValidAddress, _Reply(), AbortToken);
+
+        // then
+        sent.Should().Be(ReplySendOutcome.TimedOut);
+    }
+
     private static ScopedCounterTagRecorder _RecordDrops() =>
         new(MessagingMetrics.RequestReplyDroppedRepliesName, MessagingMetrics.TagRequestReplyDropReason);
 

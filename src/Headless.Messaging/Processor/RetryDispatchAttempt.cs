@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Headless.Fencing;
 using Headless.Messaging.Persistence;
 
@@ -123,21 +124,22 @@ internal sealed class RetryDispatchAttempt
             identities.Add(attempt.Identity);
         }
 
+        List<Exception>? exceptions = null;
         try
         {
             foreach (var (storage, batch) in batches)
             {
                 if (batch.Published.Count > 0)
                 {
-                    _ = await storage
-                        .ReleasePublishedLeasesAsync(batch.Published, CancellationToken.None)
+                    await releaseAsync(() =>
+                            storage.ReleasePublishedLeasesAsync(batch.Published, CancellationToken.None)
+                        )
                         .ConfigureAwait(false);
                 }
 
                 if (batch.Received.Count > 0)
                 {
-                    _ = await storage
-                        .ReleaseReceivedLeasesAsync(batch.Received, CancellationToken.None)
+                    await releaseAsync(() => storage.ReleaseReceivedLeasesAsync(batch.Received, CancellationToken.None))
                         .ConfigureAwait(false);
                 }
             }
@@ -149,6 +151,30 @@ internal sealed class RetryDispatchAttempt
             foreach (var attempt in abandoned)
             {
                 attempt._onAbandonedBeforeExecution?.Invoke();
+            }
+        }
+
+        if (exceptions is not null)
+        {
+            if (exceptions.Count == 1)
+            {
+                ExceptionDispatchInfo.Throw(exceptions[0]);
+            }
+
+            throw new AggregateException(exceptions);
+        }
+
+        async ValueTask releaseAsync(Func<ValueTask<int>> releaseCall)
+        {
+            try
+            {
+                _ = await releaseCall().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // One storage's outage must not abort lease release for healthy storages or the other direction.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                (exceptions ??= []).Add(ex);
             }
         }
     }
