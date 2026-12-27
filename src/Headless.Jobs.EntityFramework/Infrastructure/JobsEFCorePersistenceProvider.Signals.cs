@@ -3642,10 +3642,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             // Inline the enum state literal and use statement_timestamp() (STABLE) so PostgreSQL uses an Index Cond
             // bound on IX_JobSignalKeys_EarlyReplyExpiresAt instead of scanning future-only rows.
+            // The rows are locked in a WITH query, which must run once; MATERIALIZED says so. In an IN subquery a nested
+            // loop can run the LIMIT again for each outer row; each run skips what this statement already deleted and
+            // takes another row.
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             cmd.CommandText = $"""
-                DELETE FROM {m.Table}
-                WHERE ctid IN (
+                WITH doomed AS MATERIALIZED (
                     SELECT ctid
                     FROM {m.Table}
                     WHERE {m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
@@ -3656,6 +3658,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     LIMIT @batchSize
                     FOR UPDATE SKIP LOCKED
                 )
+                DELETE FROM {m.Table} AS target
+                USING doomed
+                WHERE target.ctid = doomed.ctid
                 RETURNING {m.SignalName}, {m.Occurrence}, {m.TenantId}, {m.PayloadVersion}, {m.ReceivedAt};
                 """;
 #pragma warning restore CA2100
@@ -3690,8 +3695,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             cmd.CommandText = $"""
-                DELETE FROM {m.Table}
-                WHERE ctid IN (
+                WITH doomed AS MATERIALIZED (
                     SELECT ctid
                     FROM {m.Table}
                     WHERE {m.OwnerJobId} IS NULL
@@ -3701,7 +3705,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ORDER BY {m.TombstoneExpiresAt}
                     LIMIT @batchSize
                     FOR UPDATE SKIP LOCKED
-                );
+                )
+                DELETE FROM {m.Table} AS target
+                USING doomed
+                WHERE target.ctid = doomed.ctid;
                 """;
 #pragma warning restore CA2100
             _AddParameter(cmd, "batchSize", maxBatchSize, DbType.Int32);
