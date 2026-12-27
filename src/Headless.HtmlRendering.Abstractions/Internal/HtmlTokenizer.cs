@@ -2,6 +2,7 @@
 
 using System.Collections.Frozen;
 using System.Net;
+using System.Text;
 
 namespace Headless.HtmlRendering.Internal;
 
@@ -25,6 +26,7 @@ internal static class HtmlTokenizer
     public static List<HtmlToken> Tokenize(string html)
     {
         var tokens = new List<HtmlToken>();
+        var foreignStack = new List<string>();
         var length = html.Length;
         var index = 0;
         var line = 1;
@@ -51,9 +53,10 @@ internal static class HtmlTokenizer
             var tokenLine = line;
 
             // HTML or MSO conditional comment: <!-- ... -->
+            // HTML5 also terminates abrupt-closing empty comments (<!--> and <!--->) and --!> comment closers.
             if (_StartsWithOrdinal(html, index, "<!--"))
             {
-                var commentEnd = html.IndexOf("-->", index + 4, StringComparison.Ordinal);
+                var (commentEnd, closerLength) = FindCommentEnd(html, index + 2, index + 4);
                 if (commentEnd < 0)
                 {
                     var content = html[(index + 4)..];
@@ -61,11 +64,11 @@ internal static class HtmlTokenizer
                     break;
                 }
 
-                var rawComment = html[index..(commentEnd + 3)];
-                var commentBody = html[(index + 4)..commentEnd];
+                var rawComment = html[index..(commentEnd + closerLength)];
+                var commentBody = commentEnd <= index + 4 ? string.Empty : html[(index + 4)..commentEnd];
                 tokens.Add(HtmlToken.Comment(commentBody, tokenLine));
                 line += _CountNewlines(rawComment);
-                index = commentEnd + 3;
+                index = commentEnd + closerLength;
                 continue;
             }
 
@@ -131,6 +134,18 @@ internal static class HtmlTokenizer
                     }
 
                     var tagName = html[nameStart..nameEnd].ToLowerInvariant();
+                    if (foreignStack.Count > 0)
+                    {
+                        for (var i = foreignStack.Count - 1; i >= 0; i--)
+                        {
+                            if (string.Equals(foreignStack[i], tagName, StringComparison.Ordinal))
+                            {
+                                foreignStack.RemoveRange(i, foreignStack.Count - i);
+                                break;
+                            }
+                        }
+                    }
+
                     var gtIndex = html.IndexOf('>', nameEnd, StringComparison.Ordinal);
                     if (gtIndex < 0)
                     {
@@ -249,9 +264,17 @@ internal static class HtmlTokenizer
                     }
                 }
 
-                var isVoid = selfClosing || VoidTags.Contains(tagName);
+                var isForeignRoot = tagName is "svg" or "math";
+                var inForeignContent = foreignStack.Count > 0;
+                // HTML5 ignores trailing '/>' on standard non-void elements; only void tags and foreign elements self-close.
+                var isVoid = VoidTags.Contains(tagName) || ((isForeignRoot || inForeignContent) && selfClosing);
                 tokens.Add(new HtmlToken(HtmlTokenKind.StartTag, tagName, isVoid, attributes, tokenLine));
                 index = cursor;
+
+                if (isForeignRoot && !isVoid)
+                {
+                    foreignStack.Add(tagName);
+                }
 
                 // Raw-text elements consume everything until their matching </tagName>
                 if (!isVoid && _RawTextTags.Contains(tagName))
@@ -373,9 +396,148 @@ internal static class HtmlTokenizer
             && text.AsSpan(index, prefix.Length).Equals(prefix.AsSpan(), StringComparison.Ordinal);
     }
 
+    internal static (int Index, int Length) FindCommentEnd(string html, int normalStart, int bangStart)
+    {
+        var normalEnd = html.IndexOf("-->", normalStart, StringComparison.Ordinal);
+        var bangEnd = bangStart <= html.Length ? html.IndexOf("--!>", bangStart, StringComparison.Ordinal) : -1;
+
+        if (normalEnd >= 0 && (bangEnd < 0 || normalEnd <= bangEnd))
+        {
+            return (normalEnd, 3);
+        }
+
+        if (bangEnd >= 0)
+        {
+            return (bangEnd, 4);
+        }
+
+        return (-1, 0);
+    }
+
     private static bool _IsTagNameStart(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z');
 
     private static bool _IsTagNameChar(char c) => _IsTagNameStart(c) || c is (>= '0' and <= '9') or '-' or ':' or '_';
+
+    internal static string DecodeHtmlAttributeValue(string raw)
+    {
+        if (!raw.Contains('&', StringComparison.Ordinal))
+        {
+            return raw;
+        }
+
+        var sb = new StringBuilder(raw.Length);
+        var i = 0;
+
+        while (i < raw.Length)
+        {
+            if (raw[i] != '&')
+            {
+                var relativeAmp = raw.AsSpan(i).IndexOf('&');
+                if (relativeAmp < 0)
+                {
+                    sb.Append(raw, i, raw.Length - i);
+                    break;
+                }
+
+                sb.Append(raw, i, relativeAmp);
+                i += relativeAmp;
+            }
+
+            // HTML5 named entities relevant to URL/control-char parsing that WebUtility.HtmlDecode (HTML 4) omits.
+            if (_StartsWithOrdinal(raw, i, "&colon;"))
+            {
+                sb.Append(':');
+                i += 7;
+                continue;
+            }
+
+            if (_StartsWithOrdinal(raw, i, "&Tab;"))
+            {
+                sb.Append('\t');
+                i += 5;
+                continue;
+            }
+
+            if (_StartsWithOrdinal(raw, i, "&NewLine;"))
+            {
+                sb.Append('\n');
+                i += 9;
+                continue;
+            }
+
+            // Numeric character references, including HTML5 semicolon-less forms (e.g. &#106avascript:).
+            if (i + 2 < raw.Length && raw[i + 1] == '#')
+            {
+                var isHex = raw[i + 2] is 'x' or 'X';
+                var digitsStart = isHex ? i + 3 : i + 2;
+                var cursor = digitsStart;
+
+                if (isHex)
+                {
+                    while (cursor < raw.Length && Uri.IsHexDigit(raw[cursor]))
+                    {
+                        cursor++;
+                    }
+                }
+                else
+                {
+                    while (cursor < raw.Length && raw[cursor] is >= '0' and <= '9')
+                    {
+                        cursor++;
+                    }
+                }
+
+                if (cursor > digitsStart)
+                {
+                    var digits = raw.AsSpan(digitsStart, cursor - digitsStart);
+                    var style = isHex ? NumberStyles.AllowHexSpecifier : NumberStyles.None;
+                    var codePoint = int.TryParse(digits, style, CultureInfo.InvariantCulture, out var parsed)
+                        ? parsed
+                        : -1;
+
+                    if (codePoint is >= 0 and <= 0xFFFF and not (>= 0xD800 and <= 0xDFFF))
+                    {
+                        sb.Append((char)codePoint);
+                    }
+                    else if (codePoint is > 0xFFFF and <= 0x10FFFF)
+                    {
+                        sb.Append(char.ConvertFromUtf32(codePoint));
+                    }
+                    else
+                    {
+                        sb.Append('\uFFFD');
+                    }
+
+                    if (cursor < raw.Length && raw[cursor] == ';')
+                    {
+                        cursor++;
+                    }
+
+                    i = cursor;
+                    continue;
+                }
+            }
+
+            // Single-pass decode of standard HTML4 named entities without double-decoding &amp;colon;.
+            var semi = i + 1;
+            while (semi < raw.Length && char.IsAsciiLetterOrDigit(raw[semi]) && semi - i <= 32)
+            {
+                semi++;
+            }
+
+            if (semi > i + 1 && semi < raw.Length && raw[semi] == ';')
+            {
+                sb.Append(WebUtility.HtmlDecode(raw[i..(semi + 1)]));
+                i = semi + 1;
+                continue;
+            }
+
+            sb.Append('&');
+            i++;
+        }
+
+        return sb.ToString();
+    }
 }
 
 internal enum HtmlTokenKind
@@ -389,7 +551,8 @@ internal enum HtmlTokenKind
 
 internal readonly record struct HtmlAttribute(string Name, string? RawValue, bool HasValue)
 {
-    public string DecodedValue => HasValue && RawValue is not null ? WebUtility.HtmlDecode(RawValue) : string.Empty;
+    public string DecodedValue =>
+        HasValue && RawValue is not null ? HtmlTokenizer.DecodeHtmlAttributeValue(RawValue) : string.Empty;
 }
 
 internal readonly record struct HtmlToken(

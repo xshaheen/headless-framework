@@ -243,4 +243,120 @@ public sealed class EmailCompatibilityValidatorTests : TestBase
         relaxed.IsCompatible.Should().BeTrue();
         relaxed.HasWarnings.Should().BeFalse();
     }
+
+    [Fact]
+    public void should_validate_style_content_even_when_opening_style_tag_has_trailing_slash()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html lang="en" dir="ltr">
+            <head><style/>body { display: flex; }</style></head>
+            <body><p>Hello</p></body>
+            </html>
+            """;
+
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.IsCompatible.Should().BeFalse();
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL009");
+    }
+
+    [Theory]
+    [InlineData("<!--><script>alert(1)</script>")]
+    [InlineData("<!---><script>alert(1)</script>")]
+    [InlineData("<!-- comment --!><script>alert(1)</script>")]
+    public void should_validate_elements_following_abrupt_closing_comments(string html)
+    {
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.IsCompatible.Should().BeFalse();
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL003");
+    }
+
+    [Theory]
+    [InlineData("<img src=\"data:image/svg+xml,<svg onload=alert(1)>\" alt=\"x\" />")]
+    [InlineData("<img src=\"data:image/svg+xml;base64,PHN2Zy8+\" alt=\"x\" />")]
+    public void should_flag_data_image_svg_uris_as_email005_error(string html)
+    {
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.IsCompatible.Should().BeFalse();
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL005");
+        report.Warnings.Should().NotContain(issue => issue.Code == "EMAIL008");
+    }
+
+    [Fact]
+    public void should_validate_css_with_nesting_quoted_braces_or_comments_and_data_uri_semicolons()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html lang="en" dir="ltr">
+            <head>
+                <style>
+                    .card {
+                        display: flex;
+                        .inner { color: red; }
+                        position: fixed;
+                    }
+                    .quoted {
+                        content: "}";
+                        display: grid;
+                    }
+                    .icon-\( { color: red; }
+                    .a\"b { color: blue; }
+                    .after-escaped {
+                        /* multi-line
+                           comment */
+                        display: inline-flex;
+                    }
+                </style>
+            </head>
+            <body>
+                <div style="content: '/*'; display: flex;">a</div>
+                <div style="content: 'var(--quoted)';">ignored</div>
+                <div style="background: url(data:image/png;base64,AAAA) var(--bg);">b</div>
+                <div style="background: url(data:image/png;base64,AAAA) hsl(0, 0%, 0%);">c</div>
+            </body>
+            </html>
+            """;
+
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report
+            .Errors.Where(issue => string.Equals(issue.Code, "EMAIL009", StringComparison.Ordinal))
+            .Should()
+            .HaveCount(5);
+        report.Errors.Should().Contain(issue => issue.Code == "EMAIL009" && issue.Line == 19);
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL010");
+        report.Warnings.Should().ContainSingle(issue => issue.Code == "EMAIL011");
+    }
+
+    [Theory]
+    [InlineData("<div style=\"display: block flex\">x</div>")]
+    [InlineData("<div style=\"display: inline flex\">x</div>")]
+    [InlineData("<div style=\"display: block grid\">x</div>")]
+    [InlineData("<div style=\"display: inline grid !important\">x</div>")]
+    [InlineData("<style>.box { display: block flex; }</style>")]
+    public void should_flag_multi_keyword_display_flex_and_grid_values(string html)
+    {
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.IsCompatible.Should().BeFalse();
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL009");
+    }
+
+    [Theory]
+    [InlineData("<a href=\"javascript&colon;alert(1)\">Click</a>")]
+    [InlineData("<a href=\"java&Tab;script:alert(1)\">Click</a>")]
+    [InlineData("<a href=\"java&NewLine;script:alert(1)\">Click</a>")]
+    [InlineData("<a href=\"&#106avascript:alert(1)\">Click</a>")]
+    [InlineData("<img src=\"javascript&colon;alert(1)\" alt=\"x\" />")]
+    [InlineData("<img src=\"data&colon;image/svg+xml,<svg/>\" alt=\"x\" />")]
+    public void should_flag_unsafe_url_schemes_obfuscated_with_html5_entities_or_semicolonless_refs(string html)
+    {
+        var report = EmailCompatibilityValidator.Validate(html);
+
+        report.IsCompatible.Should().BeFalse();
+        report.Errors.Should().ContainSingle(issue => issue.Code == "EMAIL005");
+    }
 }

@@ -110,8 +110,17 @@ public sealed partial class EmailButton : HtmlComponentBase
 
     private string ResolvedHref => HtmlRenderingGuards.ValidateHref(Href, nameof(Href));
 
-    private string? ResolvedAlign =>
-        FullWidth ? "center" : HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
+    private string? ResolvedAlign
+    {
+        get
+        {
+            var validated = HtmlRenderingGuards.ValidateEmailAlign(Align, ResolvedDirection, nameof(Align));
+            return FullWidth ? "center" : validated;
+        }
+    }
+
+    private string CellStyle =>
+        "padding:0;" + HtmlRenderingGuards.FormatDirectionAndAlignCss(ResolvedDirection, ResolvedAlign);
 
     private int ResolvedPaddingVerticalPx => Argument.IsInclusiveBetween(PaddingVerticalPx, 0, _MaxButtonPaddingPx);
 
@@ -204,7 +213,7 @@ public sealed partial class EmailButton : HtmlComponentBase
     }
 
     // Outlook rejects mso-font-width values >= 500% (10 px per hair space), so horizontal padding is split across
-    // ceil(paddingPx / 10) &#8202; hair spaces in O(1).
+    // floor(paddingPx / 10) + 1 &#8202; hair spaces in O(1) to keep the percentage strictly below 500%.
     private static (string FontWidthPercent, int SpaceCount) _ComputeMsoFontWidthAndSpaces(int paddingPx)
     {
         if (paddingPx <= 0)
@@ -212,7 +221,7 @@ public sealed partial class EmailButton : HtmlComponentBase
             return ("0", 0);
         }
 
-        var spaceCount = (paddingPx + _MaxPxPerMsoHairSpace - 1) / _MaxPxPerMsoHairSpace;
+        var spaceCount = (paddingPx / _MaxPxPerMsoHairSpace) + 1;
         var percent = Math.Round((double)paddingPx / spaceCount / 2.0 * 100.0, 2, MidpointRounding.AwayFromZero);
         return (percent.ToString("0.##", CultureInfo.InvariantCulture), spaceCount);
     }
