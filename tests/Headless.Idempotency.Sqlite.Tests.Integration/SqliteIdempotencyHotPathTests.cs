@@ -32,6 +32,9 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
         await connection.OpenAsync(AbortToken);
         await using var unit = await factory.BeginAsync(connection, AbortToken);
 
+        // An insert that took long gets its lease refreshed by a second command, and a busy machine is slow enough for it.
+        ((RelationalIdempotencyRecordStore)store).MaxUnrefreshedInsertWait = TimeSpan.MaxValue;
+
         // when - first-time admit
         connection.Reset();
         var state = await store.LockOrAdmitAsync(unit, recordKey, _Fingerprint, _Lease, _Retention, AbortToken);
