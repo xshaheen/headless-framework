@@ -13,7 +13,7 @@ describe('stream client', () => {
   const tabs: StreamClient[] = []
 
   function openTab(
-    onSignedOut?: (reason: 'signed-out' | 'session-ended') => void,
+    onSignedOut?: (reason: 'signed-out' | 'session-ended' | 'forbidden') => void,
     scope = 'headless-dashboard:/headless:mona',
     // `null` leaves the client its own probe, which fetches the endpoint.
     probe: ((url: string) => Promise<number>) | null = async () => probeStatus,
@@ -372,5 +372,82 @@ describe('stream client', () => {
 
     expect(sources.opened).toHaveLength(2)
     expect(sources.open).toHaveLength(1)
+  })
+
+  it('replays subscribed, module.stale, and node.stale to a late-joining follower when topics do not change', async () => {
+    const leader = openTab()
+    leader.subscribe(['messaging.received@node-b'])
+    await vi.advanceTimersByTimeAsync(300)
+
+    const liveSource = sources.open[0]!
+    liveSource.emit('subscribed', { topics: ['messaging.received@node-b'] }, 'e1:1')
+    liveSource.emit('module.stale', { module: 'messaging', stale: true, unavailable: ['outbox-2'] }, 'e1:2')
+    liveSource.emit('node.stale', { module: 'messaging', node: 'node-b', stale: true }, 'e1:3')
+
+    // Simulate the leader advancing to e1:50 before a brand-new follower joins with no live events yet.
+    liveSource.emit('heartbeat', {}, 'e1:50')
+
+    const follower = openTab()
+    const seen: string[] = []
+    follower.on('subscribed', (event) => seen.push(`subscribed:${event.topics.join(',')}`))
+    follower.on('module.stale', (event) => seen.push(`module.stale:${event.module}:${event.stale}:${(event.unavailable ?? []).join(',')}`))
+    follower.on('node.stale', (event) => seen.push(`node.stale:${event.module}:${event.node}:${event.stale}`))
+    follower.subscribe(['messaging.received@node-b'])
+
+    await vi.advanceTimersByTimeAsync(300)
+
+    // No redundant EventSource reopen, yet the late-joining follower received the full snapshot.
+    expect(sources.opened).toHaveLength(1)
+    expect(seen).toEqual([
+      'subscribed:messaging.received@node-b',
+      'module.stale:messaging:true:outbox-2',
+      'node.stale:messaging:node-b:true',
+    ])
+
+    // If the leader hands off immediately, the new follower resumes from e1:50 rather than missing events or regressing to e1:1.
+    leader.close()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sources.opened).toHaveLength(2)
+    expect(sources.opened[1]!.param('lastEventId')).toBe('e1:50')
+  })
+
+  it('does not let a topic change or grace expiry cancel an active retry timer or bypass the 401 probe', async () => {
+    const routes: string[] = []
+    const leader = openTab((reason) => routes.push(reason))
+    const drop = leader.subscribe(['diag.run'])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(sources.opened).toHaveLength(1)
+
+    probeStatus = 401
+    sources.open[0]!.readyState = 2
+    sources.open[0]!.emit('error', {})
+
+    // While retry back-off is armed, a topic change fires well before the 1 s retry timer.
+    drop()
+    leader.subscribe(['diag.node'])
+    await vi.advanceTimersByTimeAsync(300)
+
+    // Must not reopen early (bypassing backoff and cancelling the 401 probe).
+    expect(sources.opened).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(routes).toEqual(['session-ended'])
+    expect(sources.opened).toHaveLength(1)
+  })
+
+  it('stops retrying and notifies forbidden in every tab when the reconnect probe answers 403', async () => {
+    const routes: string[] = []
+    openTab((reason) => routes.push(`leader ${reason}`))
+    openTab((reason) => routes.push(`follower ${reason}`))
+    await vi.advanceTimersByTimeAsync(300)
+
+    probeStatus = 403
+    sources.open[0]!.readyState = 2
+    sources.open[0]!.emit('error', {})
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(routes.sort()).toEqual(['follower forbidden', 'leader forbidden'])
+    expect(sources.opened).toHaveLength(1)
+    expect(sources.open).toHaveLength(0)
   })
 })

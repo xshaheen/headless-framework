@@ -596,7 +596,9 @@ function SendsTable({
       rows={list.rows}
       hasMore={list.hasMore}
       isLoadingMore={list.isLoadingMore}
+      loadMoreError={list.loadMoreError}
       onLoadMore={list.loadMore}
+      onRetryLoadMore={list.retryLoadMore}
       emptyIcon={PublishedIcon}
       emptyTitle={isFiltered ? 'No sends match' : 'No notification sends yet'}
       emptyState={

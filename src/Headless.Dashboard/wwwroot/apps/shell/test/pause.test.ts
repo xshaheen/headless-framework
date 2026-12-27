@@ -4,9 +4,16 @@ import { maxHeld, pausable } from '../src/pause.ts'
 
 const change = (id: string) => ({ module: 'jobs', kind: 'run', id, topic: 'jobs.run', version: '1' })
 
+function subscribedStream() {
+  const stream = createFakeStream()
+  stream.subscribe(['jobs.run', 'messaging.received@node-b'])
+
+  return stream
+}
+
 describe('pause', () => {
   it('holds data changes while paused and replays them in arrival order on resume', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: string[] = []
     live.on('change', (data) => seen.push(`change ${data.id}`))
@@ -27,7 +34,7 @@ describe('pause', () => {
   })
 
   it('holds a node reset while paused and applies it on resume, in arrival order', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: string[] = []
     live.on('change', (data) => seen.push(`change ${data.id}`))
@@ -46,7 +53,7 @@ describe('pause', () => {
   })
 
   it('replays one reset instead of the held changes once a pause outlasts the cap, keeping the count exact', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: string[] = []
     live.on('change', (data) => seen.push(`change ${data.id}`))
@@ -69,7 +76,7 @@ describe('pause', () => {
   })
 
   it('passes a module going stale through while paused, since it is not data', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: boolean[] = []
     live.on('module.stale', (data) => seen.push(data.stale))
@@ -82,7 +89,7 @@ describe('pause', () => {
   })
 
   it('isolates a throwing handler during resume so remaining listeners, queued events, and pause notifications still run', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: string[] = []
     let pauseNotified = 0
@@ -111,7 +118,7 @@ describe('pause', () => {
   })
 
   it('preserves event order for synchronous arrivals and re-queues remaining events when a replayed handler pauses again', () => {
-    const stream = createFakeStream()
+    const stream = subscribedStream()
     const live = pausable(stream)
     const seen: string[] = []
 
@@ -131,7 +138,7 @@ describe('pause', () => {
     expect(seen).toEqual(['r1', 'r2', 'r3'])
 
     const seen2: string[] = []
-    const stream2 = createFakeStream()
+    const stream2 = subscribedStream()
     const live2 = pausable(stream2)
 
     live2.on('change', (data) => {

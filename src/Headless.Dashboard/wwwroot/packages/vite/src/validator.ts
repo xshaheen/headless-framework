@@ -1,5 +1,8 @@
 import {
   dashboardProducts,
+  moduleIdPattern,
+  reservedModuleIds,
+  sidebarIcons,
   stateRoles,
   type DashboardProduct,
   type DefinitionSidebarSection,
@@ -40,6 +43,10 @@ export function validateManifest(manifest: ModuleManifest, files: ReadonlySet<st
 
   if (!manifest.id) {
     errors.push('The manifest has no module id.')
+  } else if (!moduleIdPattern.test(manifest.id)) {
+    errors.push(`The module id '${manifest.id}' must be lowercase kebab-case (letters, digits, and single hyphens).`)
+  } else if ((reservedModuleIds as readonly string[]).includes(manifest.id)) {
+    errors.push(`The module id '${manifest.id}' is reserved by the dashboard shell.`)
   }
 
   if (!semver.test(manifest.sdkVersion)) {
@@ -70,6 +77,10 @@ export function validateManifest(manifest: ModuleManifest, files: ReadonlySet<st
   ]
 
   for (const { at, id } of items) {
+    if (!id.trim()) {
+      continue
+    }
+
     const first = seen.get(id)
 
     if (first) {
@@ -83,14 +94,36 @@ export function validateManifest(manifest: ModuleManifest, files: ReadonlySet<st
     section.entries.forEach((entry, index) => {
       const at = `sidebar[${sectionIndex}].entries[${index}]`
 
+      if (!entry.id.trim()) {
+        errors.push(`${at}.id must not be empty.`)
+      }
+
+      if (!entry.label.trim()) {
+        errors.push(`${at}.label must not be empty.`)
+      }
+
       if (!entry.icon === !entry.state) {
         errors.push(`${at} needs exactly one of icon or state.`)
+      }
+
+      if (entry.icon && !(sidebarIcons as readonly string[]).includes(entry.icon)) {
+        errors.push(`${at}.icon '${entry.icon}' is not one of ${sidebarIcons.join(', ')}.`)
       }
 
       if (entry.state && !(stateRoles as readonly string[]).includes(entry.state)) {
         errors.push(`${at}.state '${entry.state}' is not one of ${stateRoles.join(', ')}.`)
       }
     })
+  })
+
+  manifest.commands.forEach((command, index) => {
+    if (!command.id.trim()) {
+      errors.push(`commands[${index}].id must not be empty.`)
+    }
+
+    if (!command.label.trim()) {
+      errors.push(`commands[${index}].label must not be empty.`)
+    }
   })
 
   const paths = new Map<string, number>()

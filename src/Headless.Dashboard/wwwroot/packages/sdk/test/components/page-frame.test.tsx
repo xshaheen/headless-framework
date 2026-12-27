@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router'
@@ -294,5 +294,54 @@ describe('PageFrame', () => {
 
     expect(screen.queryByRole('dialog', { name: 'Run details' })).toBeNull()
     expect(document.activeElement).toBe(row)
+  })
+
+  it('wraps mobile modal focus past a trailing disabled input instead of letting Tab escape', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query }))
+    const user = userEvent.setup()
+
+    function ModalWithDisabledInput() {
+      const frame = usePageFrame({ viewId: 'jobs.failed', rows: failed })
+
+      return (
+        <PageFrame
+          frame={frame}
+          panel={
+            <DetailPanel label="Run details" name="billing.charge">
+              <button type="button">Action</button>
+              <input aria-label="Disabled field" disabled />
+            </DetailPanel>
+          }
+        >
+          <button type="button">Outside button</button>
+        </PageFrame>
+      )
+    }
+
+    const router = createMemoryRouter([{ path: '/', element: <ModalWithDisabledInput /> }], { initialEntries: ['/?open=r1'] })
+    render(<RouterProvider router={router} />)
+
+    const action = screen.getByRole('button', { name: 'Action' })
+    action.focus()
+    await user.tab()
+
+    expect(screen.getByRole('dialog', { name: 'Run details' }).contains(document.activeElement)).toBe(true)
+  })
+
+  it('stops resizing when a pointer drag is cancelled', () => {
+    const heights = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('hd-frame-list') ? 400 : this.classList.contains('hd-frame-panel') ? 340 : 0
+    })
+    renderFrame(failed, '/jobs/failed?open=r1')
+
+    const handle = screen.getByRole('separator', { name: 'Resize details' })
+    fireEvent.pointerDown(handle, { pointerId: 1, clientY: 400 })
+    fireEvent.pointerMove(handle, { pointerId: 1, clientY: 360 })
+    expect(handle.getAttribute('aria-valuenow')).toBe('380')
+
+    fireEvent.pointerCancel(handle, { pointerId: 1 })
+    fireEvent.pointerMove(handle, { pointerId: 1, clientY: 260 })
+    expect(handle.getAttribute('aria-valuenow')).toBe('380')
+    heights.mockRestore()
   })
 })

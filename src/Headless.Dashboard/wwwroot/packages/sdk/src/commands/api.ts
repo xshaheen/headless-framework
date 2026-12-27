@@ -10,7 +10,7 @@ export interface ArgumentProperty {
   enum?: readonly (string | number | boolean)[]
   minimum?: number
   maximum?: number
-  /** Counted in UTF-16 units by the form; applies to text and to JSON text. */
+  /** Counted in Unicode code points (runes) to match the server; applies to text and to JSON text. */
   maxLength?: number
   /** `date-time`: an instant the form reads in the display time zone and sends as UTC ISO 8601. */
   format?: 'date-time'

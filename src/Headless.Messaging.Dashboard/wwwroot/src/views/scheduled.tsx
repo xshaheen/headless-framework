@@ -16,6 +16,7 @@ import { FilterCombobox } from '@headless/dashboard-sdk/combobox'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
+import { useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { ScheduledIcon } from '@headless/dashboard-sdk/icons'
 import { nodeQuery } from '../messages.ts'
@@ -65,6 +66,7 @@ export default function ScheduledView() {
   const providers = useProviders()
   const contracts = useContracts()
   const consumers = useConsumers()
+  useTopics(node ? [`messaging.scheduled@${node}`] : [])
   useNodeReset()
   const page = Math.max(Number.parseInt(params.get('page') ?? '1', 10) || 1, 1)
   const scheduled = useQuery({

@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import { I18nProvider } from 'react-aria-components'
 import { SelectField } from '../components/form.tsx'
-import { createFormatters, isTimeZone, type Formatters } from './formatters.ts'
+import { createFormatters, type Formatters } from './formatters.ts'
 
 /** The dashboard ships in English; a translation sets another locale here without touching a view. */
 export const defaultLocale = 'en'
@@ -11,12 +11,22 @@ export const defaultTimeZone = 'UTC'
 
 const storageKey = 'headless-dashboard:time-zone'
 
+function canonicalTimeZone(value: string): string | undefined {
+  try {
+    const resolved = new Intl.DateTimeFormat(undefined, { timeZone: value }).resolvedOptions().timeZone
+
+    return resolved === 'Etc/UTC' ? defaultTimeZone : resolved
+  } catch {
+    return undefined
+  }
+}
+
 /** The display time zone this browser chose; UTC when it chose none, the stored zone is unknown, or storage fails. */
 export function readTimeZone(): string {
   try {
     const value = localStorage.getItem(storageKey)
 
-    return value && isTimeZone(value) ? value : defaultTimeZone
+    return value ? (canonicalTimeZone(value) ?? defaultTimeZone) : defaultTimeZone
   } catch {
     return defaultTimeZone
   }
@@ -65,14 +75,16 @@ export function LocaleProvider({ locale: requested = defaultLocale, children }: 
       timeZone,
       format: createFormatters(locale, timeZone),
       setTimeZone: (next) => {
-        if (!isTimeZone(next)) {
+        const canonical = canonicalTimeZone(next)
+
+        if (!canonical) {
           return
         }
 
-        setZone(next)
+        setZone(canonical)
 
         try {
-          localStorage.setItem(storageKey, next)
+          localStorage.setItem(storageKey, canonical)
         } catch {
           // The zone still applies to this page; it is only not remembered.
         }
@@ -116,6 +128,10 @@ function timeZoneOptions() {
 /** The account menu's display time zone choice: every time on the page follows it, and the browser remembers it. */
 export function TimeZoneField() {
   const { timeZone, setTimeZone } = useLocale()
+  const base = timeZoneOptions()
+  const options = base.some((option) => option.value === timeZone)
+    ? base
+    : [{ value: timeZone, label: timeZone.replaceAll('_', ' ') }, ...base]
 
-  return <SelectField label="Time zone" isRequired value={timeZone} options={timeZoneOptions()} onChange={setTimeZone} />
+  return <SelectField label="Time zone" isRequired value={timeZone} options={options} onChange={setTimeZone} />
 }

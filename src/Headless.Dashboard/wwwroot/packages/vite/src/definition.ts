@@ -18,6 +18,33 @@ export const stateRoles = ['sched', 'enq', 'proc', 'ok', 'fail', 'off'] as const
 
 export type StateRole = (typeof stateRoles)[number]
 
+/** The kebab-case module id pattern enforced by the server at startup (`HeadlessDashboardSetupBuilder`). */
+export const moduleIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+
+/** Shell-owned route segments that a module id may not reuse (`HeadlessDashboardSetupBuilder._ReservedModuleIds`). */
+export const reservedModuleIds = ['api', 'auth', 'm', 'needs-you', 'sign-in', 'shell', 'trace'] as const
+
+/** The icon keys the shell sidebar renders (`apps/shell/src/layout/product-sidebar.tsx`). */
+export const sidebarIcons = [
+  'dashboard',
+  'runs',
+  'recurring',
+  'function',
+  'server',
+  'lock',
+  'gauge',
+  'repeat',
+  'hash',
+  'mail',
+  'message',
+  'bell',
+  'activity',
+  'heart-pulse',
+  'nodes',
+] as const
+
+export type SidebarIcon = (typeof sidebarIcons)[number]
+
 export interface DefinitionSidebarEntry {
   id: string
   label: string
@@ -115,8 +142,20 @@ export function readModuleDefinition(source: string, fileName: string): ModuleDe
     throw new ModuleDefinitionError(`${fileName}: defineModule needs a product, one of ${quoted(dashboardProducts)}.`)
   }
 
+  const id = stringField(idNode, 'id', fileName)
+
+  if (!moduleIdPattern.test(id)) {
+    throw new ModuleDefinitionError(
+      `${fileName}: id '${id}' must be lowercase kebab-case (letters, digits, and single hyphens).`,
+    )
+  }
+
+  if ((reservedModuleIds as readonly string[]).includes(id)) {
+    throw new ModuleDefinitionError(`${fileName}: id '${id}' is reserved by the dashboard shell.`)
+  }
+
   return {
-    id: stringField(idNode, 'id', fileName),
+    id,
     product: oneOf(productNode, 'product', dashboardProducts, fileName),
     sidebar: arrayField(fields.get('sidebar'), 'sidebar', fileName, (section, at) => {
       const props = objectProperties(section, at, fileName, ['label', 'entries'])
@@ -153,8 +192,8 @@ export function readModuleDefinition(source: string, fileName: string): ModuleDe
       }
 
       return {
-        id: requiredString(props, 'id', at, fileName),
-        label: requiredString(props, 'label', at, fileName),
+        id: requiredNonEmptyString(props, 'id', at, fileName),
+        label: requiredNonEmptyString(props, 'label', at, fileName),
         ...optionalPermission(props, at, fileName),
       }
     }),
@@ -255,6 +294,16 @@ function requiredString(props: Map<string, Node>, name: string, at: string, file
   return stringField(node, `${at}.${name}`, fileName)
 }
 
+function requiredNonEmptyString(props: Map<string, Node>, name: string, at: string, fileName: string) {
+  const value = requiredString(props, name, at, fileName)
+
+  if (value.trim() === '') {
+    throw new ModuleDefinitionError(`${fileName}: ${at}.${name} must not be empty.`)
+  }
+
+  return value
+}
+
 function optionalPermission(props: Map<string, Node>, at: string, fileName: string): { requires?: Permission } {
   const node = props.get('requires')
 
@@ -301,10 +350,10 @@ function sidebarEntry(entry: Node, at: string, fileName: string): DefinitionSide
   }
 
   return {
-    id: requiredString(props, 'id', at, fileName),
-    label: requiredString(props, 'label', at, fileName),
+    id: requiredNonEmptyString(props, 'id', at, fileName),
+    label: requiredNonEmptyString(props, 'label', at, fileName),
     route: requiredString(props, 'route', at, fileName),
-    ...(icon ? { icon: stringField(icon, `${at}.icon`, fileName) } : {}),
+    ...(icon ? { icon: oneOf(icon, `${at}.icon`, sidebarIcons, fileName) } : {}),
     ...(state ? { state: oneOf(state, `${at}.state`, stateRoles, fileName) } : {}),
     ...(countKey ? { countKey: stringField(countKey, `${at}.countKey`, fileName) } : {}),
     ...optionalPermission(props, at, fileName),

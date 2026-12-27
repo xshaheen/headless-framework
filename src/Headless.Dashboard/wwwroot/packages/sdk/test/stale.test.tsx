@@ -65,6 +65,7 @@ describe('stale state', () => {
   it('keeps node staleness per node, and clears it on stale: false', async () => {
     const view = renderModule(diagnostics)
     await screen.findByText('Home')
+    view.stream.subscribe(['diag.run@node-b'])
 
     view.stream.push('node.stale', { module: 'diag', node: 'node-b', stale: true })
     await openHealth(view)
@@ -83,6 +84,7 @@ describe('stale state', () => {
   it('clears a node report on a new connection that no longer replays it', async () => {
     const view = renderModule(diagnostics, { path: 'health' })
     await screen.findByRole('main')
+    view.stream.subscribe(['diag.run@node-b'])
 
     view.stream.push('node.stale', { module: 'diag', node: 'node-b', stale: true })
     expect(await screen.findByText(nodeNotice('node-b'))).toBeTruthy()

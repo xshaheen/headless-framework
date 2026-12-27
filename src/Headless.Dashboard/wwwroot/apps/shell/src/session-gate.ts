@@ -1,4 +1,4 @@
-export type SessionEndReason = 'signed-out' | 'session-ended'
+export type SessionEndReason = 'signed-out' | 'session-ended' | 'forbidden'
 
 export interface ActiveOperationsHandle {
   count: number

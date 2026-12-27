@@ -222,4 +222,68 @@ describe('fetch results against newer stream changes', () => {
     await act(() => vi.runAllTimersAsync())
     expect(call).toBe(2)
   })
+
+  it('passes an AbortSignal to useDashboardList and useDashboardObject fetchers', async () => {
+    let listSignal: AbortSignal | undefined
+    let objectSignal: AbortSignal | undefined
+
+    renderHook(
+      () => ({
+        list: useDashboardList<Run>({
+          topic: 'diag.run',
+          fetch: async (signal) => {
+            listSignal = signal
+            return { items: [] }
+          },
+        }),
+        object: useDashboardObject<Run>({
+          topic: 'diag.run',
+          id: 'r1',
+          fetch: async (signal) => {
+            objectSignal = signal
+            return { id: 'r1', status: 'Running' }
+          },
+        }),
+      }),
+      { wrapper },
+    )
+
+    await waitFor(() => {
+      expect(listSignal).toBeInstanceOf(AbortSignal)
+      expect(objectSignal).toBeInstanceOf(AbortSignal)
+    })
+  })
+
+  it('deduplicates overlapping row ids across keyset pages and keeps the newer version', async () => {
+    const fetchPage = vi.fn(
+      async (cursor: string | undefined): Promise<DashboardListPage<Run>> =>
+        cursor === undefined
+          ? {
+              items: [
+                { id: 'r1', version: '1', status: 'Queued' },
+                { id: 'r2', version: '1', status: 'Queued' },
+              ],
+              nextCursor: 'c1',
+            }
+          : {
+              items: [
+                { id: 'r2', version: '2', status: 'Running' },
+                { id: 'r3', version: '1', status: 'Queued' },
+              ],
+              nextCursor: null,
+            },
+    )
+
+    const { result } = renderHook(() => useDashboardKeysetList<Run>({ topic: 'diag.run', fetchPage }), { wrapper })
+    await waitFor(() => expect(result.current.rows).toHaveLength(2))
+
+    act(() => result.current.loadMore())
+
+    await waitFor(() => expect(result.current.rows).toHaveLength(3))
+    expect(result.current.rows).toEqual([
+      { id: 'r1', version: '1', status: 'Queued' },
+      { id: 'r2', version: '2', status: 'Running' },
+      { id: 'r3', version: '1', status: 'Queued' },
+    ])
+  })
 })

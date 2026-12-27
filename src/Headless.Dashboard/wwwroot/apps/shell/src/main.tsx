@@ -80,7 +80,7 @@ async function renderShell(state: BootstrapState, root: HTMLElement) {
     history.replaceState(null, '', restored)
   }
 
-  const toSignIn = (signInState: 'signed-out' | 'session-ended') =>
+  const toSignIn = (signInState: 'signed-out' | 'session-ended' | 'forbidden') =>
     location.assign(
       signInUrl(state.basePath, {
         state: signInState,

@@ -22,7 +22,7 @@ import type { IconComponent } from '../../icons/index.ts'
 import { EmptyState } from '../display/empty-state.tsx'
 import { Tag } from '../display/tag.tsx'
 import { Text } from '../display/text.tsx'
-import type { PageFrameState } from '../frame/page-frame.tsx'
+import { registerFrameFocuser, type PageFrameState } from '../frame/page-frame.tsx'
 import { useViewKeys } from '../keymap.tsx'
 import { Announcer, newRowsAnnouncement } from '../live.tsx'
 import { rowHeights, useDensity } from '../density.tsx'
@@ -194,6 +194,10 @@ export interface DataTableProps<T extends { id: string }> {
   isLoadingMore?: boolean
   /** Asks for the next keyset page; called again while one loads, it must do nothing. */
   onLoadMore?: () => void
+  /** The error from the last next-page fetch, shown inline in place of `Loading more…` with a Retry control. */
+  loadMoreError?: string
+  /** Retries the failed next-page fetch; falls back to `onLoadMore` when omitted. */
+  onRetryLoadMore?: () => void
   /** Rows that arrived for this list and are not loaded yet; they join the `N new` control. */
   newRows?: DataTableNewRows
   /** What the empty list says, and how rows get there. */
@@ -268,6 +272,8 @@ export function DataTable<T extends { id: string }>({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  loadMoreError,
+  onRetryLoadMore,
   newRows,
   emptyState,
   emptyTitle,
@@ -284,6 +290,7 @@ export function DataTable<T extends { id: string }>({
   const wrap = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const focusedId = useRef<string | undefined>(undefined)
+  const focusObserver = useRef<MutationObserver | null>(null)
   // React Aria selects the row the focus lands on in its `replace` behavior; a multi-selection built with `X` must
   // survive Tab and the arrow keys, so a change made while the focus moves is dropped there.
   const moving = useRef(false)
@@ -291,7 +298,7 @@ export function DataTable<T extends { id: string }>({
   const checks = frame !== undefined && selectionMode === 'multiple'
   const bulk = checks ? frame.checked : selected
   const rowHeight = rowHeights[density]
-  const listed = matches ? rows.filter((row) => selected.has(row.id) || matches(row)) : rows
+  const listed = matches ? rows.filter((row) => selected.has(row.id) || bulk.has(row.id) || matches(row)) : rows
   const [ids, setIds] = useState<readonly string[]>([])
   const nextIds = listed.map((row) => row.id)
 
@@ -408,10 +415,85 @@ export function DataTable<T extends { id: string }>({
   }
 
   function loadMore() {
-    if (hasMore && !isLoadingMore) {
+    if (hasMore && !isLoadingMore && !loadMoreError) {
       onLoadMore?.()
     }
   }
+
+  function stopPendingFocus() {
+    focusObserver.current?.disconnect()
+    focusObserver.current = null
+  }
+
+  function scrollAndFocus(id: string): boolean {
+    const index = listed.findIndex((row) => row.id === id)
+
+    if (index === -1) {
+      return false
+    }
+
+    stopPendingFocus()
+    focusedId.current = id
+
+    if (index >= listed.length - loadAheadRows) {
+      loadMore()
+    }
+
+    const table = scroller.current
+
+    if (table) {
+      const top = index * rowHeight
+      const bottom = top + rowHeight
+      const viewHeight = Math.max(rowHeight, (table.clientHeight || 0) - headingHeight)
+
+      if (top < table.scrollTop) {
+        table.scrollTop = top
+        table.dispatchEvent(new Event('scroll'))
+      } else if (bottom > table.scrollTop + viewHeight) {
+        table.scrollTop = Math.max(0, bottom - viewHeight)
+        table.dispatchEvent(new Event('scroll'))
+      }
+    }
+
+    const selector = `[data-row-id="${CSS.escape(id)}"]`
+    const target = wrap.current?.querySelector<HTMLElement>(selector)
+
+    if (target) {
+      target.focus()
+      return true
+    }
+
+    if (table && typeof MutationObserver !== 'undefined') {
+      const observer = new MutationObserver(() => {
+        const mounted = wrap.current?.querySelector<HTMLElement>(selector)
+
+        if (mounted) {
+          stopPendingFocus()
+          mounted.focus()
+        }
+      })
+      observer.observe(table, { childList: true, subtree: true })
+      focusObserver.current = observer
+    }
+
+    return true
+  }
+
+  const scrollAndFocusRef = useRef(scrollAndFocus)
+  scrollAndFocusRef.current = scrollAndFocus
+
+  useEffect(() => {
+    if (!frame) {
+      return stopPendingFocus
+    }
+
+    const unregister = registerFrameFocuser(frame.listRef, (id) => scrollAndFocusRef.current(id))
+
+    return () => {
+      unregister()
+      stopPendingFocus()
+    }
+  }, [frame?.listRef])
 
   function onFocus(event: FocusEvent<HTMLDivElement>) {
     moving.current = false
@@ -421,6 +503,7 @@ export function DataTable<T extends { id: string }>({
       return
     }
 
+    stopPendingFocus()
     focusedId.current = row.dataset.rowId
 
     if (listed.findIndex((item) => item.id === row.dataset.rowId) >= listed.length - loadAheadRows) {
@@ -446,8 +529,7 @@ export function DataTable<T extends { id: string }>({
       commit(new Set([row.id]))
     }
 
-    focusedId.current = row.id
-    wrap.current?.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(row.id)}"]`)?.focus()
+    scrollAndFocus(row.id)
   }
 
   useViewKeys(
@@ -667,7 +749,7 @@ export function DataTable<T extends { id: string }>({
                   </Row>
                 )
               })}
-              {hasMore && onLoadMore ? (
+              {hasMore && onLoadMore && !loadMoreError ? (
                 <TableLoadMoreItem className="flex items-center px-2.5" isLoading={isLoadingMore} onLoadMore={loadMore}>
                   <Text tone="hint">Loading more…</Text>
                 </TableLoadMoreItem>
@@ -676,6 +758,14 @@ export function DataTable<T extends { id: string }>({
           </Table>
         </Virtualizer>
       )}
+      {!isEmpty && hasMore && loadMoreError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
+          <Text tone="error">{loadMoreError}</Text>
+          <Button variant="ghost" onPress={onRetryLoadMore ?? onLoadMore}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }

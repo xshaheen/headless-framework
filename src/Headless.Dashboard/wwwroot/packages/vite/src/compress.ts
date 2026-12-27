@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 
@@ -9,7 +9,7 @@ const minBytes = 1024
 
 /**
  * Writes a Brotli (`.br`) and gzip (`.gz`) sibling beside each compressible file under `dirs`, which the dashboard
- * serves in place of the file when the request accepts it. A sibling that would not be smaller is not written.
+ * serves in place of the file when the request accepts it. A sibling that would not be smaller is removed if stale.
  */
 export function precompress(dirs: readonly string[]) {
   let written = 0
@@ -24,6 +24,8 @@ export function precompress(dirs: readonly string[]) {
       const content = readFileSync(path)
 
       if (content.length < minBytes) {
+        rmSync(`${path}.br`, { force: true })
+        rmSync(`${path}.gz`, { force: true })
         continue
       }
 
@@ -38,11 +40,15 @@ export function precompress(dirs: readonly string[]) {
       if (brotli.length < content.length) {
         writeFileSync(`${path}.br`, brotli)
         written++
+      } else {
+        rmSync(`${path}.br`, { force: true })
       }
 
       if (gzip.length < content.length) {
         writeFileSync(`${path}.gz`, gzip)
         written++
+      } else {
+        rmSync(`${path}.gz`, { force: true })
       }
     }
   }

@@ -386,7 +386,9 @@ function CountersTable({
       rows={list.rows}
       hasMore={list.hasMore}
       isLoadingMore={list.isLoadingMore}
+      loadMoreError={list.loadMoreError}
       onLoadMore={list.loadMore}
+      onRetryLoadMore={list.retryLoadMore}
       emptyIcon={ListIcon}
       emptyTitle={isFiltered ? 'No counters match' : 'No counters yet'}
       emptyState={
@@ -656,9 +658,14 @@ function Partitions({ counter }: { counter: SequenceCounter }) {
                 value: `${format.number(row.value)} · ${partitionMark(row).label}`,
               }))}
             />
+            {partitions.loadMoreError ? (
+              <Text as="p" tone="error">
+                {partitions.loadMoreError}
+              </Text>
+            ) : null}
             {partitions.hasMore ? (
-              <Button isDisabled={partitions.isLoadingMore} onPress={partitions.loadMore}>
-                Load more partitions
+              <Button isDisabled={partitions.isLoadingMore} onPress={partitions.retryLoadMore}>
+                {partitions.loadMoreError ? 'Retry loading partitions' : 'Load more partitions'}
               </Button>
             ) : null}
           </>
