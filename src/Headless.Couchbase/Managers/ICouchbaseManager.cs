@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Polly;
 using Polly.Retry;
+using Polly.Timeout;
 
 namespace Headless.Couchbase.Managers;
 
@@ -109,6 +110,7 @@ public enum CreateScopeStatus
 public sealed class CouchbaseManager : ICouchbaseManager
 {
     private readonly ResiliencePipeline _retryPipeline;
+    private readonly TimeSpan _timeout;
     private readonly ICouchbaseClustersProvider _clustersProvider;
     private readonly ILogger<CouchbaseManager> _logger;
 
@@ -140,6 +142,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
         _logger = logger;
 
         var resilienceOptions = options.Value;
+        _timeout = resilienceOptions.Timeout;
 
         var retryStrategyOptions = new RetryStrategyOptions
         {
@@ -152,15 +155,17 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 e
                     is not OperationCanceledException
                         and not TaskCanceledException
+                        and not TimeoutRejectedException
                         and not IndexExistsException
                         and not CollectionExistsException
                         and not ScopeExistsException
             ),
         };
 
+        // Timeout is outermost so resilienceOptions.Timeout bounds the whole operation including all retries.
         _retryPipeline = new ResiliencePipelineBuilder()
-            .AddRetry(retryStrategyOptions)
             .AddTimeout(resilienceOptions.Timeout)
+            .AddRetry(retryStrategyOptions)
             .Build();
     }
 
@@ -216,7 +221,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
         }
 
         var bucket = await _GetBucketAsync(clusterKey, bucketName, cancellationToken).ConfigureAwait(false);
-        var bucketScopes = await _GetBucketScopeSpecsAsync(clusterKey, bucket).ConfigureAwait(false);
+        var bucketScopes = await _GetBucketScopeSpecsAsync(clusterKey, bucket, cancellationToken).ConfigureAwait(false);
 
         if (bucketScopes.ContainsKey(scopeName))
         {
@@ -253,6 +258,8 @@ public sealed class CouchbaseManager : ICouchbaseManager
                         }
                         catch (ScopeExistsException)
                         {
+                            @this._ClearScopesCache(clusterKey, bucket.Name);
+
                             if (@this._logger.IsEnabled(LogLevel.Information))
                             {
                                 @this._logger.CreateScopeSucceededAlreadyExists(clusterKey, bucket.Name, scopeName);
@@ -266,7 +273,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 )
                 .ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
             _logger.CreateScopeFailed(e, clusterKey, bucketName, scopeName);
 
@@ -290,7 +297,8 @@ public sealed class CouchbaseManager : ICouchbaseManager
 
         var timestamp = Stopwatch.GetTimestamp();
         var bucket = await _GetBucketAsync(clusterKey, bucketName, cancellationToken).ConfigureAwait(false);
-        var (scope, scopeCollections) = await _GetScopeAsync(clusterKey, bucket, scopeName).ConfigureAwait(false);
+        var (scope, scopeCollections) = await _GetScopeAsync(clusterKey, bucket, scopeName, cancellationToken)
+            .ConfigureAwait(false);
 
         await Parallel
             .ForEachAsync(collections, cancellationToken, async (collectionName, token) =>
@@ -301,7 +309,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
 
                     if (!await _HasPrimaryIndexAsync(collection, token).ConfigureAwait(false))
                     {
-                        await _CreatePrimaryIndexOnCollectionAsync(clusterKey, collection).ConfigureAwait(false);
+                        await _CreatePrimaryIndexOnCollectionAsync(clusterKey, collection, token).ConfigureAwait(false);
                     }
 
                     return;
@@ -311,7 +319,8 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
                 await _CreatePrimaryIndexOnCollectionAsync(
                         clusterKey,
-                        await scope.CollectionAsync(collectionName).ConfigureAwait(false)
+                        await scope.CollectionAsync(collectionName).ConfigureAwait(false),
+                        token
                     )
                     .ConfigureAwait(false);
             })
@@ -364,6 +373,8 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 )
                 .ConfigureAwait(false);
 
+            _ClearScopesCache(clusterKey, bucket.Name);
+
             if (_logger.IsEnabled(LogLevel.Information))
             {
                 _logger.CreateCollectionSucceeded(
@@ -403,6 +414,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
     {
         Argument.IsNotNull(clusterKey);
         Argument.IsNotNull(bucketName);
+        Argument.IsNotNull(scopeName);
         Argument.IsNotNull(collectionName);
         Argument.IsNotNull(indexName);
         Argument.IsNotNullOrEmpty(fields);
@@ -418,19 +430,19 @@ public sealed class CouchbaseManager : ICouchbaseManager
                 .ExecuteAsync(
                     static async (state, token) =>
                     {
-                        var (collection, indexName, fields) = state;
+                        var (collection, indexName, fields, timeout) = state;
 
                         var options = CreateQueryIndexOptions
                             .Default.IgnoreIfExists(ignoreIfExists: true)
                             .Deferred(deferred: false)
-                            .Timeout(TimeSpan.FromSeconds(5))
+                            .Timeout(timeout)
                             .CancellationToken(token);
 
                         await collection
                             .QueryIndexes.CreateIndexAsync(indexName, fields, options)
                             .ConfigureAwait(false);
                     },
-                    (collection, indexName, fields),
+                    (collection, indexName, fields, _timeout),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -479,7 +491,11 @@ public sealed class CouchbaseManager : ICouchbaseManager
         );
     }
 
-    private async Task _CreatePrimaryIndexOnCollectionAsync(string clusterKey, ICouchbaseCollection collection)
+    private async Task _CreatePrimaryIndexOnCollectionAsync(
+        string clusterKey,
+        ICouchbaseCollection collection,
+        CancellationToken cancellationToken
+    )
     {
         var timestamp = Stopwatch.GetTimestamp();
 
@@ -487,18 +503,21 @@ public sealed class CouchbaseManager : ICouchbaseManager
         {
             await _retryPipeline
                 .ExecuteAsync(
-                    static async (collection, token) =>
+                    static async (state, token) =>
                     {
+                        var (collection, timeout) = state;
+
                         var options = CreatePrimaryQueryIndexOptions
                             .Default.IndexName("#primary")
                             .IgnoreIfExists(ignoreIfExists: true)
-                            .Timeout(TimeSpan.FromSeconds(5))
+                            .Timeout(timeout)
                             .Deferred(deferred: false)
                             .CancellationToken(token);
 
                         await collection.QueryIndexes.CreatePrimaryIndexAsync(options).ConfigureAwait(false);
                     },
-                    collection
+                    (collection, _timeout),
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
@@ -554,10 +573,12 @@ public sealed class CouchbaseManager : ICouchbaseManager
     private async Task<(IScope Scope, IReadOnlySet<string> Collections)> _GetScopeAsync(
         string clusterKey,
         IBucket bucket,
-        string scopeName
+        string scopeName,
+        CancellationToken cancellationToken
     )
     {
-        var scopeSpecList = await _GetBucketScopeSpecsAsync(clusterKey, bucket).ConfigureAwait(false);
+        var scopeSpecList = await _GetBucketScopeSpecsAsync(clusterKey, bucket, cancellationToken)
+            .ConfigureAwait(false);
         var scopeCollections = scopeSpecList[scopeName];
 
         // Note: `ScopeAsync` method is cached by the SDK
@@ -568,6 +589,7 @@ public sealed class CouchbaseManager : ICouchbaseManager
 
     private readonly ConcurrentDictionary<string, FrozenDictionary<string, FrozenSet<string>>> _scopesCache = [];
     private readonly CompositeFormat _scopesCacheKeyFormat = CompositeFormat.Parse("cluster:{0}:buckets:{1}");
+    private long _scopesCacheVersion;
 
     private string _GetScopesCacheKey(string clusterKey, string bucketName)
     {
@@ -576,13 +598,15 @@ public sealed class CouchbaseManager : ICouchbaseManager
 
     private void _ClearScopesCache(string clusterKey, string bucketName)
     {
+        Interlocked.Increment(ref _scopesCacheVersion);
         var key = _GetScopesCacheKey(clusterKey, bucketName);
         _scopesCache.TryRemove(key, out _);
     }
 
     private async Task<FrozenDictionary<string, FrozenSet<string>>> _GetBucketScopeSpecsAsync(
         string clusterKey,
-        IBucket bucket
+        IBucket bucket,
+        CancellationToken cancellationToken
     )
     {
         var key = _GetScopesCacheKey(clusterKey, bucket.Name);
@@ -592,14 +616,32 @@ public sealed class CouchbaseManager : ICouchbaseManager
             return scopes;
         }
 
-        var scopesEnumerable = await bucket.Collections.GetAllScopesAsync().ConfigureAwait(false);
+        var versionBefore = Volatile.Read(ref _scopesCacheVersion);
+        var scopesEnumerable = await bucket
+            .Collections.GetAllScopesAsync(GetAllScopesOptions.Default.CancellationToken(cancellationToken))
+            .ConfigureAwait(false);
         var mapped = scopesEnumerable.ToFrozenDictionary(
             x => x.Name,
             x => x.Collections.Select(y => y.Name).ToFrozenSet(StringComparer.Ordinal),
             StringComparer.Ordinal
         );
 
-        return _scopesCache.GetOrAdd(key, mapped);
+        // Only cache the read if no invalidation occurred while GetAllScopesAsync was in flight.
+        if (Volatile.Read(ref _scopesCacheVersion) == versionBefore)
+        {
+            var stored = _scopesCache.GetOrAdd(key, mapped);
+
+            if (Volatile.Read(ref _scopesCacheVersion) != versionBefore)
+            {
+                _scopesCache.TryRemove(
+                    new KeyValuePair<string, FrozenDictionary<string, FrozenSet<string>>>(key, stored)
+                );
+            }
+
+            return stored;
+        }
+
+        return mapped;
     }
 
     #endregion

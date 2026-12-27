@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using Couchbase.KeyValue;
 using Headless.Couchbase.Context;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests;
@@ -59,6 +61,41 @@ public sealed class CouchbaseBucketContextTests : TestBase
 
         query.ElementType.Should().Be<TestDocument>();
         _GetQueryKeyspace(query).Should().Be(("sales", "orders"));
+    }
+
+    [Fact]
+    public async Task should_reject_null_operation_before_logging_transaction_failure()
+    {
+        var cluster = CouchbaseTestFactory.CreateCluster();
+        var logger = Substitute.For<ILogger<CouchbaseBucketContext>>();
+        logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        var context = new TestBucketContext(
+            CouchbaseTestFactory.CreateBucket(cluster),
+            CouchbaseTestFactory.CreateTransactions(cluster),
+            logger
+        );
+
+        var act = () => context.ExecuteTransactionAsync(null!, cancellationToken: AbortToken);
+
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("operation");
+        logger.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(ILogger.Log));
+    }
+
+    [Fact]
+    public void should_declare_unique_logger_event_ids_across_assembly()
+    {
+        var eventIds = typeof(CouchbaseBucketContext)
+            .Assembly.GetTypes()
+            .SelectMany(static type =>
+                type.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            )
+            .Select(static method => method.GetCustomAttribute<LoggerMessageAttribute>())
+            .Where(static attr => attr is not null)
+            .Select(static attr => attr!.EventId)
+            .ToList();
+
+        eventIds.Should().NotBeEmpty();
+        eventIds.Should().OnlyHaveUniqueItems();
     }
 
     private static (string Scope, string Collection) _GetQueryKeyspace<T>(IQueryable<T> query)

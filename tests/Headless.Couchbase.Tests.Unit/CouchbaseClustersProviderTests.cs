@@ -102,6 +102,121 @@ public sealed class CouchbaseClustersProviderTests : TestBase
         await cluster.Received(1).DisposeAsync();
     }
 
+    [Fact]
+    public async Task should_dispose_transactions_before_cluster_and_isolate_disposal_errors()
+    {
+        var cluster1 = CouchbaseTestFactory.CreateCluster();
+        var transactions1 = CouchbaseTestFactory.CreateTransactions(cluster1);
+        var transactionsDisposedBeforeCluster = false;
+        var disposedField = typeof(Couchbase.Client.Transactions.Transactions).GetField(
+            "_disposed",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        )!;
+        cluster1
+            .DisposeAsync()
+            .Returns(_ =>
+            {
+                transactionsDisposedBeforeCluster = (bool)disposedField.GetValue(transactions1)!;
+                return ValueTask.FromException(new InvalidOperationException("cluster-1 dispose failed"));
+            });
+
+        var cluster2 = CouchbaseTestFactory.CreateCluster();
+        var transactions2 = CouchbaseTestFactory.CreateTransactions(cluster2);
+
+        var lazy1 = new AsyncLazy<CouchbaseClusterConnection>(() =>
+            Task.FromResult(new CouchbaseClusterConnection { Cluster = cluster1, Transactions = transactions1 })
+        );
+        var lazy2 = new AsyncLazy<CouchbaseClusterConnection>(() =>
+            Task.FromResult(new CouchbaseClusterConnection { Cluster = cluster2, Transactions = transactions2 })
+        );
+        _ = await lazy1.Task.Bounded();
+        _ = await lazy2.Task.Bounded();
+
+        var sut = _CreateProvider(
+            Substitute.For<ICouchbaseClusterOptionsProvider>(),
+            Substitute.For<ICouchbaseTransactionConfigProvider>()
+        );
+        _GetCache(sut).TryAdd("first", lazy1).Should().BeTrue();
+        _GetCache(sut).TryAdd("second", lazy2).Should().BeTrue();
+
+        var act = () => sut.DisposeAsync().AsTask();
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cluster-1 dispose failed");
+        transactionsDisposedBeforeCluster.Should().BeTrue("Transactions must be disposed while Cluster is still live");
+        await cluster2.Received(1).DisposeAsync();
+        ((bool)disposedField.GetValue(transactions2)!).Should().BeTrue();
+        _GetCache(sut).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_dispose_in_flight_cluster_connection_completing_after_provider_disposal()
+    {
+        var release = new TaskCompletionSource<CouchbaseClusterConnection>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var clusterDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cluster = CouchbaseTestFactory.CreateCluster();
+        cluster
+            .DisposeAsync()
+            .Returns(_ =>
+            {
+                clusterDisposed.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+        var transactions = CouchbaseTestFactory.CreateTransactions(cluster);
+        var lazy = new AsyncLazy<CouchbaseClusterConnection>(() => release.Task);
+        _ = lazy.Task; // Start the lazy factory so it is in flight.
+
+        var sut = _CreateProvider(
+            Substitute.For<ICouchbaseClusterOptionsProvider>(),
+            Substitute.For<ICouchbaseTransactionConfigProvider>()
+        );
+        _GetCache(sut).TryAdd("primary", lazy).Should().BeTrue();
+
+        await sut.DisposeAsync();
+        release.SetResult(new CouchbaseClusterConnection { Cluster = cluster, Transactions = transactions });
+
+        await clusterDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await cluster.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_evict_failed_connect_even_when_all_waiters_cancelled_before_failure()
+    {
+        var firstAttempt = new TaskCompletionSource<ClusterOptions>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var optionsProvider = Substitute.For<ICouchbaseClusterOptionsProvider>();
+        optionsProvider
+            .GetAsync("primary", CancellationToken.None)
+            .Returns(_ =>
+            {
+                var attempt = Interlocked.Increment(ref calls);
+                return attempt == 1
+                    ? new ValueTask<ClusterOptions>(firstAttempt.Task)
+                    : new ValueTask<ClusterOptions>(
+                        Task.FromException<ClusterOptions>(new InvalidOperationException("second-attempt-error"))
+                    );
+            });
+
+        await using var sut = _CreateProvider(optionsProvider, Substitute.For<ICouchbaseTransactionConfigProvider>());
+        using var waiterCts = new CancellationTokenSource();
+
+        var firstWait = sut.GetClusterAsync("primary", waiterCts.Token).AsTask();
+        await waiterCts.CancelAsync();
+        await FluentActions.Awaiting(() => firstWait).Should().ThrowAsync<OperationCanceledException>();
+
+        // Now the abandoned in-flight connect faults with no waiter attached.
+        firstAttempt.SetException(new InvalidOperationException("stale-first-error"));
+
+        // Yield once so the fault continuation runs before the next caller arrives.
+        await Task.Yield();
+
+        // Next caller must NOT receive the stale first error; it must trigger a fresh attempt.
+        var secondWait = () => sut.GetClusterAsync("primary", AbortToken).AsTask();
+        await secondWait.Should().ThrowAsync<InvalidOperationException>().WithMessage("second-attempt-error");
+        calls.Should().Be(2);
+    }
+
     private static CouchbaseClustersProvider _CreateProvider(
         ICouchbaseClusterOptionsProvider optionsProvider,
         ICouchbaseTransactionConfigProvider transactionProvider
