@@ -280,7 +280,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         var coordinated = _TryCaptureCoordinatedContext(
             unitOfWork,
             JobContract.WorkflowWaitFunction,
-            requireSavepoints: true
+            CoordinatedContextValidation.Signal
         );
 
         var request = new JobSignalSendRequest
@@ -444,7 +444,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     )
     {
         var containsWait = _ContainsWait(root);
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, root.Function, requireSavepoints: containsWait);
+        var coordinated = _TryCaptureCoordinatedContext(
+            unitOfWork,
+            root.Function,
+            containsWait ? CoordinatedContextValidation.Signal : CoordinatedContextValidation.None
+        );
         using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.TimeJob, root.Function);
         var traceParent = JobTraceParent.Capture(scheduleActivity);
         var now = timeProvider.GetUtcNow();

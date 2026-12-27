@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless.Coordination;
+using Headless.Hosting;
 using Headless.Jobs;
+using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -62,6 +65,100 @@ public sealed class SqlServerSignalConformanceTests(SqlServerJobsCoordinationFix
 
         var left = await db.Set<JobSignalKeyEntity>().CountAsync(x => x.Occurrence.EndsWith(occurrence), ct);
         left.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task coordinated_wait_enqueue_and_signal_work_on_non_keyed_consumer_model()
+    {
+        var ct = AbortToken;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddDbContext<_NonKeyedSignalAppDbContext>(db => db.UseSqlServer(Fixture.ConnectionString));
+        services.AddEntityFrameworkUnitOfWork();
+        services.AddHeadlessCoordination(Fixture.ConfigureCoordination);
+        services.AddHeadlessJobs(jobs =>
+        {
+            jobs.AddModule<SignalTestModule>();
+            jobs.DisableBackgroundServices();
+            jobs.UseEntityFramework(ef =>
+            {
+                ef.UseApplicationDbContext<_NonKeyedSignalAppDbContext>(ConfigurationType.IgnoreModelCustomizer);
+                ef.UseSqlServerClaims();
+            });
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await Fixture.ExecuteSqlAsync(Fixture.ResetSql, ct);
+        await using (
+            var initDb = await provider
+                .GetRequiredService<IDbContextFactory<_NonKeyedSignalAppDbContext>>()
+                .CreateDbContextAsync(ct)
+        )
+        {
+            await initDb.Database.EnsureCreatedAsync(ct);
+        }
+
+        var corr = Guid.NewGuid().ToString("N");
+        var occ = $"nonkeyed-uow-{corr}";
+        var uowFactory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = provider.GetRequiredService<IDbContextFactory<_NonKeyedSignalAppDbContext>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        var workflowId = Guid.Empty;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            await uowFactory.RunAsync(
+                db,
+                async (unit, innerCt) =>
+                {
+                    var builder = JobWorkflow.Named("nonkeyed-wait").Start(new SignalStepArgs(corr, "start"));
+                    builder
+                        .Root.Named("start")
+                        .WaitFor(JobsSignalScenarios.PaymentKeyV1, occ, TimeSpan.FromMinutes(10))
+                        .Named("wait");
+                    workflowId = await unit.Jobs.EnqueueAsync(builder.Build(), innerCt);
+                },
+                cancellationToken: ct
+            );
+        }
+
+        workflowId.Should().NotBe(Guid.Empty);
+
+        JobSignalOutcome? outcome = null;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            await uowFactory.RunAsync(
+                db,
+                async (unit, innerCt) =>
+                {
+                    outcome = await unit.Jobs.SignalAsync(
+                        JobsSignalScenarios.PaymentKeyV1,
+                        occ,
+                        new PaymentReceipt("nonkeyed", 15m),
+                        innerCt
+                    );
+                },
+                cancellationToken: ct
+            );
+        }
+
+        outcome.Should().Be(JobSignalOutcome.Stored);
+    }
+
+    private sealed class _NonKeyedSignalAppDbContext(DbContextOptions<_NonKeyedSignalAppDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var style = HeadlessStorageNaming.ForProvider(Database.ProviderName);
+            // Deliberately omit contractCollation on TimeJobConfigurations (non-keyed consumer model);
+            // FinalizeJobsModel still configures the signal-key table with ordinal collation.
+            modelBuilder.ApplyConfiguration(new TimeJobConfigurations<TimeJobEntity>("headless", style));
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations<CronJobEntity>("headless", style));
+            modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations<CronJobEntity>("headless", style));
+            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+        }
     }
 
     private static JobSignalKeyEntity _DetachedKey(

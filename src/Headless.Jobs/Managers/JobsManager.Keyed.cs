@@ -24,7 +24,11 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         Argument.IsPositive(expectedGeneration);
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
         JobIntentFingerprint.Validate(entity);
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, entity.Function, requireSavepoints: true);
+        var coordinated = _TryCaptureCoordinatedContext(
+            unitOfWork,
+            entity.Function,
+            CoordinatedContextValidation.Keyed
+        );
 
         // A supersede writes a new generation row from this entity, so the superseding call's context replaces the
         // old one: the new schedule is the cause of the run that follows.
@@ -103,7 +107,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         Argument.IsNotNull(scope);
         Argument.IsNotNull(key);
         Argument.IsPositive(expectedGeneration);
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, scope.Function, requireSavepoints: true);
+        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, scope.Function, CoordinatedContextValidation.Keyed);
         if (scope.TenantId is null)
         {
             JobTenantValidation.ValidateSystemJob(

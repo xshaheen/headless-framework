@@ -26,7 +26,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         IUnitOfWork UnitOfWork,
         CapturedRelationalResource Relational,
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
-        bool RequireSavepoints
+        CoordinatedContextValidation Validation
     );
 
     // Routing decision. The receiver decides enlistment: the autonomous facade passes no unit and takes the
@@ -36,7 +36,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private CoordinatedJobContext? _TryCaptureCoordinatedContext(
         IUnitOfWork? unitOfWork,
         string function,
-        bool requireSavepoints
+        CoordinatedContextValidation validation
     )
     {
         if (unitOfWork is null)
@@ -58,8 +58,8 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         // work wired to a non-coordinated provider fails loud at capture rather than mid-write.
         var writer = _RequireCoordinatedWriter();
         var captured = new CapturedRelationalResource(relational);
-        writer.ValidateContext(captured, requireSavepoints);
-        return new CoordinatedJobContext(unitOfWork, captured, writer, requireSavepoints);
+        writer.ValidateContext(captured, validation);
+        return new CoordinatedJobContext(unitOfWork, captured, writer, validation);
     }
 
     // A plain State == Active re-validation before the write: there is no ambient coordinator to drift from; the
@@ -74,7 +74,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         }
 
         context.Relational.Validate();
-        context.Writer.ValidateContext(context.Relational, context.RequireSavepoints);
+        context.Writer.ValidateContext(context.Relational, context.Validation);
 
         // Jobs writes use a separate context, so a replay cannot restore them from the retained tracker; they have
         // to be re-run. Replay re-runs the block that owns the unit: an owned unit (BeginAsync / RunAsync) is the
