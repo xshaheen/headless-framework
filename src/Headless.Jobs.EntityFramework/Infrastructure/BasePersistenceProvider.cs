@@ -1774,8 +1774,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // intact, and a never-claimed row (RowLeaseState.Idle, such as a node below MaxChainDepth) is never promoted.
     private async Task _SettleStrandedUntimedChildrenAsync(
         TDbContext dbContext,
-        List<Guid>? deferredSkippedCollector = null,
-        List<Guid>? directCloseJobIds = null
+        List<Guid>? deferredSkippedCollector = null
     )
     {
         var jobs = dbContext.Set<TTimeJob>();
@@ -1880,14 +1879,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     .ConfigureAwait(false);
             }
         }
-
-        await RecoverStrandedWorkflowWaitsAsync(
-                dbContext,
-                deferredSkippedCollector,
-                directCloseJobIds,
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
     }
 
     protected virtual Task PreLockCancellationSubtreeAsync(
@@ -1912,8 +1903,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     ) => Task.FromResult<DateTimeOffset?>(null);
 
-    protected virtual Task RecoverStrandedWorkflowWaitsAsync(
+    protected abstract class PreparedStrandedWorkflowWaits;
+
+    protected virtual Task<PreparedStrandedWorkflowWaits?> PrepareStrandedWorkflowWaitsAsync(
         TDbContext dbContext,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<PreparedStrandedWorkflowWaits?>(null);
+
+    protected virtual Task CompleteStrandedWorkflowWaitsAsync(
+        TDbContext dbContext,
+        PreparedStrandedWorkflowWaits? prepared,
         IReadOnlyCollection<Guid>? deferredSkippedIds,
         IReadOnlyCollection<Guid>? directCloseJobIds,
         CancellationToken cancellationToken
@@ -3052,6 +3051,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         for (var current = exception; current is not null; current = current.InnerException)
         {
+            if (current is JobsKeyLockDeadlockException)
+            {
+                return true;
+            }
+
             if (current is DbException dbEx)
             {
                 var kind = dialect.Classify(dbEx);
@@ -4039,22 +4043,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
-
                     var roots = loadContext
                         .Set<TTimeJob>()
                         .AsNoTracking()
                         .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id));
 
                     // Only claimed nodes may run, so roots the walk leased nothing under need no descendant read.
-                    return claimedDescendants
-                        ? await _LoadWithDescendantsAsync(roots, loadContext, ct).ConfigureAwait(false)
-                        : await roots
-                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false);
+                    return await JobsHeldConnection
+                        .RunAsync(
+                            loadContext,
+                            attempt,
+                            token =>
+                                claimedDescendants
+                                    ? _LoadWithDescendantsAsync(roots, loadContext, token)
+                                    : roots.Select(MappingExtensions.ForFlatTimeJob<TTimeJob>()).ToArrayAsync(token),
+                            ct
+                        )
+                        .ConfigureAwait(false);
                 },
                 TimeProvider,
                 Logger,
@@ -4553,10 +4558,27 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended, deferredSkippedIds)
                         .ConfigureAwait(false);
 
-                    await _SettleStrandedUntimedChildrenAsync(dbContext, deferredSkippedIds, cancelledIds)
+                    await _SettleStrandedUntimedChildrenAsync(dbContext, deferredSkippedIds).ConfigureAwait(false);
+
+                    // Level 2: settle stranded-wait skips and lock to-arm wait subtrees before Level 3 completion updates
+                    // so bringing completions forward never precedes stranded-wait Level 2 locks.
+                    var preparedStrandedWaits = await PrepareStrandedWorkflowWaitsAsync(
+                            dbContext,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
 
                     await _BringEndedWorkflowCompletionsForwardAsync(dbContext, ended, CancellationToken.None)
+                        .ConfigureAwait(false);
+
+                    // Level 3 (to-arm completion rows) and single ordinal-ordered Level 4 signal-key pass.
+                    await CompleteStrandedWorkflowWaitsAsync(
+                            dbContext,
+                            preparedStrandedWaits,
+                            deferredSkippedIds,
+                            cancelledIds,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
 
                     markCommitStarted();

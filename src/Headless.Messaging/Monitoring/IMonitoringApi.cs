@@ -69,10 +69,13 @@ public interface IMonitoringApi
     ValueTask<BacklogView> GetBacklogAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns a paged list of message rows matching the supplied query filters.
+    /// Returns a paged list of message rows matching the supplied query filters, ordered newest first by
+    /// <see cref="MessageView.Added"/>.
     /// </summary>
     /// <param name="query">Filters and pagination parameters for the message listing.</param>
     /// <param name="cancellationToken">A token to cancel the query.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="query"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="MessageQuery.PageSize"/> is not positive.</exception>
     ValueTask<IndexPage<MessageView>> GetMessagesAsync(
         MessageQuery query,
         CancellationToken cancellationToken = default

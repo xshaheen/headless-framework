@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Coordination;
 using Headless.DistributedLocks;
 using Headless.Messaging.RequestReply;
+using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
 using Headless.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -216,7 +217,7 @@ internal sealed class Bootstrapper(
         {
             await outbox.EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (!RetryHelper.IsCancellation(e, cancellationToken))
         {
             logger.OutboxStorageInitFailed(e, outbox.Name);
         }

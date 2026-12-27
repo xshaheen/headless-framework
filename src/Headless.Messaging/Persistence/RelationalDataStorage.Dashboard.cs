@@ -21,13 +21,13 @@ internal sealed partial class RelationalDataStorage
     {
         authorization.ValidateRead();
         Argument.IsPositive(cap);
+        var (where, bind) = _InboxGenerationFilter(query);
 
         if (!_holdsReceived)
         {
             return MessageCount.Of(0, cap);
         }
 
-        var (where, bind) = _InboxGenerationFilter(query);
         var matched = await RelationalMonitoringApi
             .CountCappedAsync(
                 _storage,

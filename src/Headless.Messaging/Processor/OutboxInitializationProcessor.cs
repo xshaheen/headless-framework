@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Retry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -56,7 +57,7 @@ internal sealed class OutboxInitializationProcessor(ILogger<OutboxInitialization
             await outbox.EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
             logger.OutboxStorageInitialized(outbox.Name);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (!RetryHelper.IsCancellation(e, cancellationToken))
         {
             logger.OutboxStorageInitRetryFailed(e, outbox.Name, retryDelay);
         }

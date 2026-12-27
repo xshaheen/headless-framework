@@ -23,7 +23,9 @@ internal sealed partial class InMemoryDataStorage
 
         lock (_receivedUpsertLock)
         {
-            return ValueTask.FromResult(MessageCount.Of(_InboxRows(query).Take(cap + 1).Count(), cap));
+            return ValueTask.FromResult(
+                MessageCount.Of(_InboxRows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap)
+            );
         }
     }
 
@@ -67,7 +69,7 @@ internal sealed partial class InMemoryDataStorage
     {
         lock (_receivedUpsertLock)
         {
-            return MessageCount.Of(source.Values.Where(inScope).Take(cap + 1).Count(), cap);
+            return MessageCount.Of(source.Values.Where(inScope).Take(MessageCount.ProbeLimit(cap)).Count(), cap);
         }
     }
 
@@ -107,6 +109,7 @@ internal sealed partial class InMemoryDataStorage
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(scope.Query);
+        InMemoryMessageFilter.Validate(scope.Query);
 
         if (scope.Query.MessageType != MessageType.Subscribe)
         {

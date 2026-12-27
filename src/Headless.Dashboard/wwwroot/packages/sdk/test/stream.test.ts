@@ -48,6 +48,37 @@ describe('stream client', () => {
     await restoreRealTimers()
   })
 
+  it('opens a single-tab stream when Web Locks is unavailable outside a secure context', async () => {
+    const locksDescriptor = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })
+
+    try {
+      const tab = createStreamClient({
+        url: '/headless/api/stream',
+        scope: 'headless-dashboard:/headless:anon',
+        sessionChannel: 'headless-dashboard:/headless:session',
+        createChannel: channels.create,
+        createSource: sources.create,
+        random: () => jitter,
+        probe: async () => probeStatus,
+      })
+      tabs.push(tab)
+      tab.subscribe(['diag.run'])
+
+      await vi.advanceTimersByTimeAsync(300)
+
+      expect(tab.isLeader()).toBe(true)
+      expect(sources.open).toHaveLength(1)
+      expect(sources.open[0]!.param('topics')).toBe('diag.run')
+    } finally {
+      if (locksDescriptor) {
+        Object.defineProperty(navigator, 'locks', locksDescriptor)
+      } else {
+        delete (navigator as { locks?: unknown }).locks
+      }
+    }
+  })
+
   it('opens one connection for two tabs, and the follower receives the relayed events', async () => {
     const leader = openTab()
     const follower = openTab()

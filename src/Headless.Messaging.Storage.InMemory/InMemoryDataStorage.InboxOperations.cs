@@ -185,6 +185,7 @@ internal sealed partial class InMemoryDataStorage
         authorization.ValidateRead();
         var page = Math.Max(query.CurrentPage, 0);
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
+        var offset = (int)Math.Min((long)page * pageSize, int.MaxValue);
 
         lock (_receivedUpsertLock)
         {
@@ -193,7 +194,7 @@ internal sealed partial class InMemoryDataStorage
             var materialized = rows.OrderByDescending(message => message.Added)
                 .ThenBy(message => message.StorageId)
                 .ToList();
-            var items = materialized.Skip(page * pageSize).Take(pageSize).Select(_ToInboxGenerationView).ToList();
+            var items = materialized.Skip(offset).Take(pageSize).Select(_ToInboxGenerationView).ToList();
             return ValueTask.FromResult(new IndexPage<InboxGenerationView>(items, page, pageSize, materialized.Count));
         }
     }
@@ -223,6 +224,7 @@ internal sealed partial class InMemoryDataStorage
 
         if (query.Lane is { } lane)
         {
+            _ = MessageLaneCompatibility.ToPersistedValue(lane);
             rows = rows.Where(message => message.Lane == lane);
         }
 
@@ -460,7 +462,7 @@ internal sealed partial class InMemoryDataStorage
             Name = parent.Name,
             ConsumerIdentity = parent.ConsumerIdentity,
             Added = now,
-            NextRetryAt = now.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace),
+            NextRetryAt = now,
             StatusName = StatusName.Scheduled,
             InboxKey = parentKey with { Generation = generation },
             InboxGeneration = new InboxGeneration(generation, incarnationId),

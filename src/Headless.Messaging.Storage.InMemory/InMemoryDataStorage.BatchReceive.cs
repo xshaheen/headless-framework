@@ -276,7 +276,7 @@ internal sealed partial class InMemoryDataStorage
                     return ReceivedRowBatches.Refused(current.StorageId, ReceivedRowOutcome.Stale);
                 }
 
-                current.NextRetryAt = now.Add(delay);
+                current.NextRetryAt = now.SafeAdd(delay);
                 _StampChange(current);
 
                 return _Applied(current.StorageId, lease: null);

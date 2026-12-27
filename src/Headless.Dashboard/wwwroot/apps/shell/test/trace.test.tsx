@@ -295,6 +295,30 @@ describe('trace page', () => {
     await waitFor(() => expect(traceRequests(shell.requests)).toHaveLength(2))
   })
 
+  it('refetches the trace on mount when returning to a previously viewed correlation id', async () => {
+    let calls = 0
+    const shell = renderTrace(() => {
+      calls += 1
+
+      return {
+        modules: [section('jobs', 'Jobs', { count: 1 })],
+        rows: [row('jobs', 'run', 'r1', 0, { title: 'billing.charge', status: calls === 1 ? 'Failed' : 'Succeeded' })],
+        hidden: 0,
+      }
+    })
+
+    const initialTree = await screen.findByRole('treegrid')
+    expect(within(initialTree).getByText('Failed')).toBeTruthy()
+    expect(traceRequests(shell.requests)).toHaveLength(1)
+
+    await shell.router.navigate('/jobs/runs')
+    await screen.findByRole('heading', { name: 'Jobs runs view' })
+
+    await shell.router.navigate('/trace#ord-7')
+    await waitFor(() => expect(traceRequests(shell.requests)).toHaveLength(2))
+    expect(await within(screen.getByRole('treegrid')).findByText('Succeeded')).toBeTruthy()
+  })
+
   it('moves between rows with the arrow keys and opens the focused row’s object with Enter', async () => {
     const user = userEvent.setup()
     const shell = renderTrace(jobAndMessage)

@@ -52,6 +52,7 @@ internal sealed partial class InMemoryDataStorage
 
         var page = Math.Max(query.CurrentPage, 0);
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
+        var offset = (int)Math.Min((long)page * pageSize, int.MaxValue);
 
         lock (_receivedUpsertLock)
         {
@@ -61,7 +62,7 @@ internal sealed partial class InMemoryDataStorage
             var materialized = rows.OrderBy(message => message.ExpiresAt).ThenBy(message => message.StorageId).ToList();
 
             var items = materialized
-                .Skip(page * pageSize)
+                .Skip(offset)
                 .Take(pageSize)
                 .Select(message => new ScheduledDeliveryView(
                     message.StorageId,
@@ -102,6 +103,7 @@ internal sealed partial class InMemoryDataStorage
 
         if (query.Lane is { } lane)
         {
+            _ = MessageLaneCompatibility.ToPersistedValue(lane);
             rows = rows.Where(message => message.Lane == lane);
         }
 
@@ -138,7 +140,9 @@ internal sealed partial class InMemoryDataStorage
 
         lock (_receivedUpsertLock)
         {
-            return ValueTask.FromResult(MessageCount.Of(_ScheduledRows(query).Take(cap + 1).Count(), cap));
+            return ValueTask.FromResult(
+                MessageCount.Of(_ScheduledRows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap)
+            );
         }
     }
 

@@ -172,7 +172,7 @@ if (storage is IPublicUrlBlobStorage publicStorage && publicStorage.GetPublicUrl
 
 ### Metadata and sidecar companions
 
-Metadata is `IReadOnlyDictionary<string, string>?` with non-null values everywhere: the `UploadAsync` parameter, `BlobInfo.Metadata`, and `BlobDownloadResult.Metadata`. Every provider round-trips it. S3, Azure, and Redis store it natively. FileSystem and SFTP store it in a sidecar file beside the blob, named with the reserved `.hlmeta` suffix.
+Metadata is `IReadOnlyDictionary<string, string>?` with non-null values everywhere: the `UploadAsync` parameter, `BlobInfo.Metadata`, and `BlobDownloadResult.Metadata`. Every provider round-trips keys it accepts: S3, Azure, and Redis store metadata natively, while FileSystem and SFTP store it in a sidecar file beside the blob, named with the reserved `.hlmeta` suffix. Keep metadata keys to valid C# identifiers (letters, digits, and underscores — no hyphens) for portability across Azure Blob Storage, which rejects non-identifier metadata names.
 
 - Listings never show sidecars, in results, existence checks, counts, or prefix and glob matches.
 - The blob is written first, then the sidecar. The pair is not atomic, and a missing sidecar reads as empty metadata.
@@ -370,7 +370,7 @@ public sealed class FileService(IBlobStorage storage)
             location,
             file,
             contentType: contentType,
-            metadata: new Dictionary<string, string> { ["uploaded-by"] = "user-123" },
+            metadata: new Dictionary<string, string> { ["uploaded_by"] = "user-123" },
             cancellationToken: ct
         );
     }
@@ -686,7 +686,7 @@ Inside `AddHeadlessBlobs`, call `blobs.AddS3BucketProvisioner("assets", createOn
 ### Design and runtime behavior
 
 - **Registrations.** The default store registers unkeyed `IBlobStorage` and `IBlobContainerManager`. A named store registers keyed `IBlobStorage`, `IPresignedUrlBlobStorage`, and `IBlobContainerManager`. `UseS3Compatible` registers the same services.
-- **Uploads.** A stream up to 5 MiB is one `PutObject`. A larger or non-seekable stream is a multipart upload in 5 MiB parts, holding two part buffers at a time whatever the content size. A failed or cancelled multipart upload is aborted, so no incomplete parts stay billed. A multipart object's `ETag` ends in `-N` (the part count) and is not an MD5 of the content.
+- **Uploads.** A stream up to 5 MiB is one `PutObject`. A larger seekable stream is uploaded as a multipart upload directly from the stream (5 MiB parts, or `ceil(size / 10,000)` bytes when larger so no upload exceeds S3's 10,000-part limit). A non-seekable stream reads through two pooled 5 MiB part buffers and switches to multipart upload once it exceeds one part. A failed or cancelled multipart upload is aborted, so no incomplete parts stay billed. A multipart object's `ETag` ends in `-N` (the part count) and is not an MD5 of the content.
 - **Copy and move.** `CopyAsync` and `MoveAsync` read the source with one HEAD first. A source up to 5 GiB is one `CopyObject`. A larger source, up to the 5 TiB S3 maximum, is a multipart copy of `UploadPartCopy` ranges: parts are 5 MiB, or `ceil(size / 10,000)` bytes when that is larger, so no copy needs more than 10,000 parts. The destination keeps the source's user metadata (including `uploadDate`), `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, and `Content-Language`, as a single copy does. Object tags, which a single copy keeps, are not copied by a multipart copy. A failed or cancelled multipart copy is aborted. A source deleted during the copy makes the call return `false`.
 - **Source changed mid-copy.** Each part copy is pinned to the version the HEAD read: by version ID in a versioned bucket, otherwise by an `x-amz-copy-source-if-match` ETag check. A source overwritten during a multipart copy fails the copy with an `AmazonS3Exception` (412) instead of producing a destination that mixes two versions. `MoveAsync` deletes the source with `If-Match` on the copied ETag, so a source overwritten after the copy is kept, the copy is deleted, and the move throws the 412. Both checks need server support: AWS S3 enforces both; MinIO enforces the part check and ignores the delete check; LocalStack ignores both. On a server that ignores them, a source overwritten during a move can be deleted after its older version was copied.
 - **Metadata.** `GetBlobInfoAsync` reads metadata from the HEAD response. In listings, `Created` is the object's `LastModified`.
@@ -726,7 +726,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 });
 ```
 
-Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing client fails when the store is first resolved, not at startup.
+Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing client fails when the store is first resolved, not at startup. When supplied, `clientFactory` runs once per store and the resulting client is shared by `IBlobStorage`, `IBlobContainerManager`, and the readiness health check.
 
 **Verify:** the readiness health check `blobs-azure` (default store) or `blobs-azure-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy`; `dotnet MyApp.dll check` runs it before a rollout ([Health checks](utilities.md#health-checks)). Invalid options fail the host start with `OptionsValidationException`.
 
@@ -739,7 +739,7 @@ Canonical section `Headless:Blobs:Azure` (`AzureStorageOptions.SectionPath`; nam
 | `ContainerPublicAccessType` | `PublicAccessType.None` | Access type `EnsureContainerAsync` applies when it creates a container. |
 | `CacheControl` | `max-age=7776000, must-revalidate` | `Cache-Control` set on uploaded blobs (90 days). |
 | `MaxBulkParallelism` | `10` | Parallel requests in bulk uploads. |
-| `HealthCheckContainerName` | `null` | When set, the health check reads this container's properties instead of listing containers. |
+| `HealthCheckContainerName` | `null` | When set, the health check reads this normalized container's properties instead of listing containers. |
 
 ### Design and runtime behavior
 
@@ -836,7 +836,7 @@ The provider uses path-style addressing, the checksum settings R2 accepts, no AC
 - **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. Each store owns a single shared `IAmazonS3` client used by both the storage engine and its readiness health check. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
 - **Public URLs vs. private access.** R2 has no ACLs. Serve private buckets through presigned URLs, or map public custom-domain buckets explicitly in `PublicContainerBaseUrls` and check `storage is IPublicUrlBlobStorage`. Unmapped buckets return `null`.
 - **Presigned URLs** behave as on AWS: `ContentType` is enforced and `MaxLength` is ignored. R2 honors the `response-content-*` overrides `PresignedDownloadOptions` signs in.
-- **Single upload size.** One PUT is capped at about 5 GiB, as on S3.
+- **Uploads.** A stream up to 5 MiB uses one `PutObject`; a larger seekable stream uses multipart upload, and a non-seekable stream switches to multipart upload once it exceeds one part, as on S3.
 - **Copy and move** use the AWS path, including the multipart copy above 5 GiB, without its source checks: R2 documents neither `x-amz-copy-source-if-match` on `UploadPartCopy` nor `If-Match` on `DeleteObject`, so the provider sends neither. A source overwritten during a large copy can give a destination that mixes two versions, and a source overwritten during a move can be deleted after its older version was copied. Serialize writes to a key you copy or move on R2.
 
 ---
@@ -1000,7 +1000,7 @@ A store can open up to `MaxPoolSize + MaxReadStreamConnections + MaxUploadStream
 - **Containers.** `EnsureContainerAsync` creates the directory, like `mkdir -p`.
 - **Metadata** lives in `.hlmeta` sidecar files, which cost a second round trip on every write and read that carries metadata.
 - **Paging** is the emulated re-scan tier.
-- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` returns `null`, and `DeleteAsync` returns `false` (`BlobBulkOutcome.NotFound` in `BulkDeleteAsync`) and leaves the directory in place.
+- **A directory is not a blob.** A key that names a directory reads as missing: `ExistsAsync` returns `false`, `GetBlobInfoAsync` and `OpenReadStreamAsync` return `null`, `CopyAsync` and `MoveAsync` return `false`, and `DeleteAsync` returns `false` (`BlobBulkOutcome.NotFound` in `BulkDeleteAsync`) and leaves the directory in place.
 - **Atomic replace.** `UploadAsync` and `CopyAsync` write to temporary sibling files and rename them over the final path with OpenSSH's `posix-rename@openssh.com` extension, so a failed write leaves the earlier blob in place. On a server without that extension, the earlier blob is first renamed aside, then deleted after the new file takes its path, or renamed back on failure. A partial write is never visible, but the blob is briefly absent during the replace.
 - **Download streams hold a connection.** `OpenReadStreamAsync` keeps its SFTP connection until you dispose the `BlobDownloadResult`, so a slow client holds it for the whole transfer. These connections come from the separate `MaxReadStreamConnections` set, so open downloads never block other operations.
 - **Uploads from a stream hold a connection.** An upload reads its source while it holds its SFTP connection, so a client that sends its body slowly holds it for the whole transfer. Every upload whose source is not a `MemoryStream` takes its connection from the separate `MaxUploadStreamConnections` set, a seekable source such as a buffered request body included, so slow uploads never block deletes, listings, info reads, or in-memory uploads. The body passes through unbuffered.

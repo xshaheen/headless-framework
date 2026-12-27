@@ -624,7 +624,7 @@ internal sealed partial class InMemoryDataStorage(
                     return ValueTask.FromResult(false);
                 }
 
-                current.NextRetryAt = now.Add(delay);
+                current.NextRetryAt = now.SafeAdd(delay);
                 _StampChange(current);
                 return ValueTask.FromResult(true);
             }
@@ -875,7 +875,7 @@ internal sealed partial class InMemoryDataStorage(
 
                 if (delay is { } retryDelay)
                 {
-                    current.NextRetryAt = now.Add(retryDelay);
+                    current.NextRetryAt = now.SafeAdd(retryDelay);
                 }
 
                 _StampChange(current);
@@ -1604,7 +1604,7 @@ internal sealed partial class InMemoryDataStorage(
                     return ValueTask.FromResult(false);
                 }
 
-                current.NextRetryAt = now.Add(deferral.Delay);
+                current.NextRetryAt = now.SafeAdd(deferral.Delay);
                 _StampChange(current);
                 return ValueTask.FromResult(true);
             }

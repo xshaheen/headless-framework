@@ -549,8 +549,9 @@ internal sealed class Dispatcher
             }
         }
         catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _IsCancellationRequested())
         {
-            // Expected during shutdown
+            // Expected during shutdown. A store client's own timeout has the same type and is logged below.
         }
         catch (Exception e)
         {
@@ -596,7 +597,7 @@ internal sealed class Dispatcher
             }
             finally
             {
-                await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(attempt, executionState).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -1325,7 +1326,7 @@ internal sealed class Dispatcher
         {
             if (retryAttempt is not null)
             {
-                await retryAttempt.CompleteAsync(executionState!.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(retryAttempt, executionState!).ConfigureAwait(false);
             }
         }
     }
@@ -1442,9 +1443,9 @@ internal sealed class Dispatcher
                     .ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // Expected during shutdown
+            // Expected during shutdown. A store client's own timeout has the same type and is logged below.
         }
         catch (Exception e)
         {
@@ -1454,7 +1455,7 @@ internal sealed class Dispatcher
         {
             if (retryAttempt is not null)
             {
-                await retryAttempt.CompleteAsync(executionState!.LeaseClearedByTransition).ConfigureAwait(false);
+                await _CompleteRetryAsync(retryAttempt, executionState!).ConfigureAwait(false);
             }
         }
     }
@@ -1832,6 +1833,23 @@ internal sealed class Dispatcher
         lock (_retryDispatchGate)
         {
             return _acceptingRetryDispatch && attempt.TryStart();
+        }
+    }
+
+    /// <summary>
+    /// Releases the claim of a persisted retry that has run, unless its state write already cleared it, and only logs a
+    /// release the store fails: the claim runs out on its own, while a fault that left here would end the loop the
+    /// retry ran on and stop the host with it.
+    /// </summary>
+    private async ValueTask _CompleteRetryAsync(RetryDispatchAttempt attempt, RetryExecutionState executionState)
+    {
+        try
+        {
+            await attempt.CompleteAsync(executionState.LeaseClearedByTransition).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.RetryClaimReleaseFailed(e, attempt.Identity.StorageId);
         }
     }
 

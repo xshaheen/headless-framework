@@ -902,6 +902,168 @@ public sealed class DispatcherTests : TestBase
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_running_retries_when_the_store_cannot_release_a_finished_claim(bool storeTimesOut)
+    {
+        // given: one reader, and a store that fails the first release with an error or with its client's own timeout
+        _logger.IsEnabled(LogLevel.Warning).Returns(true);
+        var runs = 0;
+        var secondRan = _Tcs();
+        _StubRetryExecute(_executor, state =>
+        {
+            state.RecordLeaseTransition(affected: true, keepLease: true);
+            if (Interlocked.Increment(ref runs) == 2)
+            {
+                secondRan.TrySetResult();
+            }
+        });
+        var (storage, releaser) = _CreateLeaseStorage();
+        releaser
+            .ReleaseReceivedLeaseAsync(default, AbortToken)
+            .ReturnsForAnyArgs(
+                _ => ValueTask.FromException<bool>(StoreFailures.Create(storeTimesOut)),
+                _ => new ValueTask<bool>(true)
+            );
+        using var lifetime = new TestHostApplicationLifetime();
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            storage: storage,
+            lifetime: lifetime,
+            configure: o =>
+            {
+                o.EnableSubscriberParallelExecute = true;
+                o.SubscriberParallelExecuteThreadCount = 1;
+            }
+        );
+
+        // when
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(_CreateRetryMessage(), AbortToken);
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(_CreateRetryMessage(), AbortToken);
+        await Task.WhenAny(secondRan.Task, lifetime.WhenStopRequested).Bounded();
+
+        // then: the reader went on to the next retry, and the failed release is on record
+        lifetime.StopRequested.Should().BeFalse("a claim ends with its lease, so losing its release is no loop fault");
+        await secondRan.Task.Bounded();
+        _CountLogged("RetryClaimReleaseFailed").Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_keep_sending_retries_when_the_store_cannot_release_a_finished_claim(
+        bool parallelSend,
+        bool storeTimesOut
+    )
+    {
+        // given: a window of one send, so the second send starts only once the first has cleaned up after itself
+        _logger.IsEnabled(LogLevel.Warning).Returns(true);
+        var sends = 0;
+        var secondSent = _Tcs();
+        var sender = Substitute.For<IMessageSender>();
+        _StubRetrySend(sender, state =>
+        {
+            state.RecordLeaseTransition(affected: true, keepLease: true);
+            if (Interlocked.Increment(ref sends) == 2)
+            {
+                secondSent.TrySetResult();
+            }
+        });
+        var (storage, releaser) = _CreateLeaseStorage();
+        releaser
+            .ReleasePublishedLeaseAsync(default, AbortToken)
+            .ReturnsForAnyArgs(
+                _ => ValueTask.FromException<bool>(StoreFailures.Create(storeTimesOut)),
+                _ => new ValueTask<bool>(true)
+            );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            sender: sender,
+            storage: storage,
+            configure: o =>
+            {
+                o.EnablePublishParallelSend = parallelSend;
+                o.PublishBatchSize = 1;
+            }
+        );
+
+        // when: a fault that left the first call would end the pickup's hand-over of the rows behind it
+        await ((IRetryDispatcher)dispatcher).DispatchPublishedAsync(_CreateRetryMessage(), AbortToken);
+        await ((IRetryDispatcher)dispatcher).DispatchPublishedAsync(_CreateRetryMessage(), AbortToken);
+        await secondSent.Task.Bounded();
+
+        // then
+        _CountLogged("RetryClaimReleaseFailed").Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_report_a_consumer_run_that_a_store_client_timeout_ended(bool parallelExecute)
+    {
+        // given: a first run that ends with a store client's own timeout, a cancellation nobody asked for
+        _logger.IsEnabled(LogLevel.Error).Returns(true);
+        var secondRan = _Tcs();
+        _executor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(
+                _ => Task.FromException<OperateResult>(StoreFailures.Create(timesOut: true)),
+                _ =>
+                {
+                    secondRan.TrySetResult();
+                    return Task.FromResult(OperateResult.Success);
+                }
+            );
+        await using var dispatcher = await _CreateStartedDispatcherAsync(configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = parallelExecute;
+            o.SubscriberParallelExecuteThreadCount = 1;
+        });
+
+        // when
+        await dispatcher.EnqueueToExecute(_CreateTestMessage(1), cancellationToken: AbortToken);
+        await dispatcher.EnqueueToExecute(_CreateTestMessage(2), cancellationToken: AbortToken);
+        await secondRan.Task.Bounded();
+
+        // then
+        _CountLogged("SubscriberInvocationFailed").Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_report_a_consumer_run_that_the_stop_cancelled(bool parallelExecute)
+    {
+        // given
+        _logger.IsEnabled(LogLevel.Error).Returns(true);
+        var entered = _Tcs();
+        _executor
+            .ExecuteAsync(default!, default!, default, AbortToken)
+            .ReturnsForAnyArgs(async call =>
+            {
+                var cancelled = _Tcs<OperateResult>();
+                var token = call.Arg<CancellationToken>();
+                await using var registration = token.Register(() => cancelled.TrySetCanceled(token));
+                entered.TrySetResult();
+                return await cancelled.Task;
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(configure: o =>
+        {
+            o.EnableSubscriberParallelExecute = parallelExecute;
+            o.SubscriberParallelExecuteThreadCount = 1;
+        });
+        var enqueue = dispatcher.EnqueueToExecute(_CreateTestMessage(1), cancellationToken: AbortToken).AsTask();
+        await entered.Task.Bounded();
+
+        // when
+        await dispatcher.DisposeAsync().Bounded();
+        await enqueue.Bounded();
+
+        // then
+        _CountLogged("SubscriberInvocationFailed").Should().Be(0);
+    }
+
+    [Theory]
     [InlineData(true, true, 2, 2)]
     [InlineData(false, false, 1, 1)]
     public async Task should_not_throw_when_enqueue_to_publish_after_dispose(
@@ -1573,6 +1735,15 @@ public sealed class DispatcherTests : TestBase
         var storage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
         return (storage, (IGracefulLeaseReleaseStorage)storage);
     }
+
+    private int _CountLogged(string eventName) =>
+        _logger
+            .ReceivedCalls()
+            .Count(call =>
+                string.Equals(call.GetMethodInfo().Name, nameof(ILogger.Log), StringComparison.Ordinal)
+                && call.GetArguments()[1] is EventId eventId
+                && string.Equals(eventId.Name, eventName, StringComparison.Ordinal)
+            );
 
     private static FakeTimeProvider _FixedClock() => new(_FixedNow);
 
@@ -2557,14 +2728,17 @@ public sealed class DispatcherTests : TestBase
         private readonly CancellationTokenSource _startedCts = new();
         private readonly CancellationTokenSource _stoppingCts = new();
         private readonly CancellationTokenSource _stoppedCts = new();
+        private readonly TaskCompletionSource _stopRequested = _Tcs();
 
         public CancellationToken ApplicationStarted => _startedCts.Token;
         public CancellationToken ApplicationStopping => _stoppingCts.Token;
         public CancellationToken ApplicationStopped => _stoppedCts.Token;
 
-        public bool StopRequested { get; private set; }
+        public bool StopRequested => _stopRequested.Task.IsCompleted;
 
-        public void StopApplication() => StopRequested = true;
+        public Task WhenStopRequested => _stopRequested.Task;
+
+        public void StopApplication() => _stopRequested.TrySetResult();
 
         public void SignalStopping() => _stoppingCts.Cancel();
 

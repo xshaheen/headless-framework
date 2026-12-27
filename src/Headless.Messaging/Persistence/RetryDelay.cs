@@ -42,12 +42,13 @@ public readonly record struct RetryDelay
     /// <summary>
     /// Resolves the due time for a store that keeps its clock in process, such as one built on a
     /// <see cref="TimeProvider"/>. A relational store computes the same value in its statement instead.
+    /// Values past <see cref="DateTimeOffset.MaxValue"/> saturate at <see cref="DateTimeOffset.MaxValue"/>.
     /// </summary>
     /// <param name="storeNow">The store's current time.</param>
     /// <param name="currentDue">The due time already on the row, if any.</param>
     public DateTimeOffset ResolveDueAt(DateTimeOffset storeNow, DateTimeOffset? currentDue)
     {
-        var due = storeNow.Add(Delay);
+        var due = storeNow.SafeAdd(Delay);
 
         return KeepsLaterDue && currentDue > due ? currentDue.Value : due;
     }

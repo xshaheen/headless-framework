@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Security.Claims;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Messaging;
@@ -433,6 +434,177 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         billingChanges.Last(c => c.Id == rowId).Status.Should().Be(StatusName.Succeeded);
         primaryChanges.Should().NotContain(c => c.Id == rowId);
         await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_answer_empty_for_received_reads_and_refuse_operator_writes_on_an_additional_outbox()
+    {
+        // given — rows committed while the host is stopped, so none is relayed: one pending, one delayed
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
+        await _InitializeAllOutboxesAsync(host);
+        await _PublishAsync<BillingOutboxDbContext>(host.Services, $"billing-pending-{Guid.NewGuid():N}");
+        await _PublishAsync<BillingOutboxDbContext>(
+            host.Services,
+            $"billing-delayed-{Guid.NewGuid():N}",
+            delay: TimeSpan.FromDays(1)
+        );
+
+        var billingStorage = host.Services.GetRequiredService<MessagingOutboxes>().Secondaries.Single().Storage;
+        var monitoring = billingStorage.GetMonitoringApi();
+        var inboxOperations = billingStorage.GetInboxOperationsApi();
+        var scheduledOperations = billingStorage.GetScheduledDeliveryOperationsApi();
+        var authorization = new OperatorAuthorizationContext(
+            new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "outbox-operator")], "test"))
+        );
+
+        // when / then — backlog and statistics read published rows and report zeros for received
+        var backlog = await monitoring.GetBacklogAsync(AbortToken);
+        backlog.PublishedPending.Should().Be(1);
+        backlog.OldestPublishedPendingAge.Should().NotBeNull();
+        backlog.ReceivedPending.Should().Be(0);
+        backlog.OldestReceivedPendingAge.Should().BeNull();
+
+        var statistics = await monitoring.GetStatisticsAsync(AbortToken);
+        statistics.PublishedDelayed.Should().Be(1);
+        statistics.ReceivedSucceeded.Should().Be(0);
+        statistics.ReceivedFailed.Should().Be(0);
+        statistics.ReceivedPendingRetry.Should().Be(0);
+
+        // received-table monitoring reads answer empty without querying a missing table
+        (await monitoring.GetReceivedMessageAsync(Guid.NewGuid(), AbortToken)).Should().BeNull();
+        (await monitoring.GetReceivedMessagesAsync([Guid.NewGuid()], AbortToken)).Should().BeEmpty();
+
+        var receivedMessages = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                CurrentPage = 2,
+                PageSize = 15,
+            },
+            AbortToken
+        );
+        receivedMessages.Items.Should().BeEmpty();
+        receivedMessages.Index.Should().Be(2);
+        receivedMessages.Size.Should().Be(15);
+        receivedMessages.TotalItems.Should().Be(0);
+
+        var unknownLane = await monitoring.GetUnknownLaneMessagesAsync(
+            new UnknownLaneMessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                CurrentPage = 2,
+                PageSize = 15,
+            },
+            AbortToken
+        );
+        unknownLane.Items.Should().BeEmpty();
+        unknownLane.Index.Should().Be(1);
+        unknownLane.Size.Should().Be(15);
+        unknownLane.TotalItems.Should().Be(0);
+
+        var listed = await monitoring.ListMessagesAsync(
+            new MessageListQuery { MessageType = MessageType.Subscribe },
+            after: null,
+            pageSize: 10,
+            AbortToken
+        );
+        listed.Items.Should().BeEmpty();
+        listed.Next.Should().BeNull();
+
+        (
+            await monitoring.CountMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe },
+                cap: 100,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(new MessageCount(0, Capped: false));
+
+        (await monitoring.GetFailureGroupsAsync(MessageType.Subscribe, cancellationToken: AbortToken))
+            .Should()
+            .BeEmpty();
+        (await monitoring.GetReceivedFailedCountAsync(AbortToken)).Should().Be(0);
+        (await monitoring.GetReceivedSucceededCountAsync(AbortToken)).Should().Be(0);
+
+        var hourlySucceeded = await monitoring.GetHourlySucceededJobsAsync(MessageType.Subscribe, AbortToken);
+        hourlySucceeded.Should().HaveCount(24);
+        hourlySucceeded.Values.Should().AllSatisfy(count => count.Should().Be(0));
+
+        var hourlyFailed = await monitoring.GetHourlyFailedJobsAsync(MessageType.Subscribe, AbortToken);
+        hourlyFailed.Should().HaveCount(24);
+        hourlyFailed.Values.Should().AllSatisfy(count => count.Should().Be(0));
+
+        (
+            await ((IStorageIdMonitoringApi)monitoring).GetMessageViewsAsync(
+                MessageType.Subscribe,
+                [Guid.NewGuid()],
+                AbortToken
+            )
+        )
+            .Should()
+            .BeEmpty();
+        (
+            await monitoring.GetCorrelatedMessagesAsync(
+                new MessageTraceQuery { CorrelationId = "corr-1", Limit = 10 },
+                AbortToken
+            )
+        )
+            .Received.Should()
+            .BeEmpty();
+
+        // inbox generation reads answer empty
+        var inboxPage = await inboxOperations.QueryAsync(
+            new InboxGenerationQuery { CurrentPage = 1, PageSize = 15 },
+            authorization,
+            AbortToken
+        );
+        inboxPage.Items.Should().BeEmpty();
+        inboxPage.Index.Should().Be(1);
+        inboxPage.Size.Should().Be(15);
+        inboxPage.TotalItems.Should().Be(0);
+
+        // operator writes that require the operator ledger are refused with NotSupportedException
+        var inboxRequest = new InboxOperationRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            StatusName.Succeeded,
+            "additional outbox check",
+            authorization
+        );
+        await FluentActions
+            .Awaiting(() => inboxOperations.HoldAsync(inboxRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
+        await FluentActions
+            .Awaiting(() => inboxOperations.ReleaseHoldAsync(inboxRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
+        await FluentActions
+            .Awaiting(() => inboxOperations.ForceReprocessAsync(inboxRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
+        await FluentActions
+            .Awaiting(() => inboxOperations.PurgeAsync(inboxRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
+
+        var scheduledRequest = new ScheduledDeliveryOperationRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            "additional outbox check",
+            authorization
+        );
+        await FluentActions
+            .Awaiting(() => scheduledOperations.RevokeAsync(scheduledRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
+        await FluentActions
+            .Awaiting(() => scheduledOperations.DispatchNowAsync(scheduledRequest, AbortToken).AsTask())
+            .Should()
+            .ThrowAsync<NotSupportedException>();
     }
 
     private IHost _BuildHost(

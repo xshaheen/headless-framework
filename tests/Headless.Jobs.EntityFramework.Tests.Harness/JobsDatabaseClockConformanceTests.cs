@@ -62,6 +62,44 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     }
 
     /// <summary>
+    /// Rescheduling with an offset above <c>int.MaxValue</c> seconds (~68.1 years) must not overflow SQL Server's
+    /// 32-bit <c>DATEADD</c> argument and must schedule the retry at the expected future database instant.
+    /// </summary>
+    [Fact]
+    public virtual async Task reschedule_retry_handles_multi_decade_database_clock_offset()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("clock-large-offset", cancellationToken: ct);
+        var persistence = host.Persistence;
+
+        var timeJob = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-large-offset-time" };
+        await persistence.AddTimeJobsAsync([timeJob], ct);
+        var acquired = (await persistence.AcquireImmediateTimeJobsAsync([timeJob.Id], ct))
+            .Should()
+            .ContainSingle()
+            .Subject;
+
+        var offset = TimeSpan.FromDays(30_000) + TimeSpan.FromSeconds(45) + TimeSpan.FromMilliseconds(250);
+        var storeBefore = await fixture.ReadStoreUtcNowAsync(ct);
+
+        var status = await persistence.RescheduleTimeJobRetryAsync(
+            JobsLeaseTables.TimeJob(timeJob.Id, acquired.Lease.Generation),
+            retryCount: 1,
+            retryAfter: offset,
+            cancellationToken: ct
+        );
+
+        var storeAfter = await fixture.ReadStoreUtcNowAsync(ct);
+
+        status.Should().Be(JobStatus.Idle);
+        var stored = await persistence.GetTimeJobByIdAsync(timeJob.Id, ct);
+        stored.Should().NotBeNull();
+        stored!.ScheduledAt.Should().NotBeNull();
+        stored.ScheduledAt!.Value.Should().BeOnOrAfter(storeBefore.Add(offset) - _Tolerance);
+        stored.ScheduledAt.Value.Should().BeOnOrBefore(storeAfter.Add(offset) + _Tolerance);
+    }
+
+    /// <summary>
     /// A renewal slides the lease from the store's clock, not the renewing node's: the node runs ten minutes ahead,
     /// the lease is cut short first so a renewal that wrote nothing would show, and the renewed expiry must land one
     /// lease duration after the store's clock.

@@ -92,8 +92,8 @@ public sealed record MessageListQuery
     /// </summary>
     /// <remarks>
     /// A store keeps the id in a column of its own, indexed, so the match seeks instead of reading every row. It keeps
-    /// an id of at most 200 characters: a row whose id was longer, and a row written before the store kept the column,
-    /// is never found by this filter.
+    /// an id of at most 200 characters with no NUL character or unpaired UTF-16 surrogate: a row whose id does not
+    /// qualify, and a row written before the store kept the column, is never found by this filter.
     /// </remarks>
     public string? CorrelationId { get; init; }
 
@@ -232,6 +232,12 @@ public readonly record struct MessageCount(int Count, bool Capped)
     {
         return matched > cap ? new MessageCount(cap, Capped: true) : new MessageCount((int)matched, Capped: false);
     }
+
+    /// <summary>
+    /// Returns how many rows a store reads to tell whether <paramref name="cap"/> is exceeded, without overflowing
+    /// when <paramref name="cap"/> is <see cref="int.MaxValue"/>.
+    /// </summary>
+    internal static int ProbeLimit(int cap) => cap == int.MaxValue ? cap : cap + 1;
 }
 
 /// <summary>

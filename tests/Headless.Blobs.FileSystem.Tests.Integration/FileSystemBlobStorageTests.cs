@@ -35,6 +35,48 @@ public sealed class FileSystemBlobStorageTests : BlobStorageTestsBase
         return new FileSystemBlobContainerManager(_Options, new CrossOsNamingNormalizer());
     }
 
+    protected override bool SupportsRefusedBlobDelete => !OperatingSystem.IsWindows();
+
+    protected override ValueTask<IAsyncDisposable> RefuseBlobDeleteAsync(
+        BlobLocation location,
+        CancellationToken cancellationToken
+    )
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Directory mode refusal is Unix-only.");
+        }
+
+        var (container, key) = BlobLocationResolver.Resolve(location, new CrossOsNamingNormalizer());
+        var fullPath = Path.Combine(_baseDirectoryPath, container, key);
+        var directory = Path.GetDirectoryName(fullPath)!;
+        var originalMode = File.GetUnixFileMode(directory);
+        const UnixFileMode readOnlyDirectory =
+            UnixFileMode.UserRead
+            | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead
+            | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead
+            | UnixFileMode.OtherExecute;
+
+        File.SetUnixFileMode(directory, readOnlyDirectory);
+
+        return ValueTask.FromResult<IAsyncDisposable>(new DirectoryModeHandle(directory, originalMode));
+    }
+
+    private sealed class DirectoryModeHandle(string directory, UnixFileMode originalMode) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            if (!OperatingSystem.IsWindows() && Directory.Exists(directory))
+            {
+                File.SetUnixFileMode(directory, originalMode);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
     #region Container management capability
 
     [Fact]

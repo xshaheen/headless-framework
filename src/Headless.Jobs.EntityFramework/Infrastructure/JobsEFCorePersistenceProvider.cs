@@ -357,17 +357,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
         // a predicate, and keeps the range sargable against a scheduled-time index.
         var start = JobsStoreClock.AsInstant(startDate);
-        var exclusiveEnd = JobsStoreClock.AsInstant(endDate.AddDays(1));
+        DateTimeOffset? exclusiveEnd =
+            endDate.Date < DateTime.MaxValue.Date ? JobsStoreClock.AsInstant(endDate.Date.AddDays(1)) : null;
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
                 var timeJobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
 
-                var scheduled = timeJobs
+                var scheduledQuery = timeJobs
                     .Where(x => x.ParentId == null)
-                    .Where(x => x.ScheduledAt != null && x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
-                    .Select(x => new ScheduledRun { ScheduledAt = x.ScheduledAt!.Value, Status = x.Status });
+                    .Where(x => x.ScheduledAt != null && x.ScheduledAt >= start);
+                if (exclusiveEnd is { } end)
+                {
+                    scheduledQuery = scheduledQuery.Where(x => x.ScheduledAt < end);
+                }
+
+                var scheduled = scheduledQuery.Select(x => new ScheduledRun
+                {
+                    ScheduledAt = x.ScheduledAt!.Value,
+                    Status = x.Status,
+                });
 
                 var aggregateRows = await _WithUtcDay(dbContext, scheduled)
                     .GroupBy(x => new { x.Date, x.Status })
@@ -1310,25 +1320,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // rather than with a recursive CTE so a single query shape serves every relational provider; the
                     // visited set also terminates a corrupted cycle. The foreign key is the atomicity fence: a
                     // conflicting write rolls this scope back and fresh discovery runs.
-                    if (rootGuard is not null)
-                    {
-                        // A no-op write takes the root's row lock, so no claim, requeue, or completion can move the
-                        // row between this check and the delete.
-                        var held = await dbContext
-                            .Set<TTimeJob>()
-                            .Where(rootGuard)
-                            .ExecuteUpdateAsync(
-                                setter => setter.SetProperty(x => x.Status, x => x.Status),
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
-
-                        if (held == 0)
-                        {
-                            return 0;
-                        }
-                    }
-
                     var levels = new List<Guid[]> { existingIds };
                     var visited = new HashSet<Guid>(existingIds);
                     var frontier = existingIds;
@@ -1388,9 +1379,29 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     // Deepest level first: with a non-cascading FK a row may only be deleted once its children are
-                    // gone.
+                    // gone. Acquire advisory run locks BEFORE taking any TimeJobs row lock (including rootGuard) so
+                    // lock order matches UpdateTimeJobsAsync, ScheduleKeyedTimeJobAsync, and AddTimeJobsAsync.
                     var retainedIds = visited.ToArray();
                     await JobsKeyLock.AcquireRunsAsync(dbContext, retainedIds, cancellationToken).ConfigureAwait(false);
+
+                    if (rootGuard is not null)
+                    {
+                        // A no-op write takes the root's row lock, so no claim, requeue, or completion can move the
+                        // row between this check and the delete.
+                        var held = await dbContext
+                            .Set<TTimeJob>()
+                            .Where(rootGuard)
+                            .ExecuteUpdateAsync(
+                                setter => setter.SetProperty(x => x.Status, x => x.Status),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+
+                        if (held == 0)
+                        {
+                            return 0;
+                        }
+                    }
                     if (
                         await dbContext
                             .Set<TTimeJob>()
@@ -2416,12 +2427,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ConfigureAwait(false);
                 var range = CronOccurrenceGraphRangeSelector.Select(occurrenceDates.Select(_AsUtc), today);
                 var start = JobsStoreClock.AsInstant(range.StartDate);
-                var exclusiveEnd = JobsStoreClock.AsInstant(range.EndDate.AddDays(1));
+                DateTimeOffset? exclusiveEnd =
+                    range.EndDate.Date < DateTime.MaxValue.Date
+                        ? JobsStoreClock.AsInstant(range.EndDate.Date.AddDays(1))
+                        : null;
 
-                var aggregateRows = await _WithUtcDay(
-                        dbContext,
-                        scheduled.Where(x => x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
-                    )
+                var windowed = scheduled.Where(x => x.ScheduledAt >= start);
+                if (exclusiveEnd is { } end)
+                {
+                    windowed = windowed.Where(x => x.ScheduledAt < end);
+                }
+
+                var aggregateRows = await _WithUtcDay(dbContext, windowed)
                     .GroupBy(x => new { x.Date, x.Status })
                     .Select(group => new
                     {
@@ -2502,7 +2519,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
         // a predicate, and keeps the range sargable against a scheduled-time index.
         var start = JobsStoreClock.AsInstant(startDate);
-        var exclusiveEnd = JobsStoreClock.AsInstant(endDate.AddDays(1));
+        DateTimeOffset? exclusiveEnd =
+            endDate.Date < DateTime.MaxValue.Date ? JobsStoreClock.AsInstant(endDate.Date.AddDays(1)) : null;
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
@@ -2513,9 +2531,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     occurrences = occurrences.Where(x => x.CronJobId == definitionId);
                 }
 
-                var scheduled = occurrences
-                    .Where(x => x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
-                    .Select(x => new ScheduledRun { ScheduledAt = x.ScheduledAt, Status = x.Status });
+                var windowed = occurrences.Where(x => x.ScheduledAt >= start);
+                if (exclusiveEnd is { } end)
+                {
+                    windowed = windowed.Where(x => x.ScheduledAt < end);
+                }
+
+                var scheduled = windowed.Select(x => new ScheduledRun
+                {
+                    ScheduledAt = x.ScheduledAt,
+                    Status = x.Status,
+                });
 
                 var aggregateRows = await _WithUtcDay(dbContext, scheduled)
                     .GroupBy(x => new { x.Date, x.Status })
@@ -2811,16 +2837,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
 
-                    return await loadContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .AsNoTracking()
-                        .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
-                        .Include(x => x.CronJob)
-                        .ToArrayAsync(ct)
+                    return await JobsHeldConnection
+                        .RunAsync(
+                            loadContext,
+                            attempt,
+                            token =>
+                                loadContext
+                                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                    .AsNoTracking()
+                                    .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
+                                    .Include(x => x.CronJob)
+                                    .ToArrayAsync(token),
+                            ct
+                        )
                         .ConfigureAwait(false);
                 },
                 TimeProvider,

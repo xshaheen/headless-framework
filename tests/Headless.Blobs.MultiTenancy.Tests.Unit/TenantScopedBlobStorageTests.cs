@@ -370,6 +370,7 @@ public sealed class TenantScopedBlobStorageTests : TestBase
     [InlineData("a--b")]
     [InlineData("-acme")]
     [InlineData("a_b")]
+    [InlineData("acme\n")]
     [InlineData("0190c7a2-7a5e-7b3c-9f2e-1d4c5b6a7e8f-0190c7a2-7a5e-7b3c-9f2e")]
     public async Task should_refuse_a_tenant_id_that_cannot_name_a_container(string tenantId)
     {
@@ -377,6 +378,26 @@ public sealed class TenantScopedBlobStorageTests : TestBase
             _AsTenantAsync(s => s.ExistsAsync(_Avatar, AbortToken).AsTask(), tenantId, containerPerTenant: true);
 
         await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*name a container*");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_tenant_id_with_trailing_newline_on_empty_bulk_calls_when_container_per_tenant()
+    {
+        var bulkUpload = () =>
+            _AsTenantAsync(
+                s => s.BulkUploadAsync("avatars", [], AbortToken).AsTask(),
+                "acme\n",
+                containerPerTenant: true
+            );
+        var bulkDelete = () =>
+            _AsTenantAsync(
+                s => s.BulkDeleteAsync("avatars", [], AbortToken).AsTask(),
+                "acme\n",
+                containerPerTenant: true
+            );
+
+        await bulkUpload.Should().ThrowAsync<InvalidOperationException>().WithMessage("*name a container*");
+        await bulkDelete.Should().ThrowAsync<InvalidOperationException>().WithMessage("*name a container*");
     }
 
     [Fact]

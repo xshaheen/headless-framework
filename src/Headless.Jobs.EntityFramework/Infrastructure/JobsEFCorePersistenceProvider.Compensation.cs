@@ -2396,10 +2396,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
         )
         {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var openedHere = false;
 
             try
             {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+
                 var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
                 await using var command = dbContext.Database.GetDbConnection().CreateCommand();
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
@@ -2425,10 +2428,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 return results;
             }
+            catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+            {
+                throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+            }
             finally
             {
-                // The pool keeps the context's open count, so a missed close would hold a connection for every later lease.
-                await dbContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+                if (openedHere)
+                {
+                    // The pool keeps the context's open count, so a missed close would hold a connection for every later lease.
+                    await dbContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+                }
             }
         }
 

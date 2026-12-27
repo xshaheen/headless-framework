@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing;
@@ -256,5 +259,89 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return reader.GetInt64(1);
+    }
+
+    [Fact]
+    public async Task guarded_delete_acquires_run_lock_before_time_job_row_lock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("pg-guarded-delete-lock-order", ct);
+
+        var jobId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(jobId, "pg-guarded-delete", (int)JobStatus.InProgress, host.OwnerTag, ct);
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"cancel_requested\" = true WHERE \"id\" = @id;",
+            ct,
+            ("@id", jobId)
+        );
+
+        var runLockKey = BinaryPrimitives.ReadInt64LittleEndian(
+            SHA256.HashData(Encoding.UTF8.GetBytes("jobs:run:" + jobId.ToString("D")))
+        );
+
+        // Peer holds the advisory run lock first (matching UpdateTimeJobsAsync / ScheduleKeyedTimeJobAsync / AddTimeJobsAsync).
+        await using var peer = (NpgsqlConnection)fixture.CreateConnection();
+        await peer.OpenAsync(ct);
+        await using var peerTx = await peer.BeginTransactionAsync(ct);
+        int peerPid;
+        await using (
+            var lockCmd = new NpgsqlCommand("SELECT pg_backend_pid(), pg_advisory_xact_lock(@key);", peer, peerTx)
+        )
+        {
+            lockCmd.Parameters.AddWithValue("key", runLockKey);
+            peerPid = Convert.ToInt32(
+                await lockCmd.ExecuteScalarAsync(ct),
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+        }
+
+        var deleteTask = host.Persistence.RemoveCancelRequestedTimeJobAsync(jobId, ct);
+
+        try
+        {
+            // Wait until the guarded delete is actively polling JobsKeyLock.AcquireRunsAsync for the peer's advisory lock.
+            await Eventually.UntilAsync(
+                async token =>
+                {
+                    await using var monitor = (NpgsqlConnection)fixture.CreateConnection();
+                    await monitor.OpenAsync(token);
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        SELECT 1
+                        FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND pid <> pg_backend_pid()
+                          AND pid <> @peerPid
+                          AND state = 'active'
+                          AND query LIKE '%pg_try_advisory_xact_lock%'
+                        LIMIT 1;
+                        """,
+                        monitor
+                    );
+                    cmd.Parameters.AddWithValue("peerPid", peerPid);
+                    return await cmd.ExecuteScalarAsync(token) is not null;
+                },
+                _WaitBudget,
+                TimeSpan.FromMilliseconds(20),
+                cancellationToken: ct,
+                conditionExpression: "guarded delete to wait on the advisory run lock"
+            );
+
+            // If guarded delete took the row lock before the advisory run lock, this FOR UPDATE NOWAIT from the
+            // advisory-lock holder fails immediately with 55P03 (proving the lock-order inversion).
+            await using var rowProbe = new NpgsqlCommand(
+                $"SELECT \"id\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"id\" = @id FOR UPDATE NOWAIT;",
+                peer,
+                peerTx
+            );
+            rowProbe.Parameters.AddWithValue("id", jobId);
+            (await rowProbe.ExecuteScalarAsync(ct)).Should().Be(jobId);
+        }
+        finally
+        {
+            await peerTx.RollbackAsync(ct);
+        }
+
+        (await deleteTask).Should().BeTrue();
     }
 }

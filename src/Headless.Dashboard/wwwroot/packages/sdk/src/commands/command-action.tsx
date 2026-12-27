@@ -2,7 +2,7 @@
 // near their size budget.
 'use no memo'
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../components/button.tsx'
 import { Text } from '../components/display/text.tsx'
 import { useSelectionCommand, useViewKeys } from '../components/keymap.tsx'
@@ -10,7 +10,7 @@ import { Announcer } from '../components/live.tsx'
 import { Mono } from '../components/marks.tsx'
 import { useDashboard } from '../context.tsx'
 import type { IconComponent } from '../icons/index.ts'
-import { DashboardApiError } from '../data/api.ts'
+import { DashboardApiError, isUnknownOutcome } from '../data/api.ts'
 import { ActionConfirm, problemsClass, type ConfirmedAction } from './action-confirm.tsx'
 import { createCommandsApi, effectiveConfirmation, type CommandDefinition, type RowResult } from './api.ts'
 
@@ -134,10 +134,11 @@ export function CommandAction({
   onDone,
 }: CommandActionProps) {
   const { api, toasts } = useDashboard()
+  const instanceId = useId()
   // Set from the press until the run answers or the confirm closes: the rows the operator pressed on.
   const [pressed, setPressed] = useState<Pressed | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | undefined>()
+  const [error, setError] = useState<{ key: string; message: string } | undefined>()
   const [outcome, setOutcome] = useState<RunOutcome | undefined>()
   const [announced, setAnnounced] = useState('')
   const selection = checked.join('\n')
@@ -148,6 +149,8 @@ export function CommandAction({
   const { ids } = live
   const at = pressed ?? live
   const shownOutcome = outcome?.key === selection ? outcome : undefined
+  const inlineError = error?.key === selection ? error.message : undefined
+  const dialogError = pressed && error?.key === pressed.key ? error.message : undefined
 
   const confirmation = effectiveConfirmation(command, at.ids.length)
   const needsInput = Object.keys(command.arguments.properties).length > 0 || command.requiresReason
@@ -185,6 +188,7 @@ export function CommandAction({
     if (confirmation === 'none' && !needsInput) {
       void run({ arguments: {} }, live)
     } else {
+      setError(undefined)
       setPressed(live)
     }
   }
@@ -192,7 +196,7 @@ export function CommandAction({
   // `R` and the palette go through the same refusal as the button, so a refused command stays refused; `R` announces
   // it even when every checked row is refused.
   useViewKeys({ recover: () => (refusal ? setAnnounced(refusal) : press()) }, recovery === true && checked.length > 0)
-  useSelectionCommand(refusal || busy || ids.length === 0 ? null : { id: command.id, label, run: press })
+  useSelectionCommand(refusal || busy || ids.length === 0 ? null : { id: `${command.id}:${instanceId}`, label, run: press })
 
   async function run(action: ConfirmedAction, pressedRows: Pressed) {
     setBusy(true)
@@ -247,7 +251,11 @@ export function CommandAction({
                     // The toast outlives this button, so the failure goes to a toast as well. The inline copy is keyed
                     // to the selection, so it shows only while the same rows are still selected.
                     .catch((undoError: unknown) => {
-                      const message = undoError instanceof DashboardApiError ? undoError.message : 'Undo failed. Try again.'
+                      const message = isUnknownOutcome(undoError)
+                        ? `${undoLabel} may have applied, but the reply was lost. Refresh to verify before retrying.`
+                        : undoError instanceof DashboardApiError
+                          ? undoError.message
+                          : 'Undo failed. Try again.'
                       toasts.show({ message })
                       setOutcome({ key, label: undoLabel, rows: [], error: message })
                     })
@@ -259,7 +267,12 @@ export function CommandAction({
       })
       onDone?.(rows)
     } catch (caught) {
-      setError(caught instanceof DashboardApiError ? caught.message : `${command.label} failed. Try again.`)
+      const message = isUnknownOutcome(caught)
+        ? `${command.label} may have applied, but the reply was lost. Refresh to verify before retrying.`
+        : caught instanceof DashboardApiError
+          ? caught.message
+          : `${command.label} failed. Try again.`
+      setError({ key: pressedRows.key, message })
     } finally {
       setBusy(false)
     }
@@ -282,9 +295,9 @@ export function CommandAction({
         </Button>
       )}
       {recovery ? <Announcer message={announced} /> : null}
-      {error && !pressed ? (
+      {inlineError && !pressed ? (
         <Text tone="error" role="alert">
-          {error}
+          {inlineError}
         </Text>
       ) : null}
       {shownOutcome && !pressed ? <RowOutcomes outcome={shownOutcome} /> : null}
@@ -298,7 +311,7 @@ export function CommandAction({
         reason={command.requiresReason ? 'required' : 'optional'}
         schema={command.arguments}
         isBusy={busy}
-        error={error}
+        error={dialogError}
         tone={variant === 'danger' ? 'danger' : undefined}
         onCancel={() => {
           setPressed(null)

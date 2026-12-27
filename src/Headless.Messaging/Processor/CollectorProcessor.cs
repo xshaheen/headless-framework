@@ -6,6 +6,7 @@ using System.Text;
 using Headless.Coordination;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -145,7 +146,7 @@ internal sealed class CollectorProcessor : IProcessor
                         context.ThrowIfStopping();
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!RetryHelper.IsCancellation(ex, context.CancellationToken))
                 {
                     _logger.ExpiredDataDeleteFailed(ex, name, ex.Message);
                     throw;
@@ -262,7 +263,7 @@ internal sealed class CollectorProcessor : IProcessor
                     }
                 } while (deletedCount != 0 && rounds < _maxBatchesPerRun);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!RetryHelper.IsCancellation(ex, context.CancellationToken))
             {
                 _logger.ExpiredDataDeleteFailed(ex, category, ex.Message);
             }

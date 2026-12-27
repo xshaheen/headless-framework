@@ -191,6 +191,52 @@ describe('useAllowedActions', () => {
     expect(screen.getByText('Not backed off')).toBeTruthy()
     expect(server.requests).toHaveLength(1)
   })
+
+  it('chunks large id selections into multiple GET requests under URL-length and server-target limits', async () => {
+    const ids = Array.from({ length: 220 }, (_, i) => `node-east-1~outbox-store:${String(i).padStart(4, '0')}-019a7e4f-8c12`)
+
+    function Many() {
+      const allowed = useAllowedActions(
+        'run',
+        ids.map((id) => ({ id, version: '1' })),
+      )
+      const refused = allowed.refused(requeue.id)
+
+      return <p>{`refused=${refused.size}`}</p>
+    }
+
+    const requests = renderInModule(<Many />, (request) => {
+      const batch = request.query!.id as string[]
+
+      return {
+        objects: batch.map((id) => ({
+          kind: 'run',
+          id,
+          commands: [{ id: requeue.id, allowed: !id.endsWith('0000-019a7e4f-8c12'), disabledReason: 'Held' }],
+        })),
+      }
+    })
+
+    expect(await screen.findByText('refused=1')).toBeTruthy()
+    expect(requests.length).toBeGreaterThan(2)
+
+    for (const request of requests) {
+      const batch = request.query!.id as string[]
+      expect(batch.length).toBeLessThanOrEqual(100)
+      const encoded = batch.map((id) => `&id=${encodeURIComponent(id)}`).join('')
+      expect(encoded.length).toBeLessThanOrEqual(3_500)
+    }
+  })
+
+  it('fails closed when the server response omits an object or omits the command', async () => {
+    renderInModule(<Refusal />, () => ({ objects: [] }))
+    expect(await screen.findByText('Not allowed now')).toBeTruthy()
+  })
+
+  it('fails closed when the server response omits the command from an object entry', async () => {
+    renderInModule(<Refusal />, () => ({ objects: [{ kind: 'run', id: 'r1', commands: [] }] }))
+    expect(await screen.findByText('Not allowed now')).toBeTruthy()
+  })
 })
 
 describe('R on the selection', () => {

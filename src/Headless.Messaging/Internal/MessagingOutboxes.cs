@@ -291,7 +291,7 @@ internal sealed class MessagingOutbox
                     await Initializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
                     owned.SetResult();
                 }
-                catch (OperationCanceledException e)
+                catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested)
                 {
                     owned.SetCanceled(e.CancellationToken);
                 }
@@ -307,7 +307,7 @@ internal sealed class MessagingOutbox
 
                 return;
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (attempt.IsCanceled && !cancellationToken.IsCancellationRequested)
             {
                 // The shared attempt was canceled by the caller that started it, not by this one: start another.
             }

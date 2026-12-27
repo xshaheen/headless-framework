@@ -2,6 +2,7 @@
 
 using System.Runtime.ExceptionServices;
 using Headless.Internal;
+using Headless.Sql;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -78,6 +79,16 @@ internal static class JobsStoreTransaction
                                 return (Result: value, Error: (ExceptionDispatchInfo?)null);
                             }
                             catch (Exception exception)
+                                when (attempt?.CommitStarted != true && SqlCancellation.IsCancellation(exception, ct))
+                            {
+                                return (
+                                    Result: default!,
+                                    Error: ExceptionDispatchInfo.Capture(
+                                        SqlCancellation.ToOperationCanceled(exception, ct)
+                                    )
+                                );
+                            }
+                            catch (Exception exception)
                                 when (attempt is not null
                                     && (attempt.CommitStarted || CommandTimeoutFaults.IsDriverTimeout(exception))
                                 )
@@ -110,7 +121,9 @@ internal sealed class JobsStoreTransactionAttempt<TDbContext>(TDbContext dbConte
 
     public Task CommitAsync(CancellationToken cancellationToken)
     {
+        // Once commit starts, cancellation cannot safely distinguish a rollback from a server-side commit.
+        cancellationToken.ThrowIfCancellationRequested();
         CommitStarted = true;
-        return Transaction.CommitAsync(cancellationToken);
+        return Transaction.CommitAsync(CancellationToken.None);
     }
 }

@@ -20,7 +20,7 @@ Messaging registers its readiness checks itself. There is no `AddMessagingHealth
 | `messaging-outboxes` | `AddHeadlessMessaging` with at least one `AddOutbox(name)` | `Degraded` | An [additional outbox](storage.md#additional-outboxes) is not initialized yet. Only units of work on that database are refused, so the host stays ready |
 | `messaging-storage-postgresql-default`, `messaging-storage-sqlserver-default` | The primary PostgreSQL or SQL Server storage, raw or EF; also tagged `database` | `Unhealthy` | A connection from the storage's options cannot open, or `SELECT 1` on it fails |
 | `messaging-storage-postgresql-outbox-{name}`, `messaging-storage-sqlserver-outbox-{name}` | Each additional PostgreSQL or SQL Server outbox; also tagged `database` | `Unhealthy` | The same probe against that outbox's database. `{name}` is the name passed to `AddOutbox(name)` |
-| `messaging-nats` | `UseNats` | `Unhealthy` | A NATS `PING` fails or gets no answer within 5 seconds (see [Headless.Messaging.Nats](nats.md#headlessmessagingnats)) |
+| `messaging-nats` | `UseNats` | `Unhealthy` | The JetStream account info request is refused or gets no answer within 5 seconds (see [Headless.Messaging.Nats](nats.md#headlessmessagingnats)) |
 
 `messaging`, `messaging-broker`, `messaging-broker-{name}`, `messaging-consumers`, and `messaging-outboxes` read the running host's state, so they also carry `host-state` (`HeadlessHealthCheckTags.HostState`). The [`check` command](../utilities.md#health-check-command) skips them before the host starts. The storage and NATS checks probe their dependency and run there. The in-memory storage and transport contribute no storage or broker probe.
 
@@ -40,7 +40,7 @@ builder.Services.ConfigureHeadlessHealthCheck("messaging-broker", o => o.Failure
 builder.Services.ConfigureHeadlessHealthCheck("messaging-nats", o => o.FailureStatus = HealthStatus.Degraded); // UseNats only
 ```
 
-On NATS, set both. Otherwise the `messaging-nats` ping fails readiness during the same outage.
+On NATS, set both. Otherwise the `messaging-nats` probe fails readiness during the same outage.
 
 **Verify:** run the `check` verb against the host, or request the readiness endpoint while the broker is stopped, and confirm `messaging-broker` reports `Degraded`.
 
@@ -151,13 +151,13 @@ These APIs back the Messaging dashboard module. Call them directly to build your
 - **`CountMessagesAsync(query, cap)`** reads at most one row past the cap and returns a `MessageCount` with `Capped` set when more rows matched. The default cap is 10,000.
 - **`GetFailureGroupsAsync(messageType, consumerIdentity?)`** groups terminal failures by failure fingerprint, and received rows also by a hash of the consumer identity.
 - **`GetBacklogAsync()`** returns pending outbox and inbox counts; see [Outbox and inbox backlog](observability.md#outbox-and-inbox-backlog).
-- Legacy monitoring pagination uses zero-based `MessageQuery.CurrentPage`, returned as `IndexPage.Index`. A negative value becomes zero.
+- Legacy monitoring pagination (`GetMessagesAsync`) uses zero-based `MessageQuery.CurrentPage`, returned as `IndexPage.Index` (a negative value becomes zero), and a positive `MessageQuery.PageSize` (defaults to 20; zero or negative throws `ArgumentOutOfRangeException`). Rows are returned newest first by `Added`.
 
 ### Inbox operations (`IInboxOperationsApi`)
 
 - **`QueryAsync(InboxGenerationQuery, authorization)`** lists retained inbox generations, newest first, up to 200 a page, as `InboxGenerationView`: generation number, incarnation, whether it is current, whether it is an orphan, the replay parent, the retention expiry, and the hold. Filters: `IncarnationId`, `MessageId`, `ConsumerIdentity`, `Lane`, `Status`, `IsOrphaned`, and `IsHeld`. An id that differs only by trailing spaces matches nothing.
 - **`CountAsync`** gives a capped count of the same query.
-- **Single-row actions:** `HoldAsync`, `ReleaseHoldAsync`, `PurgeAsync`, and `ForceReprocessAsync`. Each takes a client-minted operation id, the incarnation, and the expected status. Any outcome other than `Applied` is a refusal, not a failure: another node or an earlier run already changed the row.
+- **Single-row actions:** `HoldAsync`, `ReleaseHoldAsync`, `PurgeAsync`, and `ForceReprocessAsync`. Each takes a client-minted operation id, the incarnation, and the expected status. Any outcome other than `Applied` is a refusal, not a failure: another node or an earlier run already changed the row. A replay created by `ForceReprocessAsync` is due immediately, so the next retry poll runs it.
 - **Operations over a filter:** build a `MessageOperationScope` from the kind (`ReExecute` or `Delete`), a received `MessageListQuery`, and the `HighWaterMark` read from `IDataStorage.GetLatestMessageChangeMarkerAsync` when the operator confirms. `CountOperationScopeAsync` gives the capped count for the confirm step. `ReadOperationScopeAsync(scope, afterId, chunkSize)` returns chunks (at most `MessageOperationChunk.MaxChunkSize`, 500) of terminal generations stamped at or before the mark. Apply each target with `ForceReprocessAsync` or `PurgeAsync`. Re-execution starts a child stamped after the mark, so running the operation again, or serving one chunk on two nodes, re-executes no message twice. `Content` and `CorrelationId` narrow a scope as they narrow a list.
 - **Claimed messages.** Re-executing a received row or re-sending a published row replays its stored [claim-check](claim-check.md#retention-and-the-replay-window) reference. Once the body is past the claim check's `Retention`, the replay ends `Failed` with `v1:claim-check-missing`. A hold keeps the row, not its body.
 - **`QueryReceiptsAsync(MessagingOperationReceiptQuery, authorization)`** reads the operator ledger newest first, filtered by actor, operation type, target kind, and a time range. Each `MessagingOperationReceiptView` carries `OutboxName`: the additional outbox whose row the operation changed, or `null` for the primary store.

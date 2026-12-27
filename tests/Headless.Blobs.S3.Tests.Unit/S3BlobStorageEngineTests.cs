@@ -71,7 +71,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
             );
     }
 
-    private static DeleteObjectsResponse _BuildDeleteResponse(
+    private static Task<DeleteObjectsResponse> _BuildDeleteResult(
         DeleteObjectsRequest request,
         string errorCode,
         string errorMessage,
@@ -88,14 +88,16 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         if (succeedOnRetryOnly && keys.TrueForAll(static k => k.StartsWith("fail-", StringComparison.Ordinal)))
         {
-            return new DeleteObjectsResponse
-            {
-                HttpStatusCode = HttpStatusCode.OK,
-                DeletedObjects = keys.ConvertAll(static k => new DeletedObject { Key = k }),
-            };
+            return Task.FromResult(
+                new DeleteObjectsResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    DeletedObjects = keys.ConvertAll(static k => new DeletedObject { Key = k }),
+                }
+            );
         }
 
-        return new DeleteObjectsResponse
+        var response = new DeleteObjectsResponse
         {
             HttpStatusCode = HttpStatusCode.OK,
             DeletedObjects =
@@ -114,6 +116,10 @@ public sealed class S3BlobStorageEngineTests : TestBase
                     }),
             ],
         };
+
+        return response.DeleteErrors.Count > 0
+            ? Task.FromException<DeleteObjectsResponse>(new DeleteObjectsException(response))
+            : Task.FromResult(response);
     }
 
     private void _ArrangeMoveCopy()
@@ -150,6 +156,52 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         await _s3.DidNotReceiveWithAnyArgs().PutBucketAsync(default(PutBucketRequest)!, AbortToken);
         await _s3.ReceivedWithAnyArgs(1).PutObjectAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task get_blob_info_and_download_strip_canonicalized_x_amz_meta_prefix_case_insensitively()
+    {
+        var expectedCreated = new DateTimeOffset(2026, 4, 5, 12, 0, 0, TimeSpan.Zero);
+        var headResponse = new GetObjectMetadataResponse
+        {
+            HttpStatusCode = HttpStatusCode.OK,
+            ContentLength = 5,
+            LastModified = _UnspecifiedLastModified,
+        };
+        headResponse.Metadata["X-Amz-Meta-Author"] = "alice";
+        headResponse.Metadata["X-Amz-Meta-Uploaddate"] = expectedCreated.ToString("O", CultureInfo.InvariantCulture);
+        headResponse.Metadata["X-Amz-Meta-Extension"] = ".txt";
+
+        _s3.GetObjectMetadataAsync(Arg.Any<GetObjectMetadataRequest>(), Arg.Any<CancellationToken>())
+            .Returns(headResponse);
+
+        var getResponse = new GetObjectResponse
+        {
+            HttpStatusCode = HttpStatusCode.OK,
+            ResponseStream = new MemoryStream("hello"u8.ToArray()),
+        };
+        getResponse.Headers.ContentLength = 5;
+        getResponse.Metadata["X-Amz-Meta-Author"] = "alice";
+        getResponse.Metadata["X-Amz-Meta-Uploaddate"] = expectedCreated.ToString("O", CultureInfo.InvariantCulture);
+        getResponse.Metadata["X-Amz-Meta-Extension"] = ".txt";
+
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>()).Returns(getResponse);
+
+        var sut = _CreateSut();
+        var location = new BlobLocation("bucket", "report.txt");
+
+        var info = await sut.GetBlobInfoAsync(location, AbortToken);
+        await using var download = await sut.OpenReadStreamAsync(location, AbortToken);
+
+        info.Should().NotBeNull();
+        info!.Created.Should().Be(expectedCreated);
+        info.Metadata.Should()
+            .Equal(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "alice" });
+
+        download.Should().NotBeNull();
+        download!
+            .Metadata.Should()
+            .Equal(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "alice" });
     }
 
     [Fact]
@@ -308,8 +360,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
             .Returns(ci =>
             {
                 var keys = ci.Arg<DeleteObjectsRequest>().Objects.ConvertAll(static item => item.Key);
-
-                return new DeleteObjectsResponse
+                var response = new DeleteObjectsResponse
                 {
                     HttpStatusCode = HttpStatusCode.OK,
                     DeletedObjects =
@@ -328,6 +379,8 @@ public sealed class S3BlobStorageEngineTests : TestBase
                             }),
                     ],
                 };
+
+                return Task.FromException<DeleteObjectsResponse>(new DeleteObjectsException(response));
             });
 
         var sut = _CreateSut();
@@ -391,13 +444,11 @@ public sealed class S3BlobStorageEngineTests : TestBase
         _ArrangeListKeys("ok-0", "ok-1", "ok-2", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
-                Task.FromResult(
-                    _BuildDeleteResponse(
-                        ci.Arg<DeleteObjectsRequest>(),
-                        "InternalError",
-                        "transient",
-                        succeedOnRetryOnly: true
-                    )
+                _BuildDeleteResult(
+                    ci.Arg<DeleteObjectsRequest>(),
+                    "InternalError",
+                    "transient",
+                    succeedOnRetryOnly: true
                 )
             );
 
@@ -414,9 +465,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
     {
         _ArrangeListKeys("ok-0", "fail-0", "fail-1");
         _s3.DeleteObjectsAsync(Arg.Any<DeleteObjectsRequest>(), Arg.Any<CancellationToken>())
-            .Returns(ci =>
-                Task.FromResult(_BuildDeleteResponse(ci.Arg<DeleteObjectsRequest>(), "AccessDenied", "persistent"))
-            );
+            .Returns(ci => _BuildDeleteResult(ci.Arg<DeleteObjectsRequest>(), "AccessDenied", "persistent"));
 
         var sut = _CreateSut();
 
@@ -424,7 +473,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         var assertion = await act.Should()
             .ThrowAsync<AggregateException>()
-            .WithMessage("DeleteAllAsync failed for 2 blob(s).*");
+            .WithMessage("DeleteAllAsync failed with 2 failure(s).*");
         assertion.Which.InnerExceptions.Should().HaveCount(2);
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-0"));
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-1"));

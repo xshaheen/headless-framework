@@ -174,60 +174,76 @@ internal sealed class SubscribeExecutor(
     {
         Argument.IsNotNull(dispatchServices);
 
-        // An operator replays a request long after its caller stopped waiting, so the replay runs for the operator,
-        // not the caller: with no reply address and no deadline it is a plain Queue message that gets the host's whole
-        // failure policy and answers nobody. The delivery deadline comes off too: an operator replaying a row works
-        // past the deadline the publisher set, or the replay could only ever fail. Only this generation's envelope
-        // changes; the parent row keeps the original headers.
-        if (message.InboxKey is { Generation: > 0 } replayKey)
+        try
         {
-            if (RequestEnvelope.IsRequest(message.Lane, message.Origin.Headers))
+            // An operator replays a request long after its caller stopped waiting, so the replay runs for the
+            // operator, not the caller: with no reply address and no deadline it is a plain Queue message that gets
+            // the host's whole failure policy and answers nobody. The delivery deadline comes off too: an operator
+            // replaying a row works past the deadline the publisher set, or the replay could only ever fail. Only
+            // this generation's envelope changes; the parent row keeps the original headers.
+            if (message.InboxKey is { Generation: > 0 } replayKey)
             {
-                message.Origin.Headers.Remove(Headers.ReplyTo);
-                message.Origin.Headers.Remove(Headers.RequestDeadline);
-                message.HasUnpersistedOriginChanges = true;
-                logger.ReplayedRequestRunsWithoutCaller(message.StorageId, replayKey.Generation);
+                if (RequestEnvelope.IsRequest(message.Lane, message.Origin.Headers))
+                {
+                    message.Origin.Headers.Remove(Headers.ReplyTo);
+                    message.Origin.Headers.Remove(Headers.RequestDeadline);
+                    message.HasUnpersistedOriginChanges = true;
+                    logger.ReplayedRequestRunsWithoutCaller(message.StorageId, replayKey.Generation);
+                }
+
+                if (message.Origin.Headers.Remove(Headers.DeliverBy))
+                {
+                    message.HasUnpersistedOriginChanges = true;
+                }
             }
 
-            if (message.Origin.Headers.Remove(Headers.DeliverBy))
+            if (!_TryResolveConsumer(message, ref descriptor, out _))
             {
+                return await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            // The receive path stored the envelope already naming this host; only a row picked up by another host (a
+            // retry or a lease takeover) changes the stamp, and only then does the stored envelope go stale.
+            if (
+                !message.Origin.Headers.TryGetValue(Headers.ExecutionInstanceId, out var storedInstanceId)
+                || !string.Equals(storedInstanceId, _hostName, StringComparison.Ordinal)
+            )
+            {
+                message.Origin.Headers[Headers.ExecutionInstanceId] = _hostName;
                 message.HasUnpersistedOriginChanges = true;
             }
-        }
 
-        if (!_TryResolveConsumer(message, ref descriptor, out _))
-        {
-            return await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+            var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
+
+            return await _retryPipeline
+                .ExecuteAsync(
+                    (_, ct) =>
+                        _ExecuteWithoutRetryAsync(message, descriptor, budget, dispatchServices, executionState, ct),
+                    // The dispatch token, not the pipeline's linked one: a linked token learns of a host stop only
+                    // when the dispatch token's cancellation callbacks run, which CancelAsync defers, so a shutdown
+                    // failure could otherwise be judged before its token shows the stop and be recorded as a consumer
+                    // failure.
+                    (_, exception, _, _) =>
+                        _HandleRetryAsync(
+                            message,
+                            exception,
+                            dispatchServices,
+                            budget,
+                            executionState,
+                            cancellationToken
+                        ),
+                    (_, exception, ct) =>
+                        _HandleNonRetryableAsync(message, exception, dispatchServices, budget, executionState, ct),
+                    exception => _outcomes.IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
-
-        // The receive path stored the envelope already naming this host; only a row picked up by another host (a
-        // retry or a lease takeover) changes the stamp, and only then does the stored envelope go stale.
-        if (
-            !message.Origin.Headers.TryGetValue(Headers.ExecutionInstanceId, out var storedInstanceId)
-            || !string.Equals(storedInstanceId, _hostName, StringComparison.Ordinal)
-        )
+        finally
         {
-            message.Origin.Headers[Headers.ExecutionInstanceId] = _hostName;
-            message.HasUnpersistedOriginChanges = true;
+            _ReleaseHalfOpenProbe(message);
         }
-
-        var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
-
-        return await _retryPipeline
-            .ExecuteAsync(
-                (_, ct) => _ExecuteWithoutRetryAsync(message, descriptor, budget, dispatchServices, executionState, ct),
-                // The dispatch token, not the pipeline's linked one: a linked token learns of a host stop only when the
-                // dispatch token's cancellation callbacks run, which CancelAsync defers, so a shutdown failure could
-                // otherwise be judged before its token shows the stop and be recorded as a consumer failure.
-                (_, exception, _, _) =>
-                    _HandleRetryAsync(message, exception, dispatchServices, budget, executionState, cancellationToken),
-                (_, exception, ct) =>
-                    _HandleNonRetryableAsync(message, exception, dispatchServices, budget, executionState, ct),
-                exception => _outcomes.IsRetryable(exception, budget.Policy, message.StorageId, cancellationToken),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -299,7 +315,6 @@ internal sealed class SubscribeExecutor(
             && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false)
         )
         {
-            _ReleaseHalfOpenProbe(message);
             return OperateResult.Failed(exception);
         }
 
@@ -367,7 +382,6 @@ internal sealed class SubscribeExecutor(
         var safeConsumer = LogSanitizer.Sanitize(consumerIdentity);
         logger.MessageWaitsForSubscription(message.StorageId, safeConsumer);
         _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
-        _ReleaseHalfOpenProbe(message);
 
         return true;
     }
@@ -405,7 +419,6 @@ internal sealed class SubscribeExecutor(
             // lease — take a plain lease (no fresh reservation; the crashed reservation is spent).
             if (needsLease && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false))
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
 
@@ -462,8 +475,10 @@ internal sealed class SubscribeExecutor(
             {
                 if (!_rateLimiters.TryAcquire(selected))
                 {
-                    return await _DeferForRateLimitAsync(message, rateLimit, deferralStorage, executionState)
+                    await _outcomes
+                        .DeferForRateLimitAsync(message, rateLimit, deferralStorage, executionState)
                         .ConfigureAwait(false);
+                    return MessagingRetryAttempt.Completed(OperateResult.Success);
                 }
             }
             else
@@ -492,7 +507,6 @@ internal sealed class SubscribeExecutor(
                 && !await _ExtendFirstAttemptLeaseAsync(message, cancellationToken).ConfigureAwait(false)
             )
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
 
@@ -504,13 +518,11 @@ internal sealed class SubscribeExecutor(
             // one statement instead of two sequential writes (lease + reserve) on the same row.
             if (!await _LeaseAndReserveAttemptAsync(message, cancellationToken).ConfigureAwait(false))
             {
-                _ReleaseHalfOpenProbe(message);
                 return MessagingRetryAttempt.Completed(OperateResult.Success);
             }
         }
         else if (!await _ReserveAttemptAsync(message, cancellationToken).ConfigureAwait(false))
         {
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Success);
         }
 
@@ -710,7 +722,6 @@ internal sealed class SubscribeExecutor(
                 message.StorageId,
                 message.Origin.GetExecutionInstanceId()
             );
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
         catch (Exception ex) when (ex is StaleInboxAttemptException or IndeterminateInboxCommitException)
@@ -721,7 +732,6 @@ internal sealed class SubscribeExecutor(
                 message.StorageId,
                 message.Origin.GetExecutionInstanceId()
             );
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryAttempt.Completed(OperateResult.Failed(ex));
         }
         catch (UncommittedInboxCommitException ex)
@@ -878,44 +888,6 @@ internal sealed class SubscribeExecutor(
             var circuitKey = CircuitBreakerKeys.For(message);
             await circuitBreakerStateManager.ReportSuccessAsync(circuitKey, message.ProbeEpoch).ConfigureAwait(false);
         }
-    }
-
-    /// <summary>
-    /// Ends this dispatch without running the handler and puts the row back unleased, due again once the rate adds
-    /// permits. The attempt is not reserved yet, so the row keeps its retry budget and a later pickup goes on with the
-    /// immediate retries it has left.
-    /// </summary>
-    private async Task<MessagingRetryAttempt> _DeferForRateLimitAsync(
-        MediumMessage message,
-        ConsumerRateLimit rateLimit,
-        ICircuitRetryDeferralStorage deferralStorage,
-        RetryExecutionState executionState
-    )
-    {
-        logger.RetryAttemptDeferredForRateLimit(message.StorageId);
-        _ReleaseHalfOpenProbe(message);
-
-        var identity = new MessageLeaseIdentity(
-            message.StorageId,
-            message.Lease.Generation,
-            message.Lane,
-            message.InboxAttemptFence
-        );
-        var delay = ConsumerRateLimiters.DeferralFor(rateLimit, _retryPolicy.InitialDispatchGrace);
-
-        // Not cancellable: a deferral cut off by shutdown would leave the row leased for the whole dispatch timeout.
-        var deferred = await deferralStorage
-            .DeferReceivedRetryAsync(new CircuitRetryDeferral(identity, delay), CancellationToken.None)
-            .ConfigureAwait(false);
-
-        // A refused deferral means the lease is no longer this attempt's, so there is nothing left to release either.
-        executionState.RecordLeaseTransition(affected: true, keepLease: false);
-        if (deferred)
-        {
-            _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
-        }
-
-        return MessagingRetryAttempt.Completed(OperateResult.Success);
     }
 
     private async Task<bool> _HandleRetryAsync(
@@ -1115,8 +1087,6 @@ internal sealed class SubscribeExecutor(
         {
             _outcomes.StateObservers.Notify(MessageType.Subscribe, message, StatusName.Scheduled, isTerminal: false);
         }
-
-        _ReleaseHalfOpenProbe(message);
     }
 
     private async Task<MessagingRetryDecision> _SetFailedState(
@@ -1137,7 +1107,6 @@ internal sealed class SubscribeExecutor(
         if (RetryHelper.IsCancellation(ex, cancellationToken))
         {
             logger.StoredMessageExecutionCanceled(message.StorageId);
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryDecision.Stop;
         }
 
@@ -1187,7 +1156,6 @@ internal sealed class SubscribeExecutor(
 
         if (!affected)
         {
-            _ReleaseHalfOpenProbe(message);
             return MessagingRetryDecision.Stop;
         }
 
@@ -1211,14 +1179,10 @@ internal sealed class SubscribeExecutor(
         }
 
         // Report the original (inner) exception to the circuit breaker so transient-classification predicates see the
-        // real exception type, not the SubscriberExecutionFailedException wrapper.
-        if (decision.IsSilentExpiry || ex is SubscriberNotFoundException)
-        {
-            // An expired request is no consumer failure, and a message no handler ran for says nothing about the
-            // consumers that share its identity, so neither counts toward, closes, nor holds the circuit.
-            _ReleaseHalfOpenProbe(message);
-        }
-        else if (circuitBreakerStateManager is not null)
+        // real exception type, not the SubscriberExecutionFailedException wrapper. An expired request is no consumer
+        // failure, and a message no handler ran for says nothing about the consumers that share its identity, so
+        // neither counts toward or closes the circuit; _ExecuteAsync's finally releases any half-open probe.
+        if (!decision.IsSilentExpiry && ex is not SubscriberNotFoundException && circuitBreakerStateManager is not null)
         {
             await circuitBreakerStateManager
                 .ReportFailureAsync(

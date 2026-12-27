@@ -781,7 +781,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
                 _InboxOp(admitted.InboxGeneration!.IncarnationId, "replay after repair", _OperatorAuthorization()),
                 AbortToken
             );
-        _fakeTimeProvider.Advance(_messagingOptions!.Value.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(1));
         var child = (await _storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)).Single();
 
         forced.Outcome.Should().Be(InboxOperationOutcome.Applied);
@@ -1120,6 +1119,68 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         toEnd.Any().Should().Be(!waits);
         keptDue.Should().Be(waits);
         movedDue.Should().Be(waits);
+    }
+
+    [Fact]
+    public async Task should_match_message_name_case_sensitively_on_get_messages()
+    {
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        await storage.StoreMessageAsync("Orders.Created", CreateMessage(), cancellationToken: AbortToken);
+        await storage.StoreReceivedMessageAsync("Orders.Created", "orders-consumer", CreateMessage(), AbortToken);
+
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
     }
 
     private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(

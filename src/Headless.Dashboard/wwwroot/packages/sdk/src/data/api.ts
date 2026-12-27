@@ -20,6 +20,11 @@ export class DashboardApiError extends Error {
   }
 }
 
+/** Whether an API failure means the server may already have applied the write before the reply was lost. */
+export function isUnknownOutcome(error: unknown): boolean {
+  return error instanceof DashboardApiError && (error.status === 0 || error.status === 502 || error.status === 504)
+}
+
 /** The dashboard's API client. Every call goes through `request`, so tests replace only that. */
 export interface DashboardApi {
   request<T>(request: ApiRequest): Promise<T>
@@ -115,7 +120,9 @@ export function createDashboardApi(options: DashboardApiOptions): DashboardApi {
       }).catch(() => {
         throw new DashboardApiError(0, 'The dashboard did not answer. Check the connection, then try again.')
       })
-      const text = await response.text()
+      const text = await response.text().catch(() => {
+        throw new DashboardApiError(0, 'The dashboard did not answer. Check the connection, then try again.')
+      })
       let body: unknown = text
 
       try {

@@ -295,6 +295,38 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             callerStopsWaiting: true
         );
 
+    [Fact]
+    public virtual async Task loading_what_a_claim_took_leaves_no_connection_open_on_a_pooled_context()
+    {
+        // given
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "claim-connection",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            cancellationToken: ct
+        );
+        var store = host.Persistence;
+
+        // when
+        var fallbackJob = await SeedTimeJobAsync(store, ct);
+        var fallbackJobs = await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
+        var immediateJob = await SeedTimeJobAsync(store, ct);
+        var immediateJobs = await store.AcquireImmediateTimeJobsAsync([immediateJob], ct);
+        var fallbackOccurrence = await SeedOccurrenceAsync(store, ct);
+        var fallbackOccurrences = await store.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
+        var immediateOccurrence = await SeedOccurrenceAsync(store, ct);
+        var immediateOccurrences = await store.AcquireImmediateCronOccurrencesAsync([immediateOccurrence], ct);
+
+        // then
+        fallbackJobs.Select(x => x.Id).Should().Equal(fallbackJob);
+        immediateJobs.Select(x => x.Id).Should().Equal(immediateJob);
+        fallbackOccurrences.Select(x => x.Id).Should().Equal(fallbackOccurrence);
+        immediateOccurrences.Select(x => x.Id).Should().Equal(immediateOccurrence);
+        await JobsPooledContexts.ShouldHoldNoConnectionAsync(host.Services, ct);
+    }
+
     /// <summary>
     /// The scheduler sleeps on this read. A deadlock on either of its statements must cost it a retry, not the poll: a
     /// failed poll is repeated only after a second.

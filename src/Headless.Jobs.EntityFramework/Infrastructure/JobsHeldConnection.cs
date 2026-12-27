@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Internal;
+using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -15,6 +16,27 @@ namespace Headless.Jobs.Infrastructure;
 /// </remarks>
 internal static class JobsHeldConnection
 {
+    /// <summary>
+    /// Runs the statements of one retry attempt. The open happens here and not in the first statement, so a statement
+    /// that ran past its timeout is told from an open that failed.
+    /// </summary>
+    public static Task<TResult> RunAsync<TResult>(
+        DbContext context,
+        SqlAutonomousAttempt attempt,
+        Func<CancellationToken, Task<TResult>> statements,
+        CancellationToken cancellationToken
+    ) =>
+        RunAsync(
+            context,
+            ct =>
+            {
+                attempt.MarkConnectionOpened();
+
+                return statements(ct);
+            },
+            cancellationToken
+        );
+
     public static Task<TResult> RunAsync<TResult>(
         DbContext context,
         Func<CancellationToken, Task<TResult>> statements,

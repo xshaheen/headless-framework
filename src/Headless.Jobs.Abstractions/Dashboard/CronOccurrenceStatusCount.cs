@@ -42,21 +42,36 @@ internal static class CronOccurrenceGraphRangeSelector
         var emptyPastSlots = Math.Max(0, (remainingSlots - futureDates.Length) / 2);
         var emptyFutureSlots = Math.Max(0, remainingSlots - pastDates.Length - emptyPastSlots);
 
-        var firstPastDate = pastDates.FirstOrDefault(today.AddDays(-1));
-        var lastFutureDate = futureDates.LastOrDefault(today.AddDays(1));
+        var firstPastDate = pastDates.Length > 0 ? pastDates[0] : _AddDaysClamped(today, -1);
+        var lastFutureDate = futureDates.Length > 0 ? futureDates[^1] : _AddDaysClamped(today, 1);
 
         var selectedDates = Enumerable
             .Range(1, emptyPastSlots)
-            .Select(offset => firstPastDate.AddDays(-offset))
+            .Select(offset => _AddDaysClamped(firstPastDate, -offset))
             .Concat(pastDates)
             .Append(today)
             .Concat(futureDates)
-            .Concat(Enumerable.Range(1, emptyFutureSlots).Select(offset => lastFutureDate.AddDays(offset)))
+            .Concat(Enumerable.Range(1, emptyFutureSlots).Select(offset => _AddDaysClamped(lastFutureDate, offset)))
+            .Distinct()
             .Order()
             .Take(MaxTotalDays)
             .ToArray();
 
         return new CronOccurrenceGraphRange(selectedDates[0], selectedDates[^1]);
+    }
+
+    private static DateTime _AddDaysClamped(DateTime date, int days)
+    {
+        if (days >= 0)
+        {
+            var maxDays = (DateTime.MaxValue.Date - date).Days;
+
+            return date.AddDays(Math.Min(days, maxDays));
+        }
+
+        var minDays = (date - DateTime.MinValue.Date).Days;
+
+        return date.AddDays(-(int)Math.Min(-(long)days, minDays));
     }
 
     public static CronOccurrenceStatusCount[] AddRangeBoundaries(

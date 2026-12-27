@@ -1653,7 +1653,7 @@ internal sealed partial class ConsumerRegister(
                 )
                 .ConfigureAwait(false);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (!RetryHelper.IsCancellation(e, stoppingToken))
         {
             // A lock store outage leaves the subscription to whichever host still holds it; this one keeps trying.
             _logger.LogSequentialIntakeAcquireFailed(e, handle.SubscriptionName, resource, ActiveHostRetryInterval);

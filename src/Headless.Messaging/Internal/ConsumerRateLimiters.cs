@@ -43,8 +43,10 @@ internal sealed class ConsumerRateLimiters : IDisposable
     }
 
     /// <summary>
-    /// Waits until <paramref name="consumer"/> may start <paramref name="count"/> more deliveries, as one batch. Returns
-    /// at once for a consumer with no rate limit.
+    /// Waits until <paramref name="consumer"/> may start <paramref name="count"/> more deliveries, as one batch. While
+    /// waiting for permits, <see cref="IsWaiting"/> reports every row in <paramref name="storageIds"/> so the retry
+    /// processor leaves them to this batch instead of dispatching them a second time. Returns at once for a consumer
+    /// with no rate limit or when all permits are already available.
     /// </summary>
     /// <remarks>
     /// Each delivery takes its own permit, one acquisition after another: one acquisition of many permits throws when
@@ -54,21 +56,30 @@ internal sealed class ConsumerRateLimiters : IDisposable
     /// <paramref name="cancellationToken"/> was canceled while waiting, or the host disposed the limiter while it
     /// stopped.
     /// </exception>
-    public async ValueTask WaitAsync(
+    public ValueTask WaitAsync(
         ConsumerExecutorDescriptor consumer,
+        IReadOnlyList<Guid> storageIds,
         int count,
         CancellationToken cancellationToken
     )
     {
-        if (consumer.RateLimit is null)
+        if (consumer.RateLimit is null || count <= 0)
         {
-            return;
+            return ValueTask.CompletedTask;
         }
 
         for (var i = 0; i < count; i++)
         {
-            await WaitAsync(consumer, cancellationToken).ConfigureAwait(false);
+            var wait = WaitAsync(consumer, cancellationToken);
+            if (!wait.IsCompletedSuccessfully)
+            {
+                return wait.IsCompleted
+                    ? wait
+                    : _WaitAsRowsAsync(consumer, wait, count - i - 1, storageIds, cancellationToken);
+            }
         }
+
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>
@@ -85,7 +96,7 @@ internal sealed class ConsumerRateLimiters : IDisposable
         var wait = WaitAsync(consumer, cancellationToken);
 
         // The common case holds a permit at once and never shows as waiting.
-        return wait.IsCompletedSuccessfully ? wait : _WaitAsRowAsync(wait, storageId);
+        return wait.IsCompleted ? wait : _WaitAsRowsAsync(consumer, wait, remaining: 0, [storageId], cancellationToken);
     }
 
     /// <summary>
@@ -181,29 +192,48 @@ internal sealed class ConsumerRateLimiters : IDisposable
             cancellationToken
         );
 
-    private async ValueTask _WaitAsRowAsync(ValueTask wait, Guid storageId)
+    private async ValueTask _WaitAsRowsAsync(
+        ConsumerExecutorDescriptor consumer,
+        ValueTask wait,
+        int remaining,
+        IReadOnlyList<Guid> storageIds,
+        CancellationToken cancellationToken
+    )
     {
         lock (_sync)
         {
-            _waitingRows[storageId] = _waitingRows.GetValueOrDefault(storageId) + 1;
+            for (var i = 0; i < storageIds.Count; i++)
+            {
+                var id = storageIds[i];
+                _waitingRows[id] = _waitingRows.GetValueOrDefault(id) + 1;
+            }
         }
 
         try
         {
             await wait.ConfigureAwait(false);
+
+            for (var i = 0; i < remaining; i++)
+            {
+                await WaitAsync(consumer, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
             lock (_sync)
             {
-                var waiting = _waitingRows[storageId] - 1;
-                if (waiting == 0)
+                for (var i = 0; i < storageIds.Count; i++)
                 {
-                    _waitingRows.Remove(storageId);
-                }
-                else
-                {
-                    _waitingRows[storageId] = waiting;
+                    var id = storageIds[i];
+                    var waiting = _waitingRows[id] - 1;
+                    if (waiting == 0)
+                    {
+                        _waitingRows.Remove(id);
+                    }
+                    else
+                    {
+                        _waitingRows[id] = waiting;
+                    }
                 }
             }
         }

@@ -116,6 +116,7 @@ internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobSt
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
+        RuleFor(x => x.Jurisdiction).IsInEnum();
         RuleFor(x => x.GetEffectiveEndpointUrl())
             .HttpsOrLoopbackHttpUrl()
             .OverridePropertyName(nameof(R2BlobStorageOptions.EndpointUrl));
