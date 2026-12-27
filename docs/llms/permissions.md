@@ -452,7 +452,7 @@ MVC has no typed counterpart, because an attribute argument must be a constant a
 
 - **An undefined permission** refuses the caller with 403 (401 for an anonymous one). A policy name that resolves to nothing throws "policy not found", which is a 500.
 - **`PolicyNamePrefix`** and `DisablePermissionNamePolicies()` do not affect it.
-- **The default policy** applies too, as it does for `.RequireAuthorization(policy => …)`: the endpoint gets the app's default policy, which requires a signed-in user unless you changed it, and then the permission.
+- **The default policy** applies too: the endpoint gets the app's default policy, which requires a signed-in user unless you changed it, and then the permission. An endpoint that names a policy, with `[Authorize("Staff")]` or `.RequireAuthorization("Staff")`, gets that policy and the permission, and not the default policy, so put a requirement every endpoint needs, such as a `TenantRequirement`, in both.
 
 Stacked attributes, chained `RequirePermission(...)` calls, and several names in one `RequireAuthorization(...)` call are AND. For an any-of (OR) set, or an all-of set under one name, register a `PermissionsRequirement` policy:
 

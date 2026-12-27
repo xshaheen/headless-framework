@@ -52,9 +52,10 @@ public static class RouteBuilderExtensions
     /// </summary>
     /// <remarks>
     /// The app must call <c>AddHeadlessPermissions</c>, which registers the handler that reads the grants. The app's
-    /// default authorization policy applies too, as after any <c>RequireAuthorization</c> with a policy. A call on a
-    /// route group and one on an endpoint inside it both apply. An MVC action names the same permission with
-    /// <c>[Authorize("Orders.Edit")]</c>, because an attribute cannot take a field.
+    /// default authorization policy applies too, unless the endpoint names a policy of its own, which then applies in
+    /// its place. The fallback policy does not apply. A call on a route group and one on an endpoint inside it both
+    /// apply. An MVC action names the same permission with <c>[Authorize("Orders.Edit")]</c>, because an attribute
+    /// cannot take a field.
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
     /// <param name="builder">The endpoint or route group builder to configure.</param>
@@ -69,7 +70,7 @@ public static class RouteBuilderExtensions
 
         // Not RequireAuthorization(permission.Name): a policy name carries the app's PolicyNamePrefix, and an undefined
         // one fails the request with a 500 instead of refusing it.
-        return builder.RequireAuthorization(policy => policy.AddRequirements(new PermissionRequirement(permission)));
+        return builder.RequireBesidePolicy(new PermissionRequirement(permission));
     }
 
     /// <summary>

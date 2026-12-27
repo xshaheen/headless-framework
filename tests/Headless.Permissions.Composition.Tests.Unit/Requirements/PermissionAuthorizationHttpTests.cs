@@ -34,6 +34,7 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
 {
     private const string _EditName = "Orders.Edit";
     private const string _User = "alice";
+    private const string _SignedIn = "signed-in";
 
     private static readonly Permission _Edit = new(_EditName);
     private static readonly Permission _Undefined = new("Orders.NobodyDefinedThis");
@@ -129,6 +130,46 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Theory]
+    [InlineData("/minimal/orders", HttpStatusCode.Forbidden)]
+    [InlineData("/minimal/group/orders", HttpStatusCode.Forbidden)]
+    [InlineData("/minimal/policy-first/orders", HttpStatusCode.OK)]
+    [InlineData("/minimal/policy-last/orders", HttpStatusCode.OK)]
+    public async Task should_apply_the_default_policy_unless_the_endpoint_names_one(
+        string path,
+        HttpStatusCode expected
+    )
+    {
+        // given a caller with the permission and without the tenant the default policy asks for
+        await using var app = await _StartAsync(services =>
+            services
+                .AddAuthorizationBuilder()
+                .SetDefaultPolicy(new AuthorizationPolicyBuilder().RequireClaim(UserClaimTypes.TenantId).Build())
+        );
+        await app.Services.GetRequiredService<IPermissionManager>().GrantToUserAndCommitAsync(_Edit, _User, AbortToken);
+
+        // when
+        using var response = await _GetAsync(app, path, _User);
+
+        // then
+        response.StatusCode.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("/minimal/policy-first/orders")]
+    [InlineData("/minimal/policy-last/orders")]
+    public async Task should_require_the_permission_beside_the_policy_the_endpoint_names(string path)
+    {
+        // given
+        await using var app = await _StartAsync();
+
+        // when
+        using var response = await _GetAsync(app, path, _User);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         await _database.DisposeAsync();
@@ -159,7 +200,7 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
                 HeaderAuthenticationHandler.SchemeName,
                 _ => { }
             );
-        builder.Services.AddAuthorization();
+        builder.Services.AddAuthorizationBuilder().AddPolicy(_SignedIn, policy => policy.RequireAuthenticatedUser());
         builder
             .Services.AddControllers()
             .ConfigureApplicationPartManager(manager =>
@@ -173,6 +214,12 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
         app.MapGet("/minimal/orders", () => "orders").RequirePermission(_Edit);
         app.MapGroup("/minimal/group").RequirePermission(_Edit).MapGet("/orders", () => "orders");
         app.MapGet("/minimal/undefined", () => "undefined").RequirePermission(_Undefined);
+        app.MapGet("/minimal/policy-first/orders", () => "orders")
+            .RequireAuthorization(_SignedIn)
+            .RequirePermission(_Edit);
+        app.MapGet("/minimal/policy-last/orders", () => "orders")
+            .RequirePermission(_Edit)
+            .RequireAuthorization(_SignedIn);
 
         if (configure is null)
         {
