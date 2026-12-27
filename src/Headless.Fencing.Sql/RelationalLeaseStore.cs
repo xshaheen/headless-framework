@@ -3,8 +3,8 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
-using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork;
 
@@ -232,10 +232,16 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
 
     #region Owned units and enlistment
 
-    public async ValueTask<IUnitOfWork> BeginOwnedUnitAsync(CancellationToken cancellationToken = default)
+    public ValueTask<IUnitOfWork> BeginOwnedUnitAsync(CancellationToken cancellationToken = default)
     {
         // The unit commits on its own, so its connection must not open inside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedValueTaskAsync((self: this, cancellationToken), static state =>
+            state.self._BeginOwnedUnitCoreAsync(state.cancellationToken)
+        );
+    }
+
+    private async ValueTask<IUnitOfWork> _BeginOwnedUnitCoreAsync(CancellationToken cancellationToken)
+    {
         var connection = _storage.CreateConnection();
 
         try

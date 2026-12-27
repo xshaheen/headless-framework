@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Transactions;
+using Headless.Internal;
 using Headless.Sql;
 using Headless.Threading;
 using Microsoft.EntityFrameworkCore;
@@ -29,7 +29,7 @@ internal static partial class JobsClaimRetry
     public const string ClaimTimedOutCronJobOccurrences = "jobs.claim_timed_out_cron_job_occurrences";
 
     /// <summary>Runs <paramref name="scope" />, retrying a transient fault raised before its commit.</summary>
-    public static async Task<TResult> RunAsync<TDbContext, TResult>(
+    public static Task<TResult> RunAsync<TDbContext, TResult>(
         string operation,
         IDbContextFactory<TDbContext> dbContextFactory,
         Func<SqlAutonomousAttempt, CancellationToken, Task<TResult>> scope,
@@ -40,30 +40,35 @@ internal static partial class JobsClaimRetry
         where TDbContext : DbContext
     {
         // A claim commits on its own, so the caller's TransactionScope must not be able to undo it.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedAsync(
+            (operation, dbContextFactory, scope, timeProvider, logger, cancellationToken),
+            static async state =>
+            {
+                // The claim owns its retry. The context's configured strategy (EnableRetryOnFailure) would refuse the attempt's
+                // transaction, or replay a commit fault this retry deliberately surfaces, so the claim runs under a strategy
+                // that never retries. EF runs every strategy nested inside an executing one as a pass-through.
+                await using var strategyContext = await state
+                    .dbContextFactory.CreateDbContextAsync(state.cancellationToken)
+                    .ConfigureAwait(false);
 
-        // The claim owns its retry. The context's configured strategy (EnableRetryOnFailure) would refuse the attempt's
-        // transaction, or replay a commit fault this retry deliberately surfaces, so the claim runs under a strategy
-        // that never retries. EF runs every strategy nested inside an executing one as a pass-through.
-        await using var strategyContext = await dbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return await new ClaimExecutionStrategy(strategyContext)
-            .ExecuteAsync(
-                async ct =>
-                    await SqlAutonomousTransaction
-                        .RetryAsync(
-                            operation,
-                            scope,
-                            timeProvider,
-                            (ex, attemptNumber) => LogClaimRetry(logger, attemptNumber, TransientRetry.MaxAttempts, ex),
-                            ct
-                        )
-                        .ConfigureAwait(false),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                return await new ClaimExecutionStrategy(strategyContext)
+                    .ExecuteAsync(
+                        async ct =>
+                            await SqlAutonomousTransaction
+                                .RetryAsync(
+                                    state.operation,
+                                    state.scope,
+                                    state.timeProvider,
+                                    (ex, attemptNumber) =>
+                                        LogClaimRetry(state.logger, attemptNumber, TransientRetry.MaxAttempts, ex),
+                                    ct
+                                )
+                                .ConfigureAwait(false),
+                        state.cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        );
     }
 
     private sealed class ClaimExecutionStrategy(DbContext context)

@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Headless.Threading;
 using Headless.UnitOfWork;
 using IsolationLevel = System.Data.IsolationLevel;
@@ -143,51 +144,19 @@ public static class SqlAutonomousTransaction
         CancellationToken cancellationToken
     )
     {
-        if (!_HasAmbientTransaction())
-        {
-            return _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken);
-        }
-
-        // A connection opened inside the caller's scope would join it, and the caller's rollback would then undo a
-        // write this call already reported as committed. Entering a suppressing TransactionScope directly on a thread
-        // holding a thread-bound TransactionScope (without AsyncFlowOption.Enabled) leaves Dispose() restoring that
-        // saved transaction into thread-local storage; when the outer scope has already disposed, that poisons the
-        // thread with a disposed Transaction. Moving to a ThreadPool thread first drops any thread-bound scope before
-        // suppressing any async-flowing one.
-        return new ValueTask<T>(
-            Task.Run(
-                async () =>
-                {
-                    if (!_HasAmbientTransaction())
-                    {
-                        return await _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-
-                    using var _ = new TransactionScope(
-                        TransactionScopeOption.Suppress,
-                        TransactionScopeAsyncFlowOption.Enabled
-                    );
-
-                    return await _ExecuteRetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken)
-                        .ConfigureAwait(false);
-                },
-                CancellationToken.None
-            )
+        // A connection opened inside the caller's scope would join it, and the caller's rollback would then undo a write
+        // this call already reported as committed.
+        return AmbientTransaction.RunSuppressedValueTaskAsync(
+            (attempt, timeProvider, onRetry, observer, cancellationToken),
+            static state =>
+                _ExecuteRetryAsync(
+                    state.attempt,
+                    state.timeProvider,
+                    state.onRetry,
+                    state.observer,
+                    state.cancellationToken
+                )
         );
-    }
-
-    private static bool _HasAmbientTransaction()
-    {
-        try
-        {
-            return Transaction.Current is not null;
-        }
-        catch (InvalidOperationException)
-        {
-            // Reading Transaction.Current inside a completed TransactionScope throws InvalidOperationException.
-            return true;
-        }
     }
 
     private static async ValueTask<T> _ExecuteRetryAsync<T>(

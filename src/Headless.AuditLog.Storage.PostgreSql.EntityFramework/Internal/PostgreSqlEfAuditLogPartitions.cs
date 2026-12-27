@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Transactions;
 using Headless.Checks;
+using Headless.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -15,10 +15,28 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
 ) : IAuditLogPartitions<TContext>
     where TContext : DbContext
 {
-    public async Task<int> EnsureAsync(CancellationToken cancellationToken = default)
+    public Task<int> EnsureAsync(CancellationToken cancellationToken = default)
     {
         // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedAsync((self: this, cancellationToken), static state =>
+            state.self._EnsureCoreAsync(state.cancellationToken)
+        );
+    }
+
+    public async Task<int> DropExpiredAsync(TimeSpan olderThan, CancellationToken cancellationToken = default)
+    {
+        Argument.IsPositive(olderThan);
+
+        // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, olderThan, cancellationToken), static state =>
+                state.self._DropExpiredCoreAsync(state.olderThan, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<int> _EnsureCoreAsync(CancellationToken cancellationToken)
+    {
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         return await PostgreSqlEfAuditLogFunctions
@@ -31,12 +49,8 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
             .ConfigureAwait(false);
     }
 
-    public async Task<int> DropExpiredAsync(TimeSpan olderThan, CancellationToken cancellationToken = default)
+    private async Task<int> _DropExpiredCoreAsync(TimeSpan olderThan, CancellationToken cancellationToken)
     {
-        Argument.IsPositive(olderThan);
-
-        // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         return await PostgreSqlEfAuditLogFunctions

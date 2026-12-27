@@ -4,10 +4,10 @@ using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
-using System.Transactions;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Fencing;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork.Internal;
@@ -146,12 +146,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         while (true)
         {
-            using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            if (
+                !await AmbientTransaction
+                    .RunSuppressedValueTaskAsync(claim, static enumerator => enumerator.MoveNextAsync())
+                    .ConfigureAwait(false)
+            )
             {
-                if (!await claim.MoveNextAsync().ConfigureAwait(false))
-                {
-                    yield break;
-                }
+                yield break;
             }
 
             yield return claim.Current;
@@ -2966,18 +2967,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 try
                 {
                     // The call commits on its own, so the caller's TransactionScope must not be able to undo it.
-                    using var _ = new TransactionScope(
-                        TransactionScopeOption.Suppress,
-                        TransactionScopeAsyncFlowOption.Enabled
-                    );
-                    await using var dbContext = await DbContextFactory
-                        .CreateDbContextAsync(attemptToken)
+                    return await AmbientTransaction
+                        .RunSuppressedAsync(async () =>
+                        {
+                            await using var dbContext = await DbContextFactory
+                                .CreateDbContextAsync(attemptToken)
+                                .ConfigureAwait(false);
+
+                            inCallerTransaction = _HasCallerTransaction(dbContext);
+                            dialect = JobsSqlDialects.ResolveForRetry(dbContext);
+
+                            return await operation(dbContext, attemptToken).ConfigureAwait(false);
+                        })
                         .ConfigureAwait(false);
-
-                    inCallerTransaction = _HasCallerTransaction(dbContext);
-                    dialect = JobsSqlDialects.ResolveForRetry(dbContext);
-
-                    return await operation(dbContext, attemptToken).ConfigureAwait(false);
                 }
                 catch (Exception)
                     when (attemptCts is { IsCancellationRequested: true }
@@ -4246,28 +4248,33 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return granted;
     }
 
-    public async Task<bool> UpdateTimeJobProgressAsync(
+    public Task<bool> UpdateTimeJobProgressAsync(
         FencedRow<Guid> row,
         JobProgress progress,
         CancellationToken cancellationToken = default
     )
     {
         // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return AmbientTransaction.RunSuppressedAsync(
+            (self: this, row, progress, cancellationToken),
+            static async state =>
+            {
+                await using var dbContext = await state
+                    .self.DbContextFactory.CreateDbContextAsync(state.cancellationToken)
+                    .ConfigureAwait(false);
 
-        // Fenced on the claim's generation, so a run that lost the lease cannot overwrite the next attempt's progress.
-        return await JobsClaimedWrite
-            .WriteRunningAsync(
-                JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
-                dbContext,
-                row,
-                _ProgressWrite(JobsRowSet.For<TTimeJob>(dbContext), progress),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                // Fenced on the claim's generation, so a run that lost the lease cannot overwrite the next attempt's progress.
+                return await JobsClaimedWrite
+                    .WriteRunningAsync(
+                        JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                        dbContext,
+                        state.row,
+                        _ProgressWrite(JobsRowSet.For<TTimeJob>(dbContext), state.progress),
+                        state.cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        );
     }
 
     public Task<JobLeaseRenewalResult> RenewTimeJobLeaseAsync(
@@ -5382,7 +5389,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsGreaterThanOrEqualTo(request.MaximumDelay, request.InitialDelay);
 
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, request, cancellationToken), static state =>
+                state.self._DeferStaleFingerprintDefinitionCoreAsync(state.request, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<bool> _DeferStaleFingerprintDefinitionCoreAsync(
+        CronFingerprintDeferRequest request,
+        CancellationToken cancellationToken
+    )
+    {
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -5820,13 +5838,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         );
     }
 
-    public async Task<CronScheduleAdvanceResult?> AdvanceCronScheduleAsync(
+    public Task<CronScheduleAdvanceResult?> AdvanceCronScheduleAsync(
         CronScheduleAdvance advance,
         CancellationToken cancellationToken = default
     )
     {
         // Each statement commits alone only while the connection is outside the caller's TransactionScope.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        return AmbientTransaction.RunSuppressedAsync((self: this, advance, cancellationToken), static state =>
+            state.self._AdvanceCronScheduleCoreAsync(state.advance, state.cancellationToken)
+        );
+    }
+
+    private async Task<CronScheduleAdvanceResult?> _AdvanceCronScheduleCoreAsync(
+        CronScheduleAdvance advance,
+        CancellationToken cancellationToken
+    )
+    {
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -6372,27 +6399,32 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    public async Task<bool> UpdateCronJobOccurrenceProgressAsync(
+    public Task<bool> UpdateCronJobOccurrenceProgressAsync(
         FencedRow<Guid> row,
         JobProgress progress,
         CancellationToken cancellationToken = default
     )
     {
         // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
-        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return AmbientTransaction.RunSuppressedAsync(
+            (self: this, row, progress, cancellationToken),
+            static async state =>
+            {
+                await using var dbContext = await state
+                    .self.DbContextFactory.CreateDbContextAsync(state.cancellationToken)
+                    .ConfigureAwait(false);
 
-        return await JobsClaimedWrite
-            .WriteRunningAsync(
-                JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
-                dbContext,
-                row,
-                _ProgressWrite(JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(dbContext), progress),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                return await JobsClaimedWrite
+                    .WriteRunningAsync(
+                        JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
+                        dbContext,
+                        state.row,
+                        _ProgressWrite(JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(dbContext), state.progress),
+                        state.cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        );
     }
 
     public Task<JobLeaseRenewalResult> RenewCronJobOccurrenceLeaseAsync(
