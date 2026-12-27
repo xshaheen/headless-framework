@@ -27,6 +27,7 @@ public sealed class FluentValidationErrorCodeMapperTests
     [InlineData("EqualValidator", "g:must_equal")]
     [InlineData("NotEqualValidator", "g:must_not_equal")]
     [InlineData("EnumValidator", "g:enum_out_of_range")]
+    [InlineData("StringEnumValidator", "g:enum_out_of_range")]
     [InlineData("RegularExpressionValidator", "g:invalid_pattern")]
     [InlineData("PredicateValidator", "g:invalid_condition")]
     [InlineData("AsyncPredicateValidator", "g:invalid_condition")]
@@ -43,5 +44,15 @@ public sealed class FluentValidationErrorCodeMapperTests
     public void should_map_error_code(string? fluentCode, string? expectedCode)
     {
         HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(fluentCode).Should().Be(expectedCode);
+    }
+
+    [Fact]
+    public void should_map_is_enum_name_failure_to_enum_out_of_range()
+    {
+        var validator = ValidatorAssert.Rule<string>(r => r.IsEnumName(typeof(DayOfWeek)));
+
+        var errors = validator.Validate(new Box<string>("NotADay")).Errors.ToErrorDescriptors();
+
+        errors["value"].Should().ContainSingle().Which.Code.Should().Be("g:enum_out_of_range");
     }
 }

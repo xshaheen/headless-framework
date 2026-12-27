@@ -44,7 +44,7 @@ public static class HeadlessFluentValidationErrorCodeMapper
             "NotNullValidator" => FluentValidatorErrorCodes.MustBeNotNull,
             "EqualValidator" => FluentValidatorErrorCodes.MustEqual,
             "NotEqualValidator" => FluentValidatorErrorCodes.MustNotEqual,
-            "EnumValidator" => FluentValidatorErrorCodes.EnumOutOfRange,
+            "EnumValidator" or "StringEnumValidator" => FluentValidatorErrorCodes.EnumOutOfRange,
             "RegularExpressionValidator" => FluentValidatorErrorCodes.InvalidPattern,
             "PredicateValidator" or "AsyncPredicateValidator" => FluentValidatorErrorCodes.InvalidCondition,
             _ => errorCode,

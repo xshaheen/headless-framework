@@ -202,7 +202,24 @@ public sealed class FluentValidationExtensionsTests
         error.Params.Should().ContainKey("max").And.NotContainKey("items").And.NotContainKey("owner");
     }
 
+    [Fact]
+    public void should_camelize_property_path_param_for_headless_and_custom_error_codes()
+    {
+        var validator = new InlineValidator<WebsiteModel>();
+        validator.RuleFor(x => x.WebsiteUrl).HttpUrl();
+        validator.RuleFor(x => x.DisplayName).NotEmpty().WithErrorCode("custom:required");
+
+        var errors = validator.Validate(new WebsiteModel("not-a-url", "")).Errors.ToErrorDescriptors();
+
+        errors["websiteUrl"].Single().Params.Should().NotBeNull();
+        errors["websiteUrl"].Single().Params!["propertyPath"].Should().Be("websiteUrl");
+        errors["displayName"].Single().Params.Should().NotBeNull();
+        errors["displayName"].Single().Params!["propertyPath"].Should().Be("displayName");
+    }
+
     private sealed record CountModel(int Count);
+
+    private sealed record WebsiteModel(string WebsiteUrl, string DisplayName);
 
     // Non-nullable on purpose: the serializer refuses to write its null when it respects nullable annotations.
     private sealed class NameModel

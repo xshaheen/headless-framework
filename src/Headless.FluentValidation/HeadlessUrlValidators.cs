@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using Headless.FluentValidation;
 using Headless.Primitives;
 
@@ -8,6 +9,7 @@ namespace FluentValidation;
 /// <summary>FluentValidation extension rules for URL and CORS origin string properties.</summary>
 public static class HeadlessUrlValidators
 {
+    private static readonly SearchValues<char> _AuthorityDelimiters = SearchValues.Create(['/', '\\', '?', '#']);
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
     extension<T>(IRuleBuilder<T, string> rule)
     {
@@ -61,6 +63,7 @@ public static class HeadlessUrlValidators
                     || (
                         Uri.TryCreate(maybeUrl, UriKind.Absolute, out var uri)
                         && string.IsNullOrEmpty(uri.UserInfo)
+                        && !_HasRawUserInfo(maybeUrl)
                         && (
                             string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
                             || (
@@ -158,28 +161,44 @@ public static class HeadlessUrlValidators
                         return;
                     }
 
-                    // A serialized origin (RFC 6454) is scheme://host[:port] only; userinfo is never part of it.
-                    if (!string.IsNullOrEmpty(uri.UserInfo))
+                    var separatorIndex = maybeOrigin.IndexOf("://", StringComparison.Ordinal);
+
+                    if (separatorIndex < 0)
                     {
                         _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginFormat());
 
                         return;
                     }
 
-                    if (
-                        uri.AbsolutePath is not "/" and not ""
-                        || !string.IsNullOrEmpty(uri.Query)
-                        || !string.IsNullOrEmpty(uri.Fragment)
-                    )
+                    var afterScheme = maybeOrigin.AsSpan(separatorIndex + 3);
+                    var delimiterIndex = afterScheme.IndexOfAny(_AuthorityDelimiters);
+                    var authority = delimiterIndex >= 0 ? afterScheme[..delimiterIndex] : afterScheme;
+
+                    // A serialized origin (RFC 6454) is scheme://host[:port] only; userinfo (including empty '@') is never part of it.
+                    if (!string.IsNullOrEmpty(uri.UserInfo) || authority.Contains('@'))
                     {
-                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginPath());
+                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginFormat());
 
                         return;
                     }
 
-                    if (maybeOrigin.EndsWith('/', StringComparison.Ordinal))
+                    // Scan the raw string after '://': Uri normalizes dot-segments and backslashes into '/'.
+                    if (delimiterIndex >= 0)
                     {
-                        _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginTrailingSlash());
+                        var remainder = afterScheme[delimiterIndex..];
+
+                        if (remainder.SequenceEqual("/"))
+                        {
+                            _BuildOriginFailure(
+                                context,
+                                maybeOrigin,
+                                FluentValidatorErrors.InvalidOriginTrailingSlash()
+                            );
+                        }
+                        else
+                        {
+                            _BuildOriginFailure(context, maybeOrigin, FluentValidatorErrors.InvalidOriginPath());
+                        }
                     }
                 }
             );
@@ -187,6 +206,22 @@ public static class HeadlessUrlValidators
     }
 
 #nullable restore
+
+    private static bool _HasRawUserInfo(string value)
+    {
+        var separatorIndex = value.IndexOf("://", StringComparison.Ordinal);
+
+        if (separatorIndex < 0)
+        {
+            return false;
+        }
+
+        var afterScheme = value.AsSpan(separatorIndex + 3);
+        var delimiterIndex = afterScheme.IndexOfAny(_AuthorityDelimiters);
+        var authority = delimiterIndex >= 0 ? afterScheme[..delimiterIndex] : afterScheme;
+
+        return authority.Contains('@');
+    }
 
     private static IRuleBuilderOptions<T, string?> _SchemeUrl<T>(
         IRuleBuilder<T, string?> rule,

@@ -649,7 +649,7 @@ FluentValidation rules for ASP.NET Core file uploads and the reusable Headless A
 
 - `FileNotEmpty()`: the file has content.
 - `GreaterThanOrEqualTo(bytes)` and `LessThanOrEqualTo(bytes)`: minimum and maximum file size.
-- `ContentTypes(list)`: MIME type allowlist. The rule copies the list when it is built. A failure reports `g:file_unexpected_content_type` and lists the accepted types.
+- `ContentTypes(list)`: MIME type allowlist. Comparison is case-insensitive on the parsed media type, ignoring optional parameters such as `charset=utf-8`. The rule copies the list when it is built. A failure reports `g:file_unexpected_content_type` and lists the accepted types.
 - `HaveSignatures(inspector, predicate)`: checks the file's magic bytes with FileSignatures and reports `g:file_unexpected_signature`. It opens a new stream through `OpenReadStream()`, asks the `IFileFormatInspector` for the format, and passes it (or `null`) to the predicate. The inspector needs a seekable stream. The rule is asynchronous, so validate with `ValidateAsync`.
 - `AddHeadlessFileFormatInspector()` (`Headless.FluentValidation` namespace) registers a singleton `IFileFormatInspector` over every format FileSignatures ships. It is `TryAdd`, so an inspector you registered first, such as one limited to the formats you accept, is kept. `Headless.Api.ServiceDefaults` does not register one.
 - The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, so `Headless.OpenApi` documents a form's accepted part types and size bounds. `HaveSignatures` documents nothing.

@@ -135,27 +135,17 @@ public static class HeadlessFluentValidationExtensions
                 failure =>
                 {
                     var paramsDictionary = _ToResponseParams(failure.FormattedMessagePlaceholderValues);
-                    string errorCode;
+                    var errorCode = string.IsNullOrWhiteSpace(failure.ErrorCode)
+                        ? failure.ErrorMessage
+                        : HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(failure.ErrorCode);
 
-                    if (string.IsNullOrWhiteSpace(failure.ErrorCode))
+                    if (
+                        paramsDictionary is { Count: > 0 }
+                        && paramsDictionary.TryGetValue("PropertyPath", out var value)
+                        && value is string propertyPath
+                    )
                     {
-                        errorCode = failure.ErrorMessage;
-                    }
-                    else
-                    {
-                        errorCode = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(failure.ErrorCode);
-
-                        // Normalize the fluent validation property path
-                        if (
-                            // Is fluent validation error code
-                            !string.Equals(errorCode, failure.ErrorCode, StringComparison.Ordinal)
-                            && paramsDictionary is { Count: > 0 }
-                            && paramsDictionary.TryGetValue("PropertyPath", out var value)
-                            && value is string propertyPath
-                        )
-                        {
-                            paramsDictionary["PropertyPath"] = propertyPath.CamelizePropertyPath();
-                        }
+                        paramsDictionary["PropertyPath"] = propertyPath.CamelizePropertyPath();
                     }
 
                     var severity = _ToValidationSeverity(failure.Severity);

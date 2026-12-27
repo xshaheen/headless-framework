@@ -40,4 +40,33 @@ public sealed class StringsFluentValidationExtensionsOnlyIntegersTests
     {
         _Validator.AssertValid(value, isValid, "g:only_numbers");
     }
+
+    [Fact]
+    public void should_not_attach_a_root_condition_to_chained_string_validators()
+    {
+        Action<IRuleBuilderOptions<Box<string?>, string?>>[] rules =
+        [
+            r => r.OnlyIntegers(),
+            r => r.OnlyDecimals(),
+            r => r.Slug(),
+            r => r.Username(),
+            r => r.ZipCode(),
+        ];
+
+        foreach (var applyRule in rules)
+        {
+            var validator = new InlineValidator<Box<string?>>();
+            applyRule(validator.RuleFor(x => x.Value).NotNull());
+
+            var rule = ((IEnumerable<IValidationRule>)validator).Single();
+            rule.HasCondition.Should().BeFalse();
+            rule.Components.Should().AllSatisfy(component => component.HasCondition.Should().BeFalse());
+            validator
+                .Validate(new Box<string?>(null))
+                .Errors.Should()
+                .ContainSingle()
+                .Which.ErrorCode.Should()
+                .Be("NotNullValidator");
+        }
+    }
 }

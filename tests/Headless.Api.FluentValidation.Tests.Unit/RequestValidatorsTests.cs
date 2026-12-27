@@ -88,6 +88,28 @@ public sealed class RequestValidatorsTests : TestBase
     }
 
     [Fact]
+    public void should_not_attach_a_root_condition_when_chaining_page_metadata()
+    {
+        var validator = new InlineValidator<PageMetadataModel>();
+        validator.RuleFor(x => x.Metadata).NotNull().PageMetadata();
+
+        var rule = ((IEnumerable<IValidationRule>)validator).Single();
+        rule.HasCondition.Should().BeFalse();
+        rule.Components.Should().AllSatisfy(component => component.HasCondition.Should().BeFalse());
+    }
+
+    [Fact]
+    public void should_not_attach_a_root_condition_when_chaining_phone_number()
+    {
+        var validator = new InlineValidator<PhoneNumberModel>();
+        validator.RuleFor(x => x.PhoneNumber).NotNull().PhoneNumber();
+
+        var rule = ((IEnumerable<IValidationRule>)validator).Single();
+        rule.HasCondition.Should().BeFalse();
+        rule.Components.Should().AllSatisfy(component => component.HasCondition.Should().BeFalse());
+    }
+
+    [Fact]
     public void should_skip_null_values_when_index_page_request_validator()
     {
         IndexPageModelValidator validator = new();
