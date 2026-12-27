@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Checks;
 
 namespace Headless.PushNotifications.Apns;
 
@@ -8,6 +9,7 @@ namespace Headless.PushNotifications.Apns;
 /// Represents the outcome of one APNs send to one device token: the provider-agnostic <see cref="Response"/>
 /// plus the details APNs returned with it.
 /// </summary>
+[MustUse("check Response or FailureKind")]
 public sealed record ApnsSendResult
 {
     /// <summary>
@@ -102,6 +104,7 @@ public sealed record ApnsSendResult
 }
 
 /// <summary>Represents the outcome of an APNs multicast: one <see cref="ApnsSendResult"/> per device token, in input order.</summary>
+[MustUse("check FailureCount or Results")]
 public sealed record ApnsBatchSendResult
 {
     /// <summary>Gets the number of device tokens APNs accepted the notification for.</summary>

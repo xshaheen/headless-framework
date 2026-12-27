@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Linq.Expressions;
+using Headless.Checks;
 using Headless.Search;
 
 namespace System.Linq;
@@ -47,6 +48,7 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IQueryable<T> WhereArabicSearchMatches<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -76,6 +78,7 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> OrderByArabicSearchRank<T>(
         this IQueryable<T> query,
         Expression<Func<T, string?>> searchKey,
@@ -97,6 +100,7 @@ public static class HeadlessArabicSearchQueryableExtensions
     /// <exception cref="ArgumentNullException">
     /// <paramref name="query" /> or <paramref name="searchKey" /> is <see langword="null" />.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     public static IOrderedQueryable<T> ThenByArabicSearchRank<T>(
         this IOrderedQueryable<T> query,
         Expression<Func<T, string?>> searchKey,

@@ -191,7 +191,9 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? fallbackMapExtensions,
         INamedTypeSymbol @delegate,
         INamedTypeSymbol? requestDelegate,
-        OutcomeTypes outcomes,
+        INamedTypeSymbol? result,
+        INamedTypeSymbol? resultOfT,
+        INamedTypeSymbol? plainTask,
         INamedTypeSymbol? taskOfT,
         INamedTypeSymbol? valueTaskOfT,
         INamedTypeSymbol? plainValueTask
@@ -210,8 +212,16 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
             var mapExtensions = compilation.GetTypeByMetadataName(_MapExtensionsTypeName);
             var @delegate = compilation.GetTypeByMetadataName("System.Delegate");
 
-            // ASP.NET Core first, so a project without it does not look up the outcome types.
-            if (mapExtensions is null || @delegate is null || OutcomeTypes.Find(compilation) is not { } outcomes)
+            // ASP.NET Core first, so a project without it does not look up the result types.
+            if (mapExtensions is null || @delegate is null)
+            {
+                return null;
+            }
+
+            var result = compilation.GetTypeByMetadataName("Headless.Primitives.Result");
+            var resultOfT = compilation.GetTypeByMetadataName("Headless.Primitives.Result`1");
+
+            if (result is null && resultOfT is null)
             {
                 return null;
             }
@@ -221,7 +231,9 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
                 compilation.GetTypeByMetadataName(_FallbackMapExtensionsTypeName),
                 @delegate,
                 compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Http.RequestDelegate"),
-                outcomes,
+                result,
+                resultOfT,
+                compilation.GetTypeByMetadataName("System.Threading.Tasks.Task"),
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1"),
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1"),
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask")
@@ -230,7 +242,7 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
 
         /// <summary>Whether a function that returns <paramref name="type"/> gives its caller no value.</summary>
         public bool IsNothing(ITypeSymbol type) =>
-            type.SpecialType is SpecialType.System_Void || outcomes.IsPlainTask(type) || _Is(type, plainValueTask);
+            type.SpecialType is SpecialType.System_Void || _Is(type, plainTask) || _Is(type, plainValueTask);
 
         /// <summary>Returns the raw result <paramref name="type"/> is, or holds as a task or a nullable value.</summary>
         public ITypeSymbol? FindRawResult(ITypeSymbol? type)
@@ -247,7 +259,9 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
                 type = named.TypeArguments[0];
             }
 
-            return type is INamedTypeSymbol candidate && outcomes.IsResult(candidate) ? candidate : null;
+            return type is INamedTypeSymbol candidate && (_Is(candidate, result) || _Is(candidate, resultOfT))
+                ? candidate
+                : null;
         }
     }
 }

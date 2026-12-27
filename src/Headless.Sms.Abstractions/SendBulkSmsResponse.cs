@@ -11,6 +11,7 @@ namespace Headless.Sms;
 /// that one outcome to every recipient — in that case <see cref="AllSucceeded"/> reflects the batch status,
 /// but the per-recipient breakdown is identical for all entries.
 /// </remarks>
+[MustUse("check AllSucceeded or Results")]
 public sealed class SendBulkSmsResponse
 {
     private SendBulkSmsResponse(IReadOnlyList<SmsRecipientResult> results, string? providerBatchId)

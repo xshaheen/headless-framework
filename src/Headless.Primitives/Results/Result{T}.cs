@@ -32,6 +32,7 @@ namespace Headless.Primitives;
 /// response, or serialize the value.
 /// </para>
 /// </remarks>
+[MustUse("return it, check TryGetError, or call GetValueOrThrow()")]
 [Union]
 [JsonConverter(typeof(ResultJsonConverter))]
 [StructLayout(LayoutKind.Auto)]

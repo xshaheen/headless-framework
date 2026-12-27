@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using Headless.Checks;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Microsoft.EntityFrameworkCore.Query;
@@ -33,6 +34,7 @@ public static class HeadlessRowLockQueryableExtensions
     /// readers, so a <c>ForShare</c> query succeeds beside it.
     /// </remarks>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
+    [MustUse("assign or enumerate the returned query")]
     [RowLockOperator(RowLockStrength.Update)]
     public static IQueryable<T> ForUpdate<T>(this IQueryable<T> source)
         where T : class
@@ -53,6 +55,7 @@ public static class HeadlessRowLockQueryableExtensions
     /// <c>Distinct</c>, <c>GroupBy</c>, an aggregate, a split query, raw SQL, a view, or an entity stored in several
     /// tables.
     /// </exception>
+    [MustUse("assign or enumerate the returned query")]
     [RowLockOperator(RowLockStrength.Update)]
     public static IQueryable<T> ForUpdate<T>(this IQueryable<T> source, [NotParameterized] RowLockWait wait)
         where T : class
@@ -73,6 +76,7 @@ public static class HeadlessRowLockQueryableExtensions
     /// transaction will change the row.
     /// </remarks>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
+    [MustUse("assign or enumerate the returned query")]
     [RowLockOperator(RowLockStrength.Share)]
     public static IQueryable<T> ForShare<T>(this IQueryable<T> source)
         where T : class
@@ -82,6 +86,7 @@ public static class HeadlessRowLockQueryableExtensions
 
     /// <summary>Locks the rows against change, as <see cref="ForShare{T}(IQueryable{T})" /> does.</summary>
     /// <inheritdoc cref="ForUpdate{T}(IQueryable{T}, RowLockWait)" path="/param|/returns|/exception|/typeparam" />
+    [MustUse("assign or enumerate the returned query")]
     [RowLockOperator(RowLockStrength.Share)]
     public static IQueryable<T> ForShare<T>(this IQueryable<T> source, [NotParameterized] RowLockWait wait)
         where T : class

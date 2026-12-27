@@ -22,7 +22,7 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     {
         var descriptors = new IgnoredResultAnalyzer().SupportedDiagnostics;
 
-        descriptors.Select(descriptor => descriptor.Id).Should().Equal("HF3001", "HF3002");
+        descriptors.Select(descriptor => descriptor.Id).Should().Equal("HF3001");
         descriptors.Should().OnlyContain(descriptor => descriptor.DefaultSeverity == DiagnosticSeverity.Error);
     }
 

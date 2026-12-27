@@ -14,6 +14,7 @@ namespace Headless.PushNotifications;
 /// Note that for an unregistered identifier both <see cref="IsSucceeded"/> and <see cref="IsFailed"/> return
 /// <see langword="false"/>.
 /// </remarks>
+[MustUse("check Status or IsSucceeded()")]
 public sealed record PushNotificationResponse
 {
     private PushNotificationResponse() { }

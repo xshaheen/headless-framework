@@ -36,18 +36,6 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
-    public static readonly DiagnosticDescriptor IgnoredSendOutcome = new(
-        "HF3002",
-        _Resource("IgnoredSendOutcomeTitle"),
-        _Resource("IgnoredSendOutcomeMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("IgnoredSendOutcomeDescription"),
-        helpLinkUri: _HelpLinkBase + "hf3002",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor RawResultEndpoint = new(
         "HE004",
         _Resource("RawResultEndpointTitle"),

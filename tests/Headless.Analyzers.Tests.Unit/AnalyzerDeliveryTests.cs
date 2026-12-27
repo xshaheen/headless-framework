@@ -78,7 +78,58 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         var build = await _RunDotNetAsync(["build", project, "-nologo"], AbortToken);
 
         build.ExitCode.Should().NotBe(0);
-        build.Output.ToString().Should().Contain("error HF3002");
+        build.Output.ToString().Should().Contain("error HF3001").And.Contain("check Success or FailureError");
+    }
+
+    [Fact]
+    public async Task should_preserve_must_use_attribute_across_a_packed_library_and_fail_a_consumer_build()
+    {
+        const string librarySource = """
+            using Headless.Checks;
+
+            namespace PackedLib;
+
+            [MustUse("inspect Status before continuing")]
+            public readonly record struct PackedOutcome(bool Ok);
+
+            public static class PackedApi
+            {
+                public static PackedOutcome Evaluate() => new(true);
+
+                [MustUse("use the computed token")]
+                public static string ComputeToken() => "tok";
+            }
+            """;
+
+        var libraryProject = await feed.WriteProjectAsync("PackedLib", ["Headless.Checks"], librarySource, AbortToken);
+        await feed.PackProjectAsync(libraryProject, AbortToken);
+
+        const string consumerSource = """
+            public static class ConsumerCaller
+            {
+                public static void IgnoreType()
+                {
+                    PackedLib.PackedApi.Evaluate();
+                }
+
+                public static void IgnoreMethod()
+                {
+                    PackedLib.PackedApi.ComputeToken();
+                }
+            }
+            """;
+
+        var consumerProject = await feed.WriteProjectAsync("PackedConsumer", ["PackedLib"], consumerSource, AbortToken);
+
+        var build = await _RunDotNetAsync(["build", consumerProject, "-nologo"], AbortToken);
+
+        build.ExitCode.Should().NotBe(0);
+        build
+            .Output.ToString()
+            .Should()
+            .Contain("error HF3001")
+            .And.Contain("inspect Status before continuing")
+            .And.Contain("use the computed token");
     }
 
     [Fact]
@@ -294,11 +345,17 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             return project;
         }
 
-        private async Task _PackAsync(string project, params string[] options)
+        public Task PackProjectAsync(string project, CancellationToken cancellationToken) =>
+            _PackAsync(project, cancellationToken, $"-p:Version={_Version}");
+
+        private async Task _PackAsync(string project, params string[] options) =>
+            await _PackAsync(project, CancellationToken.None, options);
+
+        private async Task _PackAsync(string project, CancellationToken cancellationToken, params string[] options)
         {
             var pack = await _RunDotNetAsync(
                 ["pack", project, "-c", _Configuration, "-o", Feed, "-nologo", .. options],
-                CancellationToken.None
+                cancellationToken
             );
             pack.ExitCode.Should().Be(0, pack.Output.ToString());
         }
