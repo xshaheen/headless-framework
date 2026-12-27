@@ -23,8 +23,8 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
         StringComparer.Ordinal
     );
 
-    // Holds a compilation only as long as something else does.
-    private readonly ConditionalWeakTable<Compilation, object> _prepared = new();
+    // 1 once a run has taken the compilation. The table holds a compilation only as long as something else does.
+    private readonly ConditionalWeakTable<Compilation, StrongBox<int>> _prepared = new();
 
     public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
         node is TypeDeclarationSyntax { BaseList: not null };
@@ -81,17 +81,34 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
     private void _Prepare(Compilation compilation, CancellationToken cancellationToken)
     {
         // The option says whether the compiler itself may use several threads.
-        if (!compilation.Options.ConcurrentBuild || _prepared.TryGetValue(compilation, out _))
+        if (!compilation.Options.ConcurrentBuild)
         {
             return;
         }
 
-        Parallel.ForEach(
-            _TypesOf(compilation.SourceModule.GlobalNamespace),
-            new ParallelOptions { CancellationToken = cancellationToken },
-            static type => _ = type.AllInterfaces
-        );
-        _prepared.GetValue(compilation, static _ => new object());
+        var isTaken = _prepared.GetOrCreateValue(compilation);
+
+        // An editor can run two passes over one compilation. The second one starts no threads of its own and does not
+        // wait, because both read what the compiler has kept so far.
+        if (Interlocked.CompareExchange(ref isTaken.Value, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Parallel.ForEach(
+                _TypesOf(compilation.SourceModule.GlobalNamespace),
+                new ParallelOptions { CancellationToken = cancellationToken },
+                static type => _ = type.AllInterfaces
+            );
+        }
+        catch (OperationCanceledException)
+        {
+            Volatile.Write(ref isTaken.Value, 0);
+
+            throw;
+        }
     }
 
     private static IEnumerable<INamedTypeSymbol> _TypesOf(INamespaceSymbol @namespace) =>
