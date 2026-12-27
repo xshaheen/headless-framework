@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -351,6 +353,100 @@ public sealed class DomainEventGatingTests : TestBase
             .Equal(typeof(EntityUpdatedEventData<ComplexOrder>), typeof(EntityChangedEventData<ComplexOrder>));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_allow_run_async_replay_when_save_only_has_unhandled_domain_events(bool synchronous)
+    {
+        // given
+        await using var harness = await Harness.CreateAsync(_ => { });
+        var db = harness.CreateContext();
+        var blockRuns = 0;
+
+        // when
+        await harness.UnitOfWorkFactory.RunAsync(
+            db,
+            async (_, ct) =>
+            {
+                blockRuns++;
+                var order = new Order { Id = Guid.CreateVersion7(), Name = $"attempt-{blockRuns}" };
+                order.Place();
+                db.Add(order);
+
+                if (synchronous)
+                {
+                    db.SaveChanges();
+                }
+                else
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+
+                if (blockRuns == 1)
+                {
+                    throw new DbUpdateConcurrencyException("Simulated retryable conflict.");
+                }
+            },
+            IsolationLevel.ReadCommitted,
+            EntityFrameworkConflictRetry.Create(),
+            AbortToken
+        );
+
+        // then
+        blockRuns.Should().Be(2);
+        var saved = await harness.CreateContext().Set<Order>().SingleAsync(AbortToken);
+        saved.Name.Should().Be("attempt-2");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_prevent_run_async_replay_when_save_dispatches_a_handled_domain_event(bool synchronous)
+    {
+        // given
+        var recorder = new Recorder();
+        await using var harness = await Harness.CreateAsync(services =>
+        {
+            services.AddSingleton(recorder);
+            services.AddScoped<IDomainEventHandler<OrderPlaced>, PlacedHandler>();
+        });
+        var db = harness.CreateContext();
+        var conflict = new DbUpdateConcurrencyException("Simulated retryable conflict.");
+        var blockRuns = 0;
+
+        // when
+        var act = async () =>
+            await harness.UnitOfWorkFactory.RunAsync(
+                db,
+                async (_, ct) =>
+                {
+                    blockRuns++;
+                    var order = new Order { Id = Guid.CreateVersion7(), Name = $"attempt-{blockRuns}" };
+                    order.Place();
+                    db.Add(order);
+
+                    if (synchronous)
+                    {
+                        db.SaveChanges();
+                    }
+                    else
+                    {
+                        await db.SaveChangesAsync(ct);
+                    }
+
+                    throw conflict;
+                },
+                IsolationLevel.ReadCommitted,
+                EntityFrameworkConflictRetry.Create(),
+                AbortToken
+            );
+
+        // then
+        (await act.Should().ThrowAsync<DbUpdateConcurrencyException>()).Which.Should().BeSameAs(conflict);
+        blockRuns.Should().Be(1);
+        recorder.Placed.Should().Be(1);
+    }
+
     public sealed record OrderPlaced;
 
     public sealed class Order : AggregateRoot<Guid>
@@ -487,6 +583,8 @@ public sealed class DomainEventGatingTests : TestBase
         public int Transactions { get; set; }
 
         public int Detections { get; private set; }
+
+        public IUnitOfWorkFactory UnitOfWorkFactory => _provider.GetRequiredService<IUnitOfWorkFactory>();
 
         public static async Task<Harness> CreateAsync(Action<IServiceCollection> configure, bool addDomainEvents = true)
         {

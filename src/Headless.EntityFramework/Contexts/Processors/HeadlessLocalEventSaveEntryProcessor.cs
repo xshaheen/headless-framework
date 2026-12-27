@@ -79,14 +79,25 @@ public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryPro
                 _Publish(emitter, context, _CreatedFactories, _CreatedFactory, static types => types.Created);
                 break;
             case EntityState.Modified:
-                // The property scan allocates a PropertyEntry per property, so it runs only when an update or change
-                // event could reach a handler.
-                if (!_HasUpdateHandler(emitter, context) || !_HasDomainModifiedProperties(entry))
+                var publishUpdated =
+                    !context.HasMarkedUpdatedLifecycleEvent(emitter)
+                    && _CanPublish(emitter, context, static types => types.Updated);
+                var publishChanged =
+                    !context.HasMarkedChangedLifecycleEvent(emitter)
+                    && _CanPublish(emitter, context, static types => types.Changed);
+
+                // The property scan allocates a PropertyEntry per property, so it runs only when an un-emitted update
+                // or change event could still reach a handler.
+                if ((!publishUpdated && !publishChanged) || !_HasDomainModifiedProperties(entry))
                 {
                     return;
                 }
 
-                _Publish(emitter, context, _UpdatedFactories, _UpdatedFactory, static types => types.Updated);
+                if (publishUpdated && context.TryMarkUpdatedLifecycleEvent(emitter))
+                {
+                    _Emit(emitter, _UpdatedFactories, _UpdatedFactory);
+                }
+
                 break;
             case EntityState.Deleted:
                 _Publish(emitter, context, _DeletedFactories, _DeletedFactory, static types => types.Deleted);
@@ -95,19 +106,13 @@ public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryPro
                 return;
         }
 
-        _Publish(emitter, context, _ChangedFactories, _ChangedFactory, static types => types.Changed);
-    }
-
-    private static bool _HasUpdateHandler(IDomainEventEmitter entity, HeadlessSaveEntryContext context)
-    {
-        if (context.DomainEventHandlerFilter is null)
+        if (
+            _CanPublish(emitter, context, static types => types.Changed)
+            && context.TryMarkChangedLifecycleEvent(emitter)
+        )
         {
-            return true;
+            _Emit(emitter, _ChangedFactories, _ChangedFactory);
         }
-
-        var types = _EventTypes.GetValue(entity.GetType(), _CreateEventTypes);
-
-        return context.HasDomainEventHandler(types.Updated) || context.HasDomainEventHandler(types.Changed);
     }
 
     private static void _Publish(
@@ -118,17 +123,31 @@ public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryPro
         Func<LifecycleEventTypes, Type> selectEventType
     )
     {
-        var entityType = entity.GetType();
-
-        if (
-            context.DomainEventHandlerFilter is not null
-            && !context.HasDomainEventHandler(selectEventType(_EventTypes.GetValue(entityType, _CreateEventTypes)))
-        )
+        if (_CanPublish(entity, context, selectEventType))
         {
-            return;
+            _Emit(entity, factories, createFactory);
         }
+    }
 
-        entity.AddDomainEvent(factories.GetValue(entityType, createFactory)(entity));
+    private static void _Emit(
+        IDomainEventEmitter entity,
+        ConditionalWeakTable<Type, Func<object, object>> factories,
+        ConditionalWeakTable<Type, Func<object, object>>.CreateValueCallback createFactory
+    )
+    {
+        entity.AddDomainEvent(factories.GetValue(entity.GetType(), createFactory)(entity));
+    }
+
+    private static bool _CanPublish(
+        IDomainEventEmitter entity,
+        HeadlessSaveEntryContext context,
+        Func<LifecycleEventTypes, Type> selectEventType
+    )
+    {
+        return context.DomainEventHandlerFilter is null
+            || context.HasDomainEventHandler(
+                selectEventType(_EventTypes.GetValue(entity.GetType(), _CreateEventTypes))
+            );
     }
 
     private static Func<object, object> _CompileEventFactory(Type genericEventType, Type entityType)

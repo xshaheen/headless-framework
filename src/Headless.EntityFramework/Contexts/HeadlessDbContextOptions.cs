@@ -53,7 +53,9 @@ public sealed class HeadlessDbContextOptions
 
     /// <summary>
     /// Registers a save-entry processor. The processor is resolved from the request <see cref="IServiceProvider"/>
-    /// once per <c>SaveChanges</c> call and invoked once per tracked entity, in the order processors were added.
+    /// once per <c>SaveChanges</c> call and invoked in registration order during the initial pass and again during
+    /// domain-event recollection whenever a tracked entity enters a mutating state (<c>Added</c>, <c>Modified</c>,
+    /// or <c>Deleted</c>) not yet processed in that save.
     /// </summary>
     /// <typeparam name="TProcessor">Processor implementation to register.</typeparam>
     /// <param name="lifetime">DI lifetime used when registering and resolving the processor.</param>

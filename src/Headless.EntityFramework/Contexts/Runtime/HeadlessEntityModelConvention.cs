@@ -318,7 +318,7 @@ internal sealed class HeadlessEntityModelConvention(ILogger logger)
 internal static partial class HeadlessEntityModelConventionLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 9,
         EventName = "HeadlessDerivedDeleteAuditNotFiltered",
         Level = LogLevel.Warning,
         Message = "Entity type {EntityType} implements IDeleteAudit but its hierarchy root {RootType} does not. EF Core applies query filters only to a hierarchy root, so the soft-delete filter does not cover {EntityType}: queries return its soft-deleted rows, and IgnoreNotDeletedFilter() changes nothing. Implement IDeleteAudit on {RootType}, or filter IsDeleted in each query."

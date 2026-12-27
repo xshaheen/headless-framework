@@ -56,7 +56,7 @@ public sealed class HeadlessEntitySaveEntryProcessor(
         }
     }
 
-    internal void ValidateFinalWrites(HeadlessSaveEntryContext context, IReadOnlyList<EntityEntry>? entries)
+    internal void ValidateFinalWrites(HeadlessSaveEntryContext context, IReadOnlyList<EntityEntry> entries)
     {
         if (!tenantGuardOptions.Value.GuardWrites || tenantWriteGuardBypass.IsActive)
         {
@@ -64,7 +64,6 @@ public sealed class HeadlessEntitySaveEntryProcessor(
         }
 
         // Resolve owned rows against the same tracker snapshot as the final writes.
-        entries ??= [.. context.DbContext.ChangeTracker.Entries()];
         context.TrackedEntries = entries;
 
         foreach (var entry in entries)
@@ -88,16 +87,16 @@ public sealed class HeadlessEntitySaveEntryProcessor(
             return;
         }
 
-        var currentTenantId = _NormalizeTenantId(context.TenantId);
+        var currentTenantId = HeadlessTenantKey.NormalizeTenantId(context.TenantId);
         var root = plan.IsOwnedType ? _ResolveOwner(entry, context) : entry;
         // The plan's tenant property is on the owning hierarchy's root, so it belongs to the resolved owner's type.
         var tenantProperty = root.Property(plan.TenantProperty!);
         var tenantKey = plan.TenantKey!;
-        var entityTenantId = _NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.CurrentValue));
+        var entityTenantId = HeadlessTenantKey.NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.CurrentValue));
         var originalTenantId =
             root.State == EntityState.Added
                 ? null
-                : _NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.OriginalValue));
+                : HeadlessTenantKey.NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.OriginalValue));
 
         if (currentTenantId is null)
         {
@@ -166,11 +165,6 @@ public sealed class HeadlessEntitySaveEntryProcessor(
         return current;
     }
 
-    private static string? _NormalizeTenantId(string? tenantId)
-    {
-        return string.IsNullOrWhiteSpace(tenantId) ? null : tenantId;
-    }
-
     private static string _GetEntityTypeName(EntityEntry entry)
     {
         return entry.Metadata.ClrType.FullName ?? entry.Metadata.ClrType.Name;
@@ -192,15 +186,17 @@ public sealed class HeadlessEntitySaveEntryProcessor(
         // The mapped owner is also the property the query filter reads and SQL fences.
         var owner = entry.Property(plan.TenantProperty!);
         var tenantKey = plan.TenantKey!;
-        if (!string.IsNullOrEmpty(tenantKey.ToTenantId(owner.CurrentValue)))
+        if (HeadlessTenantKey.NormalizeTenantId(tenantKey.ToTenantId(owner.CurrentValue)) is not null)
         {
             return;
         }
 
+        var normalizedTenantId = HeadlessTenantKey.NormalizeTenantId(tenantId);
+
         // Without a tenant the row is a host row. A non-nullable struct key cannot hold null, so it stays unset.
-        if (tenantId is not null || plan.TenantProperty!.ClrType.IsNullableType())
+        if (normalizedTenantId is not null || plan.TenantProperty!.ClrType.IsNullableType())
         {
-            owner.CurrentValue = tenantKey.ToKey(tenantId);
+            owner.CurrentValue = tenantKey.ToKey(normalizedTenantId);
         }
     }
 

@@ -837,7 +837,7 @@ internal static partial class EfAuditChangeCaptureLog
     // Error, not Warning: with CaptureErrorStrategy.Continue this entity's change is about to be
     // persisted without its audit row — operators must see that in logs.
     [LoggerMessage(
-        EventId = 1,
+        EventId = 5,
         EventName = "AuditCaptureFailed",
         Level = LogLevel.Error,
         Message = "Audit capture failed for entity {EntityType}. Audit entry skipped; entity save continues."
@@ -845,7 +845,7 @@ internal static partial class EfAuditChangeCaptureLog
     internal static partial void LogAuditCaptureFailed(this ILogger logger, Exception exception, string? entityType);
 
     [LoggerMessage(
-        EventId = 2,
+        EventId = 6,
         EventName = "AuditDisabled",
         Level = LogLevel.Warning,
         Message = "Audit logging is disabled. Set AuditLogOptions.IsEnabled = true to enable audit capture."
@@ -853,7 +853,7 @@ internal static partial class EfAuditChangeCaptureLog
     internal static partial void LogAuditDisabled(this ILogger logger);
 
     [LoggerMessage(
-        EventId = 3,
+        EventId = 7,
         EventName = "SensitiveTransformerFailed",
         Level = LogLevel.Warning,
         Message = "Sensitive value transformer threw {ExceptionType} for {EntityType}.{PropertyName}. Falling back to Redact."

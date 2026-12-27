@@ -232,7 +232,7 @@ internal interface IHeadlessDbContextRuntimeOwner
 internal static partial class HeadlessDbContextLog
 {
     [LoggerMessage(
-        EventId = 1,
+        EventId = 10,
         EventName = "HeadlessDbContextOwnedScopeDisposeFailed",
         Level = LogLevel.Warning,
         Message = "Owned service-scope disposal failed; the primary disposal exception (if any) takes precedence and is rethrown to the caller."

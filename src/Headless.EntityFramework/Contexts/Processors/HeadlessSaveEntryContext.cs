@@ -26,6 +26,8 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
     private List<EmitterIntegrationEvents>? _integrationEventEmitters;
     private List<EventContext<object>>? _pendingDomainEvents;
     private HashSet<string>? _queuedDomainIds;
+    private HashSet<object>? _emittedChangedLifecycleEntities;
+    private HashSet<object>? _emittedUpdatedLifecycleEntities;
     private StampActor? _stampActor;
     private StampActor? _principalIds;
     private List<object>? _stampOverrides;
@@ -65,10 +67,38 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
     internal ExceptionDispatchInfo? NonRetryableFailure { get; set; }
 
     /// <summary>
-    /// Entities the processors already ran for, built only when a recollection pass needs to tell new entries from
-    /// processed ones.
+    /// Mutating <see cref="EntityState"/> values each entity has already been processed for in this save,
+    /// built only when a domain-event handler is about to run.
     /// </summary>
-    internal HashSet<object>? ProcessedEntities { get; set; }
+    internal Dictionary<object, ProcessedEntryStates>? ProcessedEntityStates { get; set; }
+
+    /// <summary>
+    /// Whether <c>EntityChangedEventData</c> has already been emitted for <paramref name="entity"/> in this save.
+    /// </summary>
+    internal bool HasMarkedChangedLifecycleEvent(object entity) =>
+        _emittedChangedLifecycleEntities?.Contains(entity) is true;
+
+    /// <summary>
+    /// Marks that <c>EntityChangedEventData</c> has been emitted for <paramref name="entity"/> in this save.
+    /// Returns <see langword="false"/> when already emitted so an entity transitioning across mutating states
+    /// emits <c>EntityChangedEventData</c> only once.
+    /// </summary>
+    internal bool TryMarkChangedLifecycleEvent(object entity) =>
+        (_emittedChangedLifecycleEntities ??= [with(ReferenceEqualityComparer.Instance)]).Add(entity);
+
+    /// <summary>
+    /// Whether <c>EntityUpdatedEventData</c> has already been emitted for <paramref name="entity"/> in this save.
+    /// </summary>
+    internal bool HasMarkedUpdatedLifecycleEvent(object entity) =>
+        _emittedUpdatedLifecycleEntities?.Contains(entity) is true;
+
+    /// <summary>
+    /// Marks that <c>EntityUpdatedEventData</c> has been emitted for <paramref name="entity"/> in this save.
+    /// Returns <see langword="false"/> when already emitted so re-checking a modified entity during domain-event
+    /// recollection emits <c>EntityUpdatedEventData</c> only once.
+    /// </summary>
+    internal bool TryMarkUpdatedLifecycleEvent(object entity) =>
+        (_emittedUpdatedLifecycleEntities ??= [with(ReferenceEqualityComparer.Instance)]).Add(entity);
 
     internal Dictionary<IDomainEventEmitter, HashSet<string>> CapturedDomainIdsByEmitter =>
         field ??= [with(ReferenceEqualityComparer.Instance)];
@@ -166,4 +196,13 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
             }
         }
     }
+}
+
+[Flags]
+internal enum ProcessedEntryStates
+{
+    None = 0,
+    Added = 1 << 0,
+    Modified = 1 << 1,
+    Deleted = 1 << 2,
 }
