@@ -96,9 +96,13 @@ public class HeadlessRedisFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("redis", image, string.Empty) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) => PortCheck.VerifyAsync(container, allowRestart: !_shared, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

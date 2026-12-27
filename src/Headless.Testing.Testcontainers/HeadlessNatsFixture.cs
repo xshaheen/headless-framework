@@ -117,9 +117,13 @@ public class HeadlessNatsFixture : IAsyncLifetime
         }
 
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, jetStream, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, jetStream, sharedName),
+                (container, ct) => PortCheck.VerifyAsync(container, allowRestart: !_shared, ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

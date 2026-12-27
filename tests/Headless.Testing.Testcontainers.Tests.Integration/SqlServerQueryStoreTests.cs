@@ -136,6 +136,76 @@ public sealed class SqlServerQueryStoreTests(SqlServerOwnershipFixture fixture) 
         (await _DesiredStateAsync(connection)).Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_surface_the_callers_cancellation_from_read_and_disable()
+    {
+        try
+        {
+            await using (var setup = new SqlConnection(fixture.ConnectionString))
+            {
+                await setup.OpenAsync(AbortToken);
+                await _CreateTableAsync(setup);
+                await SqlServerQueryStore.EnableAsync(setup, AbortToken);
+                await _SelectAsync(setup, $"SELECT [Id] FROM [dbo].[{_Table}] WHERE [Id] = @Id");
+            }
+
+            // Trigger mid-flight cancellation so SqlClient reports cancellation as SqlException rather than short-circuiting.
+            var sawReadCancellation = false;
+
+            for (var delayMs = 1; delayMs <= 20 && !sawReadCancellation; delayMs++)
+            {
+                await using var readConn = new SqlConnection(fixture.ConnectionString);
+                await readConn.OpenAsync(AbortToken);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+                cts.CancelAfter(delayMs); // real-wait: mid-flight SqlClient cancellation must land while the server is executing
+
+                try
+                {
+                    _ = await SqlServerQueryStore.ReadAsync(readConn, cancellationToken: cts.Token);
+                }
+                catch (OperationCanceledException)
+                    when (cts.IsCancellationRequested && !AbortToken.IsCancellationRequested)
+                {
+                    sawReadCancellation = true;
+                }
+            }
+
+            var sawDisableCancellation = false;
+
+            for (var delayMs = 1; delayMs <= 20 && !sawDisableCancellation; delayMs++)
+            {
+                await using var disableConn = new SqlConnection(fixture.ConnectionString);
+                await disableConn.OpenAsync(AbortToken);
+                await SqlServerQueryStore.EnableAsync(disableConn, AbortToken);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+                cts.CancelAfter(delayMs); // real-wait: mid-flight SqlClient cancellation must land while the server is executing
+
+                try
+                {
+                    await SqlServerQueryStore.DisableAsync(disableConn, cts.Token);
+                }
+                catch (OperationCanceledException)
+                    when (cts.IsCancellationRequested && !AbortToken.IsCancellationRequested)
+                {
+                    sawDisableCancellation = true;
+                }
+            }
+
+            sawReadCancellation
+                .Should()
+                .BeTrue("cancelling ReadAsync mid-flight must throw OperationCanceledException");
+            sawDisableCancellation
+                .Should()
+                .BeTrue("cancelling DisableAsync mid-flight must throw OperationCanceledException");
+        }
+        finally
+        {
+            await using var cleanup = new SqlConnection(fixture.ConnectionString);
+            await cleanup.OpenAsync(CancellationToken.None);
+            await SqlServerQueryStore.DisableAsync(cleanup, CancellationToken.None);
+        }
+    }
+
     private static async Task _CreateTableAsync(SqlConnection connection)
     {
         await using var command = new SqlCommand(

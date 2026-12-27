@@ -9,7 +9,8 @@ namespace Headless.Testing;
 /// Case-insensitive snapshot of request and content headers captured when the request was sent.
 /// </param>
 /// <param name="Body">
-/// The eagerly read request body as text, or <see langword="null"/> when the request carried no content.
+/// The eagerly read request body decoded as text (falling back to UTF-8 when the Content-Type charset is unknown), or
+/// <see langword="null"/> when the request carried no content. For binary payloads, read <see cref="BodyBytes"/>.
 /// </param>
 public sealed record RecordedHttpRequest(
     HttpMethod Method,
@@ -18,6 +19,9 @@ public sealed record RecordedHttpRequest(
     string? Body
 )
 {
+    /// <summary>The exact raw request body bytes, or <see langword="null"/> when the request carried no content.</summary>
+    public ReadOnlyMemory<byte>? BodyBytes { get; init; }
+
     /// <summary>Returns the first value of the named header (case-insensitive), or <see langword="null"/> if absent.</summary>
     public string? GetHeader(string name)
     {

@@ -125,23 +125,40 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
             ? SharedTestContainers.ContainerName("rabbitmq", image, RabbitMqBuilder.DefaultUsername)
             : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
-            .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
-        await _WaitUntilBrokerAnswersAsync(_container, cancellationToken).ConfigureAwait(false);
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                async (container, ct) =>
+                {
+                    _container = container;
 
-        if (_shared)
-        {
-            // A client that leaves out the virtual host lands in the default one, where every run would meet every
-            // other run's exchanges. Refuse it there, so a connection that forgot VirtualHost fails at once instead of
-            // sharing state.
-            await RabbitMqCtl
-                .ExecAsync(_container, ["clear_permissions", "-p", "/", UserName], cancellationToken)
-                .ConfigureAwait(false);
-        }
+                    try
+                    {
+                        await PortCheck.VerifyAsync(container, allowRestart: !_shared, ct).ConfigureAwait(false);
+                        await _WaitUntilBrokerAnswersAsync(container, ct).ConfigureAwait(false);
 
-        _ownership = await RabbitMqVirtualHostOwnership
-            .CreateAsync(_container, (ushort)Port, UserName, Password, cancellationToken)
+                        if (_shared)
+                        {
+                            // A client that leaves out the virtual host lands in the default one, where every run would meet every
+                            // other run's exchanges. Refuse it there, so a connection that forgot VirtualHost fails at once instead of
+                            // sharing state.
+                            await RabbitMqCtl
+                                .ExecAsync(container, ["clear_permissions", "-p", "/", UserName], ct)
+                                .ConfigureAwait(false);
+                        }
+
+                        _ownership = await RabbitMqVirtualHostOwnership
+                            .CreateAsync(container, (ushort)Port, UserName, Password, ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _container = null;
+                        throw;
+                    }
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

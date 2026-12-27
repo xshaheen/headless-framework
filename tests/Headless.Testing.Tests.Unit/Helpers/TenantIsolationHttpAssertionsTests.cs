@@ -217,6 +217,107 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
         handler.Methods.Should().Equal(HttpMethod.Delete, HttpMethod.Delete);
     }
 
+    [Fact]
+    public async Task should_reject_equal_cross_tenant_and_missing_uris()
+    {
+        using var client = _Client(cross: () => _NotFound(), missing: () => _NotFound());
+
+        var act = async () =>
+            await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
+                client,
+                _MissingUri,
+                _MissingUri,
+                cancellationToken: AbortToken
+            );
+
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_reject_identical_contentless_requests_from_factories()
+    {
+        using var client = _Client(cross: () => _NotFound(), missing: () => _NotFound());
+
+        var act = async () =>
+            await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
+                client,
+                () => new HttpRequestMessage(HttpMethod.Delete, _MissingUri),
+                () => new HttpRequestMessage(HttpMethod.Delete, _MissingUri),
+                cancellationToken: AbortToken
+            );
+
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task should_allow_same_uri_in_factory_overload_when_requests_carry_a_body()
+    {
+        using var client = _Client(cross: () => _NotFound(), missing: () => _NotFound());
+
+        await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
+            client,
+            () =>
+                new HttpRequestMessage(HttpMethod.Post, "/orders/lookup") { Content = new StringContent("{\"id\":1}") },
+            () =>
+                new HttpRequestMessage(HttpMethod.Post, "/orders/lookup") { Content = new StringContent("{\"id\":2}") },
+            cancellationToken: AbortToken
+        );
+    }
+
+    [Fact]
+    public async Task should_fail_when_entity_metadata_headers_differ_between_not_found_responses()
+    {
+        using var client = _Client(
+            cross: () =>
+            {
+                var response = _NotFound();
+                response.Headers.ETag = new EntityTagHeaderValue("\"v1\"");
+                return response;
+            },
+            missing: () => _NotFound()
+        );
+
+        var failure = await _Fails(client);
+
+        failure.Should().Contain("ETag").And.Contain("\"v1\"");
+    }
+
+    [Fact]
+    public async Task should_fail_when_last_modified_header_leaks_on_cross_tenant_not_found()
+    {
+        using var client = _Client(
+            cross: () =>
+            {
+                var response = _NotFound();
+                response.Content.Headers.LastModified = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+                return response;
+            },
+            missing: () => _NotFound()
+        );
+
+        var failure = await _Fails(client);
+
+        failure.Should().Contain("Last-Modified");
+    }
+
+    [Fact]
+    public async Task should_fail_when_location_header_leaks_on_cross_tenant_not_found()
+    {
+        using var client = _Client(
+            cross: () =>
+            {
+                var response = _NotFound();
+                response.Headers.Location = new Uri("/orders/other", UriKind.Relative);
+                return response;
+            },
+            missing: () => _NotFound()
+        );
+
+        var failure = await _Fails(client);
+
+        failure.Should().Contain("Location");
+    }
+
     private Task _Assert(HttpClient client) =>
         TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
             client,

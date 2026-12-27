@@ -65,7 +65,7 @@ public static class SharedTestContainers
     private const int _MaxAttachDelayMilliseconds = 2_000;
 
     private static readonly SemaphoreSlim _LeaseGate = new(1, 1);
-    private static readonly Dictionary<string, IVolume> _Leases = [with(StringComparer.Ordinal)];
+    private static readonly ConcurrentDictionary<string, IVolume> _Leases = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> _StartGates = new(StringComparer.Ordinal);
     private static bool _releaseOnExit;
 
@@ -163,25 +163,83 @@ public static class SharedTestContainers
     /// <summary>
     /// Starts the container <paramref name="build"/> returns, retrying with a fresh build when another process created
     /// the same shared container first. When <paramref name="sharedName"/> names a shared container, this process takes
-    /// its lease first, so a host cleanup that honours leases never removes the container under this run.
+    /// its lease first, so a host cleanup that honours leases never removes the container under this run. A private
+    /// container (<paramref name="sharedName"/> is <see langword="null"/>) is disposed if start throws.
     /// </summary>
-    internal static async Task<TContainer> StartAsync<TContainer>(
+    internal static Task<TContainer> StartAsync<TContainer>(
         string? sharedName,
         Func<TContainer> build,
         CancellationToken cancellationToken
     )
         where TContainer : IContainer
     {
+        return StartAsync(sharedName, build, postStart: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts the container <paramref name="build"/> returns and runs <paramref name="postStart"/> before returning it.
+    /// A private container (<paramref name="sharedName"/> is <see langword="null"/>) is disposed if start or
+    /// <paramref name="postStart"/> throws.
+    /// </summary>
+    internal static async Task<TContainer> StartAsync<TContainer>(
+        string? sharedName,
+        Func<TContainer> build,
+        Func<TContainer, CancellationToken, Task>? postStart,
+        CancellationToken cancellationToken
+    )
+        where TContainer : IContainer
+    {
+        TContainer container;
+
         if (sharedName is null)
         {
-            return await _StartWithRetryAsync(build, cancellationToken).ConfigureAwait(false);
+            container = await _StartWithRetryAsync(disposeOnFailure: true, build, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            // Before the attach, not after: a cleanup that runs between the two would otherwise see no lease and
+            // remove the container this process is about to use.
+            await LeaseAsync(sharedName, cancellationToken).ConfigureAwait(false);
+
+            container = await StartSharedAsync(sharedName, build, cancellationToken).ConfigureAwait(false);
         }
 
-        // Before the attach, not after: a cleanup that runs between the two would otherwise see no lease and
-        // remove the container this process is about to use.
-        await LeaseAsync(sharedName, cancellationToken).ConfigureAwait(false);
+        if (postStart is null)
+        {
+            return container;
+        }
 
-        return await StartSharedAsync(sharedName, build, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await postStart(container, cancellationToken).ConfigureAwait(false);
+            return container;
+        }
+        catch when (sharedName is null)
+        {
+            await TryDisposeAsync(container).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort disposal of a private container on a failed initialization path without masking the primary error.
+    /// </summary>
+    internal static async Task TryDisposeAsync(IAsyncDisposable container)
+    {
+        try
+        {
+            await container.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // Best-effort cleanup on a failed start; never mask the primary initialization failure.
+            await Console
+                .Error.WriteLineAsync(
+                    $"Could not dispose failed private test container: {e.GetBaseException().Message}"
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -205,7 +263,8 @@ public static class SharedTestContainers
 
         try
         {
-            return await _StartWithRetryAsync(build, cancellationToken, imagePullDelay).ConfigureAwait(false);
+            return await _StartWithRetryAsync(disposeOnFailure: false, build, cancellationToken, imagePullDelay)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -214,6 +273,7 @@ public static class SharedTestContainers
     }
 
     private static async Task<TContainer> _StartWithRetryAsync<TContainer>(
+        bool disposeOnFailure,
         Func<TContainer> build,
         CancellationToken cancellationToken,
         TimeSpan? imagePullDelay = null
@@ -238,6 +298,11 @@ public static class SharedTestContainers
                 var delay = Math.Min(250 * attempt, _MaxAttachDelayMilliseconds);
                 await Task.Delay(TimeSpan.FromMilliseconds(delay), cancellationToken).ConfigureAwait(false);
             }
+            catch when (disposeOnFailure)
+            {
+                await TryDisposeAsync(container).ConfigureAwait(false);
+                throw;
+            }
         }
     }
 
@@ -245,60 +310,120 @@ public static class SharedTestContainers
     /// Takes this process's lease on the shared container <paramref name="name"/> unless it already holds one: a Docker
     /// volume labelled <see cref="LeaseLabel"/> = <paramref name="name"/> that lives as long as the process.
     /// </summary>
-    internal static async Task LeaseAsync(string name, CancellationToken cancellationToken)
+    internal static Task LeaseAsync(string name, CancellationToken cancellationToken)
     {
-        await _LeaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return AcquireLeaseAsync(
+            name,
+            _Leases,
+            _LeaseDirectory,
+            _LeaseGate,
+            _StartResourceReaperAsync,
+            static containerName =>
+                new VolumeBuilder()
+                    .WithName($"{containerName}-lease-{ResourceReaper.DefaultSessionId:N}")
+                    .WithLabel(LeaseLabel, containerName)
+                    .WithLabel(LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
+                    .Build(),
+            static (containerName, dir, ct) => _RegisterActivityAsync(containerName, dir, ct),
+            _EnsureReleaseOnExit,
+            cancellationToken
+        );
+    }
+
+    internal static async Task AcquireLeaseAsync(
+        string name,
+        ConcurrentDictionary<string, IVolume> leases,
+        string? leaseDirectory,
+        SemaphoreSlim leaseGate,
+        Func<CancellationToken, Task<bool>> startResourceReaper,
+        Func<string, IVolume> buildLease,
+        Func<string, string, CancellationToken, Task> registerActivity,
+        Action registerExitHandler,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!string.IsNullOrWhiteSpace(leaseDirectory) && !Path.IsPathFullyQualified(leaseDirectory))
+        {
+            throw new InvalidOperationException("HEADLESS_TESTCONTAINERS_LEASE_DIR requires an absolute path.");
+        }
+
+        await leaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            if (_Leases.ContainsKey(name))
+            if (leases.ContainsKey(name))
             {
                 return;
             }
 
-            _ = await _StartResourceReaperAsync(cancellationToken).ConfigureAwait(false);
+            _ = await startResourceReaper(cancellationToken).ConfigureAwait(false);
 
             // The volume carries the resource reaper's session label (the builder's default) and this process's PID,
             // so Ryuk removes it after exit and a host cleanup can detect and prune an orphaned lease if Ryuk dies.
-            var lease = new VolumeBuilder()
-                .WithName($"{name}-lease-{ResourceReaper.DefaultSessionId:N}")
-                .WithLabel(LeaseLabel, name)
-                .WithLabel(LeasePidLabel, Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
-                .Build();
-
+            var lease = buildLease(name);
             await lease.CreateAsync(cancellationToken).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(_LeaseDirectory))
+
+            if (!string.IsNullOrWhiteSpace(leaseDirectory))
             {
-                await _RegisterActivityAsync(name, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await registerActivity(name, leaseDirectory, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await _TryDeleteLeaseAsync(lease).ConfigureAwait(false);
+                    throw;
+                }
             }
 
-            _Leases[name] = lease;
-
-            if (!_releaseOnExit)
-            {
-                // Release the leases on normal process exit even when Ryuk is running, so a slow or interrupted reaper
-                // never leaves an orphaned lease behind to pin an idle shared container.
-                _releaseOnExit = true;
-                AppDomain.CurrentDomain.ProcessExit += static (_, _) => _ReleaseLeases();
-            }
+            leases[name] = lease;
+            registerExitHandler();
         }
         finally
         {
-            _LeaseGate.Release();
+            leaseGate.Release();
+        }
+    }
+
+    private static void _EnsureReleaseOnExit()
+    {
+        if (!_releaseOnExit)
+        {
+            // Release the leases on normal process exit even when Ryuk is running, so a slow or interrupted reaper
+            // never leaves an orphaned lease behind to pin an idle shared container.
+            _releaseOnExit = true;
+            AppDomain.CurrentDomain.ProcessExit += static (_, _) => _ReleaseLeases();
+        }
+    }
+
+    private static async Task _TryDeleteLeaseAsync(IVolume lease)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await lease.DeleteAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            // Best-effort cleanup of an uncommitted lease volume; never mask the primary failure.
+            await Console
+                .Error.WriteLineAsync(
+                    $"Could not clean up uncommitted lease {lease.Name}: {e.GetBaseException().Message}"
+                )
+                .ConfigureAwait(false);
         }
     }
 
     // The host holds the same exclusive lock through its lease check and removal. If it got there first,
     // wait until the old server is gone before doing any lookup. The directory mtime records even a short
     // run between sweeps. A crash leaves a marker for the host to retire after checking the Docker leases.
-    private static async Task _RegisterActivityAsync(string name, CancellationToken cancellationToken)
+    private static async Task _RegisterActivityAsync(
+        string name,
+        string leaseDirectory,
+        CancellationToken cancellationToken
+    )
     {
-        if (!Path.IsPathFullyQualified(_LeaseDirectory!))
-        {
-            throw new InvalidOperationException("HEADLESS_TESTCONTAINERS_LEASE_DIR requires an absolute path.");
-        }
-
-        var directory = Directory.CreateDirectory(Path.Combine(_LeaseDirectory!, name));
+        var directory = Directory.CreateDirectory(Path.Combine(leaseDirectory, name));
         var gate = Path.Combine(directory.FullName, "gate");
 
         for (var attempt = 0; ; attempt++)
@@ -358,30 +483,81 @@ public static class SharedTestContainers
 
     private static void _ReleaseLeases()
     {
-        foreach (var (name, lease) in _Leases)
+        ReleaseLeases(_Leases, _LeaseDirectory, TimeSpan.FromSeconds(5), ResourceReaper.DefaultSessionId.ToString("N"));
+    }
+
+    internal static void ReleaseLeases(
+        ConcurrentDictionary<string, IVolume> leases,
+        string? leaseDirectory,
+        TimeSpan timeout,
+        string sessionId,
+        TextWriter? errorWriter = null
+    )
+    {
+        var snapshot = leases.ToArray();
+
+        if (snapshot.Length == 0)
         {
-            try
-            {
-#pragma warning disable VSTHRD002, CA1849 // ProcessExit handlers are synchronous; a bounded wait is the only way to finish the delete before the process ends.
-                if (lease.DeleteAsync().Wait(TimeSpan.FromSeconds(5)) && !string.IsNullOrWhiteSpace(_LeaseDirectory))
-                {
-                    Directory.Delete(
-                        Path.Combine(_LeaseDirectory!, name, ResourceReaper.DefaultSessionId.ToString("N"))
-                    );
-                }
+            return;
+        }
+
+        var writer = errorWriter ?? Console.Error;
+#pragma warning disable CA2000 // Disposed by the Task.WhenAll continuation once every delete finishes, so timed-out deletes never see a disposed token source.
+        var cts = new CancellationTokenSource(timeout);
+#pragma warning restore CA2000
+        var tasks = new Task[snapshot.Length];
+
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            var (name, lease) = snapshot[i];
+            tasks[i] = _ReleaseSingleLeaseAsync(name, lease, leaseDirectory, sessionId, writer, cts.Token);
+        }
+
+        var all = Task.WhenAll(tasks);
+        _ = all.ContinueWith(
+            static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+            cts,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
+#pragma warning disable VSTHRD002, CA1849 // ProcessExit handlers are synchronous; one bounded wait releases all leases concurrently before exit.
+        _ = all.Wait(timeout);
 #pragma warning restore VSTHRD002, CA1849
-            }
-            catch (DirectoryNotFoundException)
+    }
+
+    private static async Task _ReleaseSingleLeaseAsync(
+        string name,
+        IVolume lease,
+        string? leaseDirectory,
+        string sessionId,
+        TextWriter errorWriter,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await lease.DeleteAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(leaseDirectory))
             {
-                // The host can retire the marker as soon as the Docker lease disappears.
+                Directory.Delete(Path.Combine(leaseDirectory, name, sessionId));
             }
-            catch (Exception e) when (e is AggregateException or IOException or UnauthorizedAccessException)
-            {
-                // Best effort on the way out: a lease left behind only keeps its container alive.
-                Console.Error.WriteLine(
-                    $"Could not release the shared container lease {lease.Name}: {e.GetBaseException().Message}"
-                );
-            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // The host can retire the marker as soon as the Docker lease disappears.
+        }
+        catch (Exception e)
+        {
+            // Best effort on the way out: a lease left behind only keeps its container alive.
+            await errorWriter
+                .WriteLineAsync(
+                    $"Could not release the shared container lease {lease.Name}: {e.GetBaseException().Message}".AsMemory(),
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
     }
 }

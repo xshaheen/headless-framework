@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Headless.Checks;
 
@@ -14,16 +14,22 @@ namespace Headless.Testing;
 /// </summary>
 public sealed class StubHttpMessageHandler : HttpMessageHandler
 {
-    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
+    private static readonly object _ConsumedSentinel = new();
+
+    private readonly Func<
+        HttpRequestMessage,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>
+    > _selectHandler;
     private readonly Lock _lock = new();
     private readonly List<RecordedHttpRequest> _requests = [];
-    private int _callCount;
+    private readonly ConditionalWeakTable<HttpContent, object> _consumedOneTimeContents = [];
 
     /// <summary>Creates a handler backed by an async response delegate.</summary>
     /// <param name="handler">Produces the <see cref="HttpResponseMessage"/> for each request.</param>
     public StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
     {
-        _handler = Argument.IsNotNull(handler);
+        Argument.IsNotNull(handler);
+        _selectHandler = _ => handler;
     }
 
     /// <summary>Creates a handler backed by a synchronous response delegate.</summary>
@@ -31,7 +37,10 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     public StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler)
     {
         Argument.IsNotNull(handler);
-        _handler = (request, _) => Task.FromResult(handler(request));
+        _selectHandler = _ => asyncHandler;
+
+        Task<HttpResponseMessage> asyncHandler(HttpRequestMessage request, CancellationToken _) =>
+            Task.FromResult(handler(request));
     }
 
     /// <summary>Creates a handler that answers every request with a fresh response holding the given status and optional body.</summary>
@@ -45,7 +54,9 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     )
     {
         Argument.IsNotNullOrWhiteSpace(mediaType);
-        _handler = (_, _) =>
+        _selectHandler = _ => asyncHandler;
+
+        Task<HttpResponseMessage> asyncHandler(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var response = new HttpResponseMessage(statusCode);
 
@@ -55,7 +66,14 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
             }
 
             return Task.FromResult(response);
-        };
+        }
+    }
+
+    private StubHttpMessageHandler(
+        Func<HttpRequestMessage, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>> selectHandler
+    )
+    {
+        _selectHandler = selectHandler;
     }
 
     /// <summary>Creates a handler that throws <paramref name="exception"/> for every request.</summary>
@@ -83,7 +101,7 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     )
     {
         Argument.IsNotNull(handlers);
-        var queue = new ConcurrentQueue<Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>>();
+        var queue = new Queue<Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>>();
 
         foreach (var item in handlers)
         {
@@ -91,19 +109,18 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
             queue.Enqueue(item);
         }
 
-        return new StubHttpMessageHandler(
-            (request, ct) =>
+        // Dequeue runs inside SendAsync's _lock alongside _requests.Add so scripted responses match Requests order.
+        return new StubHttpMessageHandler(request =>
+        {
+            if (!queue.TryDequeue(out var next))
             {
-                if (!queue.TryDequeue(out var next))
-                {
-                    throw new InvalidOperationException(
-                        $"StubHttpMessageHandler received an unexpected request ({request.Method} {request.RequestUri}) after all scripted responses were consumed."
-                    );
-                }
-
-                return next(request, ct);
+                throw new InvalidOperationException(
+                    $"StubHttpMessageHandler received an unexpected request ({request.Method} {request.RequestUri}) after all scripted responses were consumed."
+                );
             }
-        );
+
+            return next;
+        });
     }
 
     /// <summary>
@@ -126,7 +143,16 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     }
 
     /// <summary>Gets the number of requests received since creation or the last <see cref="Clear"/>.</summary>
-    public int CallCount => Volatile.Read(ref _callCount);
+    public int CallCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _requests.Count;
+            }
+        }
+    }
 
     /// <summary>Gets a snapshot of all requests received since creation or the last <see cref="Clear"/>, in arrival order.</summary>
     public IReadOnlyList<RecordedHttpRequest> Requests
@@ -146,7 +172,6 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
         lock (_lock)
         {
             _requests.Clear();
-            Volatile.Write(ref _callCount, 0);
         }
     }
 
@@ -157,31 +182,27 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
     )
     {
         Argument.IsNotNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var recorded = await _CaptureAsync(request, cancellationToken).ConfigureAwait(false);
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> selected;
 
         lock (_lock)
         {
             _requests.Add(recorded);
-            Interlocked.Increment(ref _callCount);
+            selected = _selectHandler(request);
         }
 
-        return await _handler(request, cancellationToken).ConfigureAwait(false);
+        var response = await selected(request, cancellationToken).ConfigureAwait(false);
+        response.RequestMessage ??= request;
+        return response;
     }
 
-    private static async Task<RecordedHttpRequest> _CaptureAsync(
+    private async Task<RecordedHttpRequest> _CaptureAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken
     )
     {
-        string? body = null;
-
-        if (request.Content is not null)
-        {
-            await request.Content.LoadIntoBufferAsync(cancellationToken).ConfigureAwait(false);
-            body = await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        }
-
         var headers = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var header in request.Headers)
@@ -197,6 +218,58 @@ public sealed class StubHttpMessageHandler : HttpMessageHandler
             }
         }
 
-        return new RecordedHttpRequest(request.Method, request.RequestUri, headers, body);
+        byte[]? bodyBytes = null;
+        string? body = null;
+
+        if (request.Content is not null)
+        {
+            // Reading ContentLength calls HttpContent.TryComputeLength without opening or caching a content stream.
+            // For StreamContent, TryComputeLength succeeds only when the underlying stream is seekable.
+            var originalContentLength = request.Content.Headers.ContentLength;
+
+            if (request.Content is StreamContent)
+            {
+                if (_consumedOneTimeContents.TryGetValue(request.Content, out _))
+                {
+                    throw new InvalidOperationException("The stream was already consumed. It cannot be read again.");
+                }
+
+                if (originalContentLength is null)
+                {
+                    _consumedOneTimeContents.AddOrUpdate(request.Content, _ConsumedSentinel);
+                }
+            }
+
+            await request.Content.LoadIntoBufferAsync(cancellationToken).ConfigureAwait(false);
+            bodyBytes = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+
+            if (originalContentLength is null)
+            {
+                request.Content.Headers.ContentLength = null;
+            }
+
+            body = _DecodeBody(bodyBytes, request.Content.Headers.ContentType?.CharSet);
+        }
+
+        return new RecordedHttpRequest(request.Method, request.RequestUri, headers, body) { BodyBytes = bodyBytes };
+    }
+
+    private static string _DecodeBody(byte[] bytes, string? charSet)
+    {
+        var encoding = Encoding.UTF8;
+
+        if (!string.IsNullOrWhiteSpace(charSet))
+        {
+            try
+            {
+                encoding = Encoding.GetEncoding(charSet.Trim().Trim('"'));
+            }
+            catch (ArgumentException)
+            {
+                encoding = Encoding.UTF8;
+            }
+        }
+
+        return encoding.GetString(bytes);
     }
 }
