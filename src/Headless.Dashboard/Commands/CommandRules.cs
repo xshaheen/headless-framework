@@ -26,6 +26,9 @@ internal static class CommandRules
     /// <summary>The most characters an operator's reason may hold; it is written to every operator-log entry.</summary>
     public const int MaxReasonLength = 1_000;
 
+    /// <summary>The most characters an Operation chunk cursor may hold; it is written to every chunk's log entry.</summary>
+    public const int MaxCursorLength = 1_024;
+
     /// <summary>How many objects one allowed-now request may ask about: one list page.</summary>
     public const int MaxAvailabilityTargets = ChunkSize;
 
@@ -61,12 +64,14 @@ internal static class CommandRules
     {
         if (unknownFields is { Count: > 0 })
         {
+#pragma warning disable MA0015 // False positive: names the Operation's filter field for the shell's refusal check.
             throw new ArgumentException(
                 "The filter does not take these fields: "
                     + string.Join(", ", unknownFields.Keys.Select(static name => $"'{name}'"))
                     + ".",
-                nameof(unknownFields)
+                "filter"
             );
+#pragma warning restore MA0015
         }
     }
 

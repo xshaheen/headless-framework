@@ -31,17 +31,4 @@ internal static class PeerUnavailableResults
 
         return TypedResults.Problem(detail: exception.Message, statusCode: StatusCodes.Status502BadGateway);
     }
-
-    /// <summary>
-    /// Drops the trailing <c> (Parameter '…')</c> suffix .NET adds to <see cref="ArgumentException.Message"/> so the
-    /// operator reads the peer's own refusal text.
-    /// </summary>
-    public static string StripParameterSuffix(ArgumentException exception)
-    {
-        var suffix = $" (Parameter '{exception.ParamName}')";
-
-        return exception.ParamName is not null && exception.Message.EndsWith(suffix, StringComparison.Ordinal)
-            ? exception.Message[..^suffix.Length]
-            : exception.Message;
-    }
 }

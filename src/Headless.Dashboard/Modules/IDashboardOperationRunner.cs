@@ -62,7 +62,9 @@ public interface IDashboardOperationRunner
     /// <param name="cancellationToken">Cancelled when the request ends.</param>
     /// <returns>The exact count, up to one past the limit, a sample, and the mark.</returns>
     /// <exception cref="ArgumentException">
-    /// The filter is not one the module accepts for the command. The shell answers <c>400</c> with the message.
+    /// The filter is not one the module accepts for the command. Throw <see cref="ArgumentException"/> (not a subclass)
+    /// with <see cref="ArgumentException.ParamName"/> set to <c>filter</c>, <c>commandId</c>, or <c>request</c>; the
+    /// shell answers <c>400</c> with the message. Any other exception propagates as a server failure.
     /// </exception>
     Task<DashboardOperationScope> PrepareAsync(
         DashboardOperationScopeRequest request,
@@ -77,8 +79,11 @@ public interface IDashboardOperationRunner
     /// <param name="cancellationToken">Cancelled when the request ends.</param>
     /// <returns>The per-row outcomes and the cursor to resume from; a <see langword="null"/> cursor ends the run.</returns>
     /// <exception cref="ArgumentException">
-    /// The filter, the mark, or the cursor is not one the module returned, checked before any row changes. The shell
-    /// answers <c>400</c> with the message.
+    /// The filter, the mark, or the cursor is not one the module returned, checked before any row changes. Throw
+    /// <see cref="ArgumentException"/> (not a subclass) with <see cref="ArgumentException.ParamName"/> set to
+    /// <c>filter</c>, <c>cursor</c>, <c>mark</c>, <c>highWaterMark</c>, <c>commandId</c>, or <c>request</c>; the shell
+    /// answers <c>400</c> with the message. Any other exception is logged as a failed chunk and propagates as a server
+    /// failure.
     /// </exception>
     Task<DashboardOperationChunk> RunChunkAsync(
         DashboardOperationChunkRequest request,

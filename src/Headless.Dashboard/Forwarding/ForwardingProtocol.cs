@@ -11,7 +11,10 @@ internal static class ForwardingProtocol
     /// <summary>The named <see cref="HttpClient"/> every forwarded call goes through.</summary>
     public const string ClientName = "Headless.Dashboard.Forwarding";
 
-    /// <summary>Marks a forwarded call and names the serving node; a peer serves such a call itself.</summary>
+    /// <summary>
+    /// Marks a forwarded call and names the serving node, escaped with <see cref="Uri.EscapeDataString(string)"/>; a
+    /// peer serves such a call itself.
+    /// </summary>
     public const string HopHeader = "X-Headless-Forwarded";
 
     /// <summary>

@@ -35,6 +35,13 @@ public sealed class DashboardConfigurationSchemaTests
         fwdProps.GetProperty("MaxClockSkew").GetProperty("default").GetString().Should().Be("00:01:00");
         fwdProps.GetProperty("MaxResponseBytes").GetProperty("default").GetInt32().Should().Be(4 * 1024 * 1024);
         fwdProps.GetProperty("ForwardedAccess").GetProperty("default").GetString().Should().Be("View");
+        fwdProps
+            .GetProperty("Policy")
+            .GetProperty("description")
+            .GetString()
+            .Should()
+            .Contain(ForwardingProtocol.ClientName)
+            .And.NotContain("Headless.Messaging.Dashboard.Forwarding");
         fwdProps.TryGetProperty("IsEnabled", out _).Should().BeFalse();
 
         var authProps = dashProps.GetProperty("Authentication").GetProperty("properties");

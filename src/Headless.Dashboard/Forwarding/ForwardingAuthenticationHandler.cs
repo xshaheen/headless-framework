@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
@@ -32,9 +33,10 @@ namespace Headless.Dashboard;
 /// reaches a store.
 /// </para>
 /// <para>
-/// The admitted identity names the operator <c>{actor} via {serving node}</c> and carries the lower of the serving
-/// node's decision and this node's <see cref="DashboardForwardingOptions.ForwardedAccess"/>. A placeholder or missing
-/// actor gets no name, so the forwarding policy refuses its writes.
+/// The admitted identity names the operator <c>{actor} via {serving node}</c> (shortening only the node's part with
+/// <c>…</c> to fit the 200-character ledger limit) and carries the lower of the serving node's decision and this node's
+/// <see cref="DashboardForwardingOptions.ForwardedAccess"/>. A placeholder or missing actor gets no name, so the
+/// forwarding policy refuses its writes.
 /// </para>
 /// </remarks>
 internal sealed class ForwardingAuthenticationHandler(
@@ -46,9 +48,30 @@ internal sealed class ForwardingAuthenticationHandler(
     ForwardingNonceCache nonces
 ) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
-    // Bounded so that "<operator> via <node>" stays a short ledger and log field whatever a caller sends.
+    // Bounded so that the operator's own name stays whole inside the joined ledger name.
     private const int _MaxActorLength = 128;
-    private const int _MaxHopLength = 64;
+
+    // Bounded to the shortest limit a module's ledger puts on an operator's name (200 characters), so forwarded writes
+    // never fail validation after admission.
+    private const int _MaxAdmittedNameLength = 200;
+    private const string _ViaSeparator = " via ";
+
+    // Matches NodeId.MaxLength so every valid node identifier the framework allows can forward calls.
+    private const int _MaxHopLength = 256;
+
+    // A single UTF-16 code unit escapes to at most 9 ASCII characters (%XX%XX%XX); capping raw length avoids unbounded
+    // allocation before unescaping.
+    private const int _MaxEscapedHopLength = _MaxHopLength * 9;
+
+    // Matches the server's default MaxRequestBodySize: the body is buffered before its signature is checked, so a
+    // server with no request body size limit still gets a fixed upper bound.
+    private const long _DefaultMaxBodyBytes = 30_000_000;
+    private const int _BodyReadBufferSize = 16 * 1024;
+
+    private static readonly BadHttpRequestException _BodyTooLargeFailure = new(
+        "The forwarded call's body exceeds the allowed size.",
+        StatusCodes.Status413PayloadTooLarge
+    );
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -59,10 +82,10 @@ internal sealed class ForwardingAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        var hop = Request.Headers[ForwardingProtocol.HopHeader].ToString();
+        var rawHop = Request.Headers[ForwardingProtocol.HopHeader].ToString();
 
         if (
-            hop.Length == 0
+            rawHop.Length == 0
             && !Request.Headers.ContainsKey(ForwardingProtocol.SignatureHeader)
             && !Request.Headers.ContainsKey(ForwardingProtocol.LegacyKeyHeader)
         )
@@ -70,7 +93,9 @@ internal sealed class ForwardingAuthenticationHandler(
             return AuthenticateResult.NoResult();
         }
 
-        if (!_IsName(hop, _MaxHopLength))
+        var hop = _Hop(rawHop);
+
+        if (hop is null)
         {
             return AuthenticateResult.Fail("A forwarded call must name its serving node in the hop header.");
         }
@@ -78,10 +103,15 @@ internal sealed class ForwardingAuthenticationHandler(
         if (forwarding.Key is not null)
         {
             // Each reason is a fixed string: it reaches the host's authentication logs, so it never carries the key,
-            // the signature, or the signed string.
-            var refusal = await _VerifySignatureAsync(forwarding, hop).ConfigureAwait(false);
+            // the signature, or the signed string. The signature covers the hop header as sent.
+            var verification = await _VerifySignatureAsync(forwarding, rawHop).ConfigureAwait(false);
 
-            if (refusal is not null)
+            if (verification.IsTooLarge)
+            {
+                return AuthenticateResult.Fail(_BodyTooLargeFailure);
+            }
+
+            if (verification.Refusal is { } refusal)
             {
                 return AuthenticateResult.Fail(refusal);
             }
@@ -111,6 +141,13 @@ internal sealed class ForwardingAuthenticationHandler(
     {
         var result = await HandleAuthenticateOnceSafeAsync().ConfigureAwait(false);
 
+        if (ReferenceEquals(result.Failure, _BodyTooLargeFailure))
+        {
+            // Do not set the refusal header: an oversized body is not a rejected key or policy denial.
+            Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return;
+        }
+
         if (result.Failure is not null)
         {
             Response.Headers[ForwardingProtocol.RefusalHeader] = dashboard.Value.Forwarding.Key is not null
@@ -137,14 +174,16 @@ internal sealed class ForwardingAuthenticationHandler(
         Response.StatusCode = StatusCodes.Status403Forbidden;
     }
 
-    // Null when the call's signature admits it, else the fixed reason it does not.
-    private async Task<string?> _VerifySignatureAsync(DashboardForwardingOptions forwarding, string hop)
+    // Admitted when neither refusal nor too-large is set.
+    private async Task<VerificationResult> _VerifySignatureAsync(DashboardForwardingOptions forwarding, string rawHop)
     {
         // A node on an older build sends its raw key to every peer; refusing the header makes that build fail loudly
         // during a rollout instead of leaving it half working.
         if (Request.Headers.ContainsKey(ForwardingProtocol.LegacyKeyHeader))
         {
-            return "The forwarded call sent a raw forwarding key; peers must sign their calls.";
+            return VerificationResult.Refused(
+                "The forwarded call sent a raw forwarding key; peers must sign their calls."
+            );
         }
 
         if (
@@ -156,22 +195,29 @@ internal sealed class ForwardingAuthenticationHandler(
             )
         )
         {
-            return "The forwarding signature is missing or malformed.";
+            return VerificationResult.Refused("The forwarding signature is missing or malformed.");
         }
 
-        var skew = (long)forwarding.MaxClockSkew.TotalSeconds;
+        // The signature carries whole Unix seconds, so round fractional skew up rather than truncating sub-second
+        // values to zero.
+        var skew = (long)Math.Ceiling(forwarding.MaxClockSkew.TotalSeconds);
         var now = time.GetUtcNow().ToUnixTimeSeconds();
 
         if (timestamp < now - skew || timestamp > now + skew)
         {
-            return "The forwarding signature is outside the allowed clock skew.";
+            return VerificationResult.Refused("The forwarding signature is outside the allowed clock skew.");
         }
 
         var body = await _BodyHashAsync().ConfigureAwait(false);
 
-        if (body is null)
+        if (body.IsTooLarge)
         {
-            return "The forwarded call's body could not be read.";
+            return VerificationResult.TooLarge;
+        }
+
+        if (body.Hash is null)
+        {
+            return VerificationResult.Refused("The forwarded call's body could not be read.");
         }
 
         var canonical = ForwardingSignature.Canonical(
@@ -179,8 +225,8 @@ internal sealed class ForwardingAuthenticationHandler(
             nonce,
             Request.Method,
             _Target(),
-            body,
-            hop,
+            body.Hash,
+            rawHop,
             Request.Headers[ForwardingProtocol.ActorHeader].ToString(),
             Request.Headers[ForwardingProtocol.AccessHeader].ToString(),
             Request.Headers[ForwardingProtocol.PayloadHeader].ToString()
@@ -194,41 +240,78 @@ internal sealed class ForwardingAuthenticationHandler(
 
         if (!current && !previous)
         {
-            return "The forwarding signature does not match.";
+            return VerificationResult.Refused("The forwarding signature does not match.");
         }
 
         // Recorded only after the signature matched, so a caller without the key cannot fill the cache.
-        return nonces.TryUse(nonce, timestamp + skew) ? null : "The forwarding signature was already used.";
+        return nonces.TryUse(nonce, timestamp + skew)
+            ? VerificationResult.Admitted
+            : VerificationResult.Refused("The forwarding signature was already used.");
     }
 
-    // The hex SHA-256 of the body, read through a rewindable buffer so the endpoint still reads it; null when it could
-    // not be read, such as when it is larger than the server's request body limit.
-    private async Task<string?> _BodyHashAsync()
+    // The hex SHA-256 of the body, read through a rewindable buffer so the endpoint still reads it. Uses the server's
+    // request body size limit when one is set, or _DefaultMaxBodyBytes otherwise, and distinguishes an oversized body
+    // from other read failures so the caller receives 413 rather than 401 key-rejected.
+    private async Task<BodyHashResult> _BodyHashAsync()
     {
-        var limit = Context.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize;
+        var limit = Context.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize ?? _DefaultMaxBodyBytes;
 
-        if (limit is { } bufferLimit)
+        if (Request.ContentLength is { } contentLength && contentLength > limit)
         {
-            Request.EnableBuffering(bufferLimit);
+            return BodyHashResult.TooLarge;
         }
-        else
-        {
-            Request.EnableBuffering();
-        }
+
+        // Allow buffering one byte past the limit so an over-limit read is detected directly rather than through a
+        // generic FileBufferingReadStream IOException.
+        var bufferLimit = limit < long.MaxValue ? limit + 1 : long.MaxValue;
+        Request.EnableBuffering(bufferLimit: bufferLimit);
+
+        var buffer = ArrayPool<byte>.Shared.Rent(_BodyReadBufferSize);
 
         try
         {
-            var hash = await SHA256.HashDataAsync(Request.Body, Context.RequestAborted).ConfigureAwait(false);
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long totalBytes = 0;
 
-            return Convert.ToHexStringLower(hash);
+            while (true)
+            {
+                var remaining = limit < long.MaxValue ? limit + 1 - totalBytes : buffer.Length;
+                var toRead = (int)Math.Min(buffer.Length, remaining);
+                var read = await Request
+                    .Body.ReadAsync(buffer.AsMemory(0, toRead), Context.RequestAborted)
+                    .ConfigureAwait(false);
+
+                if (read == 0)
+                {
+                    return BodyHashResult.Ok(Convert.ToHexStringLower(hasher.GetHashAndReset()));
+                }
+
+                totalBytes += read;
+
+                if (totalBytes > limit)
+                {
+                    return BodyHashResult.TooLarge;
+                }
+
+                hasher.AppendData(buffer, 0, read);
+            }
+        }
+        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return BodyHashResult.TooLarge;
         }
         catch (IOException)
         {
-            return null;
+            return BodyHashResult.ReadFailed;
         }
         finally
         {
-            Request.Body.Position = 0;
+            ArrayPool<byte>.Shared.Return(buffer);
+
+            if (Request.Body.CanSeek)
+            {
+                Request.Body.Position = 0;
+            }
         }
     }
 
@@ -343,7 +426,7 @@ internal sealed class ForwardingAuthenticationHandler(
 
         if (actor is not null)
         {
-            var name = actor + " via " + hop;
+            var name = _FormatAdmittedName(actor, hop);
             claims.Add(new Claim(ClaimTypes.NameIdentifier, name));
             claims.Add(new Claim(ClaimTypes.Name, name));
         }
@@ -384,12 +467,72 @@ internal sealed class ForwardingAuthenticationHandler(
         return actor;
     }
 
-    // Control characters would let a forged name break a log or ledger line.
+    private static string? _Hop(string raw)
+    {
+        if (raw.Length is 0 or > _MaxEscapedHopLength)
+        {
+            return null;
+        }
+
+        string hop;
+
+        try
+        {
+            hop = Uri.UnescapeDataString(raw);
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
+
+        return _IsName(hop, _MaxHopLength, allowSpaces: true) ? hop : null;
+    }
+
+    private static string _FormatAdmittedName(string actor, string hop)
+    {
+        var maxHopLength = _MaxAdmittedNameLength - actor.Length - _ViaSeparator.Length;
+
+        if (hop.Length <= maxHopLength)
+        {
+            return actor + _ViaSeparator + hop;
+        }
+
+        var prefixLength = maxHopLength - 1;
+
+        if (prefixLength > 0 && char.IsHighSurrogate(hop[prefixLength - 1]))
+        {
+            prefixLength--;
+        }
+
+        return string.Concat(actor, _ViaSeparator, hop.AsSpan(0, prefixLength), "…");
+    }
+
+    // Control characters and Unicode line separators would let a name break a log or ledger line.
     private static bool _IsName(string value, int maxLength, bool allowSpaces = false)
     {
         return value.Length > 0
             && value.Length <= maxLength
             && !string.IsNullOrWhiteSpace(value)
-            && !value.Any(c => char.IsControl(c) || (!allowSpaces && char.IsWhiteSpace(c)));
+            && !value.Any(c =>
+                char.IsControl(c) || c is '\u2028' or '\u2029' || (!allowSpaces && char.IsWhiteSpace(c))
+            );
+    }
+
+    private readonly record struct VerificationResult(string? Refusal, bool IsTooLarge)
+    {
+        public static VerificationResult Admitted => new(Refusal: null, IsTooLarge: false);
+
+        public static VerificationResult TooLarge => new(Refusal: null, IsTooLarge: true);
+
+        public static VerificationResult Refused(string reason) => new(reason, IsTooLarge: false);
+    }
+
+    private readonly record struct BodyHashResult(string? Hash, bool IsTooLarge)
+    {
+        public static BodyHashResult TooLarge => new(Hash: null, IsTooLarge: true);
+
+        public static BodyHashResult ReadFailed => new(Hash: null, IsTooLarge: false);
+
+        public static BodyHashResult Ok(string hash) => new(hash, IsTooLarge: false);
     }
 }

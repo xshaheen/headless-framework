@@ -6,6 +6,10 @@ using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Module;
 
@@ -409,6 +413,496 @@ public sealed class ForwardingSignatureTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.BadGateway);
         response.Headers.GetValues(ForwardingProtocol.NodeStateHeader).Should().Equal(PeerState.KeyRejected.ToWire());
+    }
+
+    [Fact]
+    public async Task should_round_sub_second_max_clock_skew_up_to_whole_seconds()
+    {
+        // given: 500 ms skew rounds up to 1 whole second so crossing a Unix-second boundary is admitted
+        var serverClock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 8, 12, 0, 1, 100, TimeSpan.Zero));
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            serverClock,
+            _logB,
+            AbortToken,
+            options => options.MaxClockSkew = TimeSpan.FromMilliseconds(500)
+        );
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var withinRoundedSkew = _Read();
+        await ForwardingHost.SignAsync(
+            withinRoundedSkew,
+            new FakeTimeProvider(new DateTimeOffset(2026, 11, 8, 12, 0, 0, 900, TimeSpan.Zero)),
+            AbortToken
+        );
+        using var outsideRoundedSkew = _Read();
+        await ForwardingHost.SignAsync(
+            outsideRoundedSkew,
+            new FakeTimeProvider(new DateTimeOffset(2026, 11, 8, 11, 59, 59, 900, TimeSpan.Zero)),
+            AbortToken
+        );
+
+        // when
+        using var admitted = await client.SendAsync(withinRoundedSkew, AbortToken);
+        using var refused = await client.SendAsync(outsideRoundedSkew, AbortToken);
+
+        // then
+        admitted.StatusCode.Should().Be(HttpStatusCode.OK);
+        await _ShouldBeRejectedAsync(refused, outsideRoundedSkew);
+    }
+
+    [Theory]
+    [InlineData("long")]
+    [InlineData("spaces")]
+    [InlineData("non-ascii")]
+    [InlineData("percent")]
+    [InlineData("plus")]
+    [InlineData("max-actor-and-hop")]
+    [InlineData("surrogate-cut")]
+    public async Task should_admit_escaped_hop_names_up_to_256_chars_with_spaces_and_non_ascii(string kind)
+    {
+        // given
+        var (actor, hopName, expectedActor) = kind switch
+        {
+            "long" => ("ops", new string('a', 256), "ops via " + new string('a', 191) + "…"),
+            "spaces" => ("ops", "eu west node 1", "ops via eu west node 1"),
+            "non-ascii" => ("ops", "nöde-東京-م", "ops via nöde-東京-م"),
+            "percent" => ("ops", "node%1", "ops via node%1"),
+            "plus" => ("ops", "node+1", "ops via node+1"),
+            "max-actor-and-hop" => (
+                new string('u', 128),
+                new string('n', 256),
+                new string('u', 128) + " via " + new string('n', 66) + "…"
+            ),
+            _ => (
+                "ops",
+                new string('a', 190) + "\U0001F680" + new string('b', 10),
+                "ops via " + new string('a', 190) + "…"
+            ),
+        };
+        string? admittedFromClaim = null;
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            _Operate,
+            configure: services =>
+                services.AddSingleton<IStartupFilter>(
+                    new RequestMiddlewareFilter(
+                        async (context, next) =>
+                        {
+                            await next(context);
+                            admittedFromClaim = context.User.FindFirst(ForwardingProtocol.FromClaim)?.Value;
+                        }
+                    )
+                )
+        );
+        var storageB = nodeB.Services.GetRequiredService<Headless.Messaging.Persistence.IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(nodeB);
+        var id = $"node-b~primary~{row.StorageId:D}";
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            new Uri($"{_Api}/commands/{MessagingCommands.ReExecuteId}", UriKind.Relative)
+        )
+        {
+            Content = new StringContent(
+                $$"""{"ids":["{{id}}"],"reason":"retry","confirmed":true}""",
+                Encoding.UTF8,
+                "application/json"
+            ),
+        };
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, Uri.EscapeDataString(hopName));
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.ActorHeader, Uri.EscapeDataString(actor));
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.AccessHeader, ForwardingProtocol.AccessOperate);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var payload = await MessagingCommandHost.ReadAsync(response, AbortToken);
+        payload.GetProperty("rows")[0].GetProperty("outcome").GetString().Should().Be("done");
+        var entry = _logB.Entries.Should().ContainSingle().Subject;
+        entry.Done.Should().Be(1);
+        entry.Failed.Should().Be(0);
+        entry.Actor.Should().Be(expectedActor);
+        entry.Actor.Length.Should().BeLessThanOrEqualTo(200);
+        entry.Actor.Any(char.IsSurrogate).Should().BeFalse();
+        admittedFromClaim.Should().Be(hopName);
+    }
+
+    [Fact]
+    public async Task should_escape_long_non_ascii_node_name_in_forwarding_client_and_admit_on_peer()
+    {
+        // given
+        var callerNode = new string('a', 60) + "-nöde-α";
+        string? wireHop = null;
+        await using var nodeB = await _StartBAsync();
+        await using var nodeA = await ForwardingHost.StartAsync(
+            callerNode,
+            _network,
+            _discoveryA,
+            _time,
+            _logA,
+            AbortToken
+        );
+        _network.Answer("node-b", request =>
+        {
+            wireHop = request.Headers.GetValues(ForwardingProtocol.HopHeader).Single();
+            return null;
+        });
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(
+            client,
+            $"{_Api}/received?node=node-b",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        wireHop.Should().Be(Uri.EscapeDataString(callerNode));
+    }
+
+    [Theory]
+    [InlineData("too-long")]
+    [InlineData("lf")]
+    [InlineData("cr")]
+    [InlineData("nul")]
+    [InlineData("tab")]
+    [InlineData("line-separator")]
+    [InlineData("whitespace-only")]
+    public async Task should_refuse_hop_names_over_256_characters_or_containing_control_characters(string kind)
+    {
+        // given
+        var rawHop = kind switch
+        {
+            "too-long" => new string('n', 257),
+            "lf" => Uri.EscapeDataString("node\na"),
+            "cr" => Uri.EscapeDataString("node\ra"),
+            "nul" => Uri.EscapeDataString("node\0a"),
+            "tab" => Uri.EscapeDataString("node\ta"),
+            "line-separator" => Uri.EscapeDataString("node\u2028a"),
+            _ => Uri.EscapeDataString("   "),
+        };
+        await using var nodeB = await _StartBAsync();
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_Api + "/received", UriKind.Relative));
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, rawHop);
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.ActorHeader, "ops");
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.AccessHeader, ForwardingProtocol.AccessView);
+        request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        await _ShouldBeRejectedAsync(response, request);
+    }
+
+    [Fact]
+    public async Task should_answer_413_without_refusal_header_when_signed_body_exceeds_default_limit_without_server_limit()
+    {
+        // given: TestServer sets no MaxRequestBodySize, and MaxResponseBytes is raised above 30,000,000 bytes
+        await using var nodeB = await _StartBAsync(options =>
+        {
+            options.ForwardedAccess = DashboardForwardedAccess.Operate;
+            options.MaxResponseBytes = 40_000_000;
+        });
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_Chunk, UriKind.Relative));
+        _AddForwardedHeaders(request, ForwardingProtocol.AccessOperate);
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+        request.Content = new DeclaredLengthContent(30_000_001);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        response.Headers.Contains(ForwardingProtocol.RefusalHeader).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_accept_signed_body_larger_than_max_response_bytes_when_below_server_limit()
+    {
+        // given: MaxResponseBytes (256) is smaller than the body (512), while the server allows 1,024 bytes
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            options =>
+            {
+                options.ForwardedAccess = DashboardForwardedAccess.Operate;
+                options.MaxResponseBytes = 256;
+            },
+            configure: services =>
+                services.AddSingleton<IStartupFilter>(
+                    new RequestMiddlewareFilter(
+                        static (context, next) =>
+                        {
+                            context.Features.Set<IHttpMaxRequestBodySizeFeature>(new FixedBodySizeFeature(1_024));
+                            return next(context);
+                        }
+                    )
+                )
+        );
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = _Write(_Chunk, _ChunkJsonOfExactBytes(512));
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then: the request reached the endpoint and its body was parsed as valid JSON with an invalid token
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await MessagingCommandHost.ReadAsync(response, AbortToken);
+        problem.GetProperty("rules").GetProperty("token").GetString().Should().Be("invalid");
+    }
+
+    [Fact]
+    public async Task should_keep_peer_answering_when_forwarded_body_exceeds_peer_limit()
+    {
+        // given
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            _Operate,
+            configure: services =>
+                services.AddSingleton<IStartupFilter>(
+                    new RequestMiddlewareFilter(
+                        static (context, next) =>
+                        {
+                            context.Features.Set<IHttpMaxRequestBodySizeFeature>(new FixedBodySizeFeature(256));
+                            return next(context);
+                        }
+                    )
+                )
+        );
+        _network.Add("node-b", nodeB);
+        await using var nodeA = await _StartAAsync();
+        var forwardingClient = nodeA.Services.GetRequiredService<ForwardingClient>();
+        var directory = nodeA.Services.GetRequiredService<PeerDirectory>();
+        var peer = (await directory.GetPeersAsync(AbortToken)).Single();
+        var user = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity([new(System.Security.Claims.ClaimTypes.Name, "ops")], "test")
+        );
+
+        // when
+        var result = await forwardingClient.SendAsync(
+            peer,
+            MessagingDashboardOptions.ModuleId,
+            "node-a",
+            HttpMethod.Post,
+            "/peer/operations/messaging.re-execute/chunk",
+            user,
+            operate: true,
+            payload: false,
+            Encoding.UTF8.GetBytes(new string('x', 300)),
+            AbortToken
+        );
+
+        // then: 413 is not treated as key-rejected
+        result.Status.Should().Be(StatusCodes.Status413PayloadTooLarge);
+        result.State.Should().Be(PeerState.Answering);
+        var status = directory.StatusOf("node-b");
+        status.Should().NotBeNull();
+        status.State.Should().Be(PeerState.Answering);
+    }
+
+    [Fact]
+    public async Task should_answer_413_without_refusal_header_when_server_max_request_body_size_is_exceeded()
+    {
+        // given: server cap is 256 bytes
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            _Operate,
+            configure: services =>
+                services.AddSingleton<IStartupFilter>(
+                    new RequestMiddlewareFilter(
+                        static (context, next) =>
+                        {
+                            context.Features.Set<IHttpMaxRequestBodySizeFeature>(new FixedBodySizeFeature(256));
+                            return next(context);
+                        }
+                    )
+                )
+        );
+        using var client = MessagingCommandHost.Client(nodeB);
+
+        // Over limit with Content-Length
+        var overLimitBytes = Encoding.UTF8.GetBytes(new string('x', 300));
+        using var withLength = _Write(_Chunk, new string('x', 300));
+        await ForwardingHost.SignAsync(withLength, _time, AbortToken);
+
+        // Over limit without Content-Length (streaming)
+        using var streaming = new HttpRequestMessage(HttpMethod.Post, new Uri(_Chunk, UriKind.Relative))
+        {
+            Content = new StreamingContent(overLimitBytes),
+        };
+        _AddForwardedHeaders(streaming, ForwardingProtocol.AccessOperate);
+        await ForwardingHost.SignAsync(streaming, _time, AbortToken);
+        // Re-create streaming content after SignAsync consumed it.
+        streaming.Content = new StreamingContent(overLimitBytes);
+
+        // Valid JSON of exact byte length 256 passes authentication and is read by the endpoint
+        using var atLimit = _Write(_Chunk, _ChunkJsonOfExactBytes(256));
+        await ForwardingHost.SignAsync(atLimit, _time, AbortToken);
+
+        // when
+        using var responseWithLength = await client.SendAsync(withLength, AbortToken);
+        using var responseStreaming = await client.SendAsync(streaming, AbortToken);
+        using var responseAtLimit = await client.SendAsync(atLimit, AbortToken);
+
+        // then
+        responseWithLength.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        responseWithLength.Headers.Contains(ForwardingProtocol.RefusalHeader).Should().BeFalse();
+        responseStreaming.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        responseStreaming.Headers.Contains(ForwardingProtocol.RefusalHeader).Should().BeFalse();
+        responseAtLimit.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await MessagingCommandHost.ReadAsync(responseAtLimit, AbortToken);
+        problem.GetProperty("rules").GetProperty("token").GetString().Should().Be("invalid");
+    }
+
+    [Fact]
+    public async Task should_answer_401_key_rejected_when_reading_the_body_fails_with_an_io_error()
+    {
+        // given
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discoveryB,
+            _time,
+            _logB,
+            AbortToken,
+            options => options.ForwardedAccess = DashboardForwardedAccess.Operate,
+            configure: services =>
+                services.AddSingleton<IStartupFilter>(
+                    new RequestMiddlewareFilter(
+                        static (context, next) =>
+                        {
+                            context.Request.Body = new FailingBodyStream();
+                            return next(context);
+                        }
+                    )
+                )
+        );
+        using var client = MessagingCommandHost.Client(nodeB);
+        using var request = _Write(_Chunk, _ChunkBody);
+        await ForwardingHost.SignAsync(request, _time, AbortToken);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        await _ShouldBeRejectedAsync(response, request);
+    }
+
+    private static string _ChunkJsonOfExactBytes(int byteCount)
+    {
+        const string prefix = "{\"token\":\"not-a-token\",\"reason\":\"";
+        const string suffix = "\"}";
+        var json = prefix + new string('r', byteCount - prefix.Length - suffix.Length) + suffix;
+        Encoding.UTF8.GetByteCount(json).Should().Be(byteCount);
+
+        return json;
+    }
+
+    private sealed class DeclaredLengthContent(long declaredLength) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => Task.CompletedTask;
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = declaredLength;
+            return true;
+        }
+    }
+
+    private sealed class StreamingContent(byte[] payload) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(payload, 0, payload.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+    }
+
+    private sealed class RequestMiddlewareFilter(Func<HttpContext, RequestDelegate, Task> middleware) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) =>
+            app =>
+            {
+                app.Use(nextDelegate => context => middleware(context, nextDelegate));
+                next(app);
+            };
+    }
+
+    private sealed class FixedBodySizeFeature(long maxSize) : IHttpMaxRequestBodySizeFeature
+    {
+        public bool IsReadOnly => true;
+
+        public long? MaxRequestBodySize
+        {
+            get => maxSize;
+            set => throw new InvalidOperationException();
+        }
+    }
+
+    private sealed class FailingBodyStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new IOException("Connection reset.");
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException("Connection reset."));
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static string? _KeyNamed(string name) =>

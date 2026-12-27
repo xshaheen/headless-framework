@@ -234,7 +234,7 @@
                 "MaxClockSkew": {
                   "type": "string",
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Gets or sets how far a signed call's timestamp may be from this node's clock, either way, before the call is refused. A peer also refuses a second call with the same nonce inside this window. Defaults to DashboardForwardingOptions.DefaultMaxClockSkew; greater than zero and at most DashboardForwardingOptions.MaximumClockSkew. Keep the nodes' clocks synchronized well inside it.",
+                  "description": "Gets or sets how far a signed call's timestamp may be from this node's clock, either way, before the call is refused. A peer also refuses a second call with the same nonce inside this window. Defaults to DashboardForwardingOptions.DefaultMaxClockSkew; greater than zero and at most DashboardForwardingOptions.MaximumClockSkew. Fractional seconds are rounded up to whole seconds, because the signature carries whole Unix seconds. Keep the nodes' clocks synchronized well inside it.",
                   "default": "00:01:00"
                 },
                 "MaxResponseBytes": {
@@ -247,7 +247,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Gets or sets the name of a host authorization policy that admits a calling node, used instead of Key. The policy authenticates the node through the host's own service-identity scheme, such as a client certificate or a workload token, and must not be the dashboard's view, operate, or payload policy. The host configures the outbound client Headless.Messaging.Dashboard.Forwarding to present that identity."
+                  "description": "Gets or sets the name of a host authorization policy that admits a calling node, used instead of Key. The policy authenticates the node through the host's own service-identity scheme, such as a client certificate or a workload token, and must not be the dashboard's view, operate, or payload policy. The host configures the outbound client Headless.Dashboard.Forwarding to present that identity."
                 },
                 "PreviousKey": {
                   "type": [

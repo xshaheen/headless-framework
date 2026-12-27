@@ -218,7 +218,7 @@ internal sealed class ForwardingClient(
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         }
 
-        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, fromNode);
+        request.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, Uri.EscapeDataString(fromNode));
         request.Headers.TryAddWithoutValidation(
             ForwardingProtocol.AccessHeader,
             operate ? ForwardingProtocol.AccessOperate : ForwardingProtocol.AccessView
