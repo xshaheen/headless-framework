@@ -41,7 +41,7 @@ internal sealed class HeadlessSanitizedHealthCheck(Func<IHealthCheck> createInne
 
         if (result.Status == HealthStatus.Healthy)
         {
-            return result;
+            return HealthCheckResult.Healthy();
         }
 
         // A check that swallowed a cancellation the caller asked for must not report the dependency as down.
@@ -50,6 +50,10 @@ internal sealed class HeadlessSanitizedHealthCheck(Func<IHealthCheck> createInne
             throw new OperationCanceledException(cancellationToken);
         }
 
-        return HeadlessProbeHealthCheck.Failed(context, result.Exception, result.Data);
+        // Preserve a less severe status (such as Degraded) while capping failures at the registration's FailureStatus.
+        // HealthStatus values are ordered: Unhealthy (0) < Degraded (1) < Healthy (2).
+        var status = (HealthStatus)Math.Max((int)result.Status, (int)context.Registration.FailureStatus);
+
+        return HeadlessProbeHealthCheck.Failed(context, result.Exception, status);
     }
 }

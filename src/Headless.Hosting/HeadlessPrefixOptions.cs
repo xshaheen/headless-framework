@@ -80,6 +80,7 @@ internal sealed class HeadlessPrefixOptionsValidator : AbstractValidator<Headles
     public HeadlessPrefixOptionsValidator()
     {
         RuleFor(x => x.Prefix)
+            .Cascade(CascadeMode.Stop)
             .NotNull()
             .MaximumLength(HeadlessPrefixOptions.MaxLength)
             .WithMessage(

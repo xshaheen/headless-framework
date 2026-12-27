@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Testing;
@@ -358,6 +359,171 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
                 && e.Level == LogLevel.Warning
                 && e.Message.Contains("Widgets/2", StringComparison.Ordinal)
             );
+    }
+
+    [Fact]
+    public async Task should_isolate_verify_mismatches_across_dialects_sharing_schema_and_feature()
+    {
+        // given: same schema and feature on two different dialects, only the first is provisioned
+        using var secondDb = new SqliteSchemaDatabase();
+        var healthy = _db.Contribution("Fencing", "headless", _CreateWidgets);
+        var unprovisionedOtherDialect = new SchemaContribution(
+            "Fencing",
+            new RenamedDialect(secondDb.Dialect, "OtherSql"),
+            secondDb.Contribution("Fencing", "headless", _CreateWidgets).CreateConnection,
+            "headless",
+            [_CreateWidgets]
+        );
+        await new SchemaRunner([healthy], timeProvider: _db.Clock).ApplyAsync(AbortToken);
+
+        await using var provider = _Provider(healthy, unprovisionedOtherDialect);
+        var provisioners = await provider
+            .GetServices<IResourceProvisionerSource>()
+            .Single()
+            .GetProvisionersAsync(AbortToken);
+        var healthyProvisioner = provisioners.Single(p =>
+            string.Equals(p.Name, "Sqlite/headless/Fencing", StringComparison.Ordinal)
+        );
+        var otherProvisioner = provisioners.Single(p =>
+            string.Equals(p.Name, "OtherSql/headless/Fencing", StringComparison.Ordinal)
+        );
+
+        // when & then
+        await healthyProvisioner.VerifyAsync(AbortToken);
+        var failOther = () => otherProvisioner.VerifyAsync(AbortToken);
+        await failOther.Should().ThrowAsync<ResourceProvisioningException>();
+    }
+
+    [Fact]
+    public async Task should_verify_only_the_selected_database_without_opening_other_databases()
+    {
+        // given: healthy DB A and unreachable DB B
+        var healthy = _db.Contribution("Widgets", "s", _CreateWidgets);
+        await new SchemaRunner([healthy], timeProvider: _db.Clock).ApplyAsync(AbortToken);
+
+        var unreachableOpened = false;
+        var unreachable = new SchemaContribution(
+            "Gadgets",
+            new UnreachableDialect(),
+            () => new UnreachableDbConnection(() => unreachableOpened = true),
+            "s",
+            [_CreateGadgets]
+        );
+
+        await using var provider = _Provider(healthy, unreachable);
+        var provisioners = await provider
+            .GetServices<IResourceProvisionerSource>()
+            .Single()
+            .GetProvisionersAsync(AbortToken);
+        var selected = provisioners.Single(p => string.Equals(p.Name, "Sqlite/s/Widgets", StringComparison.Ordinal));
+
+        // when
+        await selected.VerifyAsync(AbortToken);
+
+        // then
+        unreachableOpened.Should().BeFalse("verifying database A must not touch unselected database B");
+    }
+
+    private sealed class UnreachableDbConnection(Action onOpen) : System.Data.Common.DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString { get; set; } = "unreachable";
+        public override string Database => "unreachable";
+        public override string DataSource => "unreachable";
+        public override string ServerVersion => "1.0";
+        public override System.Data.ConnectionState State => System.Data.ConnectionState.Closed;
+
+        public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
+
+        public override void Close() { }
+
+        public override void Open()
+        {
+            onOpen();
+            throw new InvalidOperationException("Database B is down");
+        }
+
+        public override Task OpenAsync(CancellationToken cancellationToken)
+        {
+            onOpen();
+            throw new InvalidOperationException("Database B is down");
+        }
+
+        protected override System.Data.Common.DbTransaction BeginDbTransaction(
+            System.Data.IsolationLevel isolationLevel
+        ) => throw new NotSupportedException();
+
+        protected override System.Data.Common.DbCommand CreateDbCommand() => throw new NotSupportedException();
+    }
+
+    private sealed class RenamedDialect(ISchemaDialect inner, string name) : ISchemaDialect
+    {
+        public string Name => name;
+        public string? ScriptBatchSeparator => inner.ScriptBatchSeparator;
+
+        public string DatabaseIdentity(System.Data.Common.DbConnection connection) =>
+            inner.DatabaseIdentity(connection);
+
+        public System.Data.Common.DbParameter CreateStringParameter(string paramName, string value) =>
+            inner.CreateStringParameter(paramName, value);
+
+        public string TryAcquireLockSql => inner.TryAcquireLockSql;
+        public string ReleaseLockSql => inner.ReleaseLockSql;
+
+        public string HistoryTableSql(string schema) => inner.HistoryTableSql(schema);
+
+        public string HistoryTableName(string schema) => inner.HistoryTableName(schema);
+
+        public string ReadHistorySql(string schema) => inner.ReadHistorySql(schema);
+
+        public string HistoryTableExistsSql(string schema) => inner.HistoryTableExistsSql(schema);
+
+        public string InsertHistorySql(string schema) => inner.InsertHistorySql(schema);
+
+        public bool IsAlreadyCreatedRace(Exception exception) => inner.IsAlreadyCreatedRace(exception);
+
+        public bool IsObjectNotFound(Exception exception) => inner.IsObjectNotFound(exception);
+
+        public string DeleteRowsSql(string schema, string table) => inner.DeleteRowsSql(schema, table);
+
+        public string DropObjectSql(string schema, SchemaObject schemaObject) =>
+            inner.DropObjectSql(schema, schemaObject);
+
+        public string DeleteFeatureHistorySql(string schema) => inner.DeleteFeatureHistorySql(schema);
+    }
+
+    private sealed class UnreachableDialect : ISchemaDialect
+    {
+        public string Name => "UnreachableSql";
+        public string? ScriptBatchSeparator => null;
+
+        public string DatabaseIdentity(System.Data.Common.DbConnection connection) => "unreachable-db";
+
+        public System.Data.Common.DbParameter CreateStringParameter(string name, string value) =>
+            throw new NotSupportedException();
+
+        public string TryAcquireLockSql => throw new NotSupportedException();
+        public string ReleaseLockSql => throw new NotSupportedException();
+
+        public string HistoryTableSql(string schema) => throw new NotSupportedException();
+
+        public string HistoryTableName(string schema) => throw new NotSupportedException();
+
+        public string ReadHistorySql(string schema) => throw new NotSupportedException();
+
+        public string HistoryTableExistsSql(string schema) => throw new NotSupportedException();
+
+        public string InsertHistorySql(string schema) => throw new NotSupportedException();
+
+        public bool IsAlreadyCreatedRace(Exception exception) => false;
+
+        public bool IsObjectNotFound(Exception exception) => false;
+
+        public string DeleteRowsSql(string schema, string table) => throw new NotSupportedException();
+
+        public string DropObjectSql(string schema, SchemaObject schemaObject) => throw new NotSupportedException();
+
+        public string DeleteFeatureHistorySql(string schema) => throw new NotSupportedException();
     }
 
     private static SchemaStep _CreateGadgets =>

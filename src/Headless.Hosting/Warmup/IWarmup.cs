@@ -19,7 +19,9 @@ namespace Headless.Hosting;
 /// never fails the host: a correctness gate that must stop the start belongs in an <c>IHeadlessStartupValidator</c>.
 /// </para>
 /// <para>
-/// A warm-up is resolved from its own dependency injection scope, which lives for the whole run, retries included.
+/// A warm-up is resolved from its own dependency injection scope, which lives for the whole run, retries included, and
+/// is disposed as soon as that warm-up finishes. <see cref="Name" /> and <see cref="GatesReadiness" /> are read from a
+/// separate planning scope before execution starts, so keep both free of side effects.
 /// </para>
 /// </remarks>
 public interface IWarmup

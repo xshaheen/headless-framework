@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Initialization;
 
@@ -352,6 +354,37 @@ public sealed class SchemaRunnerTelemetryTests : TestBase
         _database
             .CapturedActivity.Should()
             .BeSameAs(outer.Activity, "with no listener every emission point is skipped");
+    }
+
+    [Fact]
+    public async Task should_record_failure_telemetry_when_schema_provisioner_verify_fails_on_missing_step()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessSchemaContribution(_ => _Widgets("Widgets"));
+        await using var provider = services.BuildServiceProvider();
+        var provisioner = (
+            await provider.GetServices<IResourceProvisionerSource>().Single().GetProvisionersAsync(AbortToken)
+        ).Single();
+        using var recorder = new TelemetryRecorder(SchemaRunnerDiagnostics.SourceName);
+
+        var act = () => provisioner.VerifyAsync(AbortToken);
+
+        await act.Should().ThrowAsync<ResourceProvisioningException>();
+        recorder
+            .Of(_Duration)
+            .Should()
+            .ContainSingle()
+            .Which.Tags.Should()
+            .Equal(
+                _Tags(
+                    ("headless.schema_runner.mode", "verify"),
+                    ("headless.schema_runner.outcome", "failure"),
+                    ("error.type", typeof(SchemaRunnerException).FullName)
+                )
+            );
+        var pass = recorder.Activities.Should().ContainSingle().Which;
+        pass.OperationName.Should().Be("schema_runner.verify");
+        pass.Status.Should().Be(ActivityStatusCode.Error);
     }
 
     private SchemaRunner _Runner(params SchemaContribution[] contributions)

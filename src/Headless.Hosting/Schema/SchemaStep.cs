@@ -185,13 +185,15 @@ public sealed record SchemaContribution
 
     /// <summary>
     /// Returns the history identity of a feature whose object names are configurable: <paramref name="feature"/>
-    /// alone when every name is its default, otherwise the feature followed by each non-default name
-    /// (<c>Sequences:counters</c>).
+    /// alone when every name is its default, otherwise the feature followed by positional colon-separated slots up to
+    /// the last non-default name (<c>Sequences:counters</c>, or <c>Encryption::custom</c> when only the second slot
+    /// differs from its default).
     /// </summary>
     /// <remarks>
     /// Two hosts that share a schema but name the feature's objects differently create different objects with
     /// different SQL. Under one identity the second host would read the first host's row as a checksum change and never
-    /// create its own objects; the names in the identity keep their histories apart.
+    /// create its own objects; the positional names in the identity keep their histories apart even when two hosts
+    /// customize different table slots to the same name.
     /// </remarks>
     /// <param name="feature">The feature's stable name.</param>
     /// <param name="names">Each configurable name as (configured, default); a null configured name means the default.</param>
@@ -201,16 +203,36 @@ public sealed record SchemaContribution
     {
         Argument.IsNotNullOrWhiteSpace(feature);
 
-        var id = feature;
+        var lastChanged = -1;
 
-        foreach (var (configured, @default) in names)
+        for (var i = 0; i < names.Length; i++)
         {
+            var (configured, @default) = names[i];
+
             if (configured is not null && !string.Equals(configured, @default, StringComparison.Ordinal))
             {
-                id += ":" + configured;
+                lastChanged = i;
             }
         }
 
-        return id;
+        if (lastChanged < 0)
+        {
+            return feature;
+        }
+
+        var id = new System.Text.StringBuilder(feature);
+
+        for (var i = 0; i <= lastChanged; i++)
+        {
+            var (configured, @default) = names[i];
+            id.Append(':');
+
+            if (configured is not null && !string.Equals(configured, @default, StringComparison.Ordinal))
+            {
+                id.Append(configured);
+            }
+        }
+
+        return id.ToString();
     }
 }

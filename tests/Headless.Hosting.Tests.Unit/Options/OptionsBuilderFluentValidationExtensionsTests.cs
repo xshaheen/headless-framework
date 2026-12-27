@@ -640,6 +640,78 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
             );
     }
 
+    [Fact]
+    public void should_run_all_validators_registered_with_add_option_validator()
+    {
+        // given
+        var services = new ServiceCollection();
+        services
+            .AddOptionValidator<MyOptions, MyOptionsValidator>()
+            .AddOptionValidator<MyOptions, MinLengthOptionsValidator>();
+        services.AddOptions<MyOptions>().Configure(static o => o.PropertyName = "").ValidateFluentValidation();
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<MyOptions>>().Value;
+
+        // then
+        var failures = act.Should().Throw<OptionsValidationException>().Which.Failures;
+        failures.Should().Contain("Property MyOptions.PropertyName: Name is required.");
+        failures.Should().Contain("Property MyOptions.PropertyName: Name must be at least 3 characters.");
+    }
+
+    [Fact]
+    public void should_run_both_validators_without_duplicates_when_add_options_is_called_with_two_validators()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddOptions<MyOptions, MyOptionsValidator>();
+        services.AddOptions<MyOptions, MinLengthOptionsValidator>();
+        services.Configure<MyOptions>(static o => o.PropertyName = "a");
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<MyOptions>>().Value;
+
+        // then
+        act.Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .ContainSingle("Property MyOptions.PropertyName: Name must be at least 3 characters.");
+    }
+
+    [Fact]
+    public void should_isolate_distinct_validators_per_named_options_instance()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.Configure<MyOptions, MyOptionsValidator>(static o => o.PropertyName = "ab", name: "short-ok");
+        services.Configure<MyOptions, MinLengthOptionsValidator>(static o => o.PropertyName = "ab", name: "min-3");
+        services.Configure<MyOptions, MyOptionsValidator>(static o => o.PropertyName = "", name: "empty-bad");
+
+        using var provider = services.BuildServiceProvider();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<MyOptions>>();
+
+        // when & then
+        monitor.Get("short-ok").PropertyName.Should().Be("ab");
+
+        monitor
+            .Invoking(m => m.Get("min-3"))
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .ContainSingle("Property MyOptions[min-3].PropertyName: Name must be at least 3 characters.");
+
+        monitor
+            .Invoking(m => m.Get("empty-bad"))
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .ContainSingle("Property MyOptions[empty-bad].PropertyName: Name is required.");
+    }
+
     private static IConfigurationRoot _BuildConfig(params (string Key, string? Value)[] entries)
     {
         return new ConfigurationBuilder()
@@ -721,6 +793,14 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
         public MyOptionsValidator()
         {
             RuleFor(x => x.PropertyName).NotEmpty().WithMessage("Name is required.");
+        }
+    }
+
+    private sealed class MinLengthOptionsValidator : AbstractValidator<MyOptions>
+    {
+        public MinLengthOptionsValidator()
+        {
+            RuleFor(x => x.PropertyName).MinimumLength(3).WithMessage("Name must be at least 3 characters.");
         }
     }
 

@@ -545,8 +545,8 @@ public static class DependencyInjectionExtensions
     }
 
     /// <summary>
-    /// Replaces the existing registration for <typeparamref name="TService"/> with one backed by
-    /// <paramref name="factory"/>, preserving the original lifetime.
+    /// Replaces all existing unkeyed registrations for <typeparamref name="TService"/> with one backed by
+    /// <paramref name="factory"/>, preserving the winning (last) registration's lifetime.
     /// </summary>
     /// <typeparam name="TService">The service type to replace.</typeparam>
     /// <param name="services">The service collection.</param>
@@ -568,19 +568,26 @@ public static class DependencyInjectionExtensions
         Argument.IsNotNull(services);
         Argument.IsNotNull(factory);
 
-        for (var i = 0; i < services.Count; i++)
+        ServiceLifetime? lifetime = null;
+
+        for (var i = services.Count - 1; i >= 0; i--)
         {
             // Skip keyed registrations: overwriting a keyed slot with a non-keyed descriptor would
             // corrupt it (matches the IsKeyedService guard in _TryDecorate / AddOrReplaceFallbackSingleton).
             if (!services[i].IsKeyedService && services[i].ServiceType == typeof(TService))
             {
-                var lifetime = services[i].Lifetime;
-                services[i] = new ServiceDescriptor(typeof(TService), factory, lifetime);
-                return;
+                // Preserve the winning (last) registration's lifetime and remove all prior unkeyed descriptors.
+                lifetime ??= services[i].Lifetime;
+                services.RemoveAt(i);
             }
         }
 
-        throw new InvalidOperationException($"Service '{typeof(TService).Name}' is not registered.");
+        if (lifetime is null)
+        {
+            throw new InvalidOperationException($"Service '{typeof(TService).Name}' is not registered.");
+        }
+
+        services.Add(new ServiceDescriptor(typeof(TService), factory, lifetime.Value));
     }
 
     #endregion
@@ -619,10 +626,10 @@ public static class DependencyInjectionExtensions
 
     #region IsAdded
 
-    /// <summary>Determines whether any registration exists for the service type <typeparamref name="T"/>.</summary>
+    /// <summary>Determines whether any unkeyed registration exists for the service type <typeparamref name="T"/>.</summary>
     /// <typeparam name="T">The service type to look up.</typeparam>
     /// <param name="services">The service collection.</param>
-    /// <returns><see langword="true"/> if a registration exists for <typeparamref name="T"/>; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an unkeyed registration exists for <typeparamref name="T"/>; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
     public static bool IsAdded<T>(this IServiceCollection services)
     {
@@ -631,17 +638,17 @@ public static class DependencyInjectionExtensions
         return services.IsAdded(typeof(T));
     }
 
-    /// <summary>Determines whether any registration exists for the given service <paramref name="type"/>.</summary>
+    /// <summary>Determines whether any unkeyed registration exists for the given service <paramref name="type"/>.</summary>
     /// <param name="services">The service collection.</param>
     /// <param name="type">The service type to look up.</param>
-    /// <returns><see langword="true"/> if a registration exists for <paramref name="type"/>; otherwise <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an unkeyed registration exists for <paramref name="type"/>; otherwise <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when a required argument is <see langword="null"/>.</exception>
     public static bool IsAdded(this IServiceCollection services, Type type)
     {
         Argument.IsNotNull(services);
         Argument.IsNotNull(type);
 
-        return services.Any(d => d.ServiceType == type);
+        return services.Any(d => !d.IsKeyedService && d.ServiceType == type);
     }
 
     #endregion
@@ -735,13 +742,18 @@ public static class DependencyInjectionExtensions
     {
         Argument.IsNotNull(services);
 
-        var hostedServiceDescriptor = services.FirstOrDefault(descriptor =>
-            descriptor.ServiceType == typeof(IHostedService) && descriptor.ImplementationType == typeof(T)
-        );
-
-        if (hostedServiceDescriptor is not null)
+        for (var i = services.Count - 1; i >= 0; i--)
         {
-            services.Remove(hostedServiceDescriptor);
+            var descriptor = services[i];
+
+            if (
+                !descriptor.IsKeyedService
+                && descriptor.ServiceType == typeof(IHostedService)
+                && descriptor.ImplementationType == typeof(T)
+            )
+            {
+                services.RemoveAt(i);
+            }
         }
 
         return services;

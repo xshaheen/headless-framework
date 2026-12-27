@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Hosting;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -167,6 +168,73 @@ public sealed class HostingTelemetryTests : TestBase
         ready.Value.Should().BePositive();
         ready.Tags.Should().BeEmpty();
         recorder.Of(_StartDuration).Should().ContainSingle();
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    public void should_clamp_process_start_timestamp_when_wall_clock_steps_backward()
+    {
+        // given
+        var processStartedAt = new DateTimeOffset(2026, 12, 27, 12, 0, 10, TimeSpan.Zero);
+        var backwardNow = processStartedAt - TimeSpan.FromSeconds(5);
+        var forwardNow = processStartedAt + TimeSpan.FromSeconds(2);
+        const long currentTimestamp = 10_000_000;
+        const long frequency = 1_000_000;
+
+        // when
+        var clamped = HostingTelemetry.ComputeProcessStartTimestamp(
+            backwardNow,
+            processStartedAt,
+            currentTimestamp,
+            frequency
+        );
+        var normal = HostingTelemetry.ComputeProcessStartTimestamp(
+            forwardNow,
+            processStartedAt,
+            currentTimestamp,
+            frequency
+        );
+
+        // then
+        clamped
+            .Should()
+            .Be(currentTimestamp, "a backward wall-clock jump must not anchor process start in the future");
+        normal.Should().Be(currentTimestamp - (2 * frequency));
+    }
+
+    [Fact]
+    public async Task should_never_report_not_started_while_last_gating_warmup_completes()
+    {
+        // given
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var host = _BuildHost(services => services.AddWarmup(_ => new BlockingWarmup("Cache", gate.Task)));
+        var runner = host.Services.GetRequiredService<WarmupRunner>();
+        string? observedDuringReadyMetric = null;
+
+        await host.StartAsync(AbortToken);
+
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (
+                string.Equals(instrument.Meter.Name, HostingDiagnostics.MeterName, StringComparison.Ordinal)
+                && string.Equals(instrument.Name, HostingTelemetry.ReadyDurationName, StringComparison.Ordinal)
+            )
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<double>(
+            (_, _, _, _) => observedDuringReadyMetric = runner.DescribePending()
+        );
+        listener.Start();
+
+        // when
+        gate.SetResult();
+        await runner.WaitForInitializationAsync(AbortToken).Bounded();
+
+        // then
+        observedDuringReadyMetric.Should().Be("Warming up: Cache");
         await host.StopAsync(AbortToken);
     }
 

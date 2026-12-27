@@ -49,7 +49,7 @@ public sealed class SeedVerbTests : TestBase
     [Fact]
     public async Task should_run_only_the_named_seeder_and_list_without_running()
     {
-        var named = await _RunAsync(services => _AddSeeders(services), "seed", "-n", "second");
+        var named = await _RunAsync(services => _AddSeeders(services), "seed", "-n", "second", "--timeout", "30");
         named.ExitCode.Should().Be(0);
         SeedLog.Entries.Should().Equal("second");
 
@@ -63,6 +63,8 @@ public sealed class SeedVerbTests : TestBase
     [InlineData("seed", "-n", "missing")]
     [InlineData("seed", "run")]
     [InlineData("seed", "--timeout", "0")]
+    [InlineData("seed", "--timeout", "5000000")]
+    [InlineData("seed", "list", "--timeout", "30")]
     public async Task should_exit_2_on_invalid_arguments(params string[] args)
     {
         var run = await _RunAsync(services => _AddSeeders(services), args);
