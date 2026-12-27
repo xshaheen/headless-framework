@@ -17,29 +17,74 @@ public sealed class CashInPayPaymentKeyClaimsBillingData
     public required string PhoneNumber { get; init; }
 
     [JsonPropertyName("country")]
-    public string Country { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Country
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("state")]
-    public string State { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string State
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("city")]
-    public string City { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string City
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("street")]
-    public string Street { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Street
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("building")]
-    public string Building { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Building
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("floor")]
-    public string Floor { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Floor
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("apartment")]
-    public string Apartment { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string Apartment
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("postal_code")]
-    public string PostalCode { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string PostalCode
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 
     [JsonPropertyName("extra_description")]
-    public string ExtraDescription { get; init; } = "NA";
+    [field: AllowNull, MaybeNull]
+    public string ExtraDescription
+    {
+        get => field ?? "NA";
+        init => field = value ?? "NA";
+    } = "NA";
 }

@@ -33,4 +33,10 @@ public sealed record CashOutAuthenticationResponse
     // set (not init): [JsonExtensionData] cannot bind through init-only metadata and fails deserialization
     [JsonExtensionData]
     public IDictionary<string, object?>? ExtensionData { get; set; }
+
+    // Redact bearer and refresh tokens so logging or formatting the response cannot leak credentials.
+    public override string ToString()
+    {
+        return $"{nameof(CashOutAuthenticationResponse)} {{ AccessToken = [redacted], RefreshToken = [redacted], Scope = {Scope}, TokenType = {TokenType}, ExpiresIn = {ExpiresIn} }}";
+    }
 }

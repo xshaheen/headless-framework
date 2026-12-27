@@ -319,6 +319,19 @@ public sealed class PaymobCashOutBrokerTests(PaymobCashOutFixture fixture)
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_throw_argument_exception_when_bank_card_transaction_type_is_null_or_whitespace(
+        string? transactionType
+    )
+    {
+        var act = () => CashOutDisburseRequest.BankCard(100m, "1234567890123456", "CIB", transactionType!, "Ahmed Ali");
+
+        act.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public async Task should_get_budget_with_bearer_token_and_return_typed_budget()
     {
@@ -527,6 +540,120 @@ public sealed class PaymobCashOutBrokerTests(PaymobCashOutFixture fixture)
         // HttpClient buffers the body before it returns, so the break surfaces as a fault of the send itself.
         result.Outcome.Should().Be(PaymobCashOutOutcome.Unknown);
         result.Error!.Exception.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_return_unknown_when_disburse_answers_408_request_timeout()
+    {
+        // given
+        var (authenticator, token) = _SetupAuthenticator();
+        var request = CashOutDisburseRequest.Vodafone(amount: 10m, phoneNumber: "01099999999");
+
+        fixture
+            .Server.Given(
+                Request.Create().WithPath("/disburse").UsingPost().WithHeader("Authorization", $"Bearer {token}")
+            )
+            .RespondWith(Response.Create().WithStatusCode(HttpStatusCode.RequestTimeout).WithBody("timeout"));
+
+        // when
+        var broker = new PaymobCashOutBroker(fixture.HttpClient, authenticator, fixture.OptionsAccessor);
+        var result = await broker.DisburseAsync(request, AbortToken);
+
+        // then
+        result.Outcome.Should().Be(PaymobCashOutOutcome.Unknown);
+        result.Error!.StatusCode.Should().Be(HttpStatusCode.RequestTimeout);
+    }
+
+    [Fact]
+    public async Task should_invalidate_cached_token_on_401_or_auth_error_so_the_next_call_refreshes()
+    {
+        // given
+        var tokenCalls = 0;
+        var budgetCalls = 0;
+        var disburseCalls = 0;
+        using var handler = new CallbackHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/o/token/", StringComparison.Ordinal))
+            {
+                var n = Interlocked.Increment(ref tokenCalls);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"access_token":"tok-{{n}}","refresh_token":"r","scope":"s","token_type":"Bearer","expires_in":3600}"""
+                    ),
+                };
+            }
+
+            if (req.RequestUri.AbsolutePath.EndsWith("/budget/inquire/", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref budgetCalls) == 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                    {
+                        Content = new StringContent("expired"),
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"current_budget":"100 LE"}"""),
+                };
+            }
+
+            if (Interlocked.Increment(ref disburseCalls) == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"transaction_id":"tx-auth","issuer":"vodafone","amount":10,"disbursement_status":"failed","status_code":"401"}"""
+                    ),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"transaction_id":"tx-ok","issuer":"vodafone","amount":10,"disbursement_status":"successful","status_code":"200"}"""
+                ),
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var httpClientFactory = Substitute.For<IHttpClientFactory>();
+        httpClientFactory.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(handler, disposeHandler: false));
+        var timeProvider = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero)
+        );
+        using var authenticator = new PaymobCashOutAuthenticator(
+            httpClientFactory,
+            timeProvider,
+            fixture.OptionsAccessor
+        );
+        var broker = new PaymobCashOutBroker(httpClient, authenticator, fixture.OptionsAccessor);
+
+        // when - 401 on GetBudgetAsync invalidates tok-1 -> tok-2 succeeds; 200 auth error on DisburseAsync invalidates tok-2 -> tok-3 succeeds
+        var budget1 = await broker.GetBudgetAsync(AbortToken);
+        var budget2 = await broker.GetBudgetAsync(AbortToken);
+        var disburse1 = await broker.DisburseAsync(CashOutDisburseRequest.Vodafone(10m, "01012345678"), AbortToken);
+        var disburse2 = await broker.DisburseAsync(CashOutDisburseRequest.Vodafone(10m, "01012345678"), AbortToken);
+
+        // then
+        budget1.IsRejected.Should().BeTrue();
+        budget2.IsSucceeded.Should().BeTrue();
+        disburse1.IsRejected.Should().BeTrue();
+        disburse2.IsSucceeded.Should().BeTrue();
+        tokenCalls.Should().Be(3);
+    }
+
+    private sealed class CallbackHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            return Task.FromResult(respond(request));
+        }
     }
 
     private sealed class BrokenBodyHandler(HttpStatusCode status) : HttpMessageHandler

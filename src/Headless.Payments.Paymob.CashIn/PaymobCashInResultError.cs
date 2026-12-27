@@ -14,4 +14,12 @@ public sealed record PaymobCashInResultError(
     HttpStatusCode? StatusCode = null,
     string? Body = null,
     Exception? Exception = null
-);
+)
+{
+    // Omit raw Body from ToString() because it may carry customer PII or tokens.
+    public override string ToString()
+    {
+        var bodyState = Body is null ? "<null>" : "[redacted]";
+        return $"{nameof(PaymobCashInResultError)} {{ Message = {Message}, StatusCode = {StatusCode}, Body = {bodyState}, Exception = {Exception?.GetType().Name} }}";
+    }
+}

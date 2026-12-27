@@ -24,12 +24,22 @@ public sealed class CashInTransaction
     /// <summary>"N/A" or decimal number</summary>
     [JsonPropertyName("fees")]
     [JsonConverter(typeof(AddNullableAmountConverter))]
-    public string Fees { get; init; } = "0.0";
+    [field: AllowNull, MaybeNull]
+    public string Fees
+    {
+        get => field ?? "0.0";
+        init => field = value ?? "0.0";
+    } = "0.0";
 
     /// <summary>"N/A" or decimal number</summary>
     [JsonPropertyName("vat")]
     [JsonConverter(typeof(AddNullableAmountConverter))]
-    public string Vat { get; init; } = "0.0";
+    [field: AllowNull, MaybeNull]
+    public string Vat
+    {
+        get => field ?? "0.0";
+        init => field = value ?? "0.0";
+    } = "0.0";
 
     [JsonPropertyName("created_at")]
     [JsonConverter(typeof(AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter))]
@@ -162,48 +172,48 @@ public sealed class CashInTransaction
 
     public bool IsCard()
     {
-        return string.Equals(SourceData?.Type, "card", StringComparison.Ordinal);
+        return string.Equals(SourceData?.Type, "card", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsWallet()
     {
-        return string.Equals(SourceData?.Type, "wallet", StringComparison.Ordinal);
+        return string.Equals(SourceData?.Type, "wallet", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsCashCollection()
     {
-        return string.Equals(SourceData?.Type, "cash_present", StringComparison.Ordinal);
+        return string.Equals(SourceData?.Type, "cash_present", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsAcceptKiosk()
     {
-        return string.Equals(SourceData?.Type, "aggregator", StringComparison.Ordinal);
+        return string.Equals(SourceData?.Type, "aggregator", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsFromIFrame()
     {
-        return string.Equals(ApiSource, "IFRAME", StringComparison.Ordinal);
+        return string.Equals(ApiSource, "IFRAME", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsInvoice()
     {
-        return string.Equals(ApiSource, "INVOICE", StringComparison.Ordinal);
+        return string.Equals(ApiSource, "INVOICE", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsInsufficientFundError()
     {
-        return string.Equals(Data?.TxnResponseCode, "INSUFFICIENT_FUNDS", StringComparison.Ordinal);
+        return string.Equals(Data?.TxnResponseCode, "INSUFFICIENT_FUNDS", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsAuthenticationFailedError()
     {
-        return string.Equals(Data?.TxnResponseCode, "AUTHENTICATION_FAILED", StringComparison.Ordinal);
+        return string.Equals(Data?.TxnResponseCode, "AUTHENTICATION_FAILED", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsDeclinedError()
     {
         // "data.message": may be "Do not honour", or "Invalid card number", ...
-        return string.Equals(Data?.TxnResponseCode, "DECLINED", StringComparison.Ordinal);
+        return string.Equals(Data?.TxnResponseCode, "DECLINED", StringComparison.OrdinalIgnoreCase);
     }
 
     public bool IsRiskChecksError()

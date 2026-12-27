@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Payments.Paymob.CashIn;
 
 /// <summary>
@@ -33,8 +35,11 @@ public static class PaymobCashInErrorExtensions
     /// </summary>
     /// <param name="transaction">The failed transaction from the Paymob callback.</param>
     /// <returns>The matching <c>PaymobCashInError</c> value, or <c>UnknownError</c> when the reason is unrecognised.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <see langword="null"/>.</exception>
     public static PaymobCashInError GetError(this CashInCallbackTransaction transaction)
     {
+        Argument.IsNotNull(transaction);
+
         if (transaction.IsInsufficientFundError())
         {
             return PaymobCashInError.InsufficientFund;

@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using Headless.Checks;
 using Headless.Payments.Paymob.CashOut.Internal;
 using Headless.Urls;
@@ -16,8 +16,8 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <remarks>
 /// <para>
 /// Every operation returns a <c>PaymobCashOutResult</c> instead of throwing for what Paymob did:
-/// <c>Succeeded</c>, <c>Rejected</c> (a 4xx, a failed disbursement, or a failed authentication, so
-/// nothing was applied), or <c>Unknown</c> (a 5xx, an unreadable body, a timeout, a transport fault,
+/// <c>Succeeded</c>, <c>Rejected</c> (a 4xx other than 408, a failed disbursement, or a failed authentication, so
+/// nothing was applied), or <c>Unknown</c> (a 5xx, a 408, an unreadable body, a timeout, a transport fault,
 /// or your cancellation after the request was sent). Only invalid arguments throw.
 /// </para>
 /// <para>
@@ -31,7 +31,7 @@ namespace Headless.Payments.Paymob.CashOut;
 /// constructing the record manually.
 /// </para>
 /// <para>
-/// Registered as scoped by <c>SetupPaymobCashOut.AddPaymobCashOut</c>; the underlying
+/// Registered as a transient typed HTTP client by <c>SetupPaymobCashOut.AddPaymobCashOut</c>; the underlying
 /// <c>HttpClient</c> is injected by the typed-client factory. Every request URL is composed
 /// from <c>PaymobCashOutOptions.ApiBaseUrl</c>, so the client needs no <c>BaseAddress</c>.
 /// </para>
@@ -50,7 +50,7 @@ public interface IPaymobCashOutBroker
     /// </param>
     /// <returns>
     /// <c>Succeeded</c> when Paymob reports the payout successful or pending (check <c>CashOutTransaction.IsPending</c>);
-    /// <c>Rejected</c> when Paymob answered 4xx or reported <c>disbursement_status</c> <c>failed</c> (the transaction is
+    /// <c>Rejected</c> when Paymob answered 4xx (other than 408) or reported <c>disbursement_status</c> <c>failed</c> (the transaction is
     /// in <c>Value</c>); <c>Unknown</c> otherwise. Resolve <c>Unknown</c> by callback or <c>GetTransactionsAsync</c>
     /// before you send the payout again.
     /// </returns>
@@ -124,16 +124,25 @@ internal sealed class PaymobCashOutBroker(
             return PaymobCashOutHttp.NotSent<CashOutTransaction>(accessToken.Error);
         }
 
+        var json = JsonSerializer.Serialize(request, CashOutJsonOptions.JsonOptions);
+
         using var requestMessage = new HttpRequestMessage();
 
         requestMessage.Method = HttpMethod.Post;
         requestMessage.RequestUri = new Uri(Url.Combine(Options.ApiBaseUrl, "disburse"), UriKind.Absolute);
-        requestMessage.Content = JsonContent.Create(request, options: CashOutJsonOptions.JsonOptions);
+        requestMessage.Content = new StringContent(json, Encoding.UTF8, "application/json");
         requestMessage.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Value);
 
-        return await PaymobCashOutHttp
+        var result = await PaymobCashOutHttp
             .SendAsync<CashOutTransaction>(httpClient, requestMessage, _ClassifyDisbursement, cancellationToken)
             .ConfigureAwait(false);
+
+        if (result.Error?.StatusCode is HttpStatusCode.Unauthorized || result.Value?.IsAuthenticationError() is true)
+        {
+            _InvalidateToken(accessToken.Value);
+        }
+
+        return result;
     }
 
     public async Task<PaymobCashOutResult<CashOutBudgetResponse>> GetBudgetAsync(
@@ -155,9 +164,16 @@ internal sealed class PaymobCashOutBroker(
         request.RequestUri = new Uri(Url.Combine(Options.ApiBaseUrl, "budget/inquire/"), UriKind.Absolute);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Value);
 
-        return await PaymobCashOutHttp
+        var result = await PaymobCashOutHttp
             .SendAsync<CashOutBudgetResponse>(httpClient, request, classify: null, cancellationToken)
             .ConfigureAwait(false);
+
+        if (result.Error?.StatusCode is HttpStatusCode.Unauthorized)
+        {
+            _InvalidateToken(accessToken.Value);
+        }
+
+        return result;
     }
 
     public async Task<PaymobCashOutResult<CashOutGetTransactionsResponse>> GetTransactionsAsync(
@@ -179,6 +195,15 @@ internal sealed class PaymobCashOutBroker(
             return PaymobCashOutHttp.NotSent<CashOutGetTransactionsResponse>(accessToken.Error);
         }
 
+        var json = JsonSerializer.Serialize(
+            new CashOutGetTransactionsRequest
+            {
+                TransactionsIds = transactionsIds,
+                IsBankTransactions = isBankTransactions,
+            },
+            CashOutJsonOptions.JsonOptions
+        );
+
         using var request = new HttpRequestMessage();
 
         request.Method = HttpMethod.Get;
@@ -186,19 +211,26 @@ internal sealed class PaymobCashOutBroker(
             .SetQueryParam("page", page.ToString(CultureInfo.InvariantCulture))
             .ToUri();
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Value);
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
-        request.Content = JsonContent.Create(
-            new CashOutGetTransactionsRequest
-            {
-                TransactionsIds = transactionsIds,
-                IsBankTransactions = isBankTransactions,
-            },
-            options: CashOutJsonOptions.JsonOptions
-        );
-
-        return await PaymobCashOutHttp
+        var result = await PaymobCashOutHttp
             .SendAsync<CashOutGetTransactionsResponse>(httpClient, request, classify: null, cancellationToken)
             .ConfigureAwait(false);
+
+        if (result.Error?.StatusCode is HttpStatusCode.Unauthorized)
+        {
+            _InvalidateToken(accessToken.Value);
+        }
+
+        return result;
+    }
+
+    private void _InvalidateToken(string token)
+    {
+        if (authenticator is PaymobCashOutAuthenticator cashOutAuthenticator)
+        {
+            cashOutAuthenticator.InvalidateToken(token);
+        }
     }
 
     // Paymob answers a refused payout with 200 and disbursement_status "failed", so the body, not the status

@@ -75,6 +75,25 @@ public sealed class PaymobCashInServiceRefundTests : TestBase
         _refundedCents.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_throw_argument_out_of_range_on_extreme_refund_amount_and_argument_exception_on_blank_ids()
+    {
+        // given
+        await using var provider = _Provider();
+        var sut = provider.GetRequiredService<IPaymobCashInService>();
+
+        // when
+        var extreme = () => sut.RefundAsync(new PaymobRefundRequest("tx-1", decimal.MaxValue), AbortToken);
+        var blankRefundId = () => sut.RefundAsync(new PaymobRefundRequest(" ", 10m), AbortToken);
+        var blankVoidId = () => sut.VoidAsync(new PaymobVoidRequest(" "), AbortToken);
+
+        // then
+        await extreme.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await blankRefundId.Should().ThrowAsync<ArgumentException>();
+        await blankVoidId.Should().ThrowAsync<ArgumentException>();
+        _refundedCents.Should().BeEmpty();
+    }
+
     private ServiceProvider _Provider()
     {
         return new ServiceCollection().AddLogging().AddSingleton(_broker).AddPaymobServices().BuildServiceProvider();

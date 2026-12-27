@@ -167,4 +167,39 @@ public sealed partial class PaymobCashInBrokerTests
         // then
         result.Should().Be(valid);
     }
+
+    [Fact]
+    public void should_return_false_without_throwing_when_hmac_or_callback_payload_is_null_or_empty()
+    {
+        // given
+        var options = Substitute.For<IOptionsMonitor<PaymobCashInOptions>>();
+        options.CurrentValue.Returns(_ => new PaymobCashInOptions
+        {
+            Hmac = "97A5B79200124C9E94E9D73763265D20",
+            ApiKey = "api-key",
+            SecretKey = "secret-key",
+        });
+        var sut = new PaymobCashInBroker(null!, null!, options);
+        var transactionWithNullOrder = JsonSerializer.Deserialize<CashInCallbackTransaction>(
+            """{"id":1,"pending":false,"success":true,"created_at":"2026-01-01","currency":"EGP","order":null}"""
+        )!;
+        var validTransaction = new CashInCallbackTransaction
+        {
+            Pending = false,
+            Success = true,
+            CreatedAt = "2026-01-01",
+            Currency = "EGP",
+            Order = new CashInCallbackTransactionOrder { Id = 1 },
+        };
+
+        // when & then
+        sut.Validate((CashInCallbackQueryParameters)null!).Should().BeFalse();
+        sut.Validate((CashInCallbackTransaction)null!, "abc").Should().BeFalse();
+        sut.Validate((CashInCallbackToken)null!, "abc").Should().BeFalse();
+        sut.Validate(transactionWithNullOrder, "abc").Should().BeFalse();
+        sut.Validate(validTransaction, "").Should().BeFalse();
+        sut.Validate(validTransaction, null!).Should().BeFalse();
+        sut.Validate("", "abc").Should().BeFalse();
+        sut.Validate("payload", "").Should().BeFalse();
+    }
 }

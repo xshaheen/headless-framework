@@ -28,12 +28,16 @@ internal partial class PaymobCashInBroker
         var requestUrl = Url.Combine(Options.ApiBaseUrl, "ecommerce/orders");
         var internalRequest = new CashInCreateOrderInternalRequest(authToken.Value, request);
 
-        return await _PostAsync<CashInCreateOrderInternalRequest, CashInCreateOrderResponse>(
+        var result = await _PostAsync<CashInCreateOrderInternalRequest, CashInCreateOrderResponse>(
                 requestUrl,
                 internalRequest,
                 classify: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        _InvalidateTokenIfUnauthorized(result, authToken.Value);
+
+        return result;
     }
 }
