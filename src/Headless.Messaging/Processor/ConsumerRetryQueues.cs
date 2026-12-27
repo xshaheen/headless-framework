@@ -39,6 +39,7 @@ internal sealed class ConsumerRetryQueues
     private int _running;
     private TaskCompletionSource? _idle;
     private volatile bool _stopped;
+    private TaskCompletionSource? _stopSettled;
     private bool _stopCompleted;
 
     /// <summary>Creates the retry queues of one dispatcher start.</summary>
@@ -164,42 +165,59 @@ internal sealed class ConsumerRetryQueues
     /// </summary>
     public async Task<IReadOnlyList<RetryQueueWork>> StopAsync()
     {
-        bool firstStop;
+        TaskCompletionSource? ownStop = null;
+        Task? waitForStop = null;
         lock (_sync)
         {
-            firstStop = !_stopped;
-            _stopped = true;
+            if (_stopSettled is not null)
+            {
+                waitForStop = _stopSettled.Task;
+            }
+            else
+            {
+                _stopped = true;
+                ownStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _stopSettled = ownStop;
+            }
         }
 
-        if (!firstStop)
+        if (waitForStop is not null)
         {
+            await waitForStop.ConfigureAwait(false);
             return [];
         }
 
-        await _stopping.CancelAsync().ConfigureAwait(false);
-
         var unstarted = new List<RetryQueueWork>();
-        foreach (var queue in _queues.Values)
+        try
         {
-            lock (queue.Sync)
+            await _stopping.CancelAsync().ConfigureAwait(false);
+
+            foreach (var queue in _queues.Values)
             {
-                while (queue.Pending.TryDequeue(out var work))
+                lock (queue.Sync)
                 {
-                    unstarted.Add(work);
+                    while (queue.Pending.TryDequeue(out var work))
+                    {
+                        unstarted.Add(work);
+                    }
                 }
             }
+
+            // Settles the claim a pass in flight is renewing before the caller releases the claims of unstarted retries.
+            await _waiting.StopAsync().ConfigureAwait(false);
         }
-
-        // Settles the claim a pass in flight is renewing before the caller releases the claims of unstarted retries.
-        await _waiting.StopAsync().ConfigureAwait(false);
-
-        lock (_sync)
+        finally
         {
-            _stopCompleted = true;
-            if (_running == 0)
+            lock (_sync)
             {
-                _drained.TrySetResult();
+                _stopCompleted = true;
+                if (_running == 0)
+                {
+                    _drained.TrySetResult();
+                }
             }
+
+            ownStop?.TrySetResult();
         }
 
         return unstarted;

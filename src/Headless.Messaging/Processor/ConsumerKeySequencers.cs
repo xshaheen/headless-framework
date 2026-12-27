@@ -51,6 +51,7 @@ internal sealed class ConsumerKeySequencers
     private int _running;
     private TaskCompletionSource? _idle;
     private volatile bool _stopped;
+    private TaskCompletionSource? _stopSettled;
     private bool _stopCompleted;
 
     /// <summary>Creates the sequencers of one dispatcher start.</summary>
@@ -235,50 +236,67 @@ internal sealed class ConsumerKeySequencers
     /// </summary>
     public async Task<IReadOnlyList<SequencedWork>> StopAsync()
     {
-        bool firstStop;
+        TaskCompletionSource? ownStop = null;
+        Task? waitForStop = null;
         lock (_sync)
         {
-            firstStop = !_stopped;
-            _stopped = true;
+            if (_stopSettled is not null)
+            {
+                waitForStop = _stopSettled.Task;
+            }
+            else
+            {
+                _stopped = true;
+                ownStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _stopSettled = ownStop;
+            }
         }
 
-        if (!firstStop)
+        if (waitForStop is not null)
         {
+            await waitForStop.ConfigureAwait(false);
             return [];
         }
 
-        _metrics.UnregisterSequencers(this);
-
         var unstarted = new List<SequencedWork>();
-        foreach (var sequencer in _sequencers.Values)
+        try
         {
-            lock (sequencer.Sync)
+            _metrics.UnregisterSequencers(this);
+
+            foreach (var sequencer in _sequencers.Values)
             {
-                // A keyed queue is in Keys whether it runs or waits for a slot; only unkeyed queues live in Ready alone.
-                foreach (var queue in sequencer.Keys.Values)
+                lock (sequencer.Sync)
                 {
-                    _Drain(queue, sequencer, unstarted);
-                }
+                    // A keyed queue is in Keys whether it runs or waits for a slot; only unkeyed queues live in Ready alone.
+                    foreach (var queue in sequencer.Keys.Values)
+                    {
+                        _Drain(queue, sequencer, unstarted);
+                    }
 
-                while (sequencer.Ready.TryDequeue(out var ready))
-                {
-                    _Drain(ready, sequencer, unstarted);
-                }
+                    while (sequencer.Ready.TryDequeue(out var ready))
+                    {
+                        _Drain(ready, sequencer, unstarted);
+                    }
 
-                sequencer.Keys.Clear();
+                    sequencer.Keys.Clear();
+                }
             }
+
+            // Settles the claim a pass in flight is renewing before the caller releases the claims of unstarted retries.
+            await _waiting.StopAsync().ConfigureAwait(false);
         }
-
-        // Settles the claim a pass in flight is renewing before the caller releases the claims of unstarted retries.
-        await _waiting.StopAsync().ConfigureAwait(false);
-
-        lock (_sync)
+        finally
         {
-            _stopCompleted = true;
-            if (_running == 0)
+            lock (_sync)
             {
-                _drained.TrySetResult();
+                _stopCompleted = true;
+                if (_running == 0)
+                {
+                    _drained.TrySetResult();
+                }
             }
+
+            ownStop?.TrySetResult();
         }
 
         return unstarted;

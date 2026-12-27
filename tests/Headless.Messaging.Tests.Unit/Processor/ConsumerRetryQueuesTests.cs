@@ -284,14 +284,16 @@ public sealed class ConsumerRetryQueuesTests : TestBase
 
         // when: StopAsync awaits the in-flight renewal, then the running retry finishes
         var stopTask = sut.StopAsync();
+        var secondStopTask = sut.StopAsync();
         try
         {
             _Gate(running).Release.TrySetResult();
             await sut.WhenIdleAsync().Bounded();
 
-            // then: Completion stays pending until StopAsync settles the in-flight renewal
+            // then: Completion and a concurrent StopAsync stay pending until StopAsync settles the in-flight renewal
             sut.Completion.IsCompleted.Should().BeFalse("StopAsync is still settling in-flight claim renewals");
             stopTask.IsCompleted.Should().BeFalse();
+            secondStopTask.IsCompleted.Should().BeFalse("a concurrent StopAsync waits until the first stop settles");
         }
         finally
         {
@@ -299,14 +301,16 @@ public sealed class ConsumerRetryQueuesTests : TestBase
         }
 
         var unstarted = await stopTask.Bounded();
+        var secondUnstarted = await secondStopTask.Bounded();
         unstarted.Should().ContainSingle().Which.Should().BeSameAs(queued);
+        secondUnstarted.Should().BeEmpty();
         await sut.Completion.Bounded();
     }
 
     [Fact]
     public async Task should_not_complete_before_a_concurrently_enqueued_retry_finishes()
     {
-        // given: concurrent races between enqueueing retries across consumers and StopAsync
+        // given: concurrent races between enqueueing retries across fresh and warm consumers and StopAsync
         const int rounds = 500;
         const int concurrency = 4;
         for (var round = 0; round < rounds; round++)
@@ -324,6 +328,17 @@ public sealed class ConsumerRetryQueuesTests : TestBase
 
                 finished[work] = true;
             });
+
+            // Alternate warm and fresh consumers so both queue-lock contention and GetOrAdd races are exercised.
+            if (round % 2 == 0)
+            {
+                for (var i = 0; i < concurrency; i++)
+                {
+                    sut.Enqueue(_Work($"warm-{round}-{i}", $"consumer-{i}")).Should().BeTrue();
+                }
+
+                await sut.WhenIdleAsync().Bounded();
+            }
 
             var works = Enumerable
                 .Range(0, concurrency)

@@ -694,11 +694,8 @@ public sealed class ConsumerKeySequencersTests : TestBase
                 .Should()
                 .Be(0, "Completion must not resolve while an accepted runner is still executing");
             completedBeforeStopFinished.Should().BeFalse("StopAsync has not finished draining every sequencer");
-
-            if (enqueued && !unstarted.Contains(racing))
-            {
-                _Gate(racing).Finished.Task.IsCompleted.Should().BeTrue();
-            }
+            enqueued.Should().BeFalse("StopAsync flipped _stopped before EnqueueAsync checked it under _sync");
+            unstarted.Should().BeEmpty();
         }
         finally
         {
@@ -737,14 +734,16 @@ public sealed class ConsumerKeySequencersTests : TestBase
 
         // when: StopAsync drains the waiting row and awaits the in-flight deferral, then the running message finishes
         var stopTask = sut.StopAsync();
+        var secondStopTask = sut.StopAsync();
         try
         {
             _Gate(running).Release.TrySetResult();
             await sut.WhenIdleAsync().Bounded();
 
-            // then: Completion stays pending until StopAsync settles the waiting-row pass
+            // then: Completion and a concurrent StopAsync stay pending until StopAsync settles the waiting-row pass
             sut.Completion.IsCompleted.Should().BeFalse("StopAsync is still settling in-flight waiting-row holds");
             stopTask.IsCompleted.Should().BeFalse();
+            secondStopTask.IsCompleted.Should().BeFalse("a concurrent StopAsync waits until the first stop settles");
         }
         finally
         {
@@ -752,7 +751,9 @@ public sealed class ConsumerKeySequencersTests : TestBase
         }
 
         var unstarted = await stopTask.Bounded();
+        var secondUnstarted = await secondStopTask.Bounded();
         unstarted.Should().ContainSingle().Which.Should().BeSameAs(waiting);
+        secondUnstarted.Should().BeEmpty();
         await sut.Completion.Bounded();
     }
 
