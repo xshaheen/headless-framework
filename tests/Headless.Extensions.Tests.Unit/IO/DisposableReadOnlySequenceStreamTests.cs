@@ -459,6 +459,140 @@ public sealed class ReadOnlySequenceStreamTests : TestBase
         await act.Should().ThrowAsync<ObjectDisposedException>();
     }
 
+    [Fact]
+    public void read_with_invalid_buffer_arguments_throws_without_advancing_position()
+    {
+        using var stream = _MultiBlockSequence.ToStream();
+
+        var nullBuffer = () => stream.Read(null!, 0, 1);
+        var negativeOffset = () => stream.Read(new byte[2], -1, 1);
+        var negativeCount = () => stream.Read(new byte[2], 0, -1);
+        var outOfBounds = () => stream.Read(new byte[2], 1, 2);
+
+        nullBuffer.Should().Throw<ArgumentNullException>().WithParameterName("buffer");
+        negativeOffset.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("offset");
+        negativeCount.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("count");
+        outOfBounds.Should().Throw<ArgumentException>();
+
+        stream.Position.Should().Be(0);
+        stream.ReadByte().Should().Be(1);
+    }
+
+    [Fact]
+    public void read_byte_skips_empty_leading_and_middle_segments()
+    {
+        using var stream = _CreateSequenceWithEmptySegments().ToStream();
+
+        stream.ReadByte().Should().Be(1);
+        stream.ReadByte().Should().Be(2);
+        stream.ReadByte().Should().Be(3);
+        stream.ReadByte().Should().Be(4);
+        stream.ReadByte().Should().Be(-1);
+        stream.Position.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task copy_to_async_advances_position_past_written_segments_when_destination_fails_midway()
+    {
+        await using var stream = _CreateSequenceWithEmptySegments().ToStream();
+        await using var destination = new FailOnNthWriteStream(failOnWriteNumber: 2);
+
+        var act = async () => await stream.CopyToAsync(destination, 1024, AbortToken);
+
+        await act.Should().ThrowAsync<IOException>();
+        destination.Written.Should().Equal([1, 2]);
+        stream.Position.Should().Be(2);
+
+        var remaining = new byte[4];
+        var read = await stream.ReadAsync(remaining, AbortToken);
+        read.Should().Be(2);
+        remaining[..read].Should().Equal([3, 4]);
+    }
+
+    [Fact]
+    public async Task copy_to_async_with_cancelled_token_writes_nothing_and_throws_on_empty_sequence()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await using var nonEmpty = _CreateSequenceWithEmptySegments().ToStream();
+        await using var destination = new FailOnNthWriteStream(failOnWriteNumber: int.MaxValue);
+        var actNonEmpty = async () => await nonEmpty.CopyToAsync(destination, 1024, cts.Token);
+        await actNonEmpty.Should().ThrowAsync<OperationCanceledException>();
+        destination.WriteCount.Should().Be(0);
+        nonEmpty.Position.Should().Be(0);
+
+        await using var empty = _DefaultSequence.ToStream();
+        var actEmpty = async () => await empty.CopyToAsync(destination, 1024, cts.Token);
+        await actEmpty.Should().ThrowAsync<OperationCanceledException>();
+        destination.WriteCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task copy_to_async_validates_arguments_even_on_empty_sequence()
+    {
+        await using var empty = _DefaultSequence.ToStream();
+        await using var destination = new MemoryStream();
+
+        var nullDestination = async () => await empty.CopyToAsync(null!, 1024, AbortToken);
+        var zeroBuffer = async () => await empty.CopyToAsync(destination, 0, AbortToken);
+        var negativeBuffer = async () => await empty.CopyToAsync(destination, -1, AbortToken);
+
+        await nullDestination.Should().ThrowAsync<ArgumentNullException>().WithParameterName("destination");
+        await zeroBuffer.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("bufferSize");
+        await negativeBuffer.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("bufferSize");
+    }
+
+    private sealed class FailOnNthWriteStream(int failOnWriteNumber) : Stream
+    {
+        private readonly MemoryStream _inner = new();
+
+        public int WriteCount { get; private set; }
+        public byte[] Written => _inner.ToArray();
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++WriteCount == failOnWriteNumber)
+            {
+                throw new IOException("Simulated write failure.");
+            }
+
+            _inner.Write(buffer.Span);
+
+            return ValueTask.CompletedTask;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class SeqSegment : ReadOnlySequenceSegment<byte>
     {
         public SeqSegment(byte[] buffer, SeqSegment? next)
@@ -484,5 +618,15 @@ public sealed class ReadOnlySequenceStreamTests : TestBase
         var seg1 = new SeqSegment([1, 2, 3], seg2);
 
         return new ReadOnlySequence<byte>(seg1, 0, seg3, seg3.Memory.Length);
+    }
+
+    private static ReadOnlySequence<byte> _CreateSequenceWithEmptySegments()
+    {
+        var seg3 = new SeqSegment([3, 4], null);
+        var seg2 = new SeqSegment([], seg3);
+        var seg1 = new SeqSegment([1, 2], seg2);
+        var seg0 = new SeqSegment([], seg1);
+
+        return new ReadOnlySequence<byte>(seg0, 0, seg3, seg3.Memory.Length);
     }
 }

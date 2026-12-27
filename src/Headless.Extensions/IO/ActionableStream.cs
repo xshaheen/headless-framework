@@ -20,7 +20,7 @@ public sealed class ActionableStream(Stream stream, Action disposeAction) : Stre
 {
     private readonly Stream _stream = Argument.IsNotNull(stream);
     private readonly Action _disposeAction = Argument.IsNotNull(disposeAction);
-    private bool _disposed;
+    private int _disposed;
 
     /// <summary>
     /// Releases the resources used by the stream. When <paramref name="disposing"/> is <see langword="true"/> and the
@@ -44,14 +44,12 @@ public sealed class ActionableStream(Stream stream, Action disposeAction) : Stre
             return;
         }
 
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             base.Dispose(disposing);
 
             return;
         }
-
-        _disposed = true;
 
         try
         {
@@ -78,10 +76,8 @@ public sealed class ActionableStream(Stream stream, Action disposeAction) : Stre
     /// <returns>A <see cref="ValueTask"/> that represents the asynchronous dispose operation.</returns>
     public override async ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _disposed = true;
-
             try
             {
                 _disposeAction.Invoke();

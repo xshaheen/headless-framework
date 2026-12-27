@@ -25,8 +25,12 @@ public static class HeadlessHttpStatusCodeExtensions
 
         if (codeNum is < 200 or > 299)
         {
+            var codeText = codeNum.ToString(CultureInfo.InvariantCulture);
+
             throw new HttpRequestException(
-                $"The HTTP status code of the response was not success ({codeNum.ToString(CultureInfo.InvariantCulture)})."
+                $"The HTTP status code of the response was not success ({codeText}).",
+                inner: null,
+                statusCode: code
             );
         }
     }

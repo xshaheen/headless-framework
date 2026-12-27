@@ -51,7 +51,7 @@ public sealed class HttpStatusCodeExtensionsTests
     {
         var act = () => code.EnsureSuccessStatusCode();
 
-        act.Should().Throw<HttpRequestException>();
+        act.Should().Throw<HttpRequestException>().Which.StatusCode.Should().Be(code);
     }
 
     [Fact]
