@@ -20,7 +20,7 @@ Messaging registers its readiness checks itself. There is no `AddMessagingHealth
 | `messaging-outboxes` | `AddHeadlessMessaging` with at least one `AddOutbox(name)` | `Degraded` | An [additional outbox](storage.md#additional-outboxes) is not initialized yet. Only units of work on that database are refused, so the host stays ready |
 | `messaging-storage-postgresql-default`, `messaging-storage-sqlserver-default` | The primary PostgreSQL or SQL Server storage, raw or EF; also tagged `database` | `Unhealthy` | A connection from the storage's options cannot open, or `SELECT 1` on it fails |
 | `messaging-storage-postgresql-outbox-{name}`, `messaging-storage-sqlserver-outbox-{name}` | Each additional PostgreSQL or SQL Server outbox; also tagged `database` | `Unhealthy` | The same probe against that outbox's database. `{name}` is the name passed to `AddOutbox(name)` |
-| `messaging-nats` | `UseNats` | `Unhealthy` | A NATS `PING` fails or gets no answer within 5 seconds (see [Headless.Messaging.Nats](nats.md#headlessmessagingnats)) |
+| `messaging-nats` | `UseNats` | `Unhealthy` | The JetStream account info request is refused or gets no answer within 5 seconds (see [Headless.Messaging.Nats](nats.md#headlessmessagingnats)) |
 
 `messaging`, `messaging-broker`, `messaging-broker-{name}`, `messaging-consumers`, and `messaging-outboxes` read the running host's state, so they also carry `host-state` (`HeadlessHealthCheckTags.HostState`). The [`check` command](../utilities.md#health-check-command) skips them before the host starts. The storage and NATS checks probe their dependency and run there. The in-memory storage and transport contribute no storage or broker probe.
 
@@ -40,7 +40,7 @@ builder.Services.ConfigureHeadlessHealthCheck("messaging-broker", o => o.Failure
 builder.Services.ConfigureHeadlessHealthCheck("messaging-nats", o => o.FailureStatus = HealthStatus.Degraded); // UseNats only
 ```
 
-On NATS, set both. Otherwise the `messaging-nats` ping fails readiness during the same outage.
+On NATS, set both. Otherwise the `messaging-nats` probe fails readiness during the same outage.
 
 **Verify:** run the `check` verb against the host, or request the readiness endpoint while the broker is stopped, and confirm `messaging-broker` reports `Degraded`.
 

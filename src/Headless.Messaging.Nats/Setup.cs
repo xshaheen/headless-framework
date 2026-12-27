@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using NATS.Client.JetStream;
 
 namespace Headless.Messaging;
 
@@ -28,8 +29,8 @@ namespace Headless.Messaging;
 /// Request/reply is supported on core NATS, outside JetStream: a requesting process receives replies on a subject of
 /// its own under the reserved <c>headless.reply.</c> prefix, which no provisioned stream captures.
 /// <para/>
-/// The <c>messaging-nats</c> readiness health check is contributed too; it pings the server over a pooled connection
-/// and fails after 5 seconds without an answer.
+/// The <c>messaging-nats</c> readiness health check is contributed too; it reads the JetStream account info over a
+/// pooled connection and fails when JetStream refuses the request or does not answer within 5 seconds.
 /// </remarks>
 public static class SetupMessagingNats
 {
@@ -199,7 +200,7 @@ public static class SetupMessagingNats
                     var pool = sp.GetRequiredService<INatsConnectionPool>();
 
                     return new NatsTopologyProvisioner(
-                        () => new NATS.Client.JetStream.NatsJSContext(pool.GetConnection()),
+                        () => new NatsJSContext(pool.GetConnection()),
                         sp.GetRequiredService<NatsStreamProvisioner>(),
                         sp.GetRequiredService<IOptions<NatsMessagingOptions>>().Value,
                         sp.GetRequiredService<NatsExternalSubjects>(),
@@ -228,15 +229,16 @@ public static class SetupMessagingNats
             services.AddHeadlessHealthCheck(
                 "messaging-nats",
                 static async (provider, cancellationToken) =>
+                    // A PING succeeds on a server or account without JetStream, which this transport cannot run on.
                     await provider
                         .GetRequiredService<INatsConnectionPool>()
-                        .GetConnection()
-                        .PingAsync(cancellationToken)
+                        .GetJetStreamContext()
+                        .GetAccountInfoAsync(cancellationToken)
                         .ConfigureAwait(false),
                 HeadlessHealthCheckTags.Messaging
             );
 
-            // A ping on a connection that lost the server waits for the client's reconnect, which never ends while the
+            // A request on a connection that lost the server waits for the client's reconnect, which never ends while the
             // server is down, so without a limit the health request hangs until the caller gives up. A package default,
             // so configuration and an application's ConfigureHeadlessHealthCheck call override it.
             services.ConfigureHeadlessHealthCheckDefault("messaging-nats", static options =>
