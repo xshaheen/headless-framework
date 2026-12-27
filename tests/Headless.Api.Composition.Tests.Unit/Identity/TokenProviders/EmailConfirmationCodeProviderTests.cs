@@ -72,6 +72,7 @@ public sealed class EmailConfirmationCodeProviderTests : TestBase
 
         // then
         result.Should().BeTrue();
+        await _userManager.Received(2).GetEmailAsync(user); // once for generate, once for validate
     }
 
     [Fact]
@@ -108,6 +109,7 @@ public sealed class EmailConfirmationCodeProviderTests : TestBase
 
         // then
         result.Should().BeFalse();
+        await _userManager.DidNotReceive().GetEmailAsync(user);
     }
 
     [Fact]
@@ -131,16 +133,28 @@ public sealed class EmailConfirmationCodeProviderTests : TestBase
     public async Task should_reject_code_when_user_has_no_email(string? email)
     {
         // given
+        var fixedTime = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var timeProvider = new FakeTimeProvider(fixedTime);
+        var generator = new TotpRfc6238Generator(timeProvider);
+        var options = new EmailConfirmationCodeProviderOptions();
+        var securityToken = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
         var user = new EmailTestUser();
-        _userManager.CreateSecurityTokenAsync(user).Returns(Task.FromResult(new byte[] { 1, 2, 3 }));
+        _userManager.CreateSecurityTokenAsync(user).Returns(Task.FromResult(securityToken));
         _userManager.GetEmailAsync(user).Returns(Task.FromResult(email));
-        var sut = _CreateSut();
+        var sut = _CreateSut(options, generator);
+
+        var token = email is null
+            ? "123456"
+            : generator
+                .GenerateCode(securityToken, options.Timestep, $"{options.Name}:purpose:{email}", options.HashMode)
+                .ToString("D6", CultureInfo.InvariantCulture);
 
         // when
-        var result = await sut.ValidateAsync("purpose", "123456", _userManager, user);
+        var result = await sut.ValidateAsync("purpose", token, _userManager, user);
 
         // then
         result.Should().BeFalse();
+        await _userManager.Received(1).GetEmailAsync(user);
     }
 
     [Theory]
