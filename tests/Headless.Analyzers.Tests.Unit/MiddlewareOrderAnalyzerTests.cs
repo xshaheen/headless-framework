@@ -60,11 +60,51 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
         "void Configure() { app.UseHeadlessTenancy(); app.UseAuthentication(); } Configure();",
         "app.UseHeadlessTenancy()"
     )]
+    [InlineData(
+        "switch (flag) { case true: app.UseHeadlessTenancy(); app.UseAuthentication(); break; }",
+        "app.UseHeadlessTenancy()"
+    )]
+    // Another pipeline has the first one already, and no request of this one goes through it.
+    [InlineData(
+        "app.Map(\"/x\", branch => branch.UseAuthentication()); app.UseHeadlessTenancy(); app.UseAuthentication();",
+        "app.UseHeadlessTenancy()"
+    )]
+    [InlineData(
+        "other.UseAuthentication(); app.UseHeadlessTenancy(); app.UseAuthentication();",
+        "app.UseHeadlessTenancy()"
+    )]
+    [InlineData(
+        "app.UseAuthentication(); app = other; app.UseHeadlessTenancy(); app.UseAuthentication();",
+        "app.UseHeadlessTenancy()"
+    )]
     public async Task should_compare_the_calls_of_one_pipeline(string statements, string reported)
     {
         var diagnostics = await _AnalyzeAsync(statements);
 
         _TextAt(diagnostics.Should().ContainSingle().Subject).Should().Be(reported);
+    }
+
+    [Theory]
+    [InlineData("app.UseHeadlessTenancy(); app.UseAuthentication();", 1)]
+    [InlineData("app.UseAuthentication(); app.UseHeadlessTenancy();", 0)]
+    public async Task should_compare_the_top_level_statements_of_a_program(string statements, int reports)
+    {
+        var diagnostics = await MinimalApiHarness.AnalyzeAsync(
+            new MiddlewareOrderAnalyzer(),
+            $$"""
+            using Headless.Api;
+            using Microsoft.AspNetCore.Builder;
+
+            var builder = WebApplication.CreateBuilder(args);
+            var app = builder.Build();
+            {{statements}}
+            app.Run();
+            """,
+            AbortToken,
+            OutputKind.ConsoleApplication
+        );
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal(Enumerable.Repeat("HE008", reports));
     }
 
     [Fact]
@@ -111,6 +151,14 @@ public sealed class MiddlewareOrderAnalyzerTests : TestBase
     [InlineData(
         "if (flag) { app.UseAuthentication(); } app.UseHeadlessTenancy(); if (!flag) { app.UseAuthentication(); }"
     )]
+    [InlineData(
+        "app.UseAuthentication(); app.UseWhen(context => flag, branch => { branch.UseHeadlessTenancy(); branch.UseAuthentication(); });"
+    )]
+    [InlineData(
+        "((IApplicationBuilder)app).New().UseAuthentication(); app.UseHeadlessTenancy(); app.UseAuthentication();"
+    )]
+    // The earlier call applies the default policy, when the application has one.
+    [InlineData("app.UseCors(); app.UseOutputCache(); app.UseCors(\"spa\");")]
     // Methods of the same name that are not the middleware.
     [InlineData("app.UseHeadlessTenancy(1); app.UseAuthentication();")]
     public async Task should_accept_an_order_that_can_be_right(string statements)

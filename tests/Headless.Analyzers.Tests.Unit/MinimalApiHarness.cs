@@ -46,14 +46,19 @@ internal static class MinimalApiHarness
         )
     );
 
-    /// <summary>Runs <paramref name="analyzer"/> over <paramref name="source"/>, which must compile.</summary>
+    /// <summary>
+    /// Runs <paramref name="analyzer"/> over <paramref name="source"/>, which must compile. Pass
+    /// <paramref name="outputKind"/> for a source with top-level statements, which only an application can have.
+    /// </summary>
     public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         DiagnosticAnalyzer analyzer,
         string source,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary
     )
     {
-        var compilation = GeneratorCompilation.Create("Orders.Api", [("Orders.cs", source)], _References.Value);
+        var library = GeneratorCompilation.Create("Orders.Api", [("Orders.cs", source)], _References.Value);
+        var compilation = library.WithOptions(library.Options.WithOutputKind(outputKind));
         compilation
             .GetDiagnostics(cancellationToken)
             .Where(diagnostic => diagnostic.Severity is DiagnosticSeverity.Error)
