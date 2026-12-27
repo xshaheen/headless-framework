@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +21,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+
         FinishedJobRetentionRules rules;
         await using (
             var dbContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)

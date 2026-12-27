@@ -19,14 +19,12 @@ internal sealed class EfSettingDefinitionRecordRepository<TContext>(IDbContextFa
     /// <inheritdoc/>
     public async Task<List<SettingDefinitionRecord>> GetListAsync(CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var list = await db.RunStatementAsync(
-                ct => db.Set<SettingDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<SettingDefinitionRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
-
-        return list;
     }
 
     /// <inheritdoc/>

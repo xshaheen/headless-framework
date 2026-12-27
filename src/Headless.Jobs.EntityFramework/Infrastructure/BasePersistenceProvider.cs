@@ -5351,6 +5351,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsPositive(request.InitialDelay);
         Argument.IsGreaterThanOrEqualTo(request.MaximumDelay, request.InitialDelay);
 
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -5793,6 +5795,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);

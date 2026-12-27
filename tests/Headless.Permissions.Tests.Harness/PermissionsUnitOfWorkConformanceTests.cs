@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.DistributedLocks;
@@ -15,6 +16,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
 
@@ -23,7 +25,8 @@ namespace Tests;
 /// back with the caller's unit, the grant cache keeps its pre-commit value until the unit commits, an observed unit
 /// is not replayable, and a unit on another database is refused before any write. The versioned and lock scenarios also
 /// run on the EF Core store over the same tables: of two saves from one version, one succeeds, whatever the units'
-/// isolation, and only writers of one tenant's one subject wait for each other.
+/// isolation, and only writers of one tenant's one subject wait for each other. On both stores, a definition save and every
+/// read given no unit stay outside a caller's <see cref="TransactionScope" />.
 /// </summary>
 public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IPermissionsStorageFixture
@@ -962,6 +965,68 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // then a replay cannot skip the check either
         unit.IsRetryPrevented.Should().BeTrue();
         _States(await _ReadGroupAsync(manager)).Should().Equal(null, false);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_saved_definitions_when_a_callers_transaction_scope_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var definitions = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
+        var group = new PermissionGroupDefinitionRecord(Guid.NewGuid(), "Users", "Users");
+        var permission = new PermissionDefinitionRecord(Guid.NewGuid(), "Users", _Permission, null, _Permission);
+
+        // when (the reads come first, because one that joined the scope would hold locks the save then waits for)
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await definitions.GetGroupsListAsync(AbortToken)).Should().BeEmpty();
+            (await definitions.GetPermissionsListAsync(AbortToken)).Should().BeEmpty();
+            await definitions.SaveAsync([group], [], [], [permission], [], [], AbortToken);
+        }
+
+        // then
+        (await definitions.GetPermissionsListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Name.Should()
+            .Be(_Permission);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_stores_are_read_inside_it(
+        bool entityFramework
+    )
+    {
+        // given (the caller's own connection joins the scope, as a repository's connection does)
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var grants = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var definitions = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
+        string[] roles = ["admin", "editor"];
+
+        // when (a read that joined too would make this a distributed commit, which fails here on either database)
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var connection = await _OpenAsync(fixture.ConnectionString);
+            await grants.FindAsync(_Permission, "Role", "admin", AbortToken);
+            await grants.GetListAsync("Role", "admin", AbortToken);
+            await grants.GetListAsync("Role", roles, AbortToken);
+            await grants.GetListAsync(_Group, "Role", "admin", AbortToken);
+            await grants.GetListAsync(_Group, "Role", roles, AbortToken);
+            await grants.GetListByProviderKeyPrefixAsync("Role", "adm", AbortToken);
+            await definitions.GetGroupsListAsync(AbortToken);
+            await definitions.GetPermissionsListAsync(AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     /// <summary>

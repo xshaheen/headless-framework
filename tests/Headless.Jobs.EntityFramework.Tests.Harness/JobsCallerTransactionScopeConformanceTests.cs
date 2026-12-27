@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Transactions;
+using AwesomeAssertions.Execution;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 
@@ -171,5 +172,97 @@ public abstract class JobsCallerTransactionScopeConformanceTests<TFixture>(TFixt
             .Which.ProgressPercent.Should()
             .Be(75);
         (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, job, "cursor", AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public virtual async Task a_maintenance_call_never_joins_the_scope()
+    {
+        await using var host = await fixture.StartHostAsync(
+            "caller-scope",
+            start: false,
+            cancellationToken: AbortToken
+        );
+        var store = host.Persistence;
+        var finished = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = _Function,
+            Status = JobStatus.Succeeded,
+            ScheduledAt = FixedInstants.LongPast,
+            ExecutedAt = FixedInstants.LongPast,
+            CreatedAt = FixedInstants.LongPast,
+            UpdatedAt = FixedInstants.LongPast,
+        };
+        await store.AddTimeJobsAsync([finished], AbortToken);
+        var recurring = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(recurring, _Function, "* * * * *", NodeDeathPolicy.Retry, AbortToken);
+        var seeded = await fixture.ReadCronSchedulePositionAsync(recurring, AbortToken);
+
+        // Each call gets a scope of its own, and the assertion scope reports every call that joined, not only the first.
+        using (new AssertionScope())
+        {
+            await _ShouldStayOutsideAsync(() =>
+                store.PurgeFinishedJobsAsync(
+                    new FinishedJobPurgeRequest
+                    {
+                        SucceededRetention = TimeSpan.FromHours(1),
+                        MaxBatchSize = 10,
+                        MaxBatches = 1,
+                    },
+                    AbortToken
+                )
+            );
+            await _ShouldStayOutsideAsync(() =>
+                store.DeferStaleFingerprintDefinitionAsync(
+                    new CronFingerprintDeferRequest
+                    {
+                        CronJobId = recurring,
+                        ExpectedScheduleRevision = 0,
+                        ObservedReconciledThrough = seeded.ReconciledThrough,
+                        InitialDelay = TimeSpan.FromMinutes(1),
+                        MaximumDelay = TimeSpan.FromMinutes(5),
+                    },
+                    AbortToken
+                )
+            );
+            await _ShouldStayOutsideAsync(() =>
+                store.AdvanceCronScheduleAsync(
+                    new CronScheduleAdvance
+                    {
+                        CronJobId = recurring,
+                        ObservedReconciledThrough = seeded.ReconciledThrough,
+                        ObservedNextDueAt = seeded.NextDueAt,
+                        ExpectedScheduleRevision = 0,
+                        ReconciledThrough = seeded.NextDueAt,
+                        NextDueAt = seeded.NextDueAt.AddMinutes(1),
+                    },
+                    AbortToken
+                )
+            );
+            await _ShouldStayOutsideAsync(() => store.PurgeExpiredWorkflowsAsync(10, AbortToken));
+            await _ShouldStayOutsideAsync(() => store.SweepExpiredSignalKeysAsync(10, AbortToken));
+            await _ShouldStayOutsideAsync(() => store.DeleteExpiredIdempotencyReservationsAsync(AbortToken));
+        }
+
+        (await store.GetTimeJobByIdAsync(finished.Id, AbortToken)).Should().BeNull();
+        (await fixture.ReadCronSchedulePositionAsync(recurring, AbortToken))
+            .ReconciledThrough.Should()
+            .BeAfter(seeded.ReconciledThrough);
+    }
+
+    // The caller's own connection joins the scope first, so a store connection that joined too would make the commit a
+    // distributed one, which fails here on PostgreSQL and SQL Server. EF Core refuses an open scope on SQLite.
+    private async Task _ShouldStayOutsideAsync<TResult>(Func<Task<TResult>> call)
+    {
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var connection = fixture.CreateConnection();
+            await connection.OpenAsync(AbortToken);
+            await call();
+            scope.Complete();
+        };
+
+        await act.Should().NotThrowAsync();
     }
 }
