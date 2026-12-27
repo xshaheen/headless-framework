@@ -33,6 +33,8 @@ public sealed partial class RunAsyncClosureTests : TestBase
     [InlineData(typeof(UnitOfWorkFactoryEntityFrameworkExtensions))]
     [InlineData(typeof(DbContextReplayGuard))]
     [InlineData(typeof(EfUnitOfWorkExecutionStrategy))]
+    [InlineData(typeof(EfConflictReplayExecutionStrategy))]
+    [InlineData(typeof(ResiliencePipelineUnitOfWorkExecutionStrategy))]
     public void should_capture_nothing_on_the_way_to_the_block(Type type, params string[] allowed)
     {
         var capturing = _WithNestedTypes(type)

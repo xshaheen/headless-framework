@@ -25,7 +25,8 @@ More probes print exact allocations and counts:
   same entity row and audit row in one `SaveChanges`. Set `HEADLESS_BENCH_POSTGRES` to a PostgreSQL connection string
   to run it there instead of in-memory SQLite.
 - `--run-probe`: bytes per transaction of `RunAsync` without a database, on a `DbContext`, on a connection, and on a
-  connection of its own, next to the same transaction written by hand. It honors `HEADLESS_BENCH_POSTGRES` too.
+  connection of its own, next to the same transaction written by hand. It honors `HEADLESS_BENCH_POSTGRES` too, in a
+  database of its own that it drops at the end.
 - `--stamp-check` and `--audit-row-cost`: whether the stored concurrency stamp matches the entity after an update, and
   the cost per audit row of the tracked write next to one raw multi-row `INSERT` of the same rows.
 
