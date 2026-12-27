@@ -57,7 +57,7 @@ namespace Headless.Logging.Internal;
 /// </remarks>
 internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvider)
 {
-    private const int _MaxDepth = 8;
+    internal const int MaxDepth = 8;
 
     // A sequence is read this far and no further, so one log call never walks an unbounded or huge collection.
     internal const int MaxElements = 100;
@@ -93,6 +93,68 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         && value is not (Guid or DateTimeOffset or TimeSpan or DateOnly or TimeOnly);
 
     /// <summary>
+    /// Whether <paramref name="type"/> has a classification on itself, an unshown classified member, or any own member
+    /// that is classified or not statically safe. Decided once per type.
+    /// </summary>
+    internal static bool HasOwnMembersToCheck(Type type) => _GetShape(type).HasOwnMembersToCheck;
+
+    /// <summary>
+    /// Projects a pair-sequence state when the state type itself is classified, has an unshown classified member, or
+    /// holds a classified value in one of its own members. The sequence's elements are never read, because the named
+    /// pass handles them separately.
+    /// </summary>
+    public bool TryProjectOwnMembers(object? value, out string projection)
+    {
+        projection = null!;
+
+        if (value is null || !MayNeedProjection(value))
+        {
+            return false;
+        }
+
+        Walk? walk = null;
+
+        try
+        {
+            var shape = _GetShape(value.GetType());
+
+            if (!shape.HasOwnMembersToCheck)
+            {
+                return false;
+            }
+
+            walk = _cachedWalk ?? new Walk();
+            _cachedWalk = null;
+
+            if (!_NeedsOwnMembers(value, shape, walk))
+            {
+                return false;
+            }
+
+            _ProjectOwnMembers(value, shape, walk);
+            var builder = walk.Builder;
+            projection = builder.Length > _MaxChars ? builder.ToString(0, _MaxChars) + Truncated : builder.ToString();
+
+            return true;
+        }
+#pragma warning disable CA1031 // A log call is the boundary: a state whose members, redactor, or metadata throw is replaced, never rethrown into the caller.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            projection = RedactionFailure.Text(value, ex);
+
+            return true;
+        }
+        finally
+        {
+            if (walk is not null && walk.TryReset())
+            {
+                _cachedWalk = walk;
+            }
+        }
+    }
+
+    /// <summary>
     /// Returns the projected text when <paramref name="value"/> needs one; otherwise <see langword="false"/> and no
     /// allocation.
     /// </summary>
@@ -110,24 +172,26 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
             return false;
         }
 
-        // A safe type is decided before any walk state is allocated, so the common case stays allocation-free.
-        var shape = _GetShape(value.GetType());
-
-        // `{@Name}` asks for the members, which a type whose ToString prints only its name would otherwise lose.
-        var expand = captured && shape.ExpandsWhenCaptured;
-
-        if ((shape.Kind == ShapeKind.Safe && !expand) || (shape.Kind == ShapeKind.Exception && !captured))
-        {
-            return false;
-        }
-
-        // The thread's walk is taken out of its slot while in use: a getter or redactor that logs projects with a
-        // walk of its own instead of clearing this one halfway through.
-        var walk = _cachedWalk ?? new Walk();
-        _cachedWalk = null;
+        Walk? walk = null;
 
         try
         {
+            // A safe type is decided before any walk state is allocated, so the common case stays allocation-free.
+            var shape = _GetShape(value.GetType());
+
+            // `{@Name}` asks for the members, which a type whose ToString prints only its name would otherwise lose.
+            var expand = captured && shape.ExpandsWhenCaptured;
+
+            if ((shape.Kind == ShapeKind.Safe && !expand) || (shape.Kind == ShapeKind.Exception && !captured))
+            {
+                return false;
+            }
+
+            // The thread's walk is taken out of its slot while in use: a getter or redactor that logs projects with a
+            // walk of its own instead of clearing this one halfway through.
+            walk = _cachedWalk ?? new Walk();
+            _cachedWalk = null;
+
             if (!expand && !_Needs(value, captured, 0, walk, inProjection: false))
             {
                 return false;
@@ -151,10 +215,73 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         }
         finally
         {
-            if (walk.TryReset())
+            if (walk is not null && walk.TryReset())
             {
                 _cachedWalk = walk;
             }
+        }
+    }
+
+    private static bool _NeedsOwnMembers(object value, TypeShape shape, Walk walk)
+    {
+        if (shape.Kind == ShapeKind.TypeClassified || shape.AlwaysProject)
+        {
+            return true;
+        }
+
+        walk.Seen.Add(value);
+
+        foreach (var member in shape.Members)
+        {
+            if (member.Classifications is not null)
+            {
+                return true;
+            }
+
+            if (member.StaticallySafe)
+            {
+                continue;
+            }
+
+            if (!_TryGet(member, value, walk, out var nested))
+            {
+                return true;
+            }
+
+            if (nested is not null && _Needs(nested, captured: false, depth: 1, walk, inProjection: false))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void _ProjectOwnMembers(object value, TypeShape shape, Walk walk)
+    {
+        if (shape.Kind == ShapeKind.TypeClassified)
+        {
+            walk.Builder.Append(_RedactScalar(redactorProvider.GetRedactor(shape.TypeClassifications!), value));
+
+            return;
+        }
+
+        if (!shape.IsRecord)
+        {
+            walk.Builder.Append(value.GetType().ToString());
+
+            return;
+        }
+
+        walk.Projecting.Add(value);
+
+        try
+        {
+            _ProjectComposite(value, shape, captured: false, depth: 0, walk);
+        }
+        finally
+        {
+            walk.Projecting.Remove(value);
         }
     }
 
@@ -200,7 +327,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         }
 
         // Below the cap nothing is looked at, so a value its type does not prove safe may hold a classified member.
-        if (depth > _MaxDepth)
+        if (depth > MaxDepth)
         {
             return true;
         }
@@ -434,7 +561,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
         // Below the depth cap or past the budget a value is not walked: a classified type is still redacted whole, and
         // anything else prints as its type name, never through a ToString that could print a classified member.
-        if ((depth > _MaxDepth || walk.Exhausted) && kind != ShapeKind.TypeClassified)
+        if ((depth > MaxDepth || walk.Exhausted) && kind != ShapeKind.TypeClassified)
         {
             builder.Append(value.GetType().ToString());
 
@@ -644,7 +771,10 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 
         if (_ReadTypeClassifications(type) is { } typeClassifications)
         {
-            return new TypeShape(ShapeKind.TypeClassified, typeClassifications, [], IsRecord: false);
+            return new TypeShape(ShapeKind.TypeClassified, typeClassifications, [], IsRecord: false)
+            {
+                HasOwnMembersToCheck = true,
+            };
         }
 
         if (WalkLeaves.IsLeaf(type))
@@ -709,6 +839,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         {
             ExpandsWhenCaptured = expandsWhenCaptured,
             AlwaysProject = hasUnshownClassifiedMember,
+            HasOwnMembersToCheck = !allSafe,
         };
     }
 
@@ -743,7 +874,17 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         // Its elements are never read, so one of them could hold a classified member unnoticed.
         if (!isMaterialized && !elementsSafe && !isRecord)
         {
-            return TypeShape.Opaque;
+            return kept.Count == 0
+                ? TypeShape.Opaque
+                : new TypeShape(
+                    ShapeKind.Opaque,
+                    TypeClassifications: null,
+                    _InPrintOrder(kept, compileGetters: true),
+                    IsRecord: false
+                )
+                {
+                    HasOwnMembersToCheck = true,
+                };
         }
 
         return new TypeShape(
@@ -755,6 +896,7 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         {
             ElementsSafe = elementsSafe,
             IsMaterialized = isMaterialized,
+            HasOwnMembersToCheck = kept.Exists(static m => m.Classifications is not null || !m.StaticallySafe),
         };
     }
 
@@ -1169,6 +1311,15 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         && type.GetMethod(nameof(ToString), Type.EmptyTypes) is { } toString
         && toString.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false);
 
+    /// <summary>
+    /// Whether <paramref name="type"/> overrides <see cref="object.ToString"/> (neither <see cref="object"/>'s nor
+    /// <see cref="ValueType"/>'s default), decided once per type.
+    /// </summary>
+    internal static bool HasCustomToString(Type type) =>
+        _CustomToString.GetOrAdd(type, static t => !_PrintsOnlyItsName(t));
+
+    private static readonly ConcurrentDictionary<Type, bool> _CustomToString = new();
+
     // The ToString of object and ValueType prints the type name; any override is the type's own chosen text.
     private static bool _PrintsOnlyItsName(Type type) =>
         type.GetMethod(nameof(ToString), Type.EmptyTypes)?.DeclaringType is { } declaring
@@ -1333,6 +1484,12 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
         /// projection, it prints as its type name, or by its members when it is a record.
         /// </summary>
         public bool IsMaterialized { get; init; }
+
+        /// <summary>
+        /// The type itself is classified, has an unshown classified member, or declares an own member that is
+        /// classified or not statically safe.
+        /// </summary>
+        public bool HasOwnMembersToCheck { get; init; }
     }
 
     // The elements a collection gave, or the name of the exception its enumerator threw.
@@ -1485,14 +1642,16 @@ internal sealed class ClassifiedObjectProjection(IRedactorProvider redactorProvi
 }
 
 /// <summary>
-/// Whether a message state of type <typeparamref name="TState"/> can carry an object at all, decided once per type, so
-/// a state built from scalars only is never boxed to look.
+/// Whether a message state of type <typeparamref name="TState"/> can carry an object or own classified members,
+/// decided once per type, so ordinary struct states are never boxed to look.
 /// </summary>
 internal static class LogStateShape<TState>
 {
-    public static readonly bool MayCarryObjects = _Compute(typeof(TState));
+    public static readonly bool MayCarryObjects = _ComputeMayCarryObjects(typeof(TState));
 
-    private static bool _Compute(Type type)
+    public static readonly bool MayHaveOwnClassifiedMembers = _ComputeMayHaveOwnClassifiedMembers(typeof(TState));
+
+    private static bool _ComputeMayCarryObjects(Type type)
     {
         // A reference-type state is read without boxing, so it is always looked at.
         if (!type.IsValueType)
@@ -1500,7 +1659,37 @@ internal static class LogStateShape<TState>
             return true;
         }
 
-        // Microsoft's LoggerMessage.Define states are generic structs over the message's argument types.
-        return !type.IsGenericType || !type.GetGenericArguments().All(ClassifiedObjectProjection.IsStaticallySafe);
+        try
+        {
+            // Microsoft's LoggerMessage.Define states are generic structs over the message's argument types.
+            return !type.IsGenericType || !type.GetGenericArguments().All(ClassifiedObjectProjection.IsStaticallySafe);
+        }
+#pragma warning disable CA1031 // A type whose classification attribute throws fails closed so TryProject can contain it.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            return true;
+        }
+    }
+
+    private static bool _ComputeMayHaveOwnClassifiedMembers(Type type)
+    {
+        // Reference types are inspected by runtime type without boxing; value types decide once here so ordinary
+        // struct states (FormattedLogValues, LoggerMessage.Define structs) are never boxed for the question.
+        if (!type.IsValueType)
+        {
+            return true;
+        }
+
+        try
+        {
+            return ClassifiedObjectProjection.HasOwnMembersToCheck(type);
+        }
+#pragma warning disable CA1031 // A type whose classification attribute throws fails closed so TryProjectOwnMembers can contain it.
+        catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+        {
+            return true;
+        }
     }
 }

@@ -288,6 +288,48 @@ public sealed partial class SetupLoggingTests : TestBase
         sink.Entries[2].Properties.Should().NotContainKey("CausationTraceId");
     }
 
+    [Fact]
+    public void should_redact_dictionary_and_object_states_under_headless_logging()
+    {
+        // given: Microsoft's extended logger copies enumerable key-value pairs and puts non-list states in {OriginalFormat}
+        using var sink = new CapturingProvider();
+        using var host = _Build(sink, configure: static builder =>
+            builder.Services.AddHeadlessRedaction(static setup =>
+                setup.ClassifyProperty("Email", HeadlessDataClassifications.Private).MaskText(@"\b\d{14}\b")
+            )
+        );
+        var logger = _Logger(host);
+
+        // when
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Email"] = "alice@example.com",
+                ["Citizen"] = "29001011234567",
+            },
+            exception: null,
+            static (_, _) => "Updated"
+        );
+        logger.Log(
+            LogLevel.Information,
+            default,
+            new ClassifiedRecord("bob@example.com", "gold"),
+            exception: null,
+            static (s, _) => $"Loaded {s}"
+        );
+
+        // then: neither raw classified values nor raw pattern matches reach the sink
+        sink.Entries.Should().HaveCount(2);
+        sink.Entries[0].Properties["Email"].Should().Be(string.Empty);
+        sink.Entries[0].Properties["Citizen"].Should().Be("***");
+        sink.Entries[1].Message.Should().Be("Loaded ClassifiedRecord { Email = , Tier = gold }");
+        sink.Entries[1].Properties["{OriginalFormat}"].Should().Be("ClassifiedRecord { Email = , Tier = gold }");
+    }
+
+    private sealed record ClassifiedRecord([property: PrivateData] string Email, string Tier);
+
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Signup {Email}")]
     private static partial void LogSignup(ILogger logger, [PrivateData] string email);
 

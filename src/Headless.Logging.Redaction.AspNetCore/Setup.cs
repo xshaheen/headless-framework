@@ -124,14 +124,17 @@ public static class SetupLoggingRedactionAspNetCore
 
         /// <summary>
         /// Adds a processor that redacts every span when it ends: each tag whose name is classified with
-        /// <c>ClassifyProperty</c>, and the text of every string tag and the status description through the app's text
-        /// redactors.
+        /// <c>ClassifyProperty</c>, and the text of strings and <c>char[]</c> buffers (alone or inside a collection or
+        /// dictionary), collections with a custom <see cref="object.ToString"/>, and the status description through the
+        /// app's text redactors.
         /// </summary>
         /// <remarks>
         /// <para>
         /// The names and redactors are the ones <c>AddHeadlessRedaction(setup =&gt; setup.ClassifyProperty(…).MaskText(…))</c>
         /// registers; without them the processor does nothing. Every text redactor applies, whatever its log scope. A
-        /// classified name is redacted whatever its value's type; a text pattern applies to string values only.
+        /// classified name is redacted whatever its value's type; a text pattern applies to strings, <c>char[]</c>
+        /// buffers, collections with a custom <see cref="object.ToString"/>, and strings inside collections or
+        /// dictionaries, leaving numeric tags typed.
         /// </para>
         /// <para>
         /// <c>AddHeadless</c> adds this processor to the tracer it configures. A tracer you build yourself, such as a

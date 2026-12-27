@@ -97,11 +97,12 @@ public sealed class HeadlessRedactionSetupBuilder
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The name is matched ignoring case, in every log entry and scope. The value goes through the classification's
-    /// redactor, so it is erased, or becomes an HMAC pseudonym under <see cref="UseHmac(IConfigurationSection)"/>, exactly
-    /// as a <c>[PrivateData]</c> member would; a collection is redacted element by element. The rendered message carries
-    /// the redacted value in place of the raw one. The same name is redacted in enrichment values, span tags (on a tracer
-    /// with <c>AddHeadlessTextRedaction</c>), and is dropped from propagated baggage.
+    /// The name is matched ignoring case, in every log entry, scope, and <see cref="Exception.Data"/> entry (with a
+    /// string key) on a logged exception. The value goes through the classification's redactor, so it is erased, or
+    /// becomes an HMAC pseudonym under <see cref="UseHmac(IConfigurationSection)"/>, exactly as a <c>[PrivateData]</c>
+    /// member would; a collection is redacted element by element. The rendered message carries the redacted value in
+    /// place of the raw one. The same name is redacted in enrichment values, span tags (on a tracer with
+    /// <c>AddHeadlessTextRedaction</c>), and is dropped from propagated baggage.
     /// </para>
     /// <para>
     /// A value printed with a format that changes its text, such as <c>{Amount:N2}</c>, is redacted in the property but
@@ -125,12 +126,13 @@ public sealed class HeadlessRedactionSetupBuilder
 
     /// <summary>
     /// Masks every match of <paramref name="pattern"/> in the text of log entries: the rendered message, property
-    /// values, scope values, and the messages of a logged exception. For value shapes no classification reaches.
+    /// values, scope values and rendered scope text, and the messages and <see cref="Exception.Data"/> values of a
+    /// logged exception. For value shapes no classification reaches.
     /// </summary>
     /// <remarks>
     /// The pattern is compiled culture-invariant with a 200 ms match timeout. A timed-out match replaces the whole
-    /// text, so a slow match never lets the value through. A logged exception whose message, or an inner
-    /// exception's, matches reaches providers as a masked copy of the same type.
+    /// text, so a slow match never lets the value through. A logged exception whose message, <see cref="Exception.Data"/>
+    /// value, or inner exception matches reaches providers as a masked copy of the same type.
     /// </remarks>
     /// <param name="pattern">The shape to mask, for example <c>@"\b\d{14}\b"</c>.</param>
     /// <param name="replacement">The text that replaces each match.</param>
@@ -152,11 +154,12 @@ public sealed class HeadlessRedactionSetupBuilder
 
     /// <summary>
     /// Masks every match of <paramref name="pattern"/> in the text of log entries: the rendered message, property
-    /// values, scope values, and the messages of a logged exception. For value shapes no classification reaches.
+    /// values, scope values and rendered scope text, and the messages and <see cref="Exception.Data"/> values of a
+    /// logged exception. For value shapes no classification reaches.
     /// </summary>
     /// <remarks>
     /// Give the pattern a match timeout, because it runs on every scanned entry: a timed-out match replaces the whole
-    /// text. A logged exception whose message, or an inner exception's, matches reaches
+    /// text. A logged exception whose message, <see cref="Exception.Data"/> value, or inner exception matches reaches
     /// providers as a masked copy of the same type.
     /// </remarks>
     /// <param name="pattern">The shape to mask.</param>

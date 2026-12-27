@@ -6,6 +6,8 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
+using Microsoft.Extensions.Compliance.Classification;
 using Microsoft.Extensions.Compliance.Redaction;
 using Microsoft.Extensions.Logging;
 
@@ -37,7 +39,8 @@ internal sealed class RedactingLoggerFactory(
     IRedactorProvider? redactorProvider,
     ILogPathRedactor[] pathRedactors,
     LogTextRedactorRegistration[] textRedactors,
-    FrozenDictionary<string, Redactor> propertyRedactors
+    FrozenDictionary<string, Redactor> propertyRedactors,
+    bool hasLogBuffer
 ) : ILoggerFactory
 {
     /// <summary>The category ASP.NET Core's hosting layer opens the request scope and writes the request lines under.</summary>
@@ -67,7 +70,7 @@ internal sealed class RedactingLoggerFactory(
 
         if (applicable.Length > 0)
         {
-            logger = new TextScrubbingLogger(logger, applicable);
+            logger = new TextScrubbingLogger(logger, applicable, hasLogBuffer);
         }
 
         var hosting = string.Equals(categoryName, HostingDiagnosticsCategory, StringComparison.Ordinal);
@@ -81,7 +84,8 @@ internal sealed class RedactingLoggerFactory(
                 hosting ? pathRedactors : [],
                 hosting,
                 propertyRedactors,
-                _projection
+                _projection,
+                hasLogBuffer
             );
     }
 
@@ -95,7 +99,8 @@ internal sealed class RedactingLoggerFactory(
         ILogPathRedactor[] pathRedactors,
         bool redactsQuery,
         FrozenDictionary<string, Redactor> propertyRedactors,
-        ClassifiedObjectProjection? projection
+        ClassifiedObjectProjection? projection,
+        bool hasLogBuffer
     ) : ILogger
     {
         // The request scope names the path RequestPath; the request lines name it Path, beside a separate PathBase.
@@ -105,6 +110,8 @@ internal sealed class RedactingLoggerFactory(
 
         // Logging's own key for a message's template; its formatted states carry it after the hole values.
         private const string _OriginalFormatKey = "{OriginalFormat}";
+
+        private static readonly CompositeFormat _PlainHoleFormat = CompositeFormat.Parse("{0}");
 
         // `{@Name}` and `{$Name}` keep the sigil in the key, so a classified name is looked up without it; the span
         // lookup avoids a substring per value. The table ignores case, which supports it; the empty table may not.
@@ -116,24 +123,50 @@ internal sealed class RedactingLoggerFactory(
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull
         {
-            if (_TryRedactNamedScope(state, out var named))
-            {
-                return _TryRedactRequest(named, _ScopePathKey, query: false, out var namedPath)
-                    ? inner.BeginScope(namedPath)
-                    : inner.BeginScope(named);
-            }
+            var canRedact =
+                propertyRedactors.Count > 0
+                || (
+                    projection is not null
+                    && (LogStateShape<TState>.MayCarryObjects || LogStateShape<TState>.MayHaveOwnClassifiedMembers)
+                );
 
-            // An object passed as the scope itself is printed through ToString, so one with a classified member is
-            // replaced by its redacted form, the way a `{Value}` hole is.
-            if (
-                projection is not null
-                && LogStateShape<TState>.MayCarryObjects
-                && state
-                    is not (IEnumerable<KeyValuePair<string, object?>> or IEnumerable<KeyValuePair<string, string>>)
-                && projection.TryProject(state, captured: false, out var text)
-            )
+            if (canRedact)
             {
-                return inner.BeginScope(text);
+                if (LogStatePairs.TryRead(state, out var values))
+                {
+                    // Own classified members decide the scope whether a pair matched or not, because the state's own
+                    // ToString() could expose them.
+                    if (
+                        projection is not null
+                        && LogStateShape<TState>.MayHaveOwnClassifiedMembers
+                        && projection.TryProjectOwnMembers(state, out var ownProjected)
+                    )
+                    {
+                        return inner.BeginScope(ownProjected);
+                    }
+
+                    if (_MayNeedNamedPass(values) && _TryRedactNames(values, out var named))
+                    {
+                        var namedScope = new RedactedState(
+                            named,
+                            _TryRenderTemplate(named, out var rendered)
+                                ? rendered
+                                : _Rewrite(state.GetType(), RedactionFailure.RenderText(state), values, named)
+                        );
+
+                        return _TryRedactRequest(namedScope, _ScopePathKey, query: false, out var namedPath)
+                            ? inner.BeginScope(namedPath)
+                            : inner.BeginScope(namedScope);
+                    }
+                }
+                else if (
+                    projection is not null
+                    && LogStateShape<TState>.MayCarryObjects
+                    && projection.TryProject(state, captured: false, out var text)
+                )
+                {
+                    return inner.BeginScope(text);
+                }
             }
 
             return _TryRedactRequest(state, _ScopePathKey, query: false, out var redacted)
@@ -149,9 +182,14 @@ internal sealed class RedactingLoggerFactory(
             Func<TState, Exception?, string> formatter
         )
         {
+            // Without a log buffer, a level nobody listens to is dropped before any work. With a log buffer
+            // registered, disabled levels can be buffered and flushed later, so they run through full redaction.
+            if (!hasLogBuffer && !inner.IsEnabled(logLevel))
+            {
+                return;
+            }
+
             // Enrichers run inside the inner call and see only a collector; this lets one skip a key the entry has.
-            // Opened for every level: a level no provider enables can still be enriched and held by a log buffer,
-            // which delivers it on flush, so the inner logger decides and this call never drops an entry.
             using var entry = LoggedEntry.Enter(state);
             _Log(logLevel, eventId, state, exception, formatter);
         }
@@ -164,13 +202,14 @@ internal sealed class RedactingLoggerFactory(
             Func<TState, Exception?, string> formatter
         )
         {
-            // A level nobody listens to costs nothing: no copy, no boxing, no redactor call.
-            // Still pass through to inner.Log so a log buffer that holds disabled levels can capture it.
-            if (!inner.IsEnabled(logLevel))
+            if (exception is not null && (propertyRedactors.Count > 0 || projection is not null))
             {
-                inner.Log(logLevel, eventId, state, exception, formatter);
-
-                return;
+                exception = ExceptionMasker.Mask(
+                    exception,
+                    maskText: null,
+                    static (key, value, logger) => logger._RedactExceptionDataValue(key, value),
+                    this
+                );
             }
 
             if (
@@ -185,16 +224,74 @@ internal sealed class RedactingLoggerFactory(
             }
 
             if (
-                (propertyRedactors.Count > 0 || (projection is not null && LogStateShape<TState>.MayCarryObjects))
-                && state is IReadOnlyList<KeyValuePair<string, object?>> values
-                && _MayNeedNamedPass(values)
-                && _TryRedactNames(values, out var named)
+                propertyRedactors.Count > 0
+                || (
+                    projection is not null
+                    && (LogStateShape<TState>.MayCarryObjects || LogStateShape<TState>.MayHaveOwnClassifiedMembers)
+                )
             )
             {
-                var message = _RenderNamed(state, exception, formatter, values, named);
-                _LogNamed(logLevel, eventId, named, message, exception);
+                if (LogStatePairs.TryRead(state, out var values))
+                {
+                    KeyValuePair<string, object?>[]? named = null;
+                    var pairsRedacted = _MayNeedNamedPass(values) && _TryRedactNames(values, out named);
 
-                return;
+                    // Own classified members decide the state whether a pair matched or not, keeping the message free
+                    // of both the state's ToString() text and any redacted pair values.
+                    if (
+                        projection is not null
+                        && state is not null
+                        && LogStateShape<TState>.MayHaveOwnClassifiedMembers
+                        && projection.TryProjectOwnMembers(state, out var ownProjected)
+                    )
+                    {
+                        string message;
+
+                        if (pairsRedacted && _TryRenderTemplate(named!, out var rendered))
+                        {
+                            message = rendered;
+                        }
+                        else
+                        {
+                            message = _ReplaceStateText(
+                                state,
+                                ownProjected,
+                                RedactionFailure.Render(state, exception, formatter)
+                            );
+
+                            if (pairsRedacted)
+                            {
+                                message = _Rewrite(state.GetType(), message, values, named!);
+                            }
+                        }
+
+                        // Hand on the projected text as the state so providers never receive the raw classified object.
+#pragma warning disable CA1873 // False positive: Log checks inner.IsEnabled unless a log buffer is registered.
+                        inner.Log(logLevel, eventId, ownProjected, exception, (_, _) => message);
+#pragma warning restore CA1873
+
+                        return;
+                    }
+
+                    if (pairsRedacted)
+                    {
+                        var message = _RenderNamed(state, exception, formatter, values, named!);
+                        _LogNamed(logLevel, eventId, named!, message, exception);
+
+                        return;
+                    }
+                }
+                else if (
+                    projection is not null
+                    && state is not null
+                    && LogStateShape<TState>.MayCarryObjects
+                    && projection.TryProject(state, captured: false, out var projected)
+                )
+                {
+                    _LogProjectedState(logLevel, eventId, state, projected, exception, formatter);
+
+                    return;
+                }
             }
 
             if (_TryRedactRequest(state, _LinePathKey, redactsQuery, out var redacted))
@@ -202,7 +299,7 @@ internal sealed class RedactingLoggerFactory(
                 // The message is rendered from the original state once, then rewritten, so the line keeps whatever
                 // shape the hosting layer gives it; the state's own values carry the redacted path and query for
                 // structured sinks.
-                var message = redacted.Rewrite(formatter(state, exception));
+                var message = redacted.Rewrite(RedactionFailure.Render(state, exception, formatter));
 
                 inner.Log(logLevel, eventId, redacted, exception, (_, _) => message);
 
@@ -271,7 +368,7 @@ internal sealed class RedactingLoggerFactory(
                 if (_TryRedactNamed(values[i], out var namedValue))
                 {
                     values[i] = namedValue;
-                    state.TagArray[i] = namedValue;
+                    state.TagArray[i] = new(namedValue.Key, _ForGeneratedFormatter(namedValue.Value));
                 }
             }
 
@@ -280,20 +377,54 @@ internal sealed class RedactingLoggerFactory(
                 var tag = state.ClassifiedTagArray[i];
                 var redactedValue = tag.Value is null
                     ? null
-                    : provider.GetRedactor(tag.Classifications).Redact(tag.Value);
+                    : _RedactClassifiedTag(provider, tag.Classifications, tag.Value);
 
                 // The generated formatter renders a classified parameter from RedactedTagArray, the slot Microsoft's
                 // own redacting logger fills; filling it here makes the rendered text carry the redacted value too.
-                state.RedactedTagArray[i] = new(tag.Name, redactedValue);
+                state.RedactedTagArray[i] = new(tag.Name, _ForGeneratedText(redactedValue));
                 values[state.TagsCount + i] = new(tag.Name, redactedValue);
             }
 
-            var message = formatter((TState)(object)state, exception);
+            var message = RedactionFailure.Render((TState)(object)state, exception, formatter);
 
-#pragma warning disable CA1873 // False positive: Log checks inner.IsEnabled before calling this method.
+#pragma warning disable CA1873 // False positive: Log checks inner.IsEnabled unless a log buffer is registered.
             inner.Log(logLevel, eventId, new RedactedState(values, message), exception, static (s, _) => s.ToString());
 #pragma warning restore CA1873
         }
+
+        private static object _RedactClassifiedTag(
+            IRedactorProvider provider,
+            DataClassificationSet classifications,
+            object value
+        )
+        {
+            Redactor redactor;
+
+            try
+            {
+                redactor = provider.GetRedactor(classifications);
+            }
+#pragma warning disable CA1031 // A custom IRedactorProvider can throw: contain it so the log call never fails or leaks the value.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                return RedactionFailure.Text(value, ex);
+            }
+
+            return LogPropertyRedactors.Redact(redactor, value);
+        }
+
+        private static object? _ForGeneratedFormatter(object? value) =>
+            value is string[] items ? string.Join(", ", items) : value;
+
+        private static string? _ForGeneratedText(object? value) =>
+            value switch
+            {
+                null => null,
+                string text => text,
+                string[] items => string.Join(", ", items),
+                _ => value.ToString(),
+            };
 
         private void _LogNamed(
             LogLevel logLevel,
@@ -314,45 +445,40 @@ internal sealed class RedactingLoggerFactory(
                 return;
             }
 
-#pragma warning disable CA1873 // False positive: the caller checked inner.IsEnabled before calling this method.
+#pragma warning disable CA1873 // False positive: Log checks inner.IsEnabled unless a log buffer is registered.
             inner.Log(logLevel, eventId, named, exception, static (s, _) => s.ToString());
 #pragma warning restore CA1873
         }
 
-        private bool _TryRedactNamedScope<TState>(TState state, [NotNullWhen(true)] out RedactedState? redacted)
+        private void _LogProjectedState<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            string projected,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
         {
-            redacted = null;
+            var message = _ReplaceStateText(state, projected, RedactionFailure.Render(state, exception, formatter));
 
-            if (propertyRedactors.Count == 0 && (projection is null || !LogStateShape<TState>.MayCarryObjects))
+            // Hand on the projected text as the state so providers never receive the raw classified object.
+#pragma warning disable CA1873 // False positive: Log checks inner.IsEnabled unless a log buffer is registered.
+            inner.Log(logLevel, eventId, projected, exception, (_, _) => message);
+#pragma warning restore CA1873
+        }
+
+        private static string _ReplaceStateText<TState>(TState state, string projected, string message)
+        {
+            if (
+                RedactionFailure.TryRenderText(state, out var rawText)
+                && rawText.Length > 0
+                && !string.Equals(rawText, projected, StringComparison.Ordinal)
+            )
             {
-                return false;
+                message = message.Replace(rawText, projected, StringComparison.Ordinal);
             }
 
-            IReadOnlyList<KeyValuePair<string, object?>>? values = state switch
-            {
-                IReadOnlyList<KeyValuePair<string, object?>> list => list,
-                IEnumerable<KeyValuePair<string, object?>> pairs => [.. pairs],
-                // KeyValuePair is a struct, so a string-valued dictionary is not covariant with the object-valued case.
-                IEnumerable<KeyValuePair<string, string>> pairs =>
-                [
-                    .. pairs.Select(static pair => new KeyValuePair<string, object?>(pair.Key, pair.Value)),
-                ],
-                _ => null,
-            };
-
-            if (values is null || !_TryRedactNames(values, out var named))
-            {
-                return false;
-            }
-
-            redacted = new RedactedState(
-                named,
-                _TryRenderTemplate(named, out var rendered)
-                    ? rendered
-                    : _Rewrite(state?.ToString() ?? string.Empty, values, named)
-            );
-
-            return true;
+            return message;
         }
 
         // Copies the values only once a name matches; returns false, and no copy, when none did.
@@ -413,6 +539,23 @@ internal sealed class RedactingLoggerFactory(
             return true;
         }
 
+        private object? _RedactExceptionDataValue(object key, object? value)
+        {
+            if (value is null)
+            {
+                return null;
+            }
+
+            if (key is string name)
+            {
+                return _TryRedactNamed(new(name, value), out var named) ? named.Value : value;
+            }
+
+            return projection is not null && projection.TryProject(value, captured: false, out var projected)
+                ? projected
+                : value;
+        }
+
         private bool _TryGetPropertyRedactor(string key, [NotNullWhen(true)] out Redactor? redactor)
         {
             if (key.Length > 1 && key[0] is '@' or '$')
@@ -440,14 +583,22 @@ internal sealed class RedactingLoggerFactory(
             // one, so the redacted copy goes there; the generator clears the state once Log returns.
             if (state is LoggerMessageState generated && generated.ClassifiedTagsCount == 0)
             {
-                Array.Copy(named, generated.TagArray, generated.TagsCount);
+                for (var i = 0; i < generated.TagsCount; i++)
+                {
+                    generated.TagArray[i] = new(named[i].Key, _ForGeneratedFormatter(named[i].Value));
+                }
 
-                return formatter(state, exception);
+                return RedactionFailure.Render(state, exception, formatter);
             }
 
             return _TryRenderTemplate(named, out var rendered)
                 ? rendered
-                : _Rewrite(formatter(state, exception), values, named);
+                : _Rewrite(
+                    state?.GetType() ?? typeof(TState),
+                    RedactionFailure.Render(state, exception, formatter),
+                    values,
+                    named
+                );
         }
 
         // Logging's formatted states list the hole values in template order, then the template under
@@ -493,7 +644,7 @@ internal sealed class RedactingLoggerFactory(
                 args[h] = values[h].Value switch
                 {
                     null => LogPropertyRedactors.NullText,
-                    IEnumerable items and not string => _RenderLikeLogging(items),
+                    IEnumerable items and not string => _RenderEnumerableContained(items),
                     var value => value,
                 };
             }
@@ -508,6 +659,80 @@ internal sealed class RedactingLoggerFactory(
             {
                 // A format the value's own formatter rejects: the raw rendering, rewritten, is the best left.
                 return false;
+            }
+#pragma warning disable CA1031 // A log call is the boundary: a throwing hole becomes its placeholder so the rest of the message stays readable.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                if (!_ReplaceThrowingArgs(parsed, args))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    rendered = string.Format(CultureInfo.InvariantCulture, parsed.Format, (ReadOnlySpan<object?>)args);
+
+                    return true;
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+#pragma warning disable CA1031 // Fall back cleanly if re-rendering still fails with a contained exception.
+                catch (Exception retryEx) when (RedactionFailure.IsContained(retryEx))
+#pragma warning restore CA1031
+                {
+                    return false;
+                }
+            }
+        }
+
+        private static bool _ReplaceThrowingArgs(LogTemplate parsed, Span<object?> args)
+        {
+            var replaced = false;
+
+            for (var h = 0; h < args.Length; h++)
+            {
+                if (args[h] is not { } value || value is string)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var spec = parsed.HoleSpecs[h];
+                    _ = spec is null
+                        ? string.Format(CultureInfo.InvariantCulture, _PlainHoleFormat, value)
+                        : string.Format(CultureInfo.InvariantCulture, "{0" + spec + "}", value);
+                }
+                catch (FormatException)
+                {
+                    // Keep the FormatException fallback path for invalid format specifiers.
+                }
+#pragma warning disable CA1031 // Replace only the throwing hole with its placeholder.
+                catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+                {
+                    args[h] = RedactionFailure.Text(value, ex);
+                    replaced = true;
+                }
+            }
+
+            return replaced;
+        }
+
+        private static string _RenderEnumerableContained(IEnumerable items)
+        {
+            try
+            {
+                return _RenderLikeLogging(items);
+            }
+#pragma warning disable CA1031 // A throwing enumerator or element costs only its own hole.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                return RedactionFailure.Text(items, ex);
             }
         }
 
@@ -537,6 +762,7 @@ internal sealed class RedactingLoggerFactory(
         // replaced, the way a credential path is: logging renders a hole with the invariant culture, which is the text
         // replaced here. Only a redacted value is a string or a string array that differs from the raw text.
         private static string _Rewrite(
+            Type stateType,
             string message,
             IReadOnlyList<KeyValuePair<string, object?>> values,
             KeyValuePair<string, object?>[] named
@@ -544,6 +770,11 @@ internal sealed class RedactingLoggerFactory(
         {
             for (var i = 0; i < named.Length; i++)
             {
+                if (ReferenceEquals(named[i].Value, values[i].Value))
+                {
+                    continue;
+                }
+
                 var replacement = named[i].Value switch
                 {
                     string redacted => redacted,
@@ -556,7 +787,15 @@ internal sealed class RedactingLoggerFactory(
                     continue;
                 }
 
-                var text = raw as string ?? _RenderLikeLogging(raw);
+                if (!_TryRenderRawText(raw, out var text, out var unreadSequence))
+                {
+                    if (unreadSequence && !string.Equals(message, stateType.ToString(), StringComparison.Ordinal))
+                    {
+                        return RedactionFailure.UnreadSequence(stateType);
+                    }
+
+                    continue;
+                }
 
                 // An empty raw text has nothing to find in the message, and string.Replace rejects it.
                 if (text.Length > 0 && !string.Equals(text, replacement, StringComparison.Ordinal))
@@ -566,6 +805,41 @@ internal sealed class RedactingLoggerFactory(
             }
 
             return message;
+        }
+
+        private static bool _TryRenderRawText(object raw, [NotNullWhen(true)] out string? text, out bool unreadSequence)
+        {
+            unreadSequence = false;
+
+            if (raw is string rawString)
+            {
+                text = rawString;
+
+                return true;
+            }
+
+            if (raw is IEnumerable && !ClassifiedObjectProjection.IsMaterialized(raw.GetType()))
+            {
+                text = null;
+                unreadSequence = true;
+
+                return false;
+            }
+
+            try
+            {
+                text = _RenderLikeLogging(raw);
+
+                return true;
+            }
+#pragma warning disable CA1031 // A raw value whose text throws could not have been printed by the formatter either.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                text = null;
+
+                return false;
+            }
         }
 
         // The request lines carry the path a path redactor recognizes and the raw query, whose values are as likely to
@@ -600,14 +874,9 @@ internal sealed class RedactingLoggerFactory(
 
                 if (raw[0] == '/' && string.Equals(key, pathKey, StringComparison.Ordinal))
                 {
-                    foreach (var pathRedactor in pathRedactors)
+                    if (ILogPathRedactor.TryRedactAny(pathRedactors, raw, out var path))
                     {
-                        if (pathRedactor.TryRedact(raw, out var path))
-                        {
-                            (changes ??= []).Add((i, raw, path));
-
-                            break;
-                        }
+                        (changes ??= []).Add((i, raw, path));
                     }
                 }
                 else if (
@@ -629,7 +898,7 @@ internal sealed class RedactingLoggerFactory(
                 return false;
             }
 
-            redacted = new RequestRedactedState(values, changes, state.ToString());
+            redacted = new RequestRedactedState(values, changes, RedactionFailure.RenderText(state));
 
             return true;
         }
