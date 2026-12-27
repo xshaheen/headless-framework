@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Fencing;
@@ -356,8 +355,8 @@ internal static class JobsClaimedWrite
 
     /// <summary>
     /// Slides the lease of a running row forward by <paramref name="duration"/> from the database clock, in one
-    /// statement that commits on its own, and optionally reads <see cref="TimeJobEntity{TTicker}.CancelRequested"/>
-    /// from the updated row.
+    /// statement that <see cref="JobsLeaseStatement"/> commits, and optionally reads
+    /// <see cref="TimeJobEntity{TTicker}.CancelRequested"/> from the updated row.
     /// </summary>
     /// <remarks>
     /// Every running job renews on each cadence, so the renewal is a single fenced <c>UPDATE</c> rather than a probe
@@ -531,56 +530,43 @@ internal static class JobsClaimedWrite
                 $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
         }
 
-        var connection = JobsLeaseRows.Connection(context);
-        var openedHere = connection.State != ConnectionState.Open;
+        return await JobsLeaseStatement
+            .ExecuteAsync(
+                context,
+                dialect,
+                sql,
+                command =>
+                {
+                    // Only the bindings: a renewal writes the expiry alone, so it does not stamp the change marker and
+                    // a running job does not read as changed on every tick.
+                    set.ToWrite().Bind?.Invoke(command);
+                    dialect.AddDuration(command, _RenewDurationParameter, duration);
+                },
+                async (reader, ct) =>
+                {
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        return JobLeaseRenewalResult.Lost;
+                    }
 
-        if (openedHere)
-        {
-            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+                    if (!readCancellation)
+                    {
+                        return JobLeaseRenewalResult.Active;
+                    }
 
-        try
-        {
-            await using var command = connection.CreateCommand();
-            command.Transaction = JobsLeaseRows.Transaction(context);
-#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
-            command.CommandText = dialect.Render(new SqlClockedStatement(sql));
-#pragma warning restore CA2100
-            // Only the bindings: a renewal writes the expiry alone, so it does not stamp the change marker and a
-            // running job does not read as changed on every tick.
-            set.ToWrite().Bind?.Invoke(command);
-            dialect.AddDuration(command, _RenewDurationParameter, duration);
+                    var cancellationRequested = reader.GetBoolean(0);
+                    var deadlineState = readDeadline ? reader.GetInt32(1) : 0;
 
-            await using var reader = await SqlCancellation
-                .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
-
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                return JobLeaseRenewalResult.Lost;
-            }
-
-            if (!readCancellation)
-            {
-                return JobLeaseRenewalResult.Active;
-            }
-
-            var cancellationRequested = reader.GetBoolean(0);
-            var deadlineState = readDeadline ? reader.GetInt32(1) : 0;
-            return new JobLeaseRenewalResult(
-                Renewed: true,
-                CancellationRequested: cancellationRequested,
-                DeadlineExpired: deadlineState == 2,
-                HasWorkflowDeadline: deadlineState > 0
-            );
-        }
-        finally
-        {
-            if (openedHere)
-            {
-                await context.Database.CloseConnectionAsync().ConfigureAwait(false);
-            }
-        }
+                    return new JobLeaseRenewalResult(
+                        Renewed: true,
+                        CancellationRequested: cancellationRequested,
+                        DeadlineExpired: deadlineState == 2,
+                        HasWorkflowDeadline: deadlineState > 0
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>Writes <paramref name="set"/> on <paramref name="row"/> while its generation is current and it is running, keeping the lease.</summary>

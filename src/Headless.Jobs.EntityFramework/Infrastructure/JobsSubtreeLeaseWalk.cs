@@ -260,25 +260,27 @@ internal static class JobsSubtreeLeaseWalk
                     ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
                     : $"UPDATE job SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} FROM {columns.Table} AS job {byParent} WHERE {where};";
 
-                await using var command = connection.CreateCommand();
-                command.Transaction = JobsLeaseRows.Transaction(context);
-#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
-                command.CommandText = dialect.Render(new SqlClockedStatement(sql));
-#pragma warning restore CA2100
-                // Only the bindings: the slide writes the expiry alone, so it does not stamp the change marker.
-                set.ToWrite().Bind?.Invoke(command);
+                frontier = await JobsLeaseStatement
+                    .ExecuteAsync(
+                        context,
+                        dialect,
+                        sql,
+                        // Only the bindings: the slide writes the expiry alone, so it does not stamp the change marker.
+                        command => set.ToWrite().Bind?.Invoke(command),
+                        static async (reader, ct) =>
+                        {
+                            var slid = new List<Guid>();
 
-                var slid = new List<Guid>();
-                await using var reader = await SqlCancellation
-                    .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+                            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                            {
+                                slid.Add(await reader.GetFieldValueAsync<Guid>(0, ct).ConfigureAwait(false));
+                            }
+
+                            return slid;
+                        },
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    slid.Add(await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false));
-                }
-
-                frontier = slid;
             }
         }
         finally

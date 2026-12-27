@@ -4126,9 +4126,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return ([], []);
         }
 
-        // LEASE-DEADLINE WRITE — stays AUTOCOMMIT, so the database clock that stamps the expiry is the statement's,
+        // LEASE-DEADLINE WRITE — commits ON ITS OWN, so the database clock that stamps the expiry is the statement's,
         // not a surrounding transaction's start. Each candidate binds its id and version token, so the grant runs in
-        // chunks that stay under SQL Server's 2100 parameters per request; each chunk is its own autocommit grant.
+        // chunks that stay under SQL Server's 2100 parameters per request, and each chunk commits on its own.
         var granted = await GrantImmediateClaimAsync(
                 candidates,
                 chunk =>
