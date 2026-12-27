@@ -14,4 +14,7 @@
     <ProjectReference Include="..\Headless.Jobs.EntityFramework.Tests.Harness\Headless.Jobs.EntityFramework.Tests.Harness.csproj" />
     <ProjectReference Include="..\Headless.Sql.Tests.Harness\Headless.Sql.Tests.Harness.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\SqliteFileBeingRead.cs" Link="SqliteFileBeingRead.cs" />
+  </ItemGroup>
 </Project>

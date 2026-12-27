@@ -77,7 +77,7 @@ If you previously omitted the claim call, add the portable call to keep the same
 
 Create the Jobs tables from the EF model before you start workers or schedule anything. Jobs never creates or alters the schema at run time.
 
-On SQLite, also run `PRAGMA journal_mode=WAL;` once on the database file. In WAL mode, a call that stores a job waits only for other writers. Without it, the call also waits for every read in progress on the file, so every call you make inside an `await foreach` over a query on that file fails. When a wait exceeds the connection's `Default Timeout` (30 seconds), the call throws `SqliteException` and stores nothing. See [sql.md](../sql.md#sqlite-in-the-kit) for the trade-offs of WAL mode.
+On SQLite, also run `PRAGMA journal_mode=WAL;` once on the database file. In WAL mode, a call that stores a job waits only for other writers. Without it, the call also waits for every read in progress on the file, so every call you make inside an `await foreach` over a query on that file fails. When a wait exceeds the connection's `Default Timeout` (30 seconds), the call throws `SqliteException` and stores nothing. The scheduler waits the same way to claim a due job, to confirm the claim before the job starts, and to renew the lease of a running job. A read that outlasts the timeout, or `LeaseRenewalInterval` when that is shorter, keeps a claimed job from starting until its lease expires (`LeaseDuration`, 5 minutes by default). See [sql.md](../sql.md#sqlite-in-the-kit) for the trade-offs of WAL mode.
 
 **Verify:** the `jobs-storage-{DbContext full name}` readiness check is `Healthy` (it runs `Database.CanConnectAsync` and writes nothing). Without a coordination provider, startup throws:
 

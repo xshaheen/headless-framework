@@ -2862,8 +2862,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return [];
         }
 
-        // LEASE-DEADLINE WRITE — autocommit, so the expiry is the statement's database clock. Each candidate binds its
-        // id and version token, so the grant runs in chunks that stay under SQL Server's 2100 parameters per request.
+        // LEASE-DEADLINE WRITE — commits on its own, so the expiry is the statement's database clock. Each candidate
+        // binds its id and version token, so the grant runs in chunks that stay under SQL Server's 2100 parameters per
+        // request.
         return await GrantImmediateClaimAsync(
                 candidates,
                 chunk =>

@@ -253,8 +253,9 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     // descendant is a boundary — not descended into, claimed independently.
     private readonly int _maxChainDepth = optionsBuilder.MaxChainDepth;
 
-    // The CAS claim leases in autocommit statements so PostgreSQL's transaction-start now() never shortens a lease, and a
-    // cluster limit needs its lock and count in the same transaction as the lease. It refuses instead of overshooting.
+    // Each lease statement of the CAS claim commits on its own, so PostgreSQL's transaction-start now() never shortens a
+    // lease, and a cluster limit needs its lock and count in the same transaction as the lease. It refuses instead of
+    // overshooting.
     private readonly JobsClusterConcurrency _clusterConcurrency = clusterConcurrency ?? JobsClusterConcurrency.None;
 
     // Test seam: when set, invoked once between the root claim and the first descendant lease so a test can
@@ -576,7 +577,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         var scheduledAt = cronJobOccurrences.Key;
 
         // The definition fences, the occurrence inserts, and the reuse pairing commit together, inside the context's
-        // execution strategy so a retrying strategy replays the whole wave; the lease stamp below stays autocommit.
+        // execution strategy so a retrying strategy replays the whole wave; the lease stamp below commits on its own.
         // Lost rows are counted per attempt and reported once the wave commits, so a replayed attempt is not counted twice.
         var (claimResults, claimableOccurrenceIds, lostCount) = await JobsStoreTransaction
             .ExecuteAsync<
@@ -745,8 +746,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .ConfigureAwait(false);
         var context = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
 
-        // LEASE-DEADLINE WRITE — autocommit, outside the wave's transaction, so the expiry is the statement's database
-        // clock and not a transaction start. Only the rows this grant takes are returned.
+        // LEASE-DEADLINE WRITE — commits on its own, outside the wave's transaction, so the expiry is the statement's
+        // database clock and not a transaction start. Only the rows this grant takes are returned.
         Dictionary<Guid, JobsGrantedRow> grants = [];
 
         if (claimableOccurrenceIds.Count > 0)
@@ -833,7 +834,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // BOTH claimed the same root (reproduced by concurrent_cas_claims_of_one_row_have_exactly_one_winner). Inline
         // quals are re-checked against the winner's committed row version, so the loser matches nothing.
         //
-        // The root grant runs in AUTOCOMMIT: inside a transaction PostgreSQL's now() freezes at transaction start and
+        // The root grant commits ON ITS OWN: inside a transaction PostgreSQL's now() freezes at transaction start and
         // silently shortens the lease. Each descendant then copies the root's stored deadline, so the whole tree
         // expires together.
         //
