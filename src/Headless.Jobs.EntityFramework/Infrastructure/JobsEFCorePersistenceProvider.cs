@@ -522,10 +522,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     /// transaction. Without one the save runs once and needs no extra round trips to begin and commit. A replay inserts
     /// the caller's own instances again, so it first gives them back the values the caller passed.
     /// <para>
-    /// SQLite always gets the transaction too. Outside one, a save of one row commits while EF closes its reader. Unless
-    /// the file is in WAL mode, that commit fails at once when another connection reads the file, and
-    /// <c>Microsoft.Data.Sqlite</c> 11.0.0 and 11.0.1 hide the failure: the caller would get the id of a job that was
-    /// never stored. The commit of a transaction waits for the read to end.
+    /// SQLite always gets the transaction too. Outside one, SQLite commits a save of one row when EF finishes reading
+    /// its result. Unless the file is in WAL mode, that commit fails at once when another connection reads the file.
+    /// <c>Microsoft.Data.Sqlite</c> 11.0 before 11.0.3 can hide the failure, and the caller would get the id of a job
+    /// that was never stored. The commit of a transaction waits for the read to end.
     /// </para>
     /// </remarks>
     private async Task<TResult> _InsertAsync<TResult>(

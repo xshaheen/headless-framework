@@ -33,7 +33,8 @@ public sealed class SqliteScheduleDuringReadTests(SqliteJobsCoordinationFixture 
         command.Transaction = read;
         command.CommandText = "SELECT COUNT(*) FROM \"TimeJobs\"";
         await command.ExecuteScalarAsync(AbortToken);
-        // The commit would wait for the read. Ending the read right before it keeps the test from waiting too.
+        // The commit would wait for the read. Ending the read right before it keeps the test from waiting too. The host
+        // runs no background services, so the next commit is the one that stores the job.
         beforeCommit.Action = () => read.RollbackAsync(AbortToken);
 
         // when
