@@ -264,8 +264,8 @@ internal sealed class RedisConnectionPool : IRedisConnectionPool, IDisposable, I
 
     private sealed class ConnectionSlot
     {
-        public Task<RedisConnection>? InFlightTask;
-        public RedisConnection? Connection;
+        public Task<RedisConnection>? InFlightTask { get; set; }
+        public RedisConnection? Connection { get; set; }
     }
 
 #pragma warning disable MA0055 // Dispose methods should call SuppressFinalize

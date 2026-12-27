@@ -265,7 +265,9 @@ public sealed class RedisConnectionPoolTests : TestBase
                     return failFirst.Task;
                 }
 
+#pragma warning disable CA2025 // False positive: the pool awaits the completed factory task before owning and disposing the multiplexer.
                 return Task.FromResult(secondMux);
+#pragma warning restore CA2025
             }
         );
 
@@ -297,6 +299,15 @@ public sealed class RedisConnectionPoolTests : TestBase
         );
         var lateMux = Substitute.For<IConnectionMultiplexer>();
         lateMux.IsConnected.Returns(true);
+        var lateMuxDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lateMux.When(static m => m.Dispose()).Do(_ => lateMuxDisposed.TrySetResult());
+        lateMux
+            .DisposeAsync()
+            .Returns(_ =>
+            {
+                lateMuxDisposed.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
 
         var options = Options.Create(
             new RedisMessagingOptions
@@ -319,7 +330,7 @@ public sealed class RedisConnectionPoolTests : TestBase
         completeConnect.SetResult(lateMux);
 
         await FluentActions.Awaiting(() => connectTask).Should().ThrowAsync<ObjectDisposedException>();
-        lateMux.Received(1).Dispose();
+        await lateMuxDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
     }
 
     [Fact]

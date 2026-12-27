@@ -798,8 +798,7 @@ public sealed class RedisStreamManagerTests : TestBase
 
         // then: StreamEntry.Null is dropped from the yielded entries
         var entries = enumerator.Current.Should().ContainSingle().Which.Entries;
-        entries.Should().HaveCount(1);
-        entries[0].Id.Should().Be("2-0");
+        entries.Should().ContainSingle().Which.Id.Should().Be("2-0");
     }
 
     // -------------------------------------------------------------------------

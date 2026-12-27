@@ -171,7 +171,7 @@ internal sealed class RedisStreamWake : IAsyncDisposable
         var all = Task.WhenAll(tasks);
         try
         {
-            await all.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await all.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System).ConfigureAwait(false);
         }
 #pragma warning disable ERP022 // Best-effort cleanup: the pool may already be disposed at shutdown, and a handler left on a dropped connection is gone with it.
         catch

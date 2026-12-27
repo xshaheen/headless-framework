@@ -674,10 +674,14 @@ public sealed class ConnectionChannelPoolTests : TestBase
                         });
                 }
 
+#pragma warning disable CA2025 // False positive: the pool awaits the completed task before it owns and disposes the channel.
                 return Task.FromResult(channel);
+#pragma warning restore CA2025
             });
 
+#pragma warning disable CA2025 // False positive: the pool awaits the completed factory task before it owns and disposes the connection.
         await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+#pragma warning restore CA2025
 
         using var cts = new CancellationTokenSource();
         var first = pool.EnsureQueueForPublishAsync("orders", cts.Token);
@@ -707,7 +711,9 @@ public sealed class ConnectionChannelPoolTests : TestBase
             .Returns<Task>(_ => Task.FromException(new TimeoutException("exchange check timed out")));
         connection.CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>()).Returns(channel);
 
+#pragma warning disable CA2025 // False positive: the pool awaits the completed factory task before it owns and disposes the connection.
         await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+#pragma warning restore CA2025
         var sut = (IConnectionChannelPool)pool;
 
         await sut.Invoking(p => p.Rent(AbortToken)).Should().ThrowAsync<TimeoutException>();
@@ -729,7 +735,9 @@ public sealed class ConnectionChannelPoolTests : TestBase
             .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
             .Returns(freshChannel);
 
+#pragma warning disable CA2025 // False positive: the pool awaits the completed factory task before it owns and disposes the connection.
         await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ => Task.FromResult(connection));
+#pragma warning restore CA2025
         var sut = (IConnectionChannelPool)pool;
 
         pool.Return(closedChannel).Should().BeTrue();

@@ -539,11 +539,11 @@ internal sealed class RedisStreamManager(
             Exception? firstFailure = null;
             List<RedisStreamMessages> streams = [];
 
-            foreach (var slot in slotResults)
+            foreach (var (slotFailure, slotStreams) in slotResults)
             {
-                firstFailure ??= slot.Failure;
+                firstFailure ??= slotFailure;
 
-                foreach (var stream in slot.Streams)
+                foreach (var stream in slotStreams)
                 {
                     streams.Add(new RedisStreamMessages(stream.Key, stream.Entries));
                 }

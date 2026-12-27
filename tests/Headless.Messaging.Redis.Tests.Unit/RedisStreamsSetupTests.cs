@@ -278,7 +278,7 @@ public sealed class RedisStreamsSetupTests : TestBase
 
         var duplicates = eventIds
             .GroupBy(static entry => entry.Attribute!.EventId)
-            .Where(static group => group.Count() > 1)
+            .Where(static group => group.Skip(1).Any())
             .Select(static group => $"{group.Key}: {string.Join(", ", group.Select(static x => x.Method))}")
             .ToList();
 

@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Redis;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -198,8 +199,8 @@ public sealed class RedisConsumerNamesTests : TestBase
     public async Task should_report_the_name_lost_when_a_renewal_hangs_past_lease_time()
     {
         // given - a renewal call that never answers
+        var time = new TimerSignalingFakeTimeProvider();
         var streams = Substitute.For<IRedisStreamManager>();
-        var renewStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var neverAnswers = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         streams
             .TryLeaseConsumerNameAsync(
@@ -216,23 +217,21 @@ public sealed class RedisConsumerNamesTests : TestBase
                 Arg.Any<TimeSpan>(),
                 Arg.Any<CancellationToken>()
             )
-            .Returns(_ =>
-            {
-                renewStarted.TrySetResult();
-                return neverAnswers.Task;
-            });
+            .Returns(neverAnswers.Task);
 
-        var names = new RedisConsumerNames("host-a", "", streams, Logger, _time);
+        var remaining = RedisConsumerNames.LeaseTime - RedisConsumerNames.RenewEvery;
+        var names = new RedisConsumerNames("host-a", "", streams, Logger, time);
         var lease = await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         using (lease.Lost.Register(() => lost.TrySetResult()))
         {
-            // Tick 1 at 10s starts the hung renewal; advancing the remaining 20s reaches LeaseTime (30s)
-            _time.Advance(RedisConsumerNames.RenewEvery);
-            await renewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            // Watch for WaitAsync's lease-deadline timer before firing tick 1 so the advance cannot race timer arming.
+            var deadlineArmed = time.WatchForTimer(remaining);
+            time.Advance(RedisConsumerNames.RenewEvery);
+            await deadlineArmed.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-            _time.Advance(RedisConsumerNames.LeaseTime - RedisConsumerNames.RenewEvery);
+            time.Advance(remaining);
             await lost.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         }
 

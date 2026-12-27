@@ -60,47 +60,57 @@ internal sealed class AsyncLazyRedisConnection(
     {
         const int maxAttempts = 5;
 
-        await using var redisLogger = new RedisLogger(logger);
-
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        RedisLogger? redisLogger = new(logger);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var connectTask = connectAsync(redisOptions.Configuration!, redisLogger);
-            IConnectionMultiplexer connection;
-            try
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                connection = await connectTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                _DisposeLateConnection(connectTask);
-                throw;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            connection.LogEvents(logger);
-
-            if (connection.IsConnected)
-            {
-                if (cancellationToken.IsCancellationRequested)
+                var connectTask = connectAsync(redisOptions.Configuration!, redisLogger);
+                IConnectionMultiplexer connection;
+                try
                 {
-                    await connection.DisposeAsync().ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
+                    connection = await connectTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    var transferredLogger = redisLogger;
+                    redisLogger = null;
+                    _DisposeLateConnection(connectTask, transferredLogger);
+                    throw;
                 }
 
-                return new RedisConnection(connection);
+                connection.LogEvents(logger);
+
+                if (connection.IsConnected)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        await connection.DisposeAsync().ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
+                    return new RedisConnection(connection);
+                }
+
+                logger.LogRedisConnectionAttemptFailed(attempt);
+
+                // Every failed attempt builds its own multiplexer, including the final attempt, so it must be
+                // disposed instead of leaking sockets and background timers until process exit.
+                await connection.DisposeAsync().ConfigureAwait(false);
+
+                if (attempt < maxAttempts)
+                {
+                    await timeProvider.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                }
             }
-
-            logger.LogRedisConnectionAttemptFailed(attempt);
-
-            // Every failed attempt builds its own multiplexer, including the final attempt, so it must be
-            // disposed instead of leaking sockets and background timers until process exit.
-            await connection.DisposeAsync().ConfigureAwait(false);
-
-            if (attempt < maxAttempts)
-            {
-                await timeProvider.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
-            }
+        }
+        finally
+        {
+#pragma warning disable CA1849 // False positive: RedisLogger wraps ILogger with no blocking I/O, and CA2000 requires synchronous Dispose on the ownership-transferred local.
+            redisLogger?.Dispose();
+#pragma warning restore CA1849
         }
 
         throw new InvalidOperationException(
@@ -111,10 +121,10 @@ internal sealed class AsyncLazyRedisConnection(
         );
     }
 
-    private static void _DisposeLateConnection(Task<IConnectionMultiplexer> connectTask)
+    private static void _DisposeLateConnection(Task<IConnectionMultiplexer> connectTask, RedisLogger redisLogger)
     {
         _ = connectTask.ContinueWith(
-            static completed =>
+            static (completed, state) =>
             {
                 if (completed.IsCompletedSuccessfully)
                 {
@@ -134,7 +144,19 @@ internal sealed class AsyncLazyRedisConnection(
                     // Observe late connect faults so cancellation never leaks an UnobservedTaskException.
                     _ = completed.Exception;
                 }
+
+                try
+                {
+                    ((RedisLogger)state!).Dispose();
+                }
+#pragma warning disable ERP022 // Best-effort cleanup of the connect logger after the abandoned connect finishes.
+                catch
+                {
+                    // ignored
+                }
+#pragma warning restore ERP022
             },
+            redisLogger,
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default

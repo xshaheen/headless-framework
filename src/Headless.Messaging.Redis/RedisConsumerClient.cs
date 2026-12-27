@@ -178,22 +178,22 @@ internal sealed class RedisConsumerClient(
             }
 
             // A lost consumer name stops the reads at once: from then on another client may read under it.
-            CancellationTokenSource readCts;
+            CancellationTokenSource? readCts = null;
             try
             {
-                readCts = CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken,
-                    _stopReading.Token,
-                    _consumerName.Lost
-                );
-            }
-            catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
+                try
+                {
+                    readCts = CancellationTokenSource.CreateLinkedTokenSource(
+                        cancellationToken,
+                        _stopReading.Token,
+                        _consumerName.Lost
+                    );
+                }
+                catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
 
-            using (readCts)
-            {
                 // An every-instance client resumes from the last id it read after a lost connection, so it misses nothing
                 // the stream still holds. A stream no group reads holds entries only for EveryInstanceStreamMaxAge, so a
                 // read gap long enough for the trim to reach unread entries is reported through the re-established callback.
@@ -237,6 +237,10 @@ internal sealed class RedisConsumerClient(
                         logger.RedisReadFailed(ex, _groupName);
                     }
                 }
+            }
+            finally
+            {
+                readCts?.Dispose();
             }
 
             // A lost name stops the reads the way shutdown does, but nobody asked listening to stop, so it fails and
