@@ -202,6 +202,18 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         "anonymous-then-permission",
         "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
     )]
+    [InlineData(
+        "anonymous-then-required",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-attached",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-other",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids its RolesAuthorizationRequirement; anonymous"
+    )]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -226,6 +238,15 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
                 "anonymous-group" => reports.RequireAuthorization(_Permission),
                 "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
+                "anonymous-then-required" => reports
+                    .AllowAnonymous()
+                    .RequirePermission(Permission.FromRuntimeName(_Permission)),
+                "anonymous-then-attached" => reports
+                    .AllowAnonymous()
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(_Permission)))
+                    ),
+                "anonymous-then-other" => reports.AllowAnonymous().WithMetadata(new OperatorRequirementData()),
                 "attached-unknown" => reports
                     .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
                     .RequireAuthorization("Orders.Typo"),

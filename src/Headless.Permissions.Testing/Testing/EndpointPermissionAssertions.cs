@@ -277,6 +277,11 @@ public static class EndpointPermissionAssertions
             .SelectMany(policy => policy.Requirements)
             .Concat(metadata.GetOrderedMetadata<IAuthorizationRequirementData>().SelectMany(x => x.GetRequirements()));
 
+        return _GetPermissionNames(requirements);
+    }
+
+    private static List<string> _GetPermissionNames(IEnumerable<IAuthorizationRequirement> requirements)
+    {
         return
         [
             .. requirements
@@ -320,14 +325,37 @@ public static class EndpointPermissionAssertions
             {
                 case IAuthorizeData { Policy: { } policy } when !string.IsNullOrWhiteSpace(policy):
                     return $"policy '{policy}'";
-                case AuthorizationPolicy:
-                    return "its attached policy";
-                case IAuthorizationRequirementData data when data.GetRequirements().Any():
-                    return $"its {data.GetType().Name} requirement";
+                case AuthorizationPolicy attached:
+                    return _DescribePermissions(attached.Requirements) ?? "its attached policy";
+                case IAuthorizationRequirementData data
+                    when data.GetRequirements().ToArray() is { Length: > 0 } requirements:
+                    return _DescribePermissions(requirements) ?? _DescribeRequirements(data, requirements);
             }
         }
 
         return null;
+    }
+
+    private static string? _DescribePermissions(IEnumerable<IAuthorizationRequirement> requirements)
+    {
+        return _GetPermissionNames(requirements) switch
+        {
+            [] => null,
+            [var name] => $"permission '{name}'",
+            var names => $"permissions '{string.Join("', '", names)}'",
+        };
+    }
+
+    // An attribute's name is what the reader finds beside the endpoint. Anything else came from a convention method,
+    // whose metadata type can be private, so its requirements say more than its own name.
+    private static string _DescribeRequirements(
+        IAuthorizationRequirementData data,
+        IAuthorizationRequirement[] requirements
+    )
+    {
+        return data is Attribute
+            ? $"its {data.GetType().Name} requirement"
+            : $"its {string.Join(", ", requirements.Select(requirement => requirement.GetType().Name))}";
     }
 
     // Minimal API metadata is already outer to inner: group conventions, handler attributes, endpoint conventions.
