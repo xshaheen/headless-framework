@@ -24,6 +24,33 @@ public sealed partial class HybridCache
 
     private readonly long[] _l1KeyGenerations = new long[_L1GenerationStripes];
     private long _l1GlobalGeneration;
+    private long _l1ClearOrFlushGeneration;
+    private long _l1SubscriptionGapFlushGeneration;
+
+    private long _CaptureClearOrFlushGeneration()
+    {
+        return Volatile.Read(ref _l1ClearOrFlushGeneration);
+    }
+
+    private void _BumpClearOrFlushGeneration()
+    {
+        Interlocked.Increment(ref _l1ClearOrFlushGeneration);
+    }
+
+    private long _CaptureSubscriptionGapFlushGeneration()
+    {
+        return Volatile.Read(ref _l1SubscriptionGapFlushGeneration);
+    }
+
+    private void _BumpSubscriptionGapFlushGeneration()
+    {
+        Interlocked.Increment(ref _l1SubscriptionGapFlushGeneration);
+    }
+
+    private bool _L1KeyGenerationHolds(string key, long keyGeneration)
+    {
+        return Volatile.Read(ref _l1KeyGenerations[_L1Stripe(key)]) == keyGeneration;
+    }
 
     /// <summary>Reads the generation a later fill of <paramref name="key"/> must still match.</summary>
     private (long Global, long Key) _CaptureL1Generation(string key)
@@ -83,7 +110,7 @@ public sealed partial class HybridCache
             return;
         }
 
-        var (committed, _) = await _SetLocalEntryAsync(
+        var (committed, writtenPhysicalStamp) = await _SetLocalEntryAsync(
                 l1Store,
                 key,
                 entry,
@@ -92,20 +119,63 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        if (committed)
+        if (committed && !_L1GenerationHolds(key, captured))
         {
-            await _DropFillIfMutatedAsync(key, captured).ConfigureAwait(false);
+            await _DropEntryFillIfStillOwnedAsync(l1Store, key, entry, writtenPhysicalStamp).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Removes a fill of <paramref name="key"/> that a concurrent mutation overtook.</summary>
-    private async ValueTask _DropFillIfMutatedAsync(string key, (long Global, long Key) captured)
+    /// <summary>
+    /// Removes a framed L1 fill that a concurrent mutation overtook, but only if L1 still holds this fill's own
+    /// entry so a concurrent newer write (for example a background or auto-recovery write) is never deleted.
+    /// </summary>
+    private async ValueTask _DropEntryFillIfStillOwnedAsync<T>(
+        IFactoryCacheStore l1Store,
+        string key,
+        CacheStoreEntry<T> filledEntry,
+        DateTime? writtenPhysicalStamp
+    )
     {
-        if (!_L1GenerationHolds(key, captured))
+        var current = await l1Store
+            .TryGetEntryAsync<T>(key, cancellationToken: CancellationToken.None)
+            .ConfigureAwait(false);
+
+        if (
+            !current.Found
+            || current.IsNull != filledEntry.IsNull
+            || current.PhysicalExpiresAt != writtenPhysicalStamp
+            || (filledEntry.CreatedAt.HasValue && current.CreatedAt != filledEntry.CreatedAt)
+            || (!filledEntry.IsNull && !_ValuesEqual(current.Value, filledEntry.Value))
+        )
         {
-            // Not cancellable: a fill left in place after the caller gave up would be the stale value this guards.
-            await LocalCache.RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
+            return;
         }
+
+        if (current.ConcurrencyStamp is { } stamp)
+        {
+            var evict = new CacheStoreEntryWrite<T>
+            {
+                Value = default,
+                IsNull = true,
+                LogicalExpiresAt = DateTime.MinValue,
+                PhysicalExpiresAt = DateTime.MinValue,
+                ExpectedConcurrencyStamp = stamp,
+            };
+
+            await l1Store.SetEntryAsync(key, in evict, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
+        await LocalCache
+            .RemoveIfEqualAsync(key, filledEntry.IsNull ? default : filledEntry.Value, CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private static bool _ValuesEqual<T>(T? current, T? expected)
+    {
+        return current is byte[] currentBytes
+            ? expected is byte[] expectedBytes && currentBytes.AsSpan().SequenceEqual(expectedBytes)
+            : Equals(current, expected);
     }
 
     private Dictionary<string, (long Global, long Key)> _CaptureL1Generations(List<string> keys)
@@ -123,7 +193,7 @@ public sealed partial class HybridCache
     /// <summary>The plain-value counterpart of <see cref="_PromoteReadToLocalAsync{T}"/> for an L2 that has no entry framing.</summary>
     private async ValueTask _PromoteValueToLocalAsync<T>(
         string key,
-        T value,
+        T? value,
         TimeSpan? localExpiration,
         (long Global, long Key) captured,
         CancellationToken cancellationToken
@@ -135,6 +205,11 @@ public sealed partial class HybridCache
         }
 
         await LocalCache.UpsertAsync(key, value, localExpiration, cancellationToken).ConfigureAwait(false);
-        await _DropFillIfMutatedAsync(key, captured).ConfigureAwait(false);
+
+        if (!_L1GenerationHolds(key, captured))
+        {
+            // Compare-and-delete so a newer concurrent write that already replaced this fill stays intact.
+            await LocalCache.RemoveIfEqualAsync(key, value, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 }

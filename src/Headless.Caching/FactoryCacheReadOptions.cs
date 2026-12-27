@@ -20,6 +20,9 @@ public readonly record struct FactoryCacheReadOptions
     /// <summary>Gets a value indicating whether the memory (L1) tier must not be read.</summary>
     public bool SkipMemoryRead { get; init; }
 
+    /// <summary>Gets a value indicating whether an L2 hit must not be promoted into the memory (L1) tier.</summary>
+    public bool SkipMemoryWrite { get; init; }
+
     /// <summary>Gets a value indicating whether the distributed (L2) tier must not be read.</summary>
     public bool SkipDistributedRead { get; init; }
 
@@ -44,6 +47,7 @@ public readonly record struct FactoryCacheReadOptions
         return new()
         {
             SkipMemoryRead = options.SkipMemoryCacheRead,
+            SkipMemoryWrite = options.SkipMemoryCacheWrite,
             SkipDistributedRead = options.SkipDistributedCacheRead,
         };
     }

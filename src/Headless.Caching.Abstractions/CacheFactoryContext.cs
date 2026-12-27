@@ -42,8 +42,9 @@ public sealed class CacheFactoryContext<T>(CacheValue<T> staleValue)
     /// Gets or sets the entry options applied when the factory result is written (adaptive caching). The factory
     /// may replace these before returning, for example shortening <see cref="CacheEntryOptions.Duration"/> for a
     /// value it knows changes soon. The replacement is re-validated before the write; an invalid adaptive mutation
-    /// (for example a non-positive duration) throws <see cref="ArgumentOutOfRangeException"/> after the factory has
-    /// run and nothing is written. The factory-timeout family (<see cref="CacheEntryOptions.FactorySoftTimeout"/>,
+    /// (for example a non-positive timeout or fail-safe duration) throws <see cref="ArgumentOutOfRangeException"/>
+    /// after the factory has run and nothing is written. A non-positive <see cref="CacheEntryOptions.Duration"/>
+    /// does not throw; it expires the entry immediately. The factory-timeout family (<see cref="CacheEntryOptions.FactorySoftTimeout"/>,
     /// <see cref="CacheEntryOptions.FactoryHardTimeout"/>, <see cref="CacheEntryOptions.LockTimeout"/>) is
     /// consumed before the factory runs, so adaptive changes to those fields have no effect on the current call.
     /// </summary>

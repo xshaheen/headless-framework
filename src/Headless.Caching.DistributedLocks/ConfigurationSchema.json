@@ -14,7 +14,7 @@
               "properties": {
                 "ResourcePrefix": {
                   "type": "string",
-                  "description": "The prefix prepended to the cache key to form the distributed lock resource name. Defaults to \"cache:factory:\"; override it to namespace the cache locks away from other lock consumers sharing the same lock backend. The resource is {ResourcePrefix}{cacheName}:{key}; when that exceeds 255 characters it becomes {ResourcePrefix}sha256:{digest}, the SHA-256 of {cacheName}:{key}, so a long cache key never exceeds a lock provider's resource name limit. At most 184 characters, so the digest form fits the 255-character bound.",
+                  "description": "The prefix prepended to the cache key to form the distributed lock resource name. Defaults to \"cache:factory:\"; override it to namespace the cache locks away from other lock consumers sharing the same lock backend. The resource is {ResourcePrefix}{cacheName.Length}:{cacheName}:{key}; when that exceeds 255 characters it becomes {ResourcePrefix}sha256:{digest}, the SHA-256 of {cacheName.Length}:{cacheName}:{key}, so a long cache key never exceeds a lock provider's resource name limit. At most 184 characters, so the digest form fits the 255-character bound.",
                   "default": "cache:factory:"
                 },
                 "TimeUntilExpires": {

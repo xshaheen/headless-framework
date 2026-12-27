@@ -263,7 +263,7 @@ public sealed class ReportService(ICache cache, IReportRepository repository)
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `ResourcePrefix` | `"cache:factory:"` | Prefix of the lock resource name, `{ResourcePrefix}{cacheName}:{key}`. A name over 255 characters becomes `{ResourcePrefix}sha256:{digest}` of `{cacheName}:{key}`, so a long key stays within every lock provider's name limit. At most 184 characters. The cache name is `default` for the unnamed cache, so two cache instances lock the same key separately. |
+| `ResourcePrefix` | `"cache:factory:"` | Prefix of the lock resource name, `{ResourcePrefix}{cacheName.Length}:{cacheName}:{key}`. A name over 255 characters becomes `{ResourcePrefix}sha256:{digest}` of `{cacheName.Length}:{cacheName}:{key}`, so a long key stays within every lock provider's name limit. At most 184 characters. The cache name is `default` for the unnamed cache, so two cache instances lock the same key separately. |
 | `TimeUntilExpires` | `null` | Lease TTL of each factory lock. `null` uses the lock provider's default lease. When set, it must be finite and positive; zero, negative, and `Timeout.InfiniteTimeSpan` fail at startup, because a lease that cannot expire would block every node forever after its holder crashes. |
 
 ```csharp
