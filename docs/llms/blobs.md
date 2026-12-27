@@ -836,7 +836,7 @@ The provider uses path-style addressing, the checksum settings R2 accepts, no AC
 - **Registrations.** The default store registers unkeyed `IBlobStorage`. A named store registers keyed `IBlobStorage` and `IPresignedUrlBlobStorage`. Each store owns a single shared `IAmazonS3` client used by both the storage engine and its readiness health check. No `IBlobContainerManager` is registered, so `RequiresContainerProvisioning` is `true` and the bucket must exist before the first upload.
 - **Public URLs vs. private access.** R2 has no ACLs. Serve private buckets through presigned URLs, or map public custom-domain buckets explicitly in `PublicContainerBaseUrls` and check `storage is IPublicUrlBlobStorage`. Unmapped buckets return `null`.
 - **Presigned URLs** behave as on AWS: `ContentType` is enforced and `MaxLength` is ignored. R2 honors the `response-content-*` overrides `PresignedDownloadOptions` signs in.
-- **Uploads.** Streams up to 5 MiB use one `PutObject`; larger and non-seekable streams use multipart upload, as on S3.
+- **Uploads.** A stream up to 5 MiB uses one `PutObject`; a larger seekable stream uses multipart upload, and a non-seekable stream switches to multipart upload once it exceeds one part, as on S3.
 - **Copy and move** use the AWS path, including the multipart copy above 5 GiB, without its source checks: R2 documents neither `x-amz-copy-source-if-match` on `UploadPartCopy` nor `If-Match` on `DeleteObject`, so the provider sends neither. A source overwritten during a large copy can give a destination that mixes two versions, and a source overwritten during a move can be deleted after its older version was copied. Serialize writes to a key you copy or move on R2.
 
 ---

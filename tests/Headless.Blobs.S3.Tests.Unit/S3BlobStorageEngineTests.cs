@@ -473,7 +473,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         var assertion = await act.Should()
             .ThrowAsync<AggregateException>()
-            .WithMessage("DeleteAllAsync failed for 2 blob(s).*");
+            .WithMessage("DeleteAllAsync failed with 2 failure(s).*");
         assertion.Which.InnerExceptions.Should().HaveCount(2);
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-0"));
         assertion.Which.InnerExceptions.Select(static e => e.Message).Should().Contain(m => m.Contains("fail-1"));

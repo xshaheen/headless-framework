@@ -372,7 +372,7 @@ internal sealed class AzureBlobStorage(
 
             if (failures.Count > 0)
             {
-                throw new AggregateException($"DeleteAllAsync failed for {failures.Count} blob(s).", failures);
+                throw new AggregateException($"DeleteAllAsync failed with {failures.Count} failure(s).", failures);
             }
         }
         catch (Exception e)

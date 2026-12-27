@@ -871,7 +871,7 @@ internal sealed partial class SshBlobStorage(
         }
         catch (SshException e)
         {
-            logger.LogFailedToDeleteTempFile(e, sidecarPath);
+            logger.LogFailedToDeleteSidecar(e, sidecarPath);
         }
     }
 
