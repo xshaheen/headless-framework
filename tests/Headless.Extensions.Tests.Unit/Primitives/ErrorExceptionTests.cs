@@ -206,6 +206,40 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
+    public void should_expose_the_reasons_of_a_conflict_on_its_exception_and_on_the_types_derived_from_it()
+    {
+        // given
+        var error = Error.Conflict(_Descriptor, new ErrorDescriptor("order:paid", "The order is paid."));
+
+        // then
+        error.ToException().Errors.Should().BeSameAs(error.Errors);
+        new VersionMismatchException(error).Errors.Should().BeSameAs(error.Errors);
+        new OrderAlreadyShippedException(42)
+            .Errors.Should()
+            .ContainSingle()
+            .Which.Code.Should()
+            .Be("order:already_shipped");
+    }
+
+    [Fact]
+    public void should_expose_the_fields_of_a_validation_error_on_its_exception()
+    {
+        var error = Error.Validation(("email", "Required."), ("lines[0].quantity", "Must be positive."));
+
+        error.ToException().Errors.Should().BeSameAs(error.Errors);
+    }
+
+    [Fact]
+    public void should_expose_the_retry_delay_of_an_error_on_its_exception()
+    {
+        var delay = TimeSpan.FromSeconds(12);
+
+        Error.TooManyRequests(delay).ToException().RetryAfter.Should().Be(delay);
+        Error.ServiceUnavailable(_Descriptor, delay).ToException().RetryAfter.Should().Be(delay);
+        Error.ServiceUnavailable().ToException().RetryAfter.Should().BeNull();
+    }
+
+    [Fact]
     public void should_let_a_custom_error_choose_the_exception_it_is_thrown_as()
     {
         // given
