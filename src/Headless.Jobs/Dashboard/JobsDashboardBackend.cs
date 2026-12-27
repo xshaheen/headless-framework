@@ -773,6 +773,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 .QueueImmediateCronOccurrencesAsync([occurrence.Id], cancellationToken)
                 .ConfigureAwait(false)
             : [];
+        var admitted = false;
 
         if (acquired.Length > 0)
         {
@@ -801,9 +802,11 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             // per-function concurrency gate as scheduler pickups instead of silently bypassing the limit.
             JobsExecutionContext.CacheFunctionReferences(context, Registry);
 
-            await dispatcher.DispatchAsync([context], admitted: null, cancellationToken).ConfigureAwait(false);
+            await dispatcher.DispatchAsync([context], _ => admitted = true, cancellationToken).ConfigureAwait(false);
         }
-        else
+
+        // Nothing started here, whether the claim took no row or the dispatcher handed it back.
+        if (!admitted)
         {
             HostScheduler.Restart();
         }

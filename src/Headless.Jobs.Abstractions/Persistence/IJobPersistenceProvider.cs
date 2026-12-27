@@ -76,7 +76,9 @@ namespace Headless.Jobs;
 /// </para>
 /// <para>
 /// <b>Cancellation.</b> Every member honours its <c>cancellationToken</c> and surfaces cancellation as
-/// <see cref="OperationCanceledException"/>. Providers do not swallow it. Storage faults surface as the backing
+/// <see cref="OperationCanceledException"/>. Providers do not swallow it, with one exception: an immediate claim
+/// (<see cref="AcquireImmediateTimeJobsAsync"/>, <see cref="AcquireImmediateCronOccurrencesAsync"/>) that has already
+/// claimed a row returns what it claimed. Storage faults surface as the backing
 /// store's own exception type (for example EF Core's <c>DbUpdateException</c> for the relational provider);
 /// those types are deliberately not named in these docs because this package takes no dependency on any
 /// storage stack.
@@ -668,8 +670,15 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// The relational provider returns empty when coordination membership is not established, because it has no
     /// owner identity to stamp.
     /// </para>
+    /// <para>
+    /// A claim of many rows may commit in several steps. Once a row is claimed, a cancellation, or a store fault on a
+    /// later step, ends the claim and returns the rows claimed so far instead of throwing, so the caller can run them or
+    /// release them.
+    /// </para>
     /// </remarks>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was signalled before any row was claimed.
+    /// </exception>
     Task<TimeJobEntity[]> AcquireImmediateTimeJobsAsync(Guid[] ids, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -2401,10 +2410,18 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// and payload are resolvable. An empty result means the request was fully lost and nothing should be executed.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// The relational provider returns empty when coordination membership is not established, because it has no
     /// owner identity to stamp.
+    /// </para>
+    /// <para>
+    /// A cancellation or store fault partway through ends the claim as it does for
+    /// <see cref="AcquireImmediateTimeJobsAsync"/>.
+    /// </para>
     /// </remarks>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> was signalled before any row was claimed.
+    /// </exception>
     Task<CronJobOccurrenceEntity<TCronJob>[]> AcquireImmediateCronOccurrencesAsync(
         Guid[] occurrenceIds,
         CancellationToken cancellationToken = default

@@ -2721,6 +2721,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var id in ids)
         {
+            // A claim cannot be taken back, so a cancel after the first one ends the loop and returns what it holds.
+            if (acquired.Count > 0 && cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!_timeJobs.TryGetValue(id, out var probeJob))
@@ -6805,6 +6811,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var id in occurrenceIds)
         {
+            // A claim cannot be taken back, so a cancel after the first one ends the loop and returns what it holds.
+            if (acquired.Count > 0 && cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!_cronOccurrences.TryGetValue(id, out var observed))
