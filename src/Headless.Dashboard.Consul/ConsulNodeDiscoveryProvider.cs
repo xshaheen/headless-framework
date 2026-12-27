@@ -42,12 +42,11 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         return new ConsulClient(config =>
         {
             config.WaitTime = TimeSpan.FromSeconds(5);
-            config.Address = new Uri(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"http://{options.DiscoveryServerHostName}:{options.DiscoveryServerPort}"
-                )
-            );
+            config.Address = new UriBuilder(
+                Uri.UriSchemeHttp,
+                options.DiscoveryServerHostName,
+                options.DiscoveryServerPort
+            ).Uri;
         });
     }
 
@@ -65,16 +64,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
 
             if (serviceCatalog.StatusCode == HttpStatusCode.OK)
             {
-                return serviceCatalog
-                    .Response.Select(info => new DashboardNode
-                    {
-                        Id = info.ServiceID,
-                        Name = info.ServiceName,
-                        Address = _options.Scheme + "://" + info.ServiceAddress,
-                        Port = info.ServicePort,
-                        Tags = string.Join(", ", info.ServiceTags),
-                    })
-                    .FirstOrDefault();
+                return serviceCatalog.Response.Select(_BuildNode).FirstOrDefault();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -131,17 +121,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                             .Catalog.Service(matchingServices[index], _MessagingTag, ct)
                             .ConfigureAwait(false);
 
-                        serviceNodes[index] =
-                        [
-                            .. serviceInfo.Response.Select(info => new DashboardNode
-                            {
-                                Id = info.ServiceID,
-                                Name = info.ServiceName,
-                                Address = _options.Scheme + "://" + info.ServiceAddress,
-                                Port = info.ServicePort,
-                                Tags = string.Join(", ", info.ServiceTags),
-                            }),
-                        ];
+                        serviceNodes[index] = [.. serviceInfo.Response.Select(_BuildNode)];
                     }
                 )
                 .ConfigureAwait(false);
@@ -176,10 +156,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                 DeregisterCriticalServiceAfter = TimeSpan.FromSeconds(30),
                 Interval = TimeSpan.FromSeconds(10),
                 Status = HealthStatus.Passing,
-                TCP = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{_options.CurrentNodeHostName}:{_options.CurrentNodePort}"
-                ),
+                TCP = _FormatTcpTarget(_options.CurrentNodeHostName, _options.CurrentNodePort),
             };
 
             var tags = new[] { "Headless", "Messaging", "Client", "Dashboard" };
@@ -216,6 +193,46 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         {
             _logger.LogConsulGetNodesException(e.Message, e.InnerException?.Message);
         }
+    }
+
+    private DashboardNode _BuildNode(CatalogService info)
+    {
+        var host = string.IsNullOrWhiteSpace(info.ServiceAddress) ? info.Address : info.ServiceAddress;
+
+        return new DashboardNode
+        {
+            Id = info.ServiceID,
+            Name = info.ServiceName,
+            Address = _BuildAddress(_options.Scheme, host),
+            Port = info.ServicePort,
+            Tags = string.Join(", ", info.ServiceTags),
+        };
+    }
+
+    private static string _BuildAddress(string scheme, string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            // UriBuilder brackets IPv6 literals so the resulting address is a valid absolute URI.
+            return new UriBuilder(scheme, host).Uri.GetLeftPart(UriPartial.Authority);
+        }
+        catch (Exception e) when (e is UriFormatException or ArgumentException)
+        {
+            // One malformed service must not hide the others: the peer directory names the node without an address.
+            return string.Empty;
+        }
+    }
+
+    private static string _FormatTcpTarget(string host, int port)
+    {
+        var formattedHost = new UriBuilder(Uri.UriSchemeHttp, host).Uri.Host;
+
+        return string.Create(CultureInfo.InvariantCulture, $"{formattedHost}:{port}");
     }
 }
 

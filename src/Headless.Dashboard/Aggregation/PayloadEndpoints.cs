@@ -95,7 +95,7 @@ internal static class PayloadEndpoints
             return DashboardValidation.Problem(
                 "request",
                 DashboardValidation.InvalidRule,
-                PeerUnavailableResults.StripParameterSuffix(exception)
+                DashboardValidation.RefusalMessage(exception)
             );
         }
 

@@ -95,6 +95,19 @@ internal sealed record CommandCallBody
                     $"'{name}' is not a field of this call. Its fields are {string.Join(", ", fields)}."
                 ))
                 .ToList();
+            var cursor = _String(root, "cursor", errors);
+
+            if (cursor is { Length: > CommandRules.MaxCursorLength })
+            {
+                errors.Add(
+                    new CommandFieldError(
+                        "cursor",
+                        DashboardValidation.MaxLengthRule,
+                        $"The cursor must be at most {CommandRules.MaxCursorLength} characters."
+                    )
+                );
+            }
+
             var body = new CommandCallBody
             {
                 Ids = _Ids(root, errors),
@@ -104,7 +117,7 @@ internal sealed record CommandCallBody
                 Confirmed = _Boolean(root, "confirmed", errors),
                 TypedCount = _Integer(root, "typedCount", errors),
                 Token = _String(root, "token", errors),
-                Cursor = _String(root, "cursor", errors),
+                Cursor = cursor,
             };
 
             // The first error of a field is its only one: telling a caller the right type of a field the call does not

@@ -102,9 +102,12 @@ public static class SetupCoordinationDiscovery
                 }
             );
 
-        services.TryAddSingleton(provider => new CurrentNodeIdentity(
-            provider.GetService<INodeMembership>()?.Identity?.NodeId.Value
-        ));
+        services.TryAddSingleton(provider =>
+        {
+            var membership = provider.GetService<INodeMembership>();
+
+            return new CurrentNodeIdentity(() => membership?.Identity?.NodeId.Value);
+        });
         services.TryAddSingleton<INodeDiscoveryProvider, CoordinationNodeDiscoveryProvider>();
 
         return dashboard;

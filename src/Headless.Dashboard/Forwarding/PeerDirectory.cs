@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Globalization;
+using Headless.Checks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -35,20 +38,37 @@ internal sealed class PeerDirectory(
     /// </summary>
     internal static readonly TimeSpan DiscoveryLifetime = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// Real-time I/O ceiling for one service discovery read, so a hung discovery backend cannot monopolize the refresh
+    /// lock forever. Internal so tests can shorten it without real waits.
+    /// </summary>
+    internal TimeSpan DiscoveryTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     private readonly ConcurrentDictionary<string, PeerStatus> _status = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _refresh = new(1, 1);
-    private readonly string? _identityName = services.GetService<CurrentNodeIdentity>()?.Name;
-    private readonly HashSet<string> _localNames = [with(StringComparer.Ordinal)];
-    private IReadOnlyList<DiscoveredPeer>? _peers;
-    private DateTimeOffset _readAt;
+    private ImmutableArray<CurrentNodeIdentity> _localIdentities = services.GetService<CurrentNodeIdentity>()
+        is { } identity
+        ? [identity]
+        : [];
+    private DiscoverySnapshot _snapshot = new(
+        Peers: null,
+        ReadAt: default,
+        DiscoveryState: "Discovery has not been read yet."
+    );
 
-    /// <summary>Registers an additional local node name (such as a module's configured NodeName) so it is never called as a peer.</summary>
-    internal void AddLocalName(string name)
+    /// <summary>
+    /// Registers an additional local node identity (such as a module's configured NodeName or membership node id)
+    /// so this node recognizes calls addressed to it and never calls itself as a peer.
+    /// </summary>
+    /// <remarks>
+    /// Module factories run while <c>MapHeadlessDashboard</c> maps endpoints (through
+    /// <see cref="DashboardManifestProvider"/> and <see cref="DashboardModuleCatalog"/>), so every module's identity is
+    /// registered before any forwarded call can reach a module endpoint.
+    /// </remarks>
+    internal void AddLocalName(CurrentNodeIdentity identity)
     {
-        if (!string.IsNullOrEmpty(name))
-        {
-            _localNames.Add(name);
-        }
+        Argument.IsNotNull(identity);
+        ImmutableInterlocked.Update(ref _localIdentities, static (current, next) => current.Add(next), identity);
     }
 
     /// <summary>Gets a value indicating whether forwarding is on and a discovery provider is registered.</summary>
@@ -56,7 +76,7 @@ internal sealed class PeerDirectory(
         options.Value.Forwarding.IsEnabled && services.GetService<INodeDiscoveryProvider>() is not null;
 
     /// <summary>Gets what the last discovery read found, for the "No node reachable" state.</summary>
-    public string DiscoveryState { get; private set; } = "Discovery has not been read yet.";
+    public string DiscoveryState => Volatile.Read(ref _snapshot).DiscoveryState;
 
     /// <summary>Returns the peers discovery lists now, without this node.</summary>
     public async Task<IReadOnlyList<DiscoveredPeer>> GetPeersAsync(CancellationToken cancellationToken)
@@ -66,33 +86,50 @@ internal sealed class PeerDirectory(
             return [];
         }
 
-        if (_peers is { } cached && timeProvider.GetUtcNow() - _readAt < DiscoveryLifetime)
+        var snapshot = Volatile.Read(ref _snapshot);
+
+        if (snapshot.Peers is { } cached && timeProvider.GetUtcNow() - snapshot.ReadAt < DiscoveryLifetime)
         {
             return cached;
         }
 
-        await _refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // While one caller is already refreshing discovery, serve other callers the last answer instead of stalling
+        // them behind the refresh lock. Without a last answer yet, wait for the first read.
+        if (snapshot.Peers is not null)
+        {
+            if (!await _refresh.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            {
+                return snapshot.Peers;
+            }
+        }
+        else
+        {
+            await _refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         try
         {
-            if (_peers is { } fresh && timeProvider.GetUtcNow() - _readAt < DiscoveryLifetime)
+            var current = Volatile.Read(ref _snapshot);
+
+            if (current.Peers is { } fresh && timeProvider.GetUtcNow() - current.ReadAt < DiscoveryLifetime)
             {
                 return fresh;
             }
 
-            _peers = await _ReadAsync(cancellationToken).ConfigureAwait(false);
-            _readAt = timeProvider.GetUtcNow();
+            var next = await _ReadAsync(current.Peers, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _snapshot, next);
 
             // A node that left discovery has no state to report any more.
+            var nextPeers = next.Peers!;
             foreach (var name in _status.Keys)
             {
-                if (!_peers.Any(peer => string.Equals(peer.Name, name, StringComparison.Ordinal)))
+                if (!nextPeers.Any(peer => string.Equals(peer.Name, name, StringComparison.Ordinal)))
                 {
                     _status.TryRemove(name, out _);
                 }
             }
 
-            return _peers;
+            return nextPeers;
         }
         finally
         {
@@ -114,9 +151,23 @@ internal sealed class PeerDirectory(
     }
 
     /// <summary>Returns whether <paramref name="node"/> names this node.</summary>
-    public bool IsLocal(string node) =>
-        _localNames.Contains(node)
-        || (_identityName is not null && string.Equals(node, _identityName, StringComparison.Ordinal));
+    public bool IsLocal(string node)
+    {
+        if (string.IsNullOrEmpty(node))
+        {
+            return false;
+        }
+
+        foreach (var identity in _localIdentities)
+        {
+            if (identity.Name is { Length: > 0 } localName && string.Equals(node, localName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Records what a forwarded call to <paramref name="node"/> found.</summary>
     public void Report(string node, PeerState state)
@@ -129,25 +180,32 @@ internal sealed class PeerDirectory(
 
     public void Dispose() => _refresh.Dispose();
 
-    private async Task<IReadOnlyList<DiscoveredPeer>> _ReadAsync(CancellationToken cancellationToken)
+    private async Task<DiscoverySnapshot> _ReadAsync(
+        IReadOnlyList<DiscoveredPeer>? previousPeers,
+        CancellationToken cancellationToken
+    )
     {
         var discovery = services.GetRequiredService<INodeDiscoveryProvider>();
         IList<DashboardNode> nodes;
 
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(DiscoveryTimeout);
+
         try
         {
-            nodes = await discovery.GetNodesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            nodes = await discovery.GetNodesAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
         }
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
-            // Discovery being down must not fail the request that asked for peers: the dashboard names the state.
+            // Discovery being down or timing out must not fail the request that asked for peers: keep the last answer.
             logger.DiscoveryFailed(e);
-            DiscoveryState = "Service discovery did not answer (" + e.GetType().Name + ").";
+            var failureState = "Service discovery did not answer (" + e.GetType().Name + ").";
 
-            return _peers ?? [];
+            return new DiscoverySnapshot(previousPeers ?? [], timeProvider.GetUtcNow(), failureState);
         }
 
         var peers = new List<DiscoveredPeer>();
+        var unusable = new List<string>();
 
         foreach (
             var group in nodes
@@ -169,15 +227,34 @@ internal sealed class PeerDirectory(
                     }
                 );
             }
+            else
+            {
+                unusable.Add(group.Key);
+            }
         }
 
-        DiscoveryState =
-            peers.Count == 0
-                ? "Service discovery lists no other node."
-                : $"Service discovery lists {peers.Count} node(s).";
+        var listedCount = peers.Count + unusable.Count;
+        var discoveryState = listedCount switch
+        {
+            0 => "Service discovery lists no other node.",
+            _ when unusable.Count == 0 => string.Create(
+                CultureInfo.InvariantCulture,
+                $"Service discovery lists {listedCount} node(s)."
+            ),
+            _ => string.Create(
+                CultureInfo.InvariantCulture,
+                $"Service discovery lists {listedCount} node(s); it gave no usable address for {string.Join(", ", unusable)}."
+            ),
+        };
 
-        return peers;
+        return new DiscoverySnapshot(peers, timeProvider.GetUtcNow(), discoveryState);
     }
+
+    private sealed record DiscoverySnapshot(
+        IReadOnlyList<DiscoveredPeer>? Peers,
+        DateTimeOffset ReadAt,
+        string DiscoveryState
+    );
 
     private static DiscoveredPeerInstance _InstanceOf(DashboardNode node) =>
         new(
@@ -188,21 +265,35 @@ internal sealed class PeerDirectory(
 
     private static Uri? _AddressOf(DashboardNode node)
     {
-        var address =
-            node.Port > 0
-                ? node.Address.TrimEnd('/')
-                    + ":"
-                    + node.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : node.Address;
+        if (string.IsNullOrWhiteSpace(node.Address) || node.Port is < 0 or > ushort.MaxValue)
+        {
+            return null;
+        }
 
-        return
-            Uri.TryCreate(address, UriKind.Absolute, out var uri)
-            && (
-                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
-                || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
-            )
-            ? uri
-            : null;
+        if (!Uri.TryCreate(node.Address, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        if (
+            (
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
+                && !string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
+            ) || string.IsNullOrWhiteSpace(uri.Host)
+        )
+        {
+            return null;
+        }
+
+        // Drop user info so credentials never enter request URIs and empty-username forms do not throw later.
+        var builder = new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty };
+
+        if (node.Port > 0)
+        {
+            builder.Port = node.Port;
+        }
+
+        return builder.Uri;
     }
 }
 

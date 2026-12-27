@@ -64,13 +64,20 @@ public interface IDashboardOverviewSource
     )
     {
         var figures = GetOverviewAsync(request, cancellationToken);
-        var tracks = GetScheduleAsync(request, cancellationToken);
+        var tracks = runAsync(() => GetScheduleAsync(request, cancellationToken));
+
+        await Task.WhenAll(figures, tracks).ConfigureAwait(false);
 
         return new DashboardOverviewAnswer
         {
             Figures = await figures.ConfigureAwait(false),
             Tracks = await tracks.ConfigureAwait(false),
         };
+
+        static async Task<T> runAsync<T>(Func<Task<T>> call)
+        {
+            return await call().ConfigureAwait(false);
+        }
     }
 }
 

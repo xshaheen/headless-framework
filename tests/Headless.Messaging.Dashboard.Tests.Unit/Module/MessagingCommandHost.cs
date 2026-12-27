@@ -36,7 +36,8 @@ internal static class MessagingCommandHost
         IDataStorage? sharedStorage = null,
         IDataProtectionProvider? sharedProtection = null,
         Action<IServiceCollection>? configure = null,
-        Action<MessagingSetupBuilder>? messaging = null
+        Action<MessagingSetupBuilder>? messaging = null,
+        Action<HeadlessDashboardSetupBuilder>? configureDashboard = null
     )
     {
         var builder = WebApplication.CreateSlimBuilder(
@@ -67,14 +68,16 @@ internal static class MessagingCommandHost
         }
 
         builder.Services.AddHeadlessDashboard(dashboard =>
+        {
             dashboard
                 .WithHostAuthentication(host =>
                 {
                     host.ViewPolicy = "MessagingViewers";
                     host.OperatePolicy = "MessagingOperators";
                 })
-                .AddMessaging(options => options.NodeName = nodeName)
-        );
+                .AddMessaging(options => options.NodeName = nodeName);
+            configureDashboard?.Invoke(dashboard);
+        });
         builder.Services.AddSingleton<IDashboardOperatorLog>(log);
 
         // Nodes of one deployment share their data-protection keys, so a scope token confirmed on one node runs on
@@ -115,11 +118,16 @@ internal static class MessagingCommandHost
     }
 
     /// <summary>Exchanges <c>Bearer {role}</c> for a dashboard session and returns its cookie header value.</summary>
-    public static async Task<string> SignInAsync(HttpClient client, string role, CancellationToken cancellationToken)
+    public static async Task<string> SignInAsync(
+        HttpClient client,
+        string role,
+        CancellationToken cancellationToken,
+        string basePath = "/headless"
+    )
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            new Uri("/headless/api/auth/session", UriKind.Relative)
+            new Uri($"{basePath}/api/auth/session", UriKind.Relative)
         );
         request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + role);
         request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");

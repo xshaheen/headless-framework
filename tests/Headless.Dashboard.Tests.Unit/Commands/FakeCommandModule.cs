@@ -141,6 +141,9 @@ internal sealed class FakeCommandModule(FakeRunStore store)
     /// <summary>Every chunk request the module ran, in order.</summary>
     public List<DashboardOperationChunkRequest> Chunks { get; } = [];
 
+    /// <summary>When set, every command execution is recorded and then throws this, as a module failing mid-run would.</summary>
+    public Exception? ExecuteFailure { get; set; }
+
     /// <summary>When set, every chunk request is recorded and then throws this, as a module failing mid-chunk would.</summary>
     public Exception? ChunkFailure { get; set; }
 
@@ -204,6 +207,11 @@ internal sealed class FakeCommandModule(FakeRunStore store)
         lock (Executed)
         {
             Executed.Add(request);
+        }
+
+        if (ExecuteFailure is { } failure)
+        {
+            throw failure;
         }
 
         IReadOnlyList<DashboardRowResult> rows =
@@ -276,7 +284,10 @@ internal sealed class FakeCommandModule(FakeRunStore store)
     }
 }
 
-internal sealed class FakeCommandModuleOptions : DashboardModuleOptions;
+internal sealed class FakeCommandModuleOptions : DashboardModuleOptions, IDashboardPayloadPolicyOptions
+{
+    public string? PayloadPolicy { get; set; }
+}
 
 /// <summary>Switches the host's operate and purge policies off between requests, as revoking a grant would.</summary>
 internal sealed class PermissionGate

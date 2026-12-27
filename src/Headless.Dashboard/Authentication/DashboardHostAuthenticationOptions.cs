@@ -167,7 +167,7 @@ internal sealed partial class DashboardHostAuthenticationOptionsValidator
 
     // RFC 6265 cookie names are RFC 7230 tokens; anything else is dropped or mangled by browsers.
     [GeneratedRegex(
-        @"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$",
+        @"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+\z",
         RegexOptions.None,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]
