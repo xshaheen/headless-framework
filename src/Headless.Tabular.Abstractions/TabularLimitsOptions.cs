@@ -29,6 +29,12 @@ public sealed class TabularZipLimitsOptions
     /// <summary>Maximum number of zip entries allowed in an <c>.xlsx</c> archive. Default: 1,000.</summary>
     public int MaxEntries { get; set; } = 1_000;
 
+    /// <summary>
+    /// Maximum bytes read while loading an archive's central directory, including its end records and comment. Stops an
+    /// archive with a huge number of entry headers before all of them are allocated. Default: 4 MiB.
+    /// </summary>
+    public long MaxCentralDirectoryBytes { get; set; } = 4 * 1024 * 1024;
+
     /// <summary>Maximum total declared uncompressed bytes across all entries in an <c>.xlsx</c> archive. Default: 250 MiB.</summary>
     public long MaxUncompressedBytes { get; set; } = 250 * 1024 * 1024;
 

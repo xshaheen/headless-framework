@@ -31,6 +31,7 @@ internal sealed class TabularOptionsValidator : AbstractValidator<TabularOptions
                     () =>
                     {
                         RuleFor(x => x.Limits.Zip.MaxEntries).GreaterThan(0);
+                        RuleFor(x => x.Limits.Zip.MaxCentralDirectoryBytes).GreaterThan(0);
                         RuleFor(x => x.Limits.Zip.MaxUncompressedBytes).GreaterThan(0);
                         RuleFor(x => x.Limits.Zip.MaxCompressionRatio).GreaterThan(1.0);
                         RuleFor(x => x.Limits.Zip.RatioThresholdBytes).GreaterThanOrEqualTo(0);
