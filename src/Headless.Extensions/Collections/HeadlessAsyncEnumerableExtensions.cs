@@ -465,6 +465,8 @@ public static class HeadlessAsyncEnumerableExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(source);
+
         return source.WhereAsync(item => !string.IsNullOrEmpty(item), cancellationToken)!;
     }
 
@@ -479,6 +481,8 @@ public static class HeadlessAsyncEnumerableExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(source);
+
         return source.WhereAsync(item => !string.IsNullOrWhiteSpace(item), cancellationToken)!;
     }
 }

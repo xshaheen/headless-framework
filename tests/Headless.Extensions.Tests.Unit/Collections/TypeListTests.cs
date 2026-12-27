@@ -98,4 +98,14 @@ public sealed class TypeListTests
         FluentActions.Invoking(() => _shapeTypeList[0] = null!).Should().Throw<ArgumentNullException>();
         _shapeTypeList.Should().ContainSingle().Which.Should().Be<Rectangle>();
     }
+
+    [Fact]
+    public void should_name_the_array_when_copy_to_receives_null()
+    {
+        // when
+        var act = () => _shapeTypeList.CopyTo(null!, 0);
+
+        // then
+        act.Should().Throw<ArgumentNullException>().WithParameterName("array");
+    }
 }

@@ -90,7 +90,8 @@ public static class FileHelper
     /// <param name="blobStream">The source stream to write.</param>
     /// <param name="blobName">
     /// The relative file name to write under <paramref name="directoryPath"/>; may include relative subdirectories,
-    /// must not end with a directory separator, and must not contain path traversal sequences or be rooted.
+    /// must not end with a directory separator or a <c>.</c> segment, and must not contain path traversal sequences or
+    /// be rooted.
     /// </param>
     /// <param name="directoryPath">The target directory; created if it does not already exist.</param>
     /// <param name="token">A token to observe while saving.</param>
@@ -98,8 +99,8 @@ public static class FileHelper
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="blobStream"/> is <see langword="null"/>, or when <paramref name="directoryPath"/> or <paramref name="blobName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="directoryPath"/> is empty, when <paramref name="blobName"/> is empty or white space,
-    /// or when <paramref name="blobName"/> is not a valid relative file path (it ends with a directory separator,
-    /// contains traversal sequences, or is rooted).
+    /// or when <paramref name="blobName"/> is not a valid relative file path (it ends with a directory separator or a
+    /// <c>.</c> segment, contains traversal sequences, or is rooted).
     /// </exception>
     /// <exception cref="IOException">Thrown when the directory or file cannot be created or written after retries are exhausted.</exception>
     /// <exception cref="UnauthorizedAccessException">Thrown when the caller lacks permission to create or write the file.</exception>
@@ -239,9 +240,9 @@ public static class FileHelper
         // containing traversal sequences or a rooted/absolute path could escape the directory and write
         // anywhere on disk. Path.IsPathRooted rejects every rooted form for the current platform, including
         // Windows drive-qualified (C:\x, D:/x, C:x) and UNC (\\server\share) names that a bare '/' or '\'
-        // prefix check would miss. A trailing separator, a backslash on every platform, names a directory
-        // rather than a file and must be refused before parent directories are created. Mirrors Headless.Blobs
-        // PathValidation semantics, kept local to avoid a dependency on the Blobs packages.
+        // prefix check would miss. A trailing separator (a backslash on every platform) and a final '.' segment
+        // name a directory rather than a file and must be refused before parent directories are created. Mirrors
+        // Headless.Blobs PathValidation semantics, kept local to avoid a dependency on the Blobs packages.
         var isSafePathSegment = !(
             blobName.Contains("../", StringComparison.Ordinal)
             || blobName.Contains("..\\", StringComparison.Ordinal)
@@ -251,12 +252,13 @@ public static class FileHelper
             || blobName.EndsWith("..", StringComparison.Ordinal)
             || Path.IsPathRooted(blobName)
             || Path.EndsInDirectorySeparator(blobName)
-            || blobName is [.., '\\']
+            || blobName is "." or [.., '\\'] or [.., '/' or '\\', '.']
         );
 
         Argument.IsTrue(
             isSafePathSegment,
-            "The file name must be a relative file path without traversal sequences or a trailing directory separator.",
+            "The file name must be a relative path to a file, without traversal sequences and not ending in a "
+                + "directory separator or a '.' segment.",
             nameof(blobName)
         );
     }

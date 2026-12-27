@@ -291,7 +291,10 @@ public sealed class FileHelperTests : TestBase
     [InlineData("sub/")]
     [InlineData("sub\\")]
     [InlineData("a/b/")]
-    public async Task save_to_local_file_rejects_names_ending_with_directory_separator(string directoryName)
+    [InlineData(".")]
+    [InlineData("sub/.")]
+    [InlineData("sub\\.")]
+    public async Task save_to_local_file_rejects_names_that_name_a_directory(string directoryName)
     {
         var directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
 

@@ -169,6 +169,8 @@ public class TypeList<TBaseType> : ITypeList<TBaseType>
     /// <exception cref="ArgumentException">The number of elements exceeds the available space from <paramref name="arrayIndex"/> to the end of <paramref name="array"/>.</exception>
     public void CopyTo(Type[] array, int arrayIndex)
     {
+        Argument.IsNotNull(array);
+
         _typeList.CopyTo(array, arrayIndex);
     }
 

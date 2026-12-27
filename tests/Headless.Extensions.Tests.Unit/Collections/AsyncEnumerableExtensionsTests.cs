@@ -537,8 +537,16 @@ public sealed class AsyncEnumerableExtensionsTests : TestBase
         FluentActions.Invoking(() => nullInts!.WhereAsync(_ => true)).Should().Throw<ArgumentNullException>();
         FluentActions.Invoking(() => ints.WhereAsync(null!)).Should().Throw<ArgumentNullException>();
         FluentActions.Invoking(() => nullStrings!.WhereNotNull()).Should().Throw<ArgumentNullException>();
-        FluentActions.Invoking(() => nullStrings!.WhereNotNullOrEmpty()).Should().Throw<ArgumentNullException>();
-        FluentActions.Invoking(() => nullStrings!.WhereNotNullOrWhiteSpace()).Should().Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => nullStrings!.WhereNotNullOrEmpty())
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("source");
+        FluentActions
+            .Invoking(() => nullStrings!.WhereNotNullOrWhiteSpace())
+            .Should()
+            .Throw<ArgumentNullException>()
+            .WithParameterName("source");
     }
 
     [Fact]
