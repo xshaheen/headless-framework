@@ -284,6 +284,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
     [Theory]
     [InlineData("not-found", StatusCodes.Status404NotFound)]
+    [InlineData("invalid-request", StatusCodes.Status400BadRequest)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
     [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
@@ -418,6 +419,10 @@ public sealed class ResultMvcExtensionsTests : TestBase
                 new NotFoundError("user:not_found", "The user does not exist."),
                 typeof(NotFoundObjectResult)
             ),
+            "invalid-request" => (
+                new InvalidRequestError("import:unreadable_file", "The file cannot be read."),
+                typeof(BadRequestObjectResult)
+            ),
             "validation" => (
                 ValidationError.FromFields(("Name", "Name is required")),
                 typeof(UnprocessableEntityObjectResult)
@@ -444,6 +449,10 @@ public sealed class ResultMvcExtensionsTests : TestBase
     private static IProblemDetailsCreator _CreateProblemDetailsCreator()
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
+
+        creator
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(new ProblemDetails { Status = StatusCodes.Status400BadRequest, Title = "Bad Request" });
 
         creator
             .EntityNotFound(error: Arg.Any<Error?>())

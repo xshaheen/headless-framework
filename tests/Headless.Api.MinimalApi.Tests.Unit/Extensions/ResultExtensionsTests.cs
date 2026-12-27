@@ -138,6 +138,7 @@ public sealed class ResultExtensionsTests : TestBase
 
     [Theory]
     [InlineData("not-found", StatusCodes.Status404NotFound)]
+    [InlineData("invalid-request", StatusCodes.Status400BadRequest)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
     [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
@@ -274,6 +275,7 @@ public sealed class ResultExtensionsTests : TestBase
         return errorCase switch
         {
             "not-found" => new NotFoundError("user:not_found", "The user does not exist."),
+            "invalid-request" => new InvalidRequestError("import:unreadable_file", "The file cannot be read."),
             "validation" => ValidationError.FromFields(("Name", "Name is required")),
             "forbidden" => new ForbiddenError(CommonErrorCodes.Forbidden, "Access denied"),
             "unauthenticated" => Error.Unauthenticated(),
@@ -319,6 +321,10 @@ public sealed class ResultExtensionsTests : TestBase
     private static IProblemDetailsCreator _CreateProblemDetailsCreator()
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
+
+        creator
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(new ProblemDetails { Status = StatusCodes.Status400BadRequest, Title = "Bad Request" });
 
         creator
             .EntityNotFound(error: Arg.Any<Error?>())
