@@ -12,6 +12,20 @@ internal enum CatalogSectionKind
     Text = 2,
 }
 
+/// <summary>The kind a neutral catalog states for an error entry: <c>errors.&lt;group&gt;.&lt;kind&gt;.&lt;name&gt;</c>.</summary>
+internal enum CatalogErrorKind
+{
+    InvalidRequest = 0,
+    Validation = 1,
+    Unauthenticated = 2,
+    Forbidden = 3,
+    NotFound = 4,
+    Conflict = 5,
+    PreconditionFailed = 6,
+    RateLimited = 7,
+    Unavailable = 8,
+}
+
 internal sealed record CatalogFileInput(
     string Path,
     string? Text,
@@ -59,7 +73,11 @@ internal sealed record CatalogEntryModel(
     EquatableArray<LocaleTemplateModel> Templates,
     bool IsPlural,
     string? PluralParameterName
-);
+)
+{
+    /// <summary>The kind the neutral catalog states; <see langword="null"/> only for a message or text entry.</summary>
+    public CatalogErrorKind? ErrorKind { get; init; }
+}
 
 internal sealed record CatalogNodeModel(
     string Name,

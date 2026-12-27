@@ -3,13 +3,17 @@
   "namespace": "Headless.Api",
   "prefix": "g",
   "errors": {
-    "concurrency_failure": "Another operation changed this resource at the same time.",
-    "unique_violation": "A record with the same unique value already exists.",
-    "if_match_required": "A strong If-Match entity tag is required.",
-    "if_match_invalid": "If-Match must contain exactly one strong entity tag.",
-    "if_none_match_invalid": "To create the resource only when none exists, send If-None-Match: * alone, without If-Match.",
-    "unknown_error": "An unknown error occurred.",
-    "invalid_request_type": "The request type configured for this endpoint is invalid.",
-    "invalid_parameter_value": "The value of '{@parameter}' could not be read: it is malformed or not one of the accepted values."
+    "invalid_request": {
+      "if_match_required": "A strong If-Match entity tag is required.",
+      "if_match_invalid": "If-Match must contain exactly one strong entity tag.",
+      "if_none_match_invalid": "To create the resource only when none exists, send If-None-Match: * alone, without If-Match.",
+      "invalid_request_type": "The request type configured for this endpoint is invalid.",
+      "invalid_parameter_value": "The value of '{@parameter}' could not be read: it is malformed or not one of the accepted values."
+    },
+    "conflict": {
+      "concurrency_failure": "Another operation changed this resource at the same time.",
+      "unique_violation": "A record with the same unique value already exists.",
+      "unknown_error": "An unknown error occurred."
+    }
   }
 }

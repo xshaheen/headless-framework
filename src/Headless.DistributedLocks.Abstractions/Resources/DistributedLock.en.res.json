@@ -3,6 +3,8 @@
   "namespace": "Headless.DistributedLocks",
   "prefix": "g",
   "errors": {
-    "resource_busy": "Another request is updating this resource. Try again shortly."
+    "unavailable": {
+      "resource_busy": "Another request is updating this resource. Try again shortly."
+    }
   }
 }

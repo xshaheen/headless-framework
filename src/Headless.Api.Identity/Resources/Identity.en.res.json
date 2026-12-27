@@ -4,54 +4,68 @@
   "prefix": "",
   "errors": {
     "auth": {
-      "invalid_token": "Invalid token.",
-      "recovery_code_redemption_failed": "Recovery code redemption failed.",
-      "login_already_linked": "A user with this login already exists. External logins can only be associated with one account.",
-      "invalid_username": "UserName \"{userName}\" is invalid, can only contain letters or digits.",
-      "invalid_email": "Email \"{email}\" is invalid.",
-      "invalid_role": "Role name \"{role}\" is invalid.",
-      "duplicate_role_name": "Role name \"{role}\" is already exist.",
-      "user_already_has_password": "User already has a password set.",
-      "lockout_not_enabled": "Lockout is not enabled for this user.",
-      "already_in_role": "User already in role \"{role}\".",
-      "not_in_role": "User is not in role \"{role}\".",
-      "password_mismatch": "Incorrect password.",
-      "password_too_short": "Passwords must be at least {length} characters.",
-      "password_requires_unique_chars": "Passwords must use at least {uniqueChars} different characters.",
-      "password_requires_non_alphanumeric": "Passwords must have at least one non alphanumeric character.",
-      "password_requires_digit": "Passwords must have at least one digit ['0'_'9'].",
-      "password_requires_lower": "Passwords must have at least one lowercase ['a'_'z'].",
-      "password_requires_upper": "Passwords must have at least one uppercase ['A'_'Z'].",
-      "email_already_linked": "Email is already linked to this account.",
-      "user_locked_out": "You tried many times. The account temporarily suspended. Try again later.",
-      "login_requires_confirmation": "User cannot sign in without a confirmed account.",
-      "login_requires_two_factor": "Sign in requires two factor authentication.",
-      "login_failed": "Failed to sign in. Invalid email or password.",
-      "user_requires_alternate_login_or_password": "Can not remove this external login. There is no other registration method please set a password first.",
-      "email_already_confirmed": "This email already confirmed.",
-      "login_not_found": "Login account not associated with any user.",
-      "login_token_validation_failed": "Failed to connect to the authentication provider.",
-      "invalid_login_token": "Invalid login token.",
-      "remove_password_requires_alternate_login": "In order to remove the password, the account must have an alternative to login.",
-      "invalid_login_identifier": "Invalid login identifier. To login, you must use your phone number, national ID, or your email address.",
-      "expired_token": "The token has expired.",
-      "request_forget_password_cooldown": "You can only request forget password once every {cooldown}. Please wait {wait} before trying again.",
-      "request_forget_password_attempts_exceeded": "You have exceeded the maximum number of attempts to request forget password. Please try again after {period}.",
-      "email_already_linked_to_other_user": "Email {email} is already linked to another user.",
-      "request_verify_email_attempts_exceeded": "You have exceeded the maximum number of attempts `{maxAttempts}` to verify your email address. Please try again after {period}.",
-      "request_verify_email_cooldown": "You can only request to verify your email address once every {cooldown}. Please wait {wait} before trying again.",
-      "already_unlocked": "User is not locked out.",
-      "used_before_password": "You can't use a password that you have used before."
+      "validation": {
+        "invalid_username": "UserName \"{userName}\" is invalid, can only contain letters or digits.",
+        "invalid_email": "Email \"{email}\" is invalid.",
+        "invalid_role": "Role name \"{role}\" is invalid.",
+        "password_mismatch": "Incorrect password.",
+        "password_too_short": "Passwords must be at least {length} characters.",
+        "password_requires_unique_chars": "Passwords must use at least {uniqueChars} different characters.",
+        "password_requires_non_alphanumeric": "Passwords must have at least one non alphanumeric character.",
+        "password_requires_digit": "Passwords must have at least one digit ['0'_'9'].",
+        "password_requires_lower": "Passwords must have at least one lowercase ['a'_'z'].",
+        "password_requires_upper": "Passwords must have at least one uppercase ['A'_'Z'].",
+        "invalid_login_identifier": "Invalid login identifier. To login, you must use your phone number, national ID, or your email address.",
+        "used_before_password": "You can't use a password that you have used before."
+      },
+      "unauthenticated": {
+        "user_locked_out": "You tried many times. The account temporarily suspended. Try again later.",
+        "login_requires_confirmation": "User cannot sign in without a confirmed account.",
+        "login_requires_two_factor": "Sign in requires two factor authentication.",
+        "login_failed": "Failed to sign in. Invalid email or password.",
+        "invalid_login_token": "Invalid login token."
+      },
+      "not_found": {
+        "login_not_found": "Login account not associated with any user."
+      },
+      "conflict": {
+        "invalid_token": "Invalid token.",
+        "recovery_code_redemption_failed": "Recovery code redemption failed.",
+        "login_already_linked": "A user with this login already exists. External logins can only be associated with one account.",
+        "duplicate_role_name": "Role name \"{role}\" is already exist.",
+        "user_already_has_password": "User already has a password set.",
+        "lockout_not_enabled": "Lockout is not enabled for this user.",
+        "already_in_role": "User already in role \"{role}\".",
+        "not_in_role": "User is not in role \"{role}\".",
+        "email_already_linked": "Email is already linked to this account.",
+        "user_requires_alternate_login_or_password": "Can not remove this external login. There is no other registration method please set a password first.",
+        "email_already_confirmed": "This email already confirmed.",
+        "remove_password_requires_alternate_login": "In order to remove the password, the account must have an alternative to login.",
+        "expired_token": "The token has expired.",
+        "email_already_linked_to_other_user": "Email {email} is already linked to another user.",
+        "already_unlocked": "User is not locked out."
+      },
+      "rate_limited": {
+        "request_forget_password_cooldown": "You can only request forget password once every {cooldown}. Please wait {wait} before trying again.",
+        "request_forget_password_attempts_exceeded": "You have exceeded the maximum number of attempts to request forget password. Please try again after {period}.",
+        "request_verify_email_attempts_exceeded": "You have exceeded the maximum number of attempts `{maxAttempts}` to verify your email address. Please try again after {period}.",
+        "request_verify_email_cooldown": "You can only request to verify your email address once every {cooldown}. Please wait {wait} before trying again."
+      },
+      "unavailable": {
+        "login_token_validation_failed": "Failed to connect to the authentication provider."
+      }
     },
     "user": {
-      "duplicate_username": "Username \"{userName}\" is already taken.",
-      "duplicate_email": "Email \"{email}\" is already taken.",
-      "duplicated_phone_number": "Duplicated phone number.",
-      "duplicated_national_id": "Duplicated national ID.",
-      "phone_number_already_linked_to_other_user": "Phone number {phoneNumber} is already linked to another user.",
-      "already_unblocked": "User already unblocked.",
-      "already_blocked": "User already blocked.",
-      "phone_number_already_linked": "Phone number is already linked to the user."
+      "conflict": {
+        "duplicate_username": "Username \"{userName}\" is already taken.",
+        "duplicate_email": "Email \"{email}\" is already taken.",
+        "duplicated_phone_number": "Duplicated phone number.",
+        "duplicated_national_id": "Duplicated national ID.",
+        "phone_number_already_linked_to_other_user": "Phone number {phoneNumber} is already linked to another user.",
+        "already_unblocked": "User already unblocked.",
+        "already_blocked": "User already blocked.",
+        "phone_number_already_linked": "Phone number is already linked to the user."
+      }
     }
   }
 }
