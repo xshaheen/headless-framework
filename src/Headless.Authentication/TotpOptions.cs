@@ -61,7 +61,7 @@ internal sealed class TotpOptionsValidator : AbstractValidator<TotpOptions>
             .Must(static value => !string.IsNullOrWhiteSpace(value) && !value.Contains(':', StringComparison.Ordinal))
             .WithMessage("TotpOptions.Issuer must be non-empty and must not contain ':'.");
         RuleFor(x => x.SetupLifetime).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(24));
-        RuleFor(x => x.AllowedDriftSteps).InclusiveBetween(0, 3);
+        RuleFor(x => x.AllowedDriftSteps).InclusiveBetween(0, TotpAlgorithm.MaxAllowedDriftSteps);
         RuleFor(x => x.RecoveryCodeCount).InclusiveBetween(1, 32);
         RuleFor(x => x.RecoveryCodeLength).InclusiveBetween(12, 32);
         RuleFor(x => x.RecoveryCodeGroupLength).InclusiveBetween(2, 8).LessThanOrEqualTo(x => x.RecoveryCodeLength);

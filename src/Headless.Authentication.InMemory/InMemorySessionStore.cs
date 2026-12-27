@@ -294,6 +294,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
     public Task<int> PurgeExpiredAsync(TimeSpan retention, int batchSize, CancellationToken cancellationToken)
     {
+        Argument.IsPositive(batchSize);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)

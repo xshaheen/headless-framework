@@ -147,8 +147,7 @@ public sealed class ApiKeyAuthenticationHandlerTests : TestBase
             LoggerFactory,
             UrlEncoder.Default,
             _userManager,
-            _signInManager,
-            _apiKeyStore
+            _signInManager
         );
 
         var context = _CreateContext();
@@ -296,8 +295,7 @@ public sealed class ApiKeyAuthenticationHandlerTests : TestBase
             LoggerFactory,
             UrlEncoder.Default,
             _userManager,
-            _signInManager,
-            _apiKeyStore
+            _signInManager
         );
 
         var context = _CreateContext();
@@ -328,6 +326,29 @@ public sealed class ApiKeyAuthenticationHandlerTests : TestBase
         await _apiKeyStore.DidNotReceive().GetActiveApiKeyUserAsync("query-api-key", Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_throw_when_keyed_store_is_missing_even_if_unkeyed_store_is_registered()
+    {
+        // given
+        var handler = _CreateHandler();
+        var services = new ServiceCollection();
+        services.AddSingleton(_apiKeyStore);
+        await using var provider = services.BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.Request.Headers["X-Api-Key"] = "valid-api-key";
+
+        await handler.InitializeAsync(
+            new AuthenticationScheme("ApiKey", null, typeof(ApiKeyAuthenticationHandler<TestUser, string>)),
+            context
+        );
+
+        // when
+        var act = () => handler.AuthenticateAsync();
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     #region Helpers
 
     private ApiKeyAuthenticationHandler<TestUser, string> _CreateHandler()
@@ -337,14 +358,15 @@ public sealed class ApiKeyAuthenticationHandlerTests : TestBase
             LoggerFactory,
             UrlEncoder.Default,
             _userManager,
-            _signInManager,
-            _apiKeyStore
+            _signInManager
         );
     }
 
-    private static DefaultHttpContext _CreateContext()
+    private DefaultHttpContext _CreateContext()
     {
-        var context = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton("ApiKey", _apiKeyStore);
+        var context = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
         return context;
     }
 

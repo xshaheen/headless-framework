@@ -246,7 +246,6 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         if (!string.IsNullOrEmpty(name) && _registrations.TryGetValue(name, out var registration))
         {
             resolvedOptions = defaultOptions.Clone();
-            resolvedOptions.AuthenticationScheme = registration.Scheme;
 
             if (registration.Realm is not null)
             {

@@ -1,6 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
+
 namespace Headless.Api.Identity;
+
+#pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>
 /// Options for <see cref="PasswordResetCodeProvider{TUser}"/>.
@@ -16,5 +20,13 @@ public sealed class PasswordResetCodeProviderOptions : TotpTokenProviderOptions
     public PasswordResetCodeProviderOptions()
     {
         Name = DefaultName;
+    }
+}
+
+internal sealed class PasswordResetCodeProviderOptionsValidator : AbstractValidator<PasswordResetCodeProviderOptions>
+{
+    public PasswordResetCodeProviderOptionsValidator()
+    {
+        Include(new TotpTokenProviderOptionsValidator());
     }
 }

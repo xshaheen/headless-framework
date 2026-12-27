@@ -72,6 +72,7 @@ internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOpt
             .NotEmpty()
             .MinimumLength(32)
             .WithMessage("ChallengeOptions.Pepper must be at least 32 characters.");
+        RuleFor(x => x.PreviousPeppers).NotNull();
         RuleForEach(x => x.PreviousPeppers)
             .Must(
                 (options, kvp) =>

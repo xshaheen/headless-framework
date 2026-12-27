@@ -154,11 +154,14 @@ public sealed class JwtTokenOptions
 
 internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptions>
 {
+    private static readonly byte[] _SigningProbe = [0];
+
     public JwtTokenOptionsValidator()
     {
         RuleFor(x => x.Issuer).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
         RuleFor(x => x.TokenType).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
         RuleFor(x => x.Audiences)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(static list => list.TrueForAll(static a => !string.IsNullOrWhiteSpace(a)))
             .WithMessage("At least one non-empty JWT audience is required.");
@@ -166,6 +169,7 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
         RuleFor(x => x.ImpersonationAccessTokenLifetime)
             .GreaterThan(TimeSpan.Zero)
             .LessThanOrEqualTo(TimeSpan.FromHours(4));
+        RuleFor(x => x.AccountTypeAccessTokenLifetimes).NotNull();
         RuleForEach(x => x.AccountTypeAccessTokenLifetimes)
             .Must(static kvp =>
                 !string.IsNullOrWhiteSpace(kvp.Key) && kvp.Value > TimeSpan.Zero && kvp.Value <= TimeSpan.FromHours(24)
@@ -175,14 +179,19 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
             );
         RuleFor(x => x.ClockSkew).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
         RuleFor(x => x.SigningKeys)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
+            .Must(static keys => keys.TrueForAll(static k => k is not null))
+            .WithMessage("JwtTokenOptions.SigningKeys must not contain null entries.")
             .Must(static keys => keys.Where(static k => k.IsActive).Take(2).Count() == 1)
             .WithMessage("JwtTokenOptions.SigningKeys must contain exactly one active signing key.")
             .Must(static keys =>
-                new HashSet<string>(keys.Select(static k => k.KeyId), StringComparer.Ordinal).Count == keys.Count
+                new HashSet<string?>(keys.Select(static k => k.KeyId), StringComparer.Ordinal).Count == keys.Count
             )
             .WithMessage("JwtTokenOptions.SigningKeys must have unique KeyId values.");
         RuleForEach(x => x.SigningKeys)
+            .Cascade(CascadeMode.Stop)
+            .NotNull()
             .ChildRules(key =>
             {
                 key.RuleFor(k => k.KeyId).NotEmpty().MaximumLength(128);
@@ -193,7 +202,7 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
                     .Must(_ValidateKeyMaterialAndAlgorithm)
                     .WithMessage(
                         static (_, k) =>
-                            $"Signing key '{k.KeyId}' is incompatible with algorithm '{k.Algorithm}' or fails minimum cryptographic strength requirements."
+                            $"Signing key '{k.KeyId}' is incompatible with algorithm '{k.Algorithm}', fails minimum cryptographic strength requirements, or is missing private key material while active."
                     );
             });
     }
@@ -221,7 +230,18 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
 
             case JwtSigningKeyKind.RsaPem:
             {
-                if (entry.Algorithm is not ("RS256" or "RS384" or "RS512" or "PS256" or "PS384" or "PS512"))
+                var (rsaHash, rsaPadding) = entry.Algorithm switch
+                {
+                    "RS256" => (Hash: HashAlgorithmName.SHA256, Padding: RSASignaturePadding.Pkcs1),
+                    "RS384" => (Hash: HashAlgorithmName.SHA384, Padding: RSASignaturePadding.Pkcs1),
+                    "RS512" => (Hash: HashAlgorithmName.SHA512, Padding: RSASignaturePadding.Pkcs1),
+                    "PS256" => (Hash: HashAlgorithmName.SHA256, Padding: RSASignaturePadding.Pss),
+                    "PS384" => (Hash: HashAlgorithmName.SHA384, Padding: RSASignaturePadding.Pss),
+                    "PS512" => (Hash: HashAlgorithmName.SHA512, Padding: RSASignaturePadding.Pss),
+                    _ => default,
+                };
+
+                if (rsaPadding is null)
                 {
                     return false;
                 }
@@ -230,7 +250,18 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
                 {
                     using var rsa = RSA.Create();
                     rsa.ImportFromPem(entry.Key);
-                    return rsa.KeySize >= 2048;
+
+                    if (rsa.KeySize < 2048)
+                    {
+                        return false;
+                    }
+
+                    if (entry.IsActive)
+                    {
+                        _ = rsa.SignData(_SigningProbe, rsaHash, rsaPadding);
+                    }
+
+                    return true;
                 }
                 catch (CryptographicException)
                 {
@@ -244,15 +275,15 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
 
             case JwtSigningKeyKind.ECDsaPem:
             {
-                var expectedOid = entry.Algorithm switch
+                var ecParams = entry.Algorithm switch
                 {
-                    "ES256" => "1.2.840.10045.3.1.7",
-                    "ES384" => "1.3.132.0.34",
-                    "ES512" => "1.3.132.0.35",
-                    _ => null,
+                    "ES256" => (Oid: "1.2.840.10045.3.1.7", Hash: HashAlgorithmName.SHA256),
+                    "ES384" => (Oid: "1.3.132.0.34", Hash: HashAlgorithmName.SHA384),
+                    "ES512" => (Oid: "1.3.132.0.35", Hash: HashAlgorithmName.SHA512),
+                    _ => default,
                 };
 
-                if (expectedOid is null)
+                if (ecParams.Oid is null)
                 {
                     return false;
                 }
@@ -262,7 +293,18 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
                     using var ecdsa = ECDsa.Create();
                     ecdsa.ImportFromPem(entry.Key);
                     var curve = ecdsa.ExportParameters(includePrivateParameters: false).Curve;
-                    return string.Equals(curve.Oid?.Value, expectedOid, StringComparison.Ordinal);
+
+                    if (!string.Equals(curve.Oid?.Value, ecParams.Oid, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    if (entry.IsActive)
+                    {
+                        _ = ecdsa.SignData(_SigningProbe, ecParams.Hash);
+                    }
+
+                    return true;
                 }
                 catch (CryptographicException)
                 {

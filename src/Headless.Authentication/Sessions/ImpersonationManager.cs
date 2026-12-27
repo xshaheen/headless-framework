@@ -3,7 +3,6 @@
 using System.Security.Cryptography;
 using Headless.Authentication.Internal;
 using Headless.Checks;
-using Headless.Sql;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -40,6 +39,15 @@ internal sealed class ImpersonationManager(
         Argument.IsNotNullOrWhiteSpace(request.Reason);
         Argument.IsLessThanOrEqualTo(request.Reason.Length, SessionFieldLimits.ImpersonationReasonMaxLength);
 
+        if (request.Duration is { } requestedDuration)
+        {
+            _ = SessionRequests.RequirePositiveDuration(
+                requestedDuration,
+                nameof(request.Duration),
+                "Impersonation Duration"
+            );
+        }
+
         // Single query verifies the administrator session AND its entire ancestor chain are active.
         var parent = await _store
             .GetActiveAsync(request.ImpersonatorSessionId, cancellationToken)
@@ -68,14 +76,17 @@ internal sealed class ImpersonationManager(
         var keyRing = _CreateKeyRing(options);
 
         var duration = request.Duration ?? options.DefaultImpersonationLifetime;
-        Argument.IsPositive(duration, paramName: nameof(request.Duration));
 
         if (duration > options.MaxImpersonationLifetime)
         {
             duration = options.MaxImpersonationLifetime;
         }
 
-        duration = SqlPortable.Truncate(duration);
+        duration = SessionRequests.RequirePositiveDuration(
+            duration,
+            nameof(request.Duration),
+            "Impersonation Duration"
+        );
 
         var impersonation = new SessionImpersonation
         {

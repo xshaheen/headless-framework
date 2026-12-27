@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Headless.Api.Identity;
 using Microsoft.Extensions.Time.Testing;
 
@@ -347,6 +348,83 @@ public sealed class TotpRfc6238GeneratorTests
         nullSecret.Should().ThrowExactly<ArgumentNullException>();
         zeroTimestep.Should().ThrowExactly<ArgumentOutOfRangeException>();
         negativeVariance.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_generate_and_validate_code_with_large_modifier_without_stack_overflow()
+    {
+        //given
+        var generator = _CreateGeneratorAt(9_540_240, TimeSpan.FromMinutes(3));
+        var secret = "supersecretkey"u8.ToArray();
+        var timestep = TimeSpan.FromMinutes(3);
+        var largeModifier = new string('a', 2 * 1024 * 1024);
+
+        //when
+        var code = generator.GenerateCode(secret, timestep, largeModifier);
+        var isValid = generator.ValidateCode(secret, code, timestep, variance: 1, largeModifier);
+
+        //then
+        isValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_throw_when_hash_mode_is_undefined()
+    {
+        //given
+        var generator = _CreateGeneratorAt(9_540_240, TimeSpan.FromMinutes(3));
+        var secret = "supersecretkey"u8.ToArray();
+        var timestep = TimeSpan.FromMinutes(3);
+        const TotpHashMode invalidMode = (TotpHashMode)99;
+
+        //when
+        Action generate = () => generator.GenerateCode(secret, timestep, "modifier", invalidMode);
+        Action validate = () => generator.ValidateCode(secret, 123456, timestep, variance: 1, "modifier", invalidMode);
+        Action find = () =>
+            generator.FindMatchingTimeStep(secret, 123456, timestep, variance: 1, "modifier", invalidMode);
+
+        //then
+        generate.Should().ThrowExactly<InvalidEnumArgumentException>();
+        validate.Should().ThrowExactly<InvalidEnumArgumentException>();
+        find.Should().ThrowExactly<InvalidEnumArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(1_000)]
+    public void should_throw_when_variance_exceeds_maximum(int variance)
+    {
+        //given
+        var generator = _CreateGeneratorAt(9_540_240, TimeSpan.FromMinutes(3));
+        var secret = "supersecretkey"u8.ToArray();
+        var timestep = TimeSpan.FromMinutes(3);
+
+        //when
+        Action validate = () => generator.ValidateCode(secret, 123456, timestep, variance);
+        Action find = () => generator.FindMatchingTimeStep(secret, 123456, timestep, variance);
+
+        //then
+        validate.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        find.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_throw_when_clock_is_before_unix_epoch()
+    {
+        //given
+        var preEpoch = new FakeTimeProvider(new DateTimeOffset(1969, 12, 31, 23, 59, 59, TimeSpan.Zero));
+        var generator = new TotpRfc6238Generator(preEpoch);
+        var secret = "supersecretkey"u8.ToArray();
+        var timestep = TimeSpan.FromMinutes(3);
+
+        //when
+        Action generate = () => generator.GenerateCode(secret, timestep);
+        Action validate = () => generator.ValidateCode(secret, 123456, timestep);
+        Action find = () => generator.FindMatchingTimeStep(secret, 123456, timestep);
+
+        //then
+        generate.Should().ThrowExactly<InvalidOperationException>();
+        validate.Should().ThrowExactly<InvalidOperationException>();
+        find.Should().ThrowExactly<InvalidOperationException>();
     }
 
     private static TotpRfc6238Generator _CreateGeneratorAt(long step, TimeSpan timestep) =>

@@ -275,4 +275,76 @@ public sealed class FlowPolicyAndVerifiersTests : TestBase
         );
         customerAal1.IsAllowed.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task should_clamp_large_step_up_max_age_without_overflow_and_reject_non_positive_max_age()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddFlowPolicy(f => f.DefaultStepUpMaxAge = TimeSpan.MaxValue);
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var evaluator = sp.GetRequiredService<IAuthenticationFlowEvaluator>();
+
+        var subject = new VerifiedSubject
+        {
+            SubjectId = "u1",
+            Proofs =
+            [
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Password,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = clock.GetUtcNow().AddHours(-1),
+                },
+            ],
+        };
+
+        var fromExplicitMaxValue = await evaluator.EvaluateAsync(
+            new FlowEvaluationContext
+            {
+                Subject = subject,
+                Requirement = new StepUpRequirement
+                {
+                    MinimumAssurance = AssuranceLevel.Aal1,
+                    MaxAge = TimeSpan.MaxValue,
+                },
+            },
+            AbortToken
+        );
+        fromExplicitMaxValue.IsAllowed.Should().BeTrue();
+
+        var fromDefaultMaxValue = await evaluator.EvaluateAsync(
+            new FlowEvaluationContext
+            {
+                Subject = subject,
+                Requirement = new StepUpRequirement { MinimumAssurance = AssuranceLevel.Aal1, MaxAge = null },
+            },
+            AbortToken
+        );
+        fromDefaultMaxValue.IsAllowed.Should().BeTrue();
+
+        foreach (var badMaxAge in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-1), TimeSpan.MinValue })
+        {
+            var act = () =>
+                evaluator.EvaluateAsync(
+                    new FlowEvaluationContext
+                    {
+                        Subject = subject,
+                        Requirement = new StepUpRequirement
+                        {
+                            MinimumAssurance = AssuranceLevel.Aal1,
+                            MaxAge = badMaxAge,
+                        },
+                    },
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+    }
 }

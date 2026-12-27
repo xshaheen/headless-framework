@@ -96,11 +96,15 @@ internal sealed class StepUpAuthorizationHandler(
             if (
                 session is not null
                 && context.User.FindFirst(JwtClaimTypes.Issuer)?.Value is { } tokenIssuer
-                && _serviceProvider.GetService<JwtSigningKeyRegistry>() is { } keyRegistry
+                && _serviceProvider.GetService<JwtSigningKeyRegistry>() is not null
+                && _serviceProvider.GetService<IOptionsMonitor<JwtTokenOptions>>() is { } jwtOptionsMonitor
             )
             {
-                var (realmOptions, _) = keyRegistry.GetRealm(session.Realm);
-                realmMatches = string.Equals(realmOptions.Issuer, tokenIssuer, StringComparison.Ordinal);
+                var realmKey = string.IsNullOrWhiteSpace(session.Realm) ? Options.DefaultName : session.Realm;
+                var realmIssuer = jwtOptionsMonitor.Get(realmKey).Issuer;
+                realmMatches =
+                    !string.IsNullOrEmpty(realmIssuer)
+                    && string.Equals(realmIssuer, tokenIssuer, StringComparison.Ordinal);
             }
 
             if (
@@ -119,6 +123,9 @@ internal sealed class StepUpAuthorizationHandler(
         }
 
         var evaluator = _serviceProvider.GetService<IAuthenticationFlowEvaluator>();
+        var defaultStepUpMaxAge = _serviceProvider
+            .GetService<IOptionsMonitor<SignInFlowPolicyOptions>>()
+            ?.CurrentValue.DefaultStepUpMaxAge;
         var (subjectFromClaims, statelessNonMetaCount) = session is null
             ? _BuildSubjectFromClaims(context.User, _timeProvider)
             : (null, 0);
@@ -127,13 +134,15 @@ internal sealed class StepUpAuthorizationHandler(
 
         foreach (var requirement in requirements)
         {
+            var effectiveMaxAge = requirement.Requirement.MaxAge ?? defaultStepUpMaxAge;
+
             // In stateless claim mode, scalar OIDC `auth_time` records only the latest authentication event across all
             // factors, not per-factor proof times. Fail closed when MaxAge is combined with a factor-specific or
             // multi-factor requirement over multiple distinct `amr` methods so a fresh password cannot falsely refresh
             // a stale second factor.
             if (
                 session is null
-                && requirement.Requirement.MaxAge.HasValue
+                && effectiveMaxAge.HasValue
                 && statelessNonMetaCount > 1
                 && (
                     requirement.Requirement.RequiredMethods.Count > 0
@@ -145,7 +154,7 @@ internal sealed class StepUpAuthorizationHandler(
                 var denied = FlowEvaluationResult.RequireStepUp(
                     requirement.Requirement.MinimumAssurance,
                     requirement.Requirement.RequiredMethods,
-                    requirement.Requirement.MaxAge
+                    effectiveMaxAge
                 );
                 context.Fail(
                     new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Description, denied)
@@ -168,7 +177,7 @@ internal sealed class StepUpAuthorizationHandler(
                         cancellationToken
                     )
                     .ConfigureAwait(false)
-                : _EvaluateInline(session, subjectFromClaims, requirement.Requirement, _timeProvider);
+                : _EvaluateInline(session, subjectFromClaims, requirement.Requirement, effectiveMaxAge, _timeProvider);
 
             if (decision.IsAllowed)
             {
@@ -200,7 +209,11 @@ internal sealed class StepUpAuthorizationHandler(
         var authTimeClaim = principal.FindFirst(JwtClaimTypes.AuthenticationTime)?.Value;
         var provedAt = DateTimeOffset.MinValue;
 
-        if (long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch) && epoch > 0)
+        if (
+            long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch)
+            && epoch > 0
+            && epoch <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+        )
         {
             var parsed = DateTimeOffset.FromUnixTimeSeconds(epoch);
 
@@ -276,21 +289,26 @@ internal sealed class StepUpAuthorizationHandler(
         SessionRecord? session,
         VerifiedSubject? subject,
         StepUpRequirement requirement,
+        TimeSpan? effectiveMaxAge,
         TimeProvider timeProvider
     )
     {
+        Argument.IsPositive(effectiveMaxAge);
+
         var proofs = session?.FactorProofs ?? subject?.Proofs ?? [];
-        var cutoff = requirement.MaxAge.HasValue
-            ? timeProvider.GetUtcNow() - requirement.MaxAge.Value
+        var cutoff = effectiveMaxAge.HasValue
+            ? timeProvider.GetUtcNow().SafeAdd(-effectiveMaxAge.Value)
             : (DateTimeOffset?)null;
-        var eligible = cutoff.HasValue ? proofs.Where(p => p.ProvedAt >= cutoff.Value).ToArray() : proofs;
+        var eligible = cutoff.HasValue
+            ? proofs.Where(p => p.ProvedAt > DateTimeOffset.MinValue && p.ProvedAt >= cutoff.Value).ToArray()
+            : proofs;
 
         if (VerifiedSubject.ComputeAssuranceLevel(eligible) < requirement.MinimumAssurance)
         {
             return FlowEvaluationResult.RequireStepUp(
                 requirement.MinimumAssurance,
                 requirement.RequiredMethods,
-                requirement.MaxAge
+                effectiveMaxAge
             );
         }
 
@@ -306,7 +324,7 @@ internal sealed class StepUpAuthorizationHandler(
                 return FlowEvaluationResult.RequireStepUp(
                     requirement.MinimumAssurance,
                     requirement.RequiredMethods,
-                    requirement.MaxAge
+                    effectiveMaxAge
                 );
             }
         }

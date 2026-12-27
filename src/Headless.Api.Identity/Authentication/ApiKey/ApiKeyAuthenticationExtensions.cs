@@ -17,7 +17,7 @@ public static class ApiKeyAuthenticationExtensions
     /// <typeparam name="TUser">The user type, derived from <see cref="IdentityUser{TKey}"/>.</typeparam>
     /// <typeparam name="TUserId">The type of the user's primary key.</typeparam>
     /// <typeparam name="TApiKeyStore">
-    /// The <see cref="IApiKeyStore{TUser,TUserId}"/> implementation to register as transient.
+    /// The <see cref="IApiKeyStore{TUser,TUserId}"/> implementation to register as a keyed transient under the scheme name.
     /// </typeparam>
     /// <param name="builder">The <see cref="AuthenticationBuilder"/> to add the scheme to.</param>
     /// <param name="authenticationScheme">
@@ -38,7 +38,8 @@ public static class ApiKeyAuthenticationExtensions
         where TUserId : IEquatable<TUserId>
         where TApiKeyStore : class, IApiKeyStore<TUser, TUserId>
     {
-        builder.Services.AddTransient<IApiKeyStore<TUser, TUserId>, TApiKeyStore>();
+        authenticationScheme ??= ApiKeyAuthenticationSchemeOptions.DefaultScheme;
+        builder.Services.AddKeyedTransient<IApiKeyStore<TUser, TUserId>, TApiKeyStore>(authenticationScheme);
         builder.Services.UseDynamicAuthenticationSchemeProvider();
         // The handler builds its principal through Identity's claims factory; make it write the claim types
         // ICurrentUser reads, or the caller authenticates with no user id and no roles.
@@ -46,7 +47,6 @@ public static class ApiKeyAuthenticationExtensions
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<CredentialAuthenticationCache>();
 
-        authenticationScheme ??= ApiKeyAuthenticationSchemeOptions.DefaultScheme;
         builder.Services.AddOptions<ApiKeyAuthenticationSchemeOptions, ApiKeyAuthenticationSchemeOptionsValidator>(
             authenticationScheme
         );

@@ -43,7 +43,7 @@ public static class SameOriginRequestValidator
 
         if (creator is not null)
         {
-            return creator.Forbidden(error.Description, error);
+            return creator.Forbidden(error: error);
         }
 
         var problem = new ProblemDetails
@@ -141,8 +141,25 @@ public static class SameOriginRequestValidator
             }
         }
 
-        return options.RequiredHeaderName is not { } requiredHeader
-            || !string.IsNullOrWhiteSpace(headers[requiredHeader].ToString());
+        return options.RequiredHeaderName is not { } requiredHeader || _HasNonWhitespaceValue(headers, requiredHeader);
+    }
+
+    private static bool _HasNonWhitespaceValue(IHeaderDictionary headers, string headerName)
+    {
+        if (!headers.TryGetValue(headerName, out var values))
+        {
+            return false;
+        }
+
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool _IsValidHttpOrigin(string origin)

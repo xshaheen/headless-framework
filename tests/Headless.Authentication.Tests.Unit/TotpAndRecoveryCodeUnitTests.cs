@@ -36,6 +36,19 @@ public sealed class TotpAndRecoveryCodeUnitTests : TestBase
         TotpAlgorithm.Verify(rfcVector, "12345", t59, allowedDriftSteps: 1).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(4)]
+    [InlineData(1_000)]
+    public void should_throw_when_allowed_drift_steps_exceeds_maximum(int allowedDriftSteps)
+    {
+        var rfcVector = string.Concat("GEZDGNBV", "GY3TQOJQ", "GEZDGNBV", "GY3TQOJQ");
+        var t59 = DateTimeOffset.FromUnixTimeSeconds(59);
+
+        var act = () => TotpAlgorithm.Verify(rfcVector, "287082", t59, allowedDriftSteps);
+
+        act.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
     [Fact]
     public void should_elevate_password_plus_recovery_code_to_aal2_and_keep_single_recovery_code_at_aal1()
     {

@@ -25,8 +25,10 @@ public static class SetupAuthenticationAspNetCore
     extension(HeadlessAuthenticationSetupBuilder setup)
     {
         /// <summary>
-        /// Registers the <see cref="StepUpAuthorizationHandler"/> and configures Headless JWT bearer validation for
-        /// the configured scheme.
+        /// Registers <see cref="HeadlessAuthenticationAspNetCoreOptions"/>, default <see cref="SameOriginOptions"/>,
+        /// <see cref="StepUpAuthorizationHandler"/>, and <see cref="DisallowImpersonationAuthorizationHandler"/>.
+        /// Call <c>AddHeadlessJwtBearer</c> on <see cref="AuthenticationBuilder"/> to wire JWT bearer validation for
+        /// each scheme.
         /// </summary>
         public HeadlessAuthenticationSetupBuilder AddAspNetCore(
             Action<HeadlessAuthenticationAspNetCoreOptions>? configure = null

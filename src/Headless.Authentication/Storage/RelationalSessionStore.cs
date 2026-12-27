@@ -1142,6 +1142,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
     public Task<int> PurgeExpiredAsync(TimeSpan retention, int batchSize, CancellationToken cancellationToken)
     {
+        Argument.IsPositive(batchSize);
+
         return _RunAsync(
             "auth.session.purge",
             async (connection, transaction, ct) =>

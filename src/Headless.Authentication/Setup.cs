@@ -201,12 +201,8 @@ public static class SetupAuthentication
                 services.AddUnitOfWork();
                 services.TryAddScoped<TotpCredentialVerifier>();
                 services.TryAddScoped<RecoveryCodeCredentialVerifier>();
-                services.TryAddScoped<ICredentialVerifier<TotpCredential>>(static sp =>
-                    sp.GetRequiredService<TotpCredentialVerifier>()
-                );
-                services.TryAddScoped<ICredentialVerifier<RecoveryCodeCredential>>(static sp =>
-                    sp.GetRequiredService<RecoveryCodeCredentialVerifier>()
-                );
+                services.TryAddScoped(TotpCredentialVerifier.DefaultFactory);
+                services.TryAddScoped(RecoveryCodeCredentialVerifier.DefaultFactory);
             }
 
             if (setup.StorageExtensions.Count == 1)

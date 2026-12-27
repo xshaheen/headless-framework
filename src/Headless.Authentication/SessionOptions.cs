@@ -158,6 +158,7 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
             .NotEmpty()
             .MinimumLength(32)
             .WithMessage("SessionOptions.Pepper must be at least 32 characters.");
+        RuleFor(x => x.PreviousPeppers).NotNull();
         RuleForEach(x => x.PreviousPeppers)
             .Must(
                 (options, kvp) =>
@@ -171,11 +172,13 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
             .WithMessage(
                 "Each PreviousPeppers entry must have a distinct key id without '.' and a secret of at least 32 characters."
             );
+        RuleFor(x => x.AccountTypeLifetimes).NotNull();
         RuleForEach(x => x.AccountTypeLifetimes)
             .Must(static kvp =>
                 !string.IsNullOrWhiteSpace(kvp.Key)
+                && kvp.Value is not null
                 && kvp.Value.Values.All(static p =>
-                    p.IdleLifetime > TimeSpan.Zero && p.AbsoluteLifetime >= p.IdleLifetime
+                    p is not null && p.IdleLifetime > TimeSpan.Zero && p.AbsoluteLifetime >= p.IdleLifetime
                 )
             )
             .WithMessage("Each AccountTypeLifetimes entry must specify positive idle and absolute >= idle lifetimes.");
