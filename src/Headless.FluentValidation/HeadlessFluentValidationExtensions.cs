@@ -11,13 +11,18 @@ namespace FluentValidation;
 public static class HeadlessFluentValidationExtensions
 {
     /// <summary>
-    /// Sets the error the rule reports, which gives the failure its code and message in a single call.
+    /// Sets the error the rule reports, which gives the failure its code, message, and params in a single call.
     /// </summary>
     /// <remarks>
     /// The factory is called again for every failure, so a message read from a localized resource follows the
     /// culture of the request being validated. Validators are commonly registered as singletons and built once, so
     /// a message captured at construction would answer every later request in the language of the first. The code is
     /// read once, when the rule is built, and must not depend on the culture.
+    /// <para>
+    /// The params join the rule's own placeholder values, such as <c>PropertyName</c> or <c>MaxLength</c>, and replace one
+    /// of the same name. <see cref="ToValidationErrors"/> reads them all back, keeping only the scalar values. A
+    /// <c>WithMessage</c> call after this one replaces the message and drops the error's params.
+    /// </para>
     /// </remarks>
     /// <typeparam name="T">The type being validated.</typeparam>
     /// <typeparam name="TProperty">The property type being validated.</typeparam>
@@ -34,7 +39,27 @@ public static class HeadlessFluentValidationExtensions
     {
         Argument.IsNotNull(error);
 
-        return rule.WithErrorCode(error().Code).WithMessage(_ => _Describe(error()));
+        return rule.WithErrorCode(error().Code)
+            .Configure(configured =>
+                configured.Current.SetErrorMessage(
+                    (context, _) =>
+                    {
+                        var broken = error();
+
+                        // The failure takes its placeholder values from this formatter once the message is made. The context
+                        // is null when a client-side adapter reads the message with no validation running.
+                        if (context is not null && broken.Params is { } parameters)
+                        {
+                            foreach (var (name, value) in parameters)
+                            {
+                                context.MessageFormatter.AppendArgument(name, value);
+                            }
+                        }
+
+                        return _Describe(broken);
+                    }
+                )
+            );
     }
 
     /// <summary>

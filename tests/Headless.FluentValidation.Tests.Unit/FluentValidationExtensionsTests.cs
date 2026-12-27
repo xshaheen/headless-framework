@@ -78,6 +78,55 @@ public sealed class FluentValidationExtensionsTests
     }
 
     [Fact]
+    public void should_carry_the_params_of_the_error_when_a_rule_reports_it()
+    {
+        // given
+        var validator = new InlineValidator<CountModel>();
+        validator
+            .RuleFor(x => x.Count)
+            .Must(count => count <= 5)
+            .WithError(() =>
+                new ValidationError("order:too_many_items", "Too many items.", ("max", 5), ("unit", null))
+            );
+
+        // when
+        var error = validator.Validate(new CountModel(Count: 7)).Errors.ToValidationErrors()["count"].Single();
+
+        // then
+        error.Code.Should().Be("order:too_many_items");
+        error.Message.Should().Be("Too many items.");
+        error.Params.Should().Contain("max", 5).And.ContainKey("unit").WhoseValue.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_give_each_failure_only_the_params_of_its_own_error()
+    {
+        // given: two rules on one property and one rule per element, which all report in one run
+        var validator = new InlineValidator<Box<int[]>>();
+        validator
+            .RuleFor(x => x.Value)
+            .Must(_ => false)
+            .WithError(() => new ValidationError("order:too_many_items", "Too many items.", ("max", 5)))
+            .Must(_ => false)
+            .WithError(() => new ValidationError("order:closed", "The order is closed."));
+        var calls = 0;
+        validator
+            .RuleForEach(x => x.Value)
+            .Must(_ => false)
+            .WithError(() => new ValidationError("order:bad_item", "Bad item.", ("call", calls++)));
+        calls = 0;
+
+        // when
+        var errors = validator.Validate(new Box<int[]>([1, 2])).Errors.ToValidationErrors();
+
+        // then
+        errors["value"][0].Params.Should().Contain("max", 5);
+        errors["value"][1].Params.Should().NotContainKey("max");
+        errors["value[0]"].Single().Params.Should().Contain("call", 0).And.NotContainKey("max");
+        errors["value[1]"].Single().Params.Should().Contain("call", 1).And.NotContainKey("max");
+    }
+
+    [Fact]
     public void should_convert_to_error_without_params_when_descriptor_has_no_params()
     {
         var descriptor = new ValidationError("order:closed", "The order is closed.");

@@ -144,6 +144,7 @@ RuleFor(x => x.Total).GreaterThan(0).WithError(() => OrderErrors.TotalInvalid())
 
 - `WithError` accepts only a `ValidationError`, so an entry filed under another kind does not compile.
 - `WithError` reads the code once, when the rule is built. It calls the factory again for every failure, so the message follows the culture of the request.
+- `WithError` carries the error's params to the 422 response, beside the rule's own placeholder values, such as `PropertyName`. A param replaces a placeholder value of the same name. A `WithMessage` call after `WithError` replaces the message and drops the error's params.
 - A `ValidationError` has no severity: every failure `ToValidationErrors()` returns is an error, whatever its FluentValidation `Severity`. Filter `result.Errors` first when a rule only warns.
 
 An endpoint validator and an MVC action answer 422 without your help. When you run a validator yourself, turn its result into an error with `ToValidationErrors()`:
@@ -182,7 +183,6 @@ RuleFor(x => x.Items)
 - `ToValidationFailure` copies the error's code, message, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToValidationErrors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
 - An error without params produces a failure without params, and the 422 error has no `params` member.
 - The error's message becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated message first, such as a `FluentValidatorErrors` message with `{PropertyValue}`, or attach that error to a rule with `WithError` instead.
-- `WithError` keeps the error's code and message, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the error's own params, add the failure in `Custom` with `ToValidationFailure`.
 - The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
 
 **Verify:** in a unit test, validate a model that breaks the rule, call `result.Errors.ToValidationErrors()`, and assert that the error's `Params` contains `max` with the expected value.
