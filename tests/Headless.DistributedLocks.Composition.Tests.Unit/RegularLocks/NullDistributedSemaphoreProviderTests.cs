@@ -132,4 +132,58 @@ public sealed class NullDistributedSemaphoreProviderTests : TestBase
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public async Task should_validate_constructor_and_acquire_option_bounds()
+    {
+        // given
+        var nullTimeProvider = () => new NullDistributedSemaphoreProvider(null!);
+        var provider = new NullDistributedSemaphoreProvider(TimeProvider.System);
+        var semaphore = provider.CreateSemaphore("test.resource", maxCount: 1);
+
+        // when / then
+        nullTimeProvider.Should().Throw<ArgumentNullException>().WithParameterName("timeProvider");
+        var trailingSpace = () => provider.CreateSemaphore("test.resource ", maxCount: 1);
+        trailingSpace.Should().Throw<ArgumentException>().WithParameterName("resource");
+
+        await FluentActions
+            .Awaiting(() =>
+                semaphore.TryAcquireAsync(
+                    new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.Zero },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                semaphore.TryAcquireAsync(
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(-2) },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                semaphore.TryAcquireAsync(
+                    new DistributedLockAcquireOptions
+                    {
+                        AcquireTimeout = TimeSpan.FromSeconds(5),
+                        NotifyWaitersOnRelease = false,
+                    },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>();
+
+        // Semaphore slot renewal matches DistributedSemaphoreProvider: rejects zero/negative TTL, accepts infinite.
+        await using var slot = await semaphore.AcquireAsync(cancellationToken: AbortToken);
+        await FluentActions
+            .Awaiting(() => slot.RenewAsync(TimeSpan.Zero, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        (await slot.RenewAsync(Timeout.InfiniteTimeSpan, AbortToken)).Should().BeTrue();
+    }
 }

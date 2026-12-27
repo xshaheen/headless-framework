@@ -282,18 +282,24 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         await _AcquireReadAsync(resource, readerId, TimeSpan.FromSeconds(1));
         (await _Storage.ValidateReadAsync(resource, readerId, AbortToken)).Should().BeTrue();
 
-        // when - the acquire script gives the readers HASH a key TTL of twice the lease (2 s here), and Redis drops
-        // the key only once that passes on its own clock.
+        // when - ValidateReadAsync returns false as soon as the 1 s per-entry expiry passes on Redis's clock,
+        // before the 2 s safety key TTL drops the readers HASH.
         await Eventually.UntilAsync(
             async ct => !await _Storage.ValidateReadAsync(resource, readerId, ct),
             TimeSpan.FromSeconds(15),
             TimeSpan.FromMilliseconds(100),
             cancellationToken: AbortToken,
-            conditionExpression: "Redis to drop the readers HASH once its key TTL passes"
+            conditionExpression: "ValidateReadAsync to report false once the per-entry expiry passes"
         );
 
-        // then
-        (await _Storage.GetReaderCountAsync(resource, AbortToken)).Should().Be(0);
+        // then - the 2 s safety key TTL still drops the unpruned HASH entry on Redis's clock.
+        await Eventually.UntilAsync(
+            async ct => await _Storage.GetReaderCountAsync(resource, ct) == 0,
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken,
+            conditionExpression: "Redis to drop the readers HASH once its key TTL passes"
+        );
     }
 
     [Fact]
@@ -328,6 +334,84 @@ public sealed class RedisReaderWriterLockStorageTests(RedisTestFixture fixture) 
         // then - the marker remains owned by writer2, so a new reader is blocked.
         w2Queued.Should().BeFalse();
         (await _AcquireReadAsync(resource, _NewId())).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_marker_alive_when_second_writer_probes_and_releases_while_first_writer_waits()
+    {
+        // given - a reader holds the lock and writer1 queues behind it, planting the waiting marker.
+        var resource = _NewResource();
+        var readerId = _NewId();
+        var writer1 = _NewId();
+        var writer2 = _NewId();
+        await _AcquireReadAsync(resource, readerId);
+        (await _AcquireWriteAsync(resource, writer1)).Should().BeFalse();
+
+        // when - writer2 probes and then releases its attempt while writer1 is still waiting.
+        (await _AcquireWriteAsync(resource, writer2)).Should().BeFalse();
+        await _Storage.ReleaseWriteAsync(resource, writer2, AbortToken);
+
+        // then - writer1's barrier remains active, blocking both new readers and reader extensions.
+        (await _AcquireReadAsync(resource, _NewId())).Should().BeFalse();
+        (await _Storage.TryExtendReadAsync(resource, readerId, TimeSpan.FromMinutes(1), AbortToken)).Should().BeFalse();
+
+        // when - writer1 also cancels, the marker is removed and readers can enter again.
+        await _Storage.ReleaseWriteAsync(resource, writer1, AbortToken);
+        (await _AcquireReadAsync(resource, _NewId())).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_return_false_from_validate_read_after_per_entry_expiry_while_hash_still_exists()
+    {
+        // given - short-lived reader1 and long-lived reader2 share the same readers hash, so Redis keeps the hash
+        // alive well past reader1's 1s per-entry expiry.
+        var resource = _NewResource();
+        var shortReader = _NewId();
+        var longReader = _NewId();
+        await _AcquireReadAsync(resource, shortReader, TimeSpan.FromSeconds(1));
+        await _AcquireReadAsync(resource, longReader, TimeSpan.FromMinutes(1));
+        (await _Storage.ValidateReadAsync(resource, shortReader, AbortToken)).Should().BeTrue();
+
+        // when / then - ValidateReadAsync checks the per-entry expiry against Redis TIME and reports false once 1s
+        // elapses, even though the hash still contains shortReader's unpruned field.
+        await Eventually.UntilAsync(
+            async ct => !await _Storage.ValidateReadAsync(resource, shortReader, ct),
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken,
+            conditionExpression: "ValidateReadAsync to report false once shortReader's per-entry expiry passes"
+        );
+
+        (await _Storage.ValidateReadAsync(resource, longReader, AbortToken)).Should().BeTrue();
+        (await _Db.HashExistsAsync(_ReaderKey(resource), shortReader)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_keep_readers_hash_persistent_when_infinite_reader_coexists_with_finite_reader_or_extend()
+    {
+        // Case 1: infinite reader first, then finite reader joins and infinite reader extends with finite TTL.
+        var resource1 = _NewResource();
+        var infiniteReader1 = _NewId();
+        var finiteReader1 = _NewId();
+        (await _Storage.TryAcquireReadAsync(resource1, infiniteReader1, ttl: null, AbortToken)).Should().BeTrue();
+        (await _Storage.TryAcquireReadAsync(resource1, finiteReader1, TimeSpan.FromSeconds(1), AbortToken))
+            .Should()
+            .BeTrue();
+        (await _Storage.TryExtendReadAsync(resource1, infiniteReader1, TimeSpan.FromSeconds(1), AbortToken))
+            .Should()
+            .BeTrue();
+
+        (await _Db.KeyTimeToLiveAsync(_ReaderKey(resource1))).Should().BeNull();
+
+        // Case 2: finite reader first, then infinite reader joins — hash must become persistent (PERSIST).
+        var resource2 = _NewResource();
+        (await _Storage.TryAcquireReadAsync(resource2, _NewId(), TimeSpan.FromSeconds(10), AbortToken))
+            .Should()
+            .BeTrue();
+        (await _Db.KeyTimeToLiveAsync(_ReaderKey(resource2))).Should().NotBeNull();
+
+        (await _Storage.TryAcquireReadAsync(resource2, _NewId(), ttl: null, AbortToken)).Should().BeTrue();
+        (await _Db.KeyTimeToLiveAsync(_ReaderKey(resource2))).Should().BeNull();
     }
 
     [Fact]

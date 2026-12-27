@@ -349,6 +349,7 @@ public static class DistributedReadWriteLockExtensions
         {
             Argument.IsNotNull(request, paramName: nameof(requests));
             Argument.IsNotNullOrWhiteSpace(request.Resource, paramName: nameof(requests));
+            Argument.IsPortableKey(request.Resource, paramName: nameof(requests));
             Argument.IsNotDefault(request.Mode, paramName: nameof(requests));
             Argument.IsInEnum(request.Mode, paramName: nameof(requests));
             materialized.Add(request);

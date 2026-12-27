@@ -63,6 +63,33 @@ public sealed class PostgresConnectionDeathTests(PostgreSqlDistributedLockFixtur
     }
 
     [Fact]
+    public async Task should_exclude_lost_lock_from_local_inspection_methods_after_backend_dies()
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+
+        await using var handle = await locks.AcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { ReleaseOnDispose = false, Monitoring = LockMonitoringMode.Monitor },
+            AbortToken
+        );
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = handle.LostToken.Register(() => lost.TrySetResult());
+
+        // when
+        await _TerminateLockHoldingBackendAsync(resource);
+        await lost.Task.Bounded();
+
+        // then — local inspection methods ignore the dead entry once loss has been observed
+        (await locks.GetLeaseIdAsync(resource, AbortToken)).Should().BeNull();
+        (await locks.GetLockInfoAsync(resource, AbortToken)).Should().BeNull();
+        (await locks.ListActiveLocksAsync(AbortToken)).Should().NotContain(x => x.Resource == resource);
+        (await locks.GetActiveLocksCountAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_dispose_the_provider_without_error_when_a_monitored_lock_was_reported_lost()
     {
         // given (a monitored lock whose backend died: PostgreSQL reports a lock lost only once its connection closed,

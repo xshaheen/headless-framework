@@ -142,19 +142,17 @@ internal sealed class ConnectionScopedDistributedLock(
     )
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
 
         Argument.IsLessThanOrEqualTo(resource.Length, lockOptions.MaxResourceNameLength, paramName: nameof(resource));
 
         DistributedLockCoreHelpers.ValidateAcquireTimeout(options?.AcquireTimeout);
         DistributedLockCoreHelpers.ValidateReleaseNotification(options);
+        _ = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(options?.TimeUntilExpires, DefaultTimeUntilExpires);
 
         var acquireTimeout = options?.AcquireTimeout ?? DefaultAcquireTimeout;
         var observeLoss = (options?.Monitoring ?? LockMonitoringMode.None) != LockMonitoringMode.None;
         var started = timeProvider.GetTimestamp();
-        var deadline =
-            acquireTimeout == Timeout.InfiniteTimeSpan
-                ? DateTimeOffset.MaxValue
-                : timeProvider.GetUtcNow().Add(acquireTimeout);
         var leaseId = guidGenerator.Create().ToString("N");
         var isWaiting = false;
 
@@ -216,25 +214,14 @@ internal sealed class ConnectionScopedDistributedLock(
                         : new LockAcquisitionTimeoutException(resource);
                 }
 
-                if (acquireTimeout == TimeSpan.Zero || timeProvider.GetUtcNow() >= deadline)
-                {
-                    recordFailedAcquisition();
-
-                    if (!throwOnTimeout)
-                    {
-                        return null;
-                    }
-
-                    throw acquireTimeout == TimeSpan.Zero
-                        ? LockAcquisitionTimeoutException.ForTryOnceContention(resource)
-                        : new LockAcquisitionTimeoutException(resource);
-                }
-
                 var remaining =
-                    deadline == DateTimeOffset.MaxValue ? _pollingFallback : deadline - timeProvider.GetUtcNow();
+                    acquireTimeout == Timeout.InfiniteTimeSpan
+                        ? _pollingFallback
+                        : acquireTimeout - timeProvider.GetElapsedTime(started);
 
-                if (remaining <= TimeSpan.Zero)
+                if (acquireTimeout == TimeSpan.Zero || remaining <= TimeSpan.Zero)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     recordFailedAcquisition();
 
                     // Past the deadline. Re-entering the loop would open a fresh connection for one
@@ -244,7 +231,9 @@ internal sealed class ConnectionScopedDistributedLock(
                         return null;
                     }
 
-                    throw new LockAcquisitionTimeoutException(resource);
+                    throw acquireTimeout == TimeSpan.Zero
+                        ? LockAcquisitionTimeoutException.ForTryOnceContention(resource)
+                        : new LockAcquisitionTimeoutException(resource);
                 }
 
                 // Account for this acquirer as a waiter exactly once, the first time it has to block.
@@ -257,9 +246,9 @@ internal sealed class ConnectionScopedDistributedLock(
                 var wait = remaining < _pollingFallback ? remaining : _pollingFallback;
 
                 // Apply jitter so many waiters on the same resource do not wake in lockstep and
-                // stampede the store. Stay within the remaining budget.
+                // stampede the store. Stay within the remaining budget and never round down to zero.
                 var jitter = 0.8 + (_GetRandomUnitDouble() * 0.4);
-                var jittered = TimeSpan.FromMilliseconds(wait.TotalMilliseconds * jitter);
+                var jittered = TimeSpan.FromTicks(Math.Max(1L, (long)(wait.Ticks * jitter)));
                 wait = jittered < remaining ? jittered : remaining;
 
                 await releaseSignal.WaitAsync(resource, wait, cancellationToken).ConfigureAwait(false);
@@ -303,6 +292,7 @@ internal sealed class ConnectionScopedDistributedLock(
     )
     {
         Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         Argument.IsNotNullOrWhiteSpace(leaseId);
 
         return storage.IsHeldAsync(resource, leaseId, cancellationToken).AsTask();
@@ -317,6 +307,9 @@ internal sealed class ConnectionScopedDistributedLock(
     /// <returns>The local lease id, or <see langword="null"/> if not held by this process.</returns>
     public Task<string?> GetLeaseIdAsync(string resource, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
         return storage.GetLocalLeaseIdAsync(resource, cancellationToken).AsTask();
     }
 
@@ -329,6 +322,10 @@ internal sealed class ConnectionScopedDistributedLock(
     /// <param name="cancellationToken">Token used to cancel the storage release call.</param>
     public async Task ReleaseAsync(string resource, string leaseId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+        Argument.IsNotNullOrWhiteSpace(leaseId);
+
         await storage.ReleaseAsync(resource, leaseId, cancellationToken).ConfigureAwait(false);
         await _PublishReleaseAsync(resource, leaseId).ConfigureAwait(false);
     }
@@ -340,6 +337,9 @@ internal sealed class ConnectionScopedDistributedLock(
     /// <param name="cancellationToken">Token used to cancel the storage call.</param>
     public Task<bool> IsLockedAsync(string resource, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
         return storage.IsLockedAsync(resource, cancellationToken: cancellationToken).AsTask();
     }
 
@@ -352,6 +352,9 @@ internal sealed class ConnectionScopedDistributedLock(
     /// <param name="cancellationToken">Token used to cancel the storage call.</param>
     internal Task<bool> IsLockedAsync(string resource, bool isShared, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
         return storage.IsLockedAsync(resource, isShared, cancellationToken).AsTask();
     }
 
@@ -369,18 +372,23 @@ internal sealed class ConnectionScopedDistributedLock(
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
         return storage.GetLocksCountAsync(resource, isShared, cancellationToken).AsTask();
     }
 
     /// <summary>
     /// Connection-scoped locks have no TTL; always returns <see langword="null"/>.
     /// </summary>
-    /// <param name="resource">The resource to inspect (unused).</param>
+    /// <param name="resource">The resource to inspect.</param>
     /// <param name="cancellationToken">Token observed before returning.</param>
     /// <returns><see langword="null"/> unconditionally.</returns>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
     public Task<TimeSpan?> GetExpirationAsync(string resource, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult<TimeSpan?>(null);
     }
@@ -400,6 +408,9 @@ internal sealed class ConnectionScopedDistributedLock(
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNullOrWhiteSpace(resource);
+        Argument.IsPortableKey(resource);
+
         if (!await storage.IsLockedAsync(resource, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             return null;

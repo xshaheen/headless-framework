@@ -223,6 +223,7 @@ public static class DistributedSemaphoreProviderExtensions
         {
             Argument.IsNotNull(request, paramName: nameof(requests));
             Argument.IsNotNullOrWhiteSpace(request.Resource, paramName: nameof(requests));
+            Argument.IsPortableKey(request.Resource, paramName: nameof(requests));
             Argument.IsGreaterThanOrEqualTo(request.MaxCount, 1, paramName: nameof(requests));
 
             if (capacities.TryGetValue(request.Resource, out var capacity))

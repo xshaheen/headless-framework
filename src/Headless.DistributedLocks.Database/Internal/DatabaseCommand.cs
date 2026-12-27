@@ -30,14 +30,28 @@ internal sealed class DatabaseCommand(DbCommand command, DatabaseConnection conn
 
     /// <summary>
     /// Sets the command timeout. <see cref="Timeout.InfiniteTimeSpan"/> maps to the ADO.NET infinite timeout (0).
-    /// A finite timeout is rounded up to whole seconds plus a 30 second buffer, matching the operation-timeout
-    /// convention used by the lock strategies (the server-side wait should reach its own timeout before the client
-    /// command timeout fires).
+    /// A finite timeout is rounded up to whole seconds plus the connection's configured command timeout buffer,
+    /// matching the operation-timeout convention used by the lock strategies (the server-side wait should reach its
+    /// own timeout before the client command timeout fires).
     /// </summary>
     public void SetTimeout(TimeSpan operationTimeout)
     {
-        command.CommandTimeout =
-            operationTimeout == Timeout.InfiniteTimeSpan ? 0 : (int)Math.Ceiling(operationTimeout.TotalSeconds) + 30;
+        if (operationTimeout == Timeout.InfiniteTimeSpan)
+        {
+            command.CommandTimeout = 0;
+
+            return;
+        }
+
+        if (operationTimeout <= TimeSpan.Zero)
+        {
+            command.CommandTimeout = connection.CommandTimeoutSeconds;
+
+            return;
+        }
+
+        var totalSeconds = Math.Ceiling(operationTimeout.TotalSeconds) + connection.CommandTimeoutSeconds;
+        command.CommandTimeout = totalSeconds >= int.MaxValue ? int.MaxValue : (int)totalSeconds;
     }
 
     /// <summary>
@@ -154,7 +168,8 @@ internal sealed class DatabaseCommand(DbCommand command, DatabaseConnection conn
         // check first rather than rely on a race between the registration and command execution
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var _ = await _AcquireConnectionLockIfNeededAsync(isConnectionMonitoringQuery).ConfigureAwait(false);
+        using var _ = await _AcquireConnectionLockIfNeededAsync(isConnectionMonitoringQuery, cancellationToken)
+            .ConfigureAwait(false);
 
         // The caller's own state check ran before the wait for the connection lock, and the monitor's probe may have
         // found the session dead in the meantime.
@@ -194,12 +209,13 @@ internal sealed class DatabaseCommand(DbCommand command, DatabaseConnection conn
         command.Dispose();
     }
 
-    // NOTE: no cancellation token here — the connection lock should never be held for long except in bug scenarios
-    // (such as multi-threaded use of a single connection).
-    private ValueTask<IDisposable?> _AcquireConnectionLockIfNeededAsync(bool isConnectionMonitoringQuery)
+    private ValueTask<IDisposable?> _AcquireConnectionLockIfNeededAsync(
+        bool isConnectionMonitoringQuery,
+        CancellationToken cancellationToken
+    )
     {
         return isConnectionMonitoringQuery
             ? new ValueTask<IDisposable?>(default(IDisposable?))
-            : connection.ConnectionMonitor.AcquireConnectionLockAsync(CancellationToken.None);
+            : connection.ConnectionMonitor.AcquireConnectionLockAsync(cancellationToken);
     }
 }

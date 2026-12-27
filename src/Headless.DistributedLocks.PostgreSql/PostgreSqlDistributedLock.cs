@@ -360,6 +360,8 @@ public static class PostgreSqlDistributedLock
         CancellationToken cancellationToken
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var connection = _RequireConnection(transaction);
         await using var command = _CreateAcquireCommand(connection, transaction, key, timeout, isShared);
 
@@ -459,6 +461,24 @@ public static class PostgreSqlDistributedLock
         );
     }
 
+    internal static int GetAcquireCommandTimeoutSeconds(TimeSpan timeout, int baseCommandTimeoutSeconds)
+    {
+        if (timeout == Timeout.InfiniteTimeSpan)
+        {
+            return 0;
+        }
+
+        if (timeout <= TimeSpan.Zero)
+        {
+            return baseCommandTimeoutSeconds;
+        }
+
+        var bufferSeconds = baseCommandTimeoutSeconds > 0 ? Math.Max(baseCommandTimeoutSeconds, 5) : 30;
+        var totalSeconds = Math.Ceiling(timeout.TotalSeconds) + bufferSeconds;
+
+        return totalSeconds >= int.MaxValue ? int.MaxValue : (int)totalSeconds;
+    }
+
     private static NpgsqlCommand _CreateAcquireCommand(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -469,6 +489,7 @@ public static class PostgreSqlDistributedLock
     {
         var command = connection.CreateCommand();
         command.Transaction = transaction;
+        command.CommandTimeout = GetAcquireCommandTimeoutSeconds(timeout, command.CommandTimeout);
 
         var isTry = timeout == TimeSpan.Zero;
         var isBounded = !isTry && timeout != Timeout.InfiniteTimeSpan;

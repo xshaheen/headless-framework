@@ -162,6 +162,7 @@ public static class DistributedLockExtensions
         public Task ReleaseAsync(IDistributedLease distributedLock, CancellationToken cancellationToken = default)
         {
             Argument.IsNotNull(provider);
+            Argument.IsNotNull(distributedLock);
 
             if (distributedLock is ICompositeDistributedLease composite)
             {
@@ -182,6 +183,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(distributedLock);
+
             if (distributedLock is ICompositeDistributedLease composite)
             {
                 return CompositeDistributedLeaseOperations.RenewAllAsync(
@@ -223,6 +227,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -251,6 +258,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -275,6 +285,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider
@@ -314,6 +327,9 @@ public static class DistributedLockExtensions
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(provider);
+            Argument.IsNotNull(work);
+
             options = (options ?? new DistributedLockAcquireOptions()) with { ReleaseOnDispose = true };
 
             await using var distributedLock = await provider

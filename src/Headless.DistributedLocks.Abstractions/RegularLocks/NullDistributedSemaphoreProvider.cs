@@ -18,7 +18,7 @@ public sealed class NullDistributedSemaphoreProvider(
 ) : IDistributedSemaphoreProvider
 {
     /// <inheritdoc />
-    public TimeProvider TimeProvider => timeProvider;
+    public TimeProvider TimeProvider { get; } = Argument.IsNotNull(timeProvider);
 
     /// <inheritdoc />
     public ILogger Logger { get; } = logger ?? NullLogger<NullDistributedSemaphoreProvider>.Instance;
@@ -32,16 +32,16 @@ public sealed class NullDistributedSemaphoreProvider(
     /// <inheritdoc />
     public IDistributedSemaphore CreateSemaphore(string resource, int maxCount)
     {
-        Argument.IsNotNullOrWhiteSpace(resource);
+        NullDistributedLockValidation.ValidateResource(resource);
         Argument.IsGreaterThanOrEqualTo(maxCount, 1);
 
-        return new NullDistributedSemaphore(resource, maxCount, timeProvider);
+        return new NullDistributedSemaphore(resource, maxCount, TimeProvider);
     }
 
     /// <inheritdoc />
     public Task<long> GetHolderCountAsync(string resource, CancellationToken cancellationToken = default)
     {
-        Argument.IsNotNullOrWhiteSpace(resource);
+        NullDistributedLockValidation.ValidateResource(resource);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Task.FromResult(0L);
@@ -59,8 +59,8 @@ public sealed class NullDistributedSemaphoreProvider(
             CancellationToken cancellationToken = default
         )
         {
+            NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: false);
             cancellationToken.ThrowIfCancellationRequested();
-            _ValidateAcquireOptions(options);
 
             return Task.FromResult<IDistributedLease>(new NullSemaphoreSlot(Resource, timeProvider));
         }
@@ -70,21 +70,10 @@ public sealed class NullDistributedSemaphoreProvider(
             CancellationToken cancellationToken = default
         )
         {
+            NullDistributedLockValidation.ValidateAcquireOptions(options, allowInfinite: false);
             cancellationToken.ThrowIfCancellationRequested();
-            _ValidateAcquireOptions(options);
 
             return Task.FromResult<IDistributedLease?>(new NullSemaphoreSlot(Resource, timeProvider));
-        }
-
-        private static void _ValidateAcquireOptions(DistributedLockAcquireOptions? options)
-        {
-            if (options?.TimeUntilExpires == Timeout.InfiniteTimeSpan)
-            {
-                throw new ArgumentException(
-                    "Distributed semaphore acquires require a finite timeUntilExpires; Timeout.InfiniteTimeSpan is not valid.",
-                    nameof(options)
-                );
-            }
         }
     }
 
@@ -115,6 +104,7 @@ public sealed class NullDistributedSemaphoreProvider(
 
         public Task<bool> RenewAsync(TimeSpan? timeUntilExpires = null, CancellationToken cancellationToken = default)
         {
+            NullDistributedLockValidation.ValidateRenewTimeUntilExpires(timeUntilExpires, allowInfinite: true);
             cancellationToken.ThrowIfCancellationRequested();
             Interlocked.Increment(ref _renewalCount);
 

@@ -1063,14 +1063,15 @@ internal static class SqlServerApplicationLock
             return 0;
         }
 
-        var effectiveTimeout =
-            acquireTimeout <= TimeSpan.Zero ? commandTimeout
-            : commandTimeout > acquireTimeout ? commandTimeout
-            : acquireTimeout + TimeSpan.FromSeconds(1);
+        if (acquireTimeout <= TimeSpan.Zero)
+        {
+            return GetCommandTimeoutSeconds(commandTimeout);
+        }
 
-        return effectiveTimeout.TotalSeconds >= int.MaxValue
-            ? int.MaxValue
-            : Math.Max(1, (int)Math.Ceiling(effectiveTimeout.TotalSeconds));
+        var effectiveSeconds =
+            commandTimeout > acquireTimeout ? commandTimeout.TotalSeconds : acquireTimeout.TotalSeconds + 1.0;
+
+        return effectiveSeconds >= int.MaxValue ? int.MaxValue : Math.Max(1, (int)Math.Ceiling(effectiveSeconds));
     }
 
     private static int _ToLockTimeoutMilliseconds(TimeSpan acquireTimeout)

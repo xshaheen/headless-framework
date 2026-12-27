@@ -97,4 +97,24 @@ public sealed class PollingReleaseSignalTests : TestBase
         var act = async () => await wait.Bounded();
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public async Task should_throw_when_caller_token_is_cancelled_concurrently_with_publish()
+    {
+        // given
+        var timeProvider = new FakeTimeProvider();
+        var signal = new PollingReleaseSignal(timeProvider);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        var wait = signal.WaitAsync("resource", TimeSpan.FromMinutes(10), cts.Token).AsTask();
+
+        // when — publish completes signal.Task (RunContinuationsAsynchronously) and caller cancels before continuation runs
+        var publishTask = signal.PublishAsync("resource", AbortToken);
+        await cts.CancelAsync();
+        await publishTask;
+
+        // then
+        var act = async () => await wait.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
 }
