@@ -633,6 +633,28 @@ public sealed class XlsxTabularTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_oversized_central_directory_before_counting_entries()
+    {
+        var (reader, _) = _CreateServices();
+
+        // 100,000 empty entries make a central directory of about 5 MiB, over the 4 MiB default, with ZIP64 end records.
+        await using var zip = new MemoryStream();
+        await using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            for (var i = 0; i < 100_000; i++)
+            {
+                archive.CreateEntry(i.ToString("D6", CultureInfo.InvariantCulture), CompressionLevel.NoCompression);
+            }
+        }
+
+        var act = () => reader.OpenAsync(zip, TabularFormat.Xlsx, cancellationToken: AbortToken).AsTask();
+
+        // The entry-count code here would mean every entry was materialized first.
+        var ex = await act.Should().ThrowAsync<TabularException>();
+        ex.Which.Code.Should().Be("g:tabular_zip_central_directory_limit_exceeded");
+    }
+
+    [Fact]
     public async Task should_reject_legacy_xls_invalid_archive_and_missing_sheet()
     {
         var (reader, writer) = _CreateServices();
@@ -649,6 +671,29 @@ public sealed class XlsxTabularTests : TestBase
         // Plain non-zip text
         await using (var s = new MemoryStream(Encoding.UTF8.GetBytes("not a zip")))
         {
+            var act = () => reader.OpenAsync(s, TabularFormat.Xlsx, cancellationToken: AbortToken).AsTask();
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+        }
+
+        // Central directory that disagrees with its end record
+        await using (var s = new MemoryStream())
+        {
+            await writer.WriteAsync(
+                s,
+                TabularFormat.Xlsx,
+                [new TabularColumn { Key = "a" }],
+                [
+                    [1],
+                ],
+                cancellationToken: AbortToken
+            );
+            var bytes = s.GetBuffer().AsSpan(0, (int)s.Length);
+            // The writer emits no archive comment, so the two entry counts sit at fixed offsets from the end.
+            bytes[^14]++;
+            bytes[^12]++;
+            s.Position = 0;
+
             var act = () => reader.OpenAsync(s, TabularFormat.Xlsx, cancellationToken: AbortToken).AsTask();
             var ex = await act.Should().ThrowAsync<TabularException>();
             ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
