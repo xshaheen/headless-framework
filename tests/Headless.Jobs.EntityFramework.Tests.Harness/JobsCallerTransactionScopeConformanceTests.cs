@@ -250,6 +250,100 @@ public abstract class JobsCallerTransactionScopeConformanceTests<TFixture>(TFixt
             .BeAfter(seeded.ReconciledThrough);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task a_claim_never_joins_the_scope(bool useNativeClaims)
+    {
+        await using var host = await fixture.StartHostAsync(
+            "caller-scope",
+            useNativeClaims: useNativeClaims,
+            cancellationToken: AbortToken
+        );
+        var store = host.Persistence;
+        var due = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(
+            due,
+            _Function,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            AbortToken,
+            scheduledAt: FixedInstants.LongPast
+        );
+        var candidate = (await store.GetTimeJobByIdAsync(due, AbortToken))!;
+        var recurring = Guid.NewGuid();
+        await fixture.SeedCronJobAsync(recurring, _Function, "* * * * *", NodeDeathPolicy.Retry, AbortToken);
+        var occurrence = Guid.NewGuid();
+        await fixture.SeedCronOccurrenceAsync(
+            occurrence,
+            recurring,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            FixedInstants.LongPast,
+            AbortToken
+        );
+        var overdue = Guid.NewGuid();
+        List<Guid> claimed = [];
+
+        using (new AssertionScope())
+        {
+            await _ShouldStayOutsideAsync(() =>
+                claimAsync(store.QueueTimeJobsAsync([candidate], AbortToken), x => x.Id)
+            );
+            await fixture.SeedTimeJobAsync(
+                overdue,
+                _Function,
+                (int)JobStatus.Idle,
+                ownerId: null,
+                AbortToken,
+                scheduledAt: FixedInstants.LongPast
+            );
+            await _ShouldStayOutsideAsync(() => claimAsync(store.QueueTimedOutTimeJobsAsync(AbortToken), x => x.Id));
+            await _ShouldStayOutsideAsync(() =>
+                claimAsync(store.QueueTimedOutCronJobOccurrencesAsync(AbortToken), x => x.Id)
+            );
+            await _ShouldStayOutsideAsync(() =>
+                claimAsync(
+                    store.QueueCronJobOccurrencesAsync(
+                        (
+                            FixedInstants.FarFuture,
+                            [
+                                new JobManagerDispatchContext(recurring)
+                                {
+                                    FunctionName = _Function,
+                                    Expression = "* * * * *",
+                                },
+                            ]
+                        ),
+                        AbortToken
+                    ),
+                    x => x.CronJobId
+                )
+            );
+            await _ShouldStayOutsideAsync(() =>
+                claimAsync(store.ClaimExpiredWorkflowCompletionsAsync(10, AbortToken), x => x.Id)
+            );
+        }
+
+        claimed.Should().Equal(due, overdue, occurrence, recurring);
+
+        // A claim hands each row out between two of its steps, and the caller's scope must be the current one there.
+        async Task<int> claimAsync<TRow>(IAsyncEnumerable<TRow> claims, Func<TRow, Guid> id)
+        {
+            var callers = Transaction.Current;
+
+            await foreach (var row in claims.WithCancellation(AbortToken))
+            {
+                Transaction.Current.Should().BeSameAs(callers);
+                claimed.Add(id(row));
+            }
+
+            return claimed.Count;
+        }
+    }
+
     // The caller's own connection joins the scope first, so a store connection that joined too would make the commit a
     // distributed one, which fails here on PostgreSQL and SQL Server. EF Core refuses an open scope on SQLite.
     private async Task _ShouldStayOutsideAsync<TResult>(Func<Task<TResult>> call)

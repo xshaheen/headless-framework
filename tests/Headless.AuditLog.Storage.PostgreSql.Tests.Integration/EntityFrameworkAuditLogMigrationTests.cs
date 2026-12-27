@@ -198,6 +198,28 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
     }
 
     [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_log_is_read_inside_it()
+    {
+        // given
+        await using var services = await _MigrateAsync(retryOnFailure: false);
+        var reader = services.GetRequiredService<IReadAuditLog<AppendOnlyAuditDbContext>>();
+
+        // when - a read that joined beside the caller's own connection would make the commit a distributed one, and
+        // PostgreSQL refuses it only then
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync(AbortToken);
+            await reader.QueryAsync(new AuditLogQuery { Action = "expired" }, AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public async Task should_not_repeat_a_purge_whose_delete_ran_past_its_timeout()
     {
         // given: a delete that outlasts the timeout, counted by a sequence because a rollback does not undo one

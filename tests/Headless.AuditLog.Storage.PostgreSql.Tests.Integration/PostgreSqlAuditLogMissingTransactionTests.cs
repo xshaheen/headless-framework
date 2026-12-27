@@ -188,6 +188,29 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
     }
 
     [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_log_is_read_inside_it()
+    {
+        // given
+        using var host = await _StartHostAsync(MissingTransactionStrategy.Continue);
+        await using var services = host.Services.CreateAsyncScope();
+        var db = services.ServiceProvider.GetRequiredService<StrictAuditDbContext>();
+        var reader = services.ServiceProvider.GetRequiredService<IReadAuditLog<StrictAuditDbContext>>();
+
+        // when — a read that joined beside the caller's own connection would make the commit a distributed one, and
+        // PostgreSQL refuses it only then
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await db.Database.OpenConnectionAsync(AbortToken);
+            await reader.QueryAsync(new AuditLogQuery { Action = "scope.read" }, AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public async Task should_record_registered_client_info_on_log_and_writer_entries()
     {
         // given

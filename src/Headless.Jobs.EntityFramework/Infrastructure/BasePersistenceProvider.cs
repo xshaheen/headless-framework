@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Transactions;
 using Headless.Caching;
@@ -120,12 +121,41 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        return claimStrategy.ClaimTimeJobsAsync(timeJobs, cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimeJobsAsync(timeJobs, cancellationToken),
+            cancellationToken
+        );
     }
 
     public IAsyncEnumerable<TimeJobEntity> QueueTimedOutTimeJobsAsync(CancellationToken cancellationToken)
     {
-        return claimStrategy.ClaimTimedOutTimeJobsAsync(cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimedOutTimeJobsAsync(cancellationToken),
+            cancellationToken
+        );
+    }
+
+    // A claim commits on its own, so no step of it may join the caller's TransactionScope. The scope that keeps a step
+    // out ends before the row is handed over, because the caller's code runs between two steps.
+    private static async IAsyncEnumerable<TRow> _ClaimOutsideCallerScopeAsync<TRow>(
+        IAsyncEnumerable<TRow> claims,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        await using var claim = claims.GetAsyncEnumerator(cancellationToken);
+
+        while (true)
+        {
+            using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
+                if (!await claim.MoveNextAsync().ConfigureAwait(false))
+                {
+                    yield break;
+                }
+            }
+
+            yield return claim.Current;
+        }
     }
 
     public async Task<CancelledReleasedTimeJob[]> ReleaseAcquiredTimeJobsAsync(
@@ -6205,7 +6235,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
-        return claimStrategy.ClaimTimedOutCronJobOccurrencesAsync(cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimTimedOutCronJobOccurrencesAsync(cancellationToken),
+            cancellationToken
+        );
     }
 
     public async Task<JobReclaimCounts> ReleaseDeadNodeOccurrenceResourcesAsync(
@@ -6664,7 +6697,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
-        return claimStrategy.ClaimCronJobOccurrencesAsync(cronJobOccurrences, cancellationToken);
+        return _ClaimOutsideCallerScopeAsync(
+            claimStrategy.ClaimCronJobOccurrencesAsync(cronJobOccurrences, cancellationToken),
+            cancellationToken
+        );
     }
 
     public Task<CronJobOccurrenceEntity<TCronJob>> GetEarliestAvailableCronOccurrenceAsync(
