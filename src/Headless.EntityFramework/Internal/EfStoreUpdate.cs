@@ -45,7 +45,18 @@ internal static class EfStoreUpdate
         {
             if (stored.TryGetValue(record.Id, out var row))
             {
-                context.Entry(record).OriginalValues.SetValues(row);
+                var entry = context.Entry(record);
+                entry.OriginalValues.SetValues(row);
+
+                // Reset UpdatedAt to the stored original so a stale timestamp on a detached record is not treated as an
+                // explicit update stamp by HeadlessAuditSaveEntryProcessor, and plain contexts keep the stored timestamp
+                // instead of rewinding it backwards.
+                if (record is IUpdateAudit)
+                {
+                    var updatedAt = entry.Property(nameof(IUpdateAudit.UpdatedAt));
+                    updatedAt.CurrentValue = updatedAt.OriginalValue;
+                    updatedAt.IsModified = false;
+                }
             }
         }
     }
