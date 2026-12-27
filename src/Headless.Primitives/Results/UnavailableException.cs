@@ -2,7 +2,7 @@
 
 namespace Headless.Primitives;
 
-/// <summary>A <see cref="ServiceUnavailableError"/> thrown instead of returned: a dependency the request needs cannot answer now.
+/// <summary>An <see cref="UnavailableError"/> thrown instead of returned: a dependency the request needs cannot answer now.
 /// Answers HTTP 503.</summary>
 /// <remarks>
 /// A dependency's own exception text can name a host, a key, or a connection string. Pass that exception as the inner
@@ -13,15 +13,12 @@ namespace Headless.Primitives;
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 [PublicAPI]
-public class ServiceUnavailableException(
-    ServiceUnavailableError error,
-    string? message = null,
-    Exception? innerException = null
-) : ErrorException(error, message, innerException)
+public class UnavailableException(UnavailableError error, string? message = null, Exception? innerException = null)
+    : ErrorException(error, message, innerException)
 {
     /// <summary>
-    /// How long to wait before a retry, from the thrown <see cref="ServiceUnavailableError"/>, or <see langword="null"/>
-    /// when it is not known.
+    /// How long to wait before a retry, from the thrown <see cref="UnavailableError"/>, or <see langword="null"/> when it is
+    /// not known.
     /// </summary>
-    public TimeSpan? RetryAfter => ((ServiceUnavailableError)Error).RetryAfter;
+    public TimeSpan? RetryAfter => ((UnavailableError)Error).RetryAfter;
 }

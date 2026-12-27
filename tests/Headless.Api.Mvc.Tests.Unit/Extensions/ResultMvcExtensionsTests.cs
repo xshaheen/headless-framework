@@ -292,10 +292,10 @@ public sealed class ResultMvcExtensionsTests : TestBase
     [InlineData("not-found", StatusCodes.Status404NotFound)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
-    [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
+    [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
     [InlineData("precondition-failed", StatusCodes.Status412PreconditionFailed)]
-    [InlineData("too-many-requests", StatusCodes.Status429TooManyRequests)]
-    [InlineData("service-unavailable", StatusCodes.Status503ServiceUnavailable)]
+    [InlineData("rate-limited", StatusCodes.Status429TooManyRequests)]
+    [InlineData("unavailable", StatusCodes.Status503ServiceUnavailable)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
     public void should_map_error_to_expected_action_result_and_problem_details(string errorCase, int expectedStatus)
@@ -322,8 +322,8 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var unavailableController = _CreateController();
 
         // when
-        _ = new TooManyRequestsError(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
-        _ = new ServiceUnavailableError(descriptor: null, TimeSpan.FromSeconds(5)).ToActionResult(
+        _ = new RateLimitedError(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
+        _ = new UnavailableError(descriptor: null, TimeSpan.FromSeconds(5)).ToActionResult(
             unavailableController,
             creator
         );
@@ -342,12 +342,12 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = Error.Unauthorized("Session expired").ToActionResult(_CreateController(), creator);
+        _ = Error.Unauthenticated("Session expired").ToActionResult(_CreateController(), creator);
         _ = Error.Forbidden("Only owners can edit").ToActionResult(_CreateController(), creator);
         _ = Error.Conflict("Email already exists").ToActionResult(_CreateController(), creator);
 
         // then
-        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthorized"));
+        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
         creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
         creator
             .Received(1)
@@ -355,14 +355,14 @@ public sealed class ResultMvcExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_preserve_unauthorized_descriptor_when_mapping_to_401()
+    public void should_preserve_unauthenticated_descriptor_when_mapping_to_401()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
         var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
 
         // when
-        _ = new UnauthorizedError(descriptor).ToActionResult(_CreateController(), creator);
+        _ = new UnauthenticatedError(descriptor).ToActionResult(_CreateController(), creator);
 
         // then
         creator.Received(1).Unauthorized(error: descriptor);
@@ -446,10 +446,10 @@ public sealed class ResultMvcExtensionsTests : TestBase
                 new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
                 typeof(ObjectResult)
             ),
-            "unauthorized" => (UnauthorizedError.Instance, typeof(UnauthorizedObjectResult)),
+            "unauthenticated" => (UnauthenticatedError.Instance, typeof(UnauthorizedObjectResult)),
             "precondition-failed" => (PreconditionFailedError.Instance, typeof(ObjectResult)),
-            "too-many-requests" => (new TooManyRequestsError(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
-            "service-unavailable" => (ServiceUnavailableError.Instance, typeof(ObjectResult)),
+            "rate-limited" => (new RateLimitedError(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
+            "unavailable" => (UnavailableError.Instance, typeof(ObjectResult)),
             "conflict" => (new ConflictError("duplicate:email", "Email already exists"), typeof(ConflictObjectResult)),
             "unknown" => (new UnmappedError(), typeof(ConflictObjectResult)),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
@@ -502,13 +502,11 @@ public sealed class ResultMvcExtensionsTests : TestBase
                 Arg.Any<int?>(),
                 Arg.Any<int?>()
             )
-            .Returns(new ProblemDetails { Status = StatusCodes.Status429TooManyRequests, Title = "too-many-requests" });
+            .Returns(new ProblemDetails { Status = StatusCodes.Status429TooManyRequests, Title = "rate-limited" });
 
         creator
             .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
-            .Returns(
-                new ProblemDetails { Status = StatusCodes.Status503ServiceUnavailable, Title = "service-unavailable" }
-            );
+            .Returns(new ProblemDetails { Status = StatusCodes.Status503ServiceUnavailable, Title = "unavailable" });
 
         creator
             .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())

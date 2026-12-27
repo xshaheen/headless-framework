@@ -88,12 +88,12 @@ public sealed class AttemptResult
     /// <param name="error">
     /// Optional descriptor naming the exhausted budget, carried into the 429 response by the API exception handler.
     /// </param>
-    /// <exception cref="TooManyRequestsException">The attempt exceeded the budget.</exception>
+    /// <exception cref="RateLimitedException">The attempt exceeded the budget.</exception>
     public void ThrowIfRejected(ErrorDescriptor? error = null)
     {
         if (!IsAllowed)
         {
-            throw Error.TooManyRequests(RetryAfter, error);
+            throw Error.RateLimited(RetryAfter, error);
         }
     }
 }

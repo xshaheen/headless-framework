@@ -212,7 +212,7 @@ public sealed class FailureFingerprintTests : TestBase
     [Fact]
     public void should_read_the_error_code_of_an_exception_that_only_implements_the_interface()
     {
-        var exception = new TimeoutWithError(Error.ServiceUnavailable(new ErrorDescriptor("orders:busy", "Busy.")));
+        var exception = new TimeoutWithError(Error.Unavailable(new ErrorDescriptor("orders:busy", "Busy.")));
 
         FailureFingerprint.Compute(exception).Should().Be(_Expected(typeof(TimeoutWithError).FullName!, "orders:busy"));
     }

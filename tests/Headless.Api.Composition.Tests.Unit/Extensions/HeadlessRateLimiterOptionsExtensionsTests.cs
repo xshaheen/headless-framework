@@ -63,7 +63,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
             .TooManyRequests(
                 expectedSeconds,
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(error => error.Code == CommonErrorCodes.RateLimitExceeded),
+                Arg.Is<ErrorDescriptor>(error => error.Code == CommonErrorCodes.RateLimited),
                 limit: null,
                 windowSeconds: null
             );
@@ -98,11 +98,7 @@ public sealed class HeadlessRateLimiterOptionsExtensionsTests : TestBase
         body.RootElement.GetProperty("retryAfter").GetInt32().Should().Be(17);
         body.RootElement.GetProperty("limit").GetInt32().Should().Be(5);
         body.RootElement.GetProperty("windowSeconds").GetInt32().Should().Be(61);
-        body.RootElement.GetProperty("error")
-            .GetProperty("code")
-            .GetString()
-            .Should()
-            .Be(CommonErrorCodes.RateLimitExceeded);
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.RateLimited);
     }
 
     [Fact]

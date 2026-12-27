@@ -75,7 +75,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
             {
                 // Cancellation handled first, and only when RequestAborted signaled: the client is gone, so nothing is
                 // written. A cancellation the server caused keeps going: a dependency's timeout that a
-                // ServiceUnavailableException wraps answers 503, and a bare one reaches the default.
+                // UnavailableException wraps answers 503, and a bare one reaches the default.
                 case not null
                     when httpContext.RequestAborted.IsCancellationRequested && _IsCancellationException(exception):
                     if (httpContext.Response.HasStarted)
@@ -365,8 +365,8 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 _LogCrossTenantWriteException(logger, exception);
                 break;
             // The body says only that the service is busy or down, so the reason has to reach the log.
-            case not null when error is ServiceUnavailableError:
-                _LogServiceUnavailable(logger, exception);
+            case not null when error is UnavailableError:
+                _LogUnavailable(logger, exception);
                 break;
         }
     }
@@ -543,11 +543,11 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
     [LoggerMessage(
         EventId = 5016,
-        EventName = "ServiceUnavailableException",
+        EventName = "UnavailableException",
         Level = LogLevel.Warning,
         Message = "The request was answered with 503 because something it needs is busy or unavailable"
     )]
-    private static partial void _LogServiceUnavailable(ILogger logger, Exception exception);
+    private static partial void _LogUnavailable(ILogger logger, Exception exception);
 
     [LoggerMessage(
         EventId = 5004,

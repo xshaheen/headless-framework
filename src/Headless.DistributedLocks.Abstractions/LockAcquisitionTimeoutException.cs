@@ -65,7 +65,7 @@ public sealed class LockAcquisitionTimeoutException : DistributedLockException, 
     /// finish.
     /// </summary>
     /// <remarks>Built on each read, so its text follows the culture of whoever reads it.</remarks>
-    public Error Error => Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy());
+    public Error Error => Error.Unavailable(DistributedLockErrors.ResourceBusy());
 
     /// <summary>
     /// Throw shape for the <c>acquireTimeout: TimeSpan.Zero</c> fast-path. The single storage

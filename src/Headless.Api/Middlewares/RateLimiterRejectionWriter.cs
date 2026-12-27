@@ -44,7 +44,7 @@ internal static class RateLimiterRejectionWriter
             .RequestServices.GetRequiredService<IProblemDetailsCreator>()
             .TooManyRequests(
                 retryAfterSeconds,
-                error: GeneralErrors.RateLimitExceeded(),
+                error: GeneralErrors.RateLimited(),
                 limit: limit,
                 windowSeconds: windowSeconds
             );

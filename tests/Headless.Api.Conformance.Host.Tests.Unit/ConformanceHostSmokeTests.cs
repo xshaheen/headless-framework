@@ -273,7 +273,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
         allowed.StatusCode.Should().Be(HttpStatusCode.OK);
         limited.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
         limited.Headers.Contains("Retry-After").Should().BeTrue();
-        (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limit_exceeded");
+        (await _ErrorCodeAsync(limited)).Should().Be("g:rate_limited");
     }
 
     [Fact]

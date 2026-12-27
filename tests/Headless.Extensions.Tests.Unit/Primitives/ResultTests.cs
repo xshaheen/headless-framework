@@ -64,10 +64,10 @@ public sealed class ResultTests
     public void should_fail_from_generic_code_that_does_not_know_the_value_type()
     {
         static TResponse deny<TResponse>()
-            where TResponse : IResultFactory<TResponse> => TResponse.Failure(Error.Unauthorized());
+            where TResponse : IResultFactory<TResponse> => TResponse.Failure(Error.Unauthenticated());
 
         deny<Result<Order>>().TryGetError(out var error).Should().BeTrue();
-        error.Should().BeSameAs(UnauthorizedError.Instance);
+        error.Should().BeSameAs(UnauthenticatedError.Instance);
     }
 
     [Fact]
