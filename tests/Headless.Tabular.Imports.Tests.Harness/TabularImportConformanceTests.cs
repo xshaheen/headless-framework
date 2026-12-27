@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using System.Transactions;
 using AwesomeAssertions;
 using Headless.Blobs;
 using Headless.Hosting.Schema;
@@ -114,6 +115,24 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         var inspected = await inspector.GetAsync(staged.ImportId, AbortToken);
         inspected.Should().NotBeNull();
         inspected!.Status.Should().Be(TabularImportStatus.Completed);
+    }
+
+    [Fact]
+    public async Task should_keep_a_staged_import_when_a_callers_transaction_scope_rolls_back()
+    {
+        var (sp, _, _) = await _CreateHostAsync();
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        TabularImportRun staged;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            staged = await _StageAndPreviewAsync(pipeline, "sku,price\nSKU-1,5.50\n");
+        }
+
+        var stored = await sp.GetRequiredService<ITabularImportInspector>().GetAsync(staged.ImportId, AbortToken);
+        stored.Should().NotBeNull();
+        stored!.Status.Should().Be(TabularImportStatus.Previewed);
     }
 
     [Fact]

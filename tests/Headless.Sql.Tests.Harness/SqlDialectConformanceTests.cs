@@ -788,6 +788,46 @@ public abstract class SqlDialectConformanceTests : TestBase
         }
     }
 
+    [Fact]
+    public virtual async Task should_commit_an_autonomous_call_when_a_callers_transaction_scope_rolls_back()
+    {
+        var table = await _CreateTableAsync();
+        _ = await _UpsertAsync(table, "scope", increment: 0, guardBelow: null);
+
+        // Qualified, because System.Transactions declares an IsolationLevel of its own.
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            // The caller works on a connection of its own, which joins the scope as it opens. An autonomous call that
+            // joined beside it would turn the scope into a distributed transaction.
+            await using var callers = await _OpenAsync();
+
+            var before = await SqlAutonomousRead.RunAsync(
+                "test.read",
+                () => Dialect.CreateConnection(ConnectionString),
+                (connection, cancellationToken) => _ReadValueAsync(connection, table, "scope", cancellationToken),
+                TimeProvider.System,
+                AbortToken
+            );
+            var written = await SqlAutonomousTransaction.RunAsync(
+                "test.write",
+                () => Dialect.CreateConnection(ConnectionString),
+                async (connection, transaction, cancellationToken) =>
+                {
+                    await _IncrementAsync(connection, transaction, table, "scope", cancellationToken);
+
+                    return true;
+                },
+                TimeProvider.System,
+                AbortToken
+            );
+
+            before.Should().Be(0);
+            written.Should().BeTrue();
+        }
+
+        (await _ReadValueAsync(table, "scope")).Should().Be(1);
+    }
+
     public virtual async Task should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing()
     {
         var table = await _CreateTableAsync();
@@ -1308,10 +1348,21 @@ public abstract class SqlDialectConformanceTests : TestBase
     private async Task<long?> _ReadValueAsync(string table, string key)
     {
         await using var connection = await _OpenAsync();
+
+        return await _ReadValueAsync(connection, table, key, AbortToken);
+    }
+
+    private async Task<long?> _ReadValueAsync(
+        DbConnection connection,
+        string table,
+        string key,
+        CancellationToken cancellationToken
+    )
+    {
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT {_Column("Value")} FROM {table} WHERE {_Column("Key")} = @k";
         Dialect.AddParameter(command, "k", SqlColumnType.KeyText(64), key);
-        var value = await command.ExecuteScalarAsync(AbortToken);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
 
         return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture);
     }

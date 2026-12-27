@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Transactions;
 using Headless.Fencing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -83,6 +84,25 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         held.HolderGeneration.Should().Be(granted.Lease!.Generation);
         held.ExpiresAt.Should().BeCloseTo(granted.ExpiresAt, TimeSpan.FromMicroseconds(1));
         (await Fixture.ReadLeaseAsync(HostKey(kind, resource), AbortToken)).Should().Be(before);
+    }
+
+    [Fact]
+    public virtual async Task should_keep_the_grant_when_a_callers_transaction_scope_rolls_back()
+    {
+        var (kind, resource) = (CreateKind(), CreateResource());
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+        LeaseGrantResult granted;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            granted = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
+        }
+
+        var second = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
+
+        granted.Status.Should().Be(LeaseGrantStatus.Granted);
+        second.Status.Should().Be(LeaseGrantStatus.Held, "the first holder still believes it holds the lease");
+        second.HolderGeneration.Should().Be(granted.Lease!.Generation);
     }
 
     [Fact]
@@ -627,6 +647,32 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         retried.Resource.Should().Be(failing);
         retried.Generation.Should().Be(generations[failing], "an abandon never bumps the generation");
         (await Fixture.ReadHandoffsAsync(kind, AbortToken)).Should().HaveCount(3);
+    }
+
+    [Fact]
+    public virtual async Task should_keep_a_swept_lease_abandoned_when_a_callers_transaction_scope_rolls_back()
+    {
+        var kind = CreateKind();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var resource = (await SeedExpiredAsync(host, kind, 1)).Keys.Single();
+        LeaseSweepResult swept;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            swept = await host.Leases.SweepExpiredAsync(
+                kind,
+                async (lease, unit, ct) => await Fixture.WriteHandoffAsync(unit, lease, ct),
+                limit: 10,
+                AbortToken
+            );
+        }
+
+        swept.Failures.Should().BeEmpty();
+        swept.Handled.Should().ContainSingle().Which.Resource.Should().Be(resource);
+        (await Fixture.ReadLeaseAsync(HostKey(kind, resource), AbortToken))!
+            .State.Should()
+            .Be(StoredLeaseState.Abandoned, "the sweep reported the lease as handled");
+        (await Fixture.ReadHandoffsAsync(kind, AbortToken)).Should().ContainSingle();
     }
 
     [Fact]

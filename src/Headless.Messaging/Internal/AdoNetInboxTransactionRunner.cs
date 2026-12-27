@@ -49,7 +49,7 @@ internal sealed class AdoNetInboxTransactionRunner(
         DbTransaction? transaction = null;
         try
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
             transaction = await connection
                 .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
                 .ConfigureAwait(false);

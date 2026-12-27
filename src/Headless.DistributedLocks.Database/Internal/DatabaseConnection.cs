@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless.Checks;
 
 namespace Headless.DistributedLocks;
@@ -151,6 +152,9 @@ internal abstract class DatabaseConnection : IAsyncDisposable
     /// </exception>
     public async ValueTask OpenAsync(CancellationToken cancellationToken)
     {
+        // The lock outlives the caller's scope and shares this connection with other holders, so it must not join it.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+
         try
         {
             await InnerConnection.OpenAsync(cancellationToken).ConfigureAwait(false);

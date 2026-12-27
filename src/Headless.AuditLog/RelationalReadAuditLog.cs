@@ -116,7 +116,7 @@ internal sealed class RelationalReadAuditLog<TContext>(RelationalAuditLogTable t
         var result = new List<AuditLogEntryData>();
         (DateTime CreatedAtUtc, long Id) last = default;
         await using var connection = _dialect.CreateConnection(table.Options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;

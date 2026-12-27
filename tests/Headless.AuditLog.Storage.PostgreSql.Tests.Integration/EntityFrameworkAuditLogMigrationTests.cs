@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.Context;
 using Headless.Hosting;
@@ -165,6 +166,35 @@ public sealed class EntityFrameworkAuditLogAppendOnlyMigrationTests(PostgreSqlAu
         second.Should().Be(1);
         third.Should().Be(0);
         (await _ActionsAsync()).Should().Equal("recent");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_a_write_and_a_purge_when_a_callers_transaction_scope_rolls_back(bool retryOnFailure)
+    {
+        // given
+        await using var services = await _MigrateAsync(retryOnFailure);
+        await EntityFrameworkAuditLogServices.AddAsync<AppendOnlyAuditDbContext>(
+            services,
+            AbortToken,
+            ("expired", _Expired)
+        );
+        var reader = services.GetRequiredService<IReadAuditLog<AppendOnlyAuditDbContext>>();
+        var retention = services.GetRequiredService<IAuditLogRetention<AppendOnlyAuditDbContext>>();
+        var writer = services.GetRequiredService<IAuditLogWriter<AppendOnlyAuditDbContext>>();
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var before = await reader.QueryAsync(new AuditLogQuery { Action = "expired" }, AbortToken);
+            before.Items.Should().ContainSingle();
+            (await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken)).Should().Be(1);
+            await writer.WriteAsync(new AuditLogWriteRequest { Action = "login.denied" }, AbortToken);
+        }
+
+        // then
+        (await _ActionsAsync()).Should().Equal("login.denied");
     }
 
     [Fact]
@@ -601,6 +631,34 @@ public sealed class EntityFrameworkAuditLogLeastPrivilegeTests(PostgreSqlAuditLo
             .Should()
             .Equal("audit_log_entries_2031_05", "audit_log_entries_2031_06");
         (await _ActionsAsync(schema)).Should().Equal("may");
+    }
+
+    [Fact]
+    public async Task should_keep_partition_changes_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given - the application clock is years ahead of the partitions the migration created
+        const string schema = PartitionedAuditDbContext.Schema;
+        await using var owner = await _MigrateAsOwnerAsync<PartitionedAuditDbContext>(schema);
+        await using var app = EntityFrameworkAuditLogServices.Create<PartitionedAuditDbContext>(
+            fixture.AppConnectionString,
+            schema,
+            retryOnFailure: true,
+            options => options.PartitionMonthsAhead = 0,
+            new FakeTimeProvider(new DateTimeOffset(2031, 5, 10, 0, 0, 0, TimeSpan.Zero))
+        );
+        var partitions = app.GetRequiredService<IAuditLogPartitions<PartitionedAuditDbContext>>();
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await partitions.EnsureAsync(AbortToken)).Should().Be(1);
+            (await partitions.DropExpiredAsync(TimeSpan.FromDays(365), AbortToken)).Should().Be(2);
+        }
+
+        // then
+        (await PostgreSqlTestDatabase.PartitionsAsync(fixture.ConnectionString, schema, _Table, AbortToken))
+            .Should()
+            .Equal("audit_log_entries_2031_05");
     }
 
     [Fact]

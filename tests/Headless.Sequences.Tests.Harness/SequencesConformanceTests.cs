@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Sequences;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -86,6 +87,36 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
         values.Should().OnlyHaveUniqueItems().And.OnlyContain(v => v >= 1 && v <= stored);
         (stored % blockSize).Should().Be(0);
         stored.Should().BeLessThanOrEqualTo(100 + (2 * blockSize));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public virtual async Task should_never_issue_a_value_twice_when_a_callers_transaction_scope_rolls_back(
+        int blockSize
+    )
+    {
+        var name = CreateName("scoped");
+        await using var hostA = await Fixture.CreateHostAsync(
+            setup => setup.Policy(name, new SequencePolicy { BlockSize = blockSize }),
+            AbortToken
+        );
+        await using var hostB = await Fixture.CreateHostAsync(
+            setup => setup.Policy(name, new SequencePolicy { BlockSize = blockSize }),
+            AbortToken
+        );
+        List<long> values = [];
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            values.Add(await hostA.Generator.NextAsync(name, cancellationToken: AbortToken));
+        }
+
+        // With blocks, host A still serves the block it reserved inside the scope, while host B asks the database.
+        values.Add(await hostA.Generator.NextAsync(name, cancellationToken: AbortToken));
+        values.Add(await hostB.Generator.NextAsync(name, cancellationToken: AbortToken));
+
+        values.Should().OnlyHaveUniqueItems();
     }
 
     [Fact]

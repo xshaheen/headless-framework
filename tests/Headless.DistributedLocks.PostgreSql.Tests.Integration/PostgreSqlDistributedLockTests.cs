@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
 using Headless.Sql;
@@ -78,6 +79,35 @@ public sealed class PostgreSqlDistributedLockTests(PostgreSqlDistributedLockFixt
         // and (the dead session cannot run its unlock, so releasing the first handle reports the failure)
         var releaseFirst = async () => await first.ReleaseAsync();
         await releaseFirst.Should().ThrowAsync<PostgresException>();
+    }
+
+    [Fact]
+    public async Task should_let_a_callers_transaction_scope_commit_when_a_lock_is_acquired_inside_it()
+    {
+        // given (the caller's own connection joins the scope, as a repository's connection does)
+        await using var provider = _CreateProvider();
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+        IDistributedLease handle;
+
+        // when (a lock connection that joined too would make this a distributed commit, which the server refuses)
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+            await connection.OpenAsync(AbortToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT pg_catalog.txid_current()";
+            await command.ExecuteScalarAsync(AbortToken);
+
+            handle = await locks.AcquireAsync(resource, cancellationToken: AbortToken);
+            scope.Complete();
+        }
+
+        // then
+        await using (handle)
+        {
+            (await locks.IsLockedAsync(resource, AbortToken)).Should().BeTrue();
+        }
     }
 
     [Fact]

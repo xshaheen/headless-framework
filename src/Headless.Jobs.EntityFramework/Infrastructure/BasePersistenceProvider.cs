@@ -3,6 +3,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Fencing;
@@ -2911,7 +2912,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         for (var retry = 0; ; retry++)
         {
             ISqlDialect? dialect = null;
-            var inCallerTransaction = System.Transactions.Transaction.Current is not null;
+            var inCallerTransaction = false;
             TimeSpan? pendingDelay = null;
             CancellationTokenSource? budgetCts = null;
             CancellationTokenSource? attemptCts = null;
@@ -2934,11 +2935,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 var attemptToken = attemptCts?.Token ?? cancellationToken;
                 try
                 {
+                    // The call commits on its own, so the caller's TransactionScope must not be able to undo it.
+                    using var _ = new TransactionScope(
+                        TransactionScopeOption.Suppress,
+                        TransactionScopeAsyncFlowOption.Enabled
+                    );
                     await using var dbContext = await DbContextFactory
                         .CreateDbContextAsync(attemptToken)
                         .ConfigureAwait(false);
 
-                    inCallerTransaction = inCallerTransaction || _HasCallerTransaction(dbContext);
+                    inCallerTransaction = _HasCallerTransaction(dbContext);
                     dialect = JobsSqlDialects.ResolveForRetry(dbContext);
 
                     return await operation(dbContext, attemptToken).ConfigureAwait(false);
@@ -2994,7 +3000,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     private static bool _HasCallerTransaction(DbContext dbContext) =>
         dbContext.Database.CurrentTransaction is not null
-        || System.Transactions.Transaction.Current is not null
         || (
             dbContext.Database.GetService<IDbContextTransactionManager>() is ITransactionEnlistmentManager enlistment
             && enlistment.EnlistedTransaction is not null
@@ -4217,6 +4222,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -6334,6 +6341,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken = default
     )
     {
+        // A handler may report progress inside its own TransactionScope, whose rollback must not undo the report.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);

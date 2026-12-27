@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data;
+using System.Data.Common;
 using Headless.Checks;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
@@ -124,7 +125,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
                 ProbeGateAcquiredAsync
             );
 
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
             bool acquired;
             LockFencingToken? fencingToken;
@@ -451,7 +452,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
     )
     {
         await using var connection = _options.CreateConnection();
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
 
         var encodedResource = _CreateResource(resource);
 

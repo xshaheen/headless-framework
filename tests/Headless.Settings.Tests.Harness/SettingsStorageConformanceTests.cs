@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Context;
@@ -202,6 +203,46 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         updated!.Value.Should().Be("Light");
         updated.CreatedAt.Should().NotBe(default);
         updated.UpdatedAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_every_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var values = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+        var inserted = new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Tenant", "t1");
+        var versioned = new SettingValueRecord(Guid.NewGuid(), "Font", "Serif", "Tenant", "t1");
+        var definition = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            "Theme",
+            "Theme",
+            description: null,
+            defaultValue: null,
+            providers: null,
+            isVisibleToClients: false,
+            isInherited: true,
+            isEncrypted: false
+        );
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await values.InsertAsync(inserted, AbortToken);
+            var read = await values.GetListAsync(["Font"], "Tenant", "t1", AbortToken);
+            var version = SettingValueVersion.Compute("Tenant", "t1", ["Font"], read);
+            await values.SaveIfVersionAsync(["Font"], "Tenant", "t1", version, [versioned], [], [], AbortToken);
+            await definitions.SaveAsync([definition], [], [], AbortToken);
+            (await definitions.GetListAsync(AbortToken)).Should().ContainSingle();
+        }
+
+        // then
+        var stored = await values.GetListAsync("Tenant", "t1", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Theme", "Font");
+        (await definitions.GetListAsync(AbortToken)).Should().ContainSingle(x => x.Name == "Theme");
     }
 
     [Fact]

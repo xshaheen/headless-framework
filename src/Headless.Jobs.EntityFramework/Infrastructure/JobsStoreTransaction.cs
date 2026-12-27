@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.ExceptionServices;
+using System.Transactions;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -47,6 +48,9 @@ internal static class JobsStoreTransaction
     )
         where TDbContext : DbContext
     {
+        // The write commits on its own. EF Core refuses to begin a transaction inside the caller's TransactionScope, and
+        // a retrying strategy refuses to run at all.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var strategyContext = await dbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);

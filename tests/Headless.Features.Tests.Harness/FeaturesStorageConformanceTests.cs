@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Features;
@@ -223,6 +224,47 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         stored!.Value.Should().Be("true");
         storedGroups.Should().ContainSingle(x => x.Name == "Checkout");
         storedFeatures.Should().ContainSingle(x => x.Name == "Checkout.Enabled");
+    }
+
+    [Fact]
+    public async Task should_keep_every_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var values = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<IFeatureDefinitionRecordRepository>();
+        var inserted = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Enabled", "true", "Edition", "pro");
+        var versioned = new FeatureValueRecord(Guid.NewGuid(), "Checkout.Limit", "10", "Edition", "pro");
+        var group = new FeatureGroupDefinitionRecord(Guid.NewGuid(), "Checkout", "Checkout");
+        var feature = new FeatureDefinitionRecord(Guid.NewGuid(), "Checkout", "Checkout.Enabled", null, "Enabled");
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await values.InsertAsync(inserted, AbortToken);
+            var read = await values.GetListAsync(["Checkout.Limit"], "Edition", "pro", AbortToken);
+            var version = FeatureValueVersion.Compute("Edition", "pro", ["Checkout.Limit"], read);
+            await values.SaveIfVersionAsync(
+                ["Checkout.Limit"],
+                "Edition",
+                "pro",
+                version,
+                [versioned],
+                [],
+                [],
+                AbortToken
+            );
+            await definitions.SaveAsync([group], [], [], [feature], [], [], AbortToken);
+            (await definitions.GetGroupsListAsync(AbortToken)).Should().ContainSingle();
+            (await definitions.GetFeaturesListAsync(AbortToken)).Should().ContainSingle();
+        }
+
+        // then
+        var stored = await values.GetListAsync("Edition", "pro", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Checkout.Enabled", "Checkout.Limit");
+        (await definitions.GetFeaturesListAsync(AbortToken)).Should().ContainSingle(x => x.Name == "Checkout.Enabled");
     }
 
     [Fact]

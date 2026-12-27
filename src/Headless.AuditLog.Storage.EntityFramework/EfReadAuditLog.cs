@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Primitives;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -16,6 +17,9 @@ internal sealed class EfReadAuditLog<TContext>(IDbContextFactory<TContext> dbFac
     )
     {
         var position = AuditLogPaging.Validate(query);
+
+        // The caller's TransactionScope must not hold the entries this reads until it ends.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var entriesQuery = context.Set<AuditLogEntry>().AsNoTracking().AsQueryable();
 

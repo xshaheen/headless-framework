@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Hosting;
@@ -135,6 +136,39 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         storedPermission.IsSecurityCritical.Should().BeTrue();
         storedPermission.DependsOn.Should().Be("""["Users.View","Roles.View"]""");
         storedPermission.HasSameData(permission).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_keep_every_write_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var host = _CreateTenantHost(tenant);
+        await host.StartAsync(AbortToken);
+        var grants = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var definitions = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
+        var inserted = new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", "Role", "admin", true, "tenant-a");
+        var versioned = new PermissionGrantRecord(Guid.NewGuid(), "Users.Delete", "Role", "admin", true, "tenant-a");
+        var group = new PermissionGroupDefinitionRecord(Guid.NewGuid(), "Users", "Users");
+        var permission = new PermissionDefinitionRecord(Guid.NewGuid(), "Users", "Users.Create", null, "Create users");
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await grants.InsertAsync(inserted, AbortToken);
+            var read = await grants.GetListAsync(["Users.Delete"], "Role", "admin", AbortToken);
+            var version = PermissionGrantVersion.Compute("Role", "admin", "tenant-a", ["Users.Delete"], read);
+            await grants.SaveIfVersionAsync(["Users.Delete"], "Role", "admin", version, [versioned], [], AbortToken);
+            await definitions.SaveAsync([group], [], [], [permission], [], [], AbortToken);
+            (await definitions.GetGroupsListAsync(AbortToken)).Should().ContainSingle();
+            (await definitions.GetPermissionsListAsync(AbortToken)).Should().ContainSingle();
+        }
+
+        // then
+        var stored = await grants.GetListAsync("Role", "admin", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Users.Create", "Users.Delete");
+        (await definitions.GetPermissionsListAsync(AbortToken)).Should().ContainSingle(x => x.Name == "Users.Create");
     }
 
     [Theory]

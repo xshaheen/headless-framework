@@ -652,6 +652,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "The EF Core storage variants pass the same storage conformance suite as the ADO.NET providers."
         ),
+        _Bound(
+            "MSG-STORE-06",
+            GuaranteeArea.Storage,
+            realSystem: true,
+            "A storage call given no transaction commits on its own, also when the caller's TransactionScope rolls back."
+        ),
         // Coordination and dead-owner reclaim
         _Bound(
             "MSG-COORD-01",

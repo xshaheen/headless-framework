@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Authentication;
 using Headless.Encryption;
 using Headless.Testing.Tests;
@@ -822,6 +823,47 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
 
         await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
         (await sessions.PurgeExpiredAsync(100, AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_keep_a_revocation_and_a_challenge_when_a_callers_transaction_scope_rolls_back()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var challenges = scope.ServiceProvider.GetRequiredService<IChallengeService>();
+        var session = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("user-scope", "t1", host.TimeProvider.GetUtcNow()) },
+            AbortToken
+        );
+        ChallengeIssued challenge;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await sessions.IsActiveAsync(session.Session.SessionId, AbortToken)).Should().BeTrue();
+            var revoked = await sessions.RevokeAsync(
+                session.Session.SessionId,
+                SessionRevocationReason.AdminRevoked,
+                cancellationToken: AbortToken
+            );
+            revoked.Should().BeTrue();
+            challenge = await challenges.IssueAsync(
+                new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "alice@example.com" },
+                AbortToken
+            );
+        }
+
+        (await sessions.IsActiveAsync(session.Session.SessionId, AbortToken)).Should().BeFalse();
+        var verified = await challenges.VerifyAsync(
+            new ChallengeVerifyRequest
+            {
+                ChallengeId = challenge.ChallengeId,
+                Purpose = ChallengePurpose.SignInOtp,
+                Secret = challenge.Secret,
+            },
+            AbortToken
+        );
+        verified.Succeeded.Should().BeTrue();
     }
 
     [Fact]

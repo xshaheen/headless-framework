@@ -52,7 +52,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectPermissions);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -83,7 +83,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionGroupDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectGroups);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -112,7 +112,7 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         foreach (var record in newGroups)

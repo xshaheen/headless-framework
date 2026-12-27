@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -20,6 +21,9 @@ internal static class JobsHeldConnection
         CancellationToken cancellationToken
     )
     {
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+
         // EF counts opens, so a statement that opens the same context's connection again reuses this one.
         await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 

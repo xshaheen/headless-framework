@@ -64,6 +64,7 @@ services.AddMessagingProviderCapabilities(
 
 ## State writes
 
+- **Commit outside a caller's `TransactionScope`.** A publish through `IBus` or `IQueue` can run inside a scope the caller opened, and that scope's rollback must not undo the row the publish stored. If your database driver joins an ambient transaction, open the connection inside `new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled)`.
 - **`MessageContentWrite`.** `ChangePublishStateAsync`, `ChangePublishRetryStateAsync`, `ChangeReceiveStateAsync`, and `ChangeReceiveRetryStateAsync` take a `MessageContentWrite`.
   - `Preserve`, the default on the two non-retry methods, leaves the stored envelope byte-identical and omits the content from the update.
   - `Refresh` re-serializes `MediumMessage.Origin`, writes it, and refreshes `MediumMessage.Content`.

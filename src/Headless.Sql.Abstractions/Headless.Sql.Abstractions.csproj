@@ -5,7 +5,12 @@
     <RootNamespace>Headless.Sql</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.AuditLog" />
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.SqlServer" />
     <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.Permissions" />
     <InternalsVisibleTo Include="Headless.Settings" />
     <InternalsVisibleTo Include="Headless.Sql.Tests.Harness" />

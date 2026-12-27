@@ -30,6 +30,9 @@ internal static class EfStoreSave
     )
         where TContext : DbContext
     {
+        // The save must not join the caller's TransactionScope: the caller's rollback would undo rows the store already
+        // reported as saved.
+        using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = context.Database.CreateExecutionStrategy();
 
@@ -131,11 +134,6 @@ internal static class EfStoreSave
             return await save(context, cancellationToken).ConfigureAwait(false);
         }
 
-        // EF Core opens no transaction inside a TransactionScope, and SQLite cannot join the scope's own.
-        using var scope = new TransactionScope(
-            TransactionScopeOption.Suppress,
-            TransactionScopeAsyncFlowOption.Enabled
-        );
         var behavior = database.AutoTransactionBehavior;
         database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
 

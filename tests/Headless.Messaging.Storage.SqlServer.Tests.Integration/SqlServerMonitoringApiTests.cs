@@ -182,7 +182,10 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task should_read_message_details_under_serializable_isolation(bool received, bool batch)
+    public async Task should_read_message_details_when_a_caller_holds_a_serializable_transaction_scope(
+        bool received,
+        bool batch
+    )
     {
         var stored = received
             ? await _CreateReceivedMessageAsync(StatusName.Scheduled)
