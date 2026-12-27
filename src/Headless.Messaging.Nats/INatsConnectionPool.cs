@@ -5,6 +5,7 @@ using Headless.Messaging.Transport;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NATS.Client.Core;
+using NATS.Client.JetStream;
 
 namespace Headless.Messaging.Nats;
 
@@ -33,6 +34,13 @@ internal interface INatsConnectionPool : IAsyncDisposable
     /// </summary>
     /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
     INatsConnection GetConnection();
+
+    /// <summary>
+    /// Returns a JetStream context over a pooled connection. The context holds no state of its own, so it is created
+    /// per call.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
+    INatsJSContext GetJetStreamContext();
 }
 
 /// <summary>Default implementation of <see cref="INatsConnectionPool"/>.</summary>
@@ -120,6 +128,11 @@ internal sealed class NatsConnectionPool : INatsConnectionPool
 
         var index = Interlocked.Increment(ref _index);
         return _connections[(index & 0x7FFF_FFFF) % _connections.Length];
+    }
+
+    public INatsJSContext GetJetStreamContext()
+    {
+        return new NatsJSContext(GetConnection());
     }
 
     public async ValueTask DisposeAsync()

@@ -652,7 +652,7 @@ A provider package that talks to an external dependency contributes a readiness 
 | `AddHeadlessDbContext<T>`, `AddHeadlessDbContextPool<T>` | `dbcontext-{T full name}` | `database` | Microsoft's `AddDbContextCheck<T>`: `Database.CanConnectAsync`, or the configured `TestCommand` |
 | Caching `UseRedis` / `AddRedisTier` | `cache-redis` (named cache: `cache-redis-{name}`) | `redis` | `PING` to every configured endpoint, and `CLUSTER INFO` reporting `cluster_state:ok` on cluster nodes |
 | Distributed locks `UseRedis` | `distributed-locks-redis` | `redis` | The same endpoint probe through the registered `IConnectionMultiplexer` |
-| Messaging `UseNats` | `messaging-nats` | `messaging` | NATS `PING` on a pooled connection, with a 5-second default timeout |
+| Messaging `UseNats` | `messaging-nats` | `messaging` | Reads the JetStream account info on a pooled connection, with a 5-second default timeout |
 | Blobs `UseAzure` | `blobs-azure` (named store: `blobs-azure-{name}`) | `blobs` | Reads one page of the account's container list, or the properties of `AzureStorageOptions.HealthCheckContainerName` when set |
 | Blobs `UseS3`, `UseS3Compatible` | `blobs-s3` (named store: `blobs-s3-{name}`) | `blobs` | `ListBuckets` for one bucket on the store's own client, or `ListObjectsV2` for one key of `HealthCheckContainerName` when set |
 | `AddHeadlessMessaging` | `messaging` | `messaging`, `host-state` | `Unhealthy` before the Messaging host starts and once shutdown begins |

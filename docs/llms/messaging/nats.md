@@ -57,7 +57,7 @@ Then create the streams and durables as a deploy step, before the new release se
 dotnet MyApp.dll resources provision -k NatsJetStream
 ```
 
-**Verify:** `resources provision` prints the `NatsJetStream` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-nats` reports `Healthy` (it sends a NATS `PING` and fails after 5 seconds without an answer). Until provisioning runs, `warmup` stays `Unhealthy` and names the first missing object, such as `NATS JetStream stream 'headless-queue-orders' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes.
+**Verify:** `resources provision` prints the `NatsJetStream` `topology` line with status `Ok`, then the `warmup` readiness check turns `Healthy` once the host's [topology check](transports.md#topology-check) passes, and `messaging-nats` reports `Healthy`. That check reads the JetStream account info (`$JS.API.INFO`) in one request, so it fails when the server or account has no JetStream, when the NATS user may not publish to `$JS.API.INFO`, or after 5 seconds without an answer. Until provisioning runs, `warmup` stays `Unhealthy` and names the first missing object, such as `NATS JetStream stream 'headless-queue-orders' does not exist. Run 'resources provision' ...`. The `describe` host manifest's `messaging.transports` shows `"nats"` for both lanes.
 
 ### Subjects, streams, and durables
 
