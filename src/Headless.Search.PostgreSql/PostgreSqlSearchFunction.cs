@@ -95,7 +95,13 @@ public static class PostgreSqlSearchFunction
         }
     }
 
-    internal static string CreateSql(string schema, string functionName, SearchRuleSet rules, bool quoteFunctionName)
+    internal static string CreateSql(
+        string schema,
+        string functionName,
+        SearchRuleSet rules,
+        bool quoteFunctionName,
+        bool checkArgTypes = true
+    )
     {
         ValidateIdentifier(schema, nameof(schema));
         ValidateIdentifier(functionName, nameof(functionName));
@@ -122,6 +128,7 @@ public static class PostgreSqlSearchFunction
         var qualifiedName = quoteFunctionName
             ? PostgreSqlDialect.Instance.Qualify(schema, functionName)
             : $"{PostgreSqlDialect.Instance.Quote(schema)}.{functionName}";
+        var argTypesClause = checkArgTypes ? " AND p.proargtypes = ARRAY['pg_catalog.text'::regtype]::oidvector" : "";
 
         return $"""
             DO ${tag}$
@@ -134,11 +141,7 @@ public static class PostgreSqlSearchFunction
                 "'",
                 "''",
                 StringComparison.Ordinal
-            )}' AND p.proname = '{functionName.Replace(
-                "'",
-                "''",
-                StringComparison.Ordinal
-            )}' AND p.proargtypes = ARRAY['pg_catalog.text'::regtype]::oidvector
+            )}' AND p.proname = '{functionName.Replace("'", "''", StringComparison.Ordinal)}'{argTypesClause}
                 ) THEN
                     CREATE FUNCTION {qualifiedName}(value text) RETURNS text
                         LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE

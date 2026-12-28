@@ -51,7 +51,7 @@ public sealed class ArabicSearchProvisioningTests(PostgreSqlSearchFixture fixtur
             "SELECT count(*) FROM headless.headless_schema_history WHERE feature = 'ArabicSearch'",
             connection
         );
-        (await history.ExecuteScalarAsync(AbortToken)).Should().Be(1L);
+        (await history.ExecuteScalarAsync(AbortToken)).Should().Be(2L);
     }
 
     [Fact]

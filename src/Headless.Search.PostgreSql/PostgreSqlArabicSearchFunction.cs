@@ -39,10 +39,16 @@ internal static class PostgreSqlArabicSearchFunction
     /// stored generated columns and indexes depend on it, and a replaced body would leave their values stale with no
     /// error. A rule change is a new version, so it is a new function.
     /// </summary>
-    public static string CreateSql(string schema, ArabicSearchVersion version)
+    public static string CreateSql(string schema, ArabicSearchVersion version, bool checkArgTypes = true)
     {
         var rules = ArabicSearchRuleSet.For(version);
 
-        return PostgreSqlSearchFunction.CreateSql(schema, Name(version), rules.Rules, quoteFunctionName: false);
+        return PostgreSqlSearchFunction.CreateSql(
+            schema,
+            Name(version),
+            rules.Rules,
+            quoteFunctionName: false,
+            checkArgTypes: checkArgTypes
+        );
     }
 }
