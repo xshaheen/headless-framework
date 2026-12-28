@@ -70,7 +70,7 @@ public static class EgyptianNationalIdValidator
             return false;
         }
 
-        if (!nationalId.All(char.IsDigit))
+        if (!nationalId.All(char.IsAsciiDigit))
         {
             return false;
         }

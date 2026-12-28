@@ -51,32 +51,6 @@ public sealed class LookupNormalizerTests
         result.Should().Be(input.Normalize().ToUpperInvariant());
     }
 
-    [Fact]
-    public void should_return_null_when_normalize_username_input_is_whitespace_only()
-    {
-        // given
-        const string input = "   ";
-
-        // when
-        var result = LookupNormalizer.NormalizeUserName(input);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_return_null_for_empty_string_when_normalize_username()
-    {
-        // given - NullableTrim returns null for empty strings
-        const string input = "";
-
-        // when
-        var result = LookupNormalizer.NormalizeUserName(input);
-
-        // then
-        result.Should().BeNull();
-    }
-
     // NormalizeEmail tests
 
     [Fact]
@@ -229,5 +203,15 @@ public sealed class LookupNormalizerTests
 
         // then
         result.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_return_empty_string_not_null_for_blank_inputs(string input)
+    {
+        LookupNormalizer.NormalizeUserName(input).Should().BeEmpty();
+        LookupNormalizer.NormalizeEmail(input).Should().BeEmpty();
+        LookupNormalizer.NormalizePhoneNumber(input).Should().BeEmpty();
     }
 }

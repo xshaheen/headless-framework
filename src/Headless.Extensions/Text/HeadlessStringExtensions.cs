@@ -20,10 +20,13 @@ public static class HeadlessStringExtensions
     /// <paramref name="maxLength"/>; otherwise first <c>n</c> characters of the <paramref name="input" />,
     /// where <c>n</c> is equal to <paramref name="maxLength"/>.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxLength"/> is negative.</exception>
     [SystemPure]
     [return: NotNullIfNotNull(nameof(input))]
     public static string? TruncateEnd(this string? input, int maxLength)
     {
+        Argument.IsPositiveOrZero(maxLength);
+
         if (input is null)
         {
             return null;
@@ -88,10 +91,15 @@ public static class HeadlessStringExtensions
     /// followed by <paramref name="suffix" />, where <c>n</c> is equal to <paramref name="maxLength"/> - length of
     /// <paramref name="suffix"/>.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxLength"/> is negative.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="suffix"/> is <see langword="null"/>.</exception>
     [SystemPure]
     [return: NotNullIfNotNull(nameof(input))]
     public static string? TruncateEnd(this string? input, int maxLength, string suffix)
     {
+        Argument.IsPositiveOrZero(maxLength);
+        Argument.IsNotNull(suffix);
+
         if (input is null)
         {
             return null;
@@ -109,7 +117,9 @@ public static class HeadlessStringExtensions
 
         if (maxLength <= suffix.Length)
         {
-            return suffix[..maxLength];
+            var suffixEnd = _SplitsSurrogatePair(suffix, maxLength) ? maxLength - 1 : maxLength;
+
+            return suffix[..suffixEnd];
         }
 
         var cut = maxLength - suffix.Length;
@@ -133,10 +143,13 @@ public static class HeadlessStringExtensions
     /// <paramref name="maxLength"/>; otherwise last <c>n</c> characters of the <paramref name="input" />,
     /// where <c>n</c> is equal to <paramref name="maxLength"/>.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="maxLength"/> is negative.</exception>
     [SystemPure]
     [return: NotNullIfNotNull(nameof(input))]
     public static string? TruncateStart(this string? input, int maxLength)
     {
+        Argument.IsPositiveOrZero(maxLength);
+
         if (input is null)
         {
             return null;
@@ -227,9 +240,12 @@ public static class HeadlessStringExtensions
     /// <summary>Converts all line endings in the string to <see cref="Environment.NewLine"/>.</summary>
     /// <param name="value">The string whose line endings are normalized.</param>
     /// <returns>A copy of <paramref name="value"/> with every <c>\r\n</c>, <c>\r</c>, and <c>\n</c> replaced by <see cref="Environment.NewLine"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="value"/> is <see langword="null"/>.</exception>
     [SystemPure]
     public static string NormalizeLineEndings(this string value)
     {
+        Argument.IsNotNull(value);
+
         var span = value.AsSpan();
         var firstBreak = span.IndexOfAny('\r', '\n');
 
@@ -396,13 +412,87 @@ public static class HeadlessStringExtensions
 
         foreach (var postfix in postfixes)
         {
-            if (input.EndsWith(postfix, comparisonType))
+            if (string.IsNullOrEmpty(postfix))
             {
-                return input[..^postfix.Length];
+                continue;
+            }
+
+            if (_TryMatchSuffix(input, postfix, comparisonType, out var matchLength))
+            {
+                return input[..^matchLength];
             }
         }
 
         return input;
+    }
+
+    private static bool _TryMatchPrefix(
+        string input,
+        string prefix,
+        StringComparison comparisonType,
+        out int matchLength
+    )
+    {
+        if (comparisonType is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase)
+        {
+            if (input.StartsWith(prefix, comparisonType))
+            {
+                matchLength = prefix.Length;
+                return true;
+            }
+
+            matchLength = 0;
+            return false;
+        }
+
+        var (compareInfo, options) = _GetCompareInfo(comparisonType);
+        return compareInfo.IsPrefix(input, prefix, options, out matchLength);
+    }
+
+    private static bool _TryMatchSuffix(
+        string input,
+        string postfix,
+        StringComparison comparisonType,
+        out int matchLength
+    )
+    {
+        if (comparisonType is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase)
+        {
+            if (input.EndsWith(postfix, comparisonType))
+            {
+                matchLength = postfix.Length;
+                return true;
+            }
+
+            matchLength = 0;
+            return false;
+        }
+
+        var (compareInfo, options) = _GetCompareInfo(comparisonType);
+        return compareInfo.IsSuffix(input, postfix, options, out matchLength);
+    }
+
+    private static (CompareInfo CompareInfo, CompareOptions Options) _GetCompareInfo(StringComparison comparisonType)
+    {
+#pragma warning disable RS0030 // Dispatches caller-supplied StringComparison values to their matching CompareInfo.
+        return comparisonType switch
+        {
+            StringComparison.CurrentCulture => (CultureInfo.CurrentCulture.CompareInfo, CompareOptions.None),
+            StringComparison.CurrentCultureIgnoreCase => (
+                CultureInfo.CurrentCulture.CompareInfo,
+                CompareOptions.IgnoreCase
+            ),
+            StringComparison.InvariantCulture => (CultureInfo.InvariantCulture.CompareInfo, CompareOptions.None),
+            StringComparison.InvariantCultureIgnoreCase => (
+                CultureInfo.InvariantCulture.CompareInfo,
+                CompareOptions.IgnoreCase
+            ),
+            _ => throw new ArgumentException(
+                "The string comparison type passed in is currently not supported.",
+                nameof(comparisonType)
+            ),
+        };
+#pragma warning restore RS0030
     }
 
     /// <summary>Removes the given postfix character from the end of the string if it is present.</summary>
@@ -542,11 +632,14 @@ public static class HeadlessStringExtensions
 
         foreach (var prefix in prefixes)
         {
-            if (input.StartsWith(prefix, comparisonType))
+            if (string.IsNullOrEmpty(prefix))
             {
-                var len = input.Length - prefix.Length;
+                continue;
+            }
 
-                return input.Substring(input.Length - len, len);
+            if (_TryMatchPrefix(input, prefix, comparisonType, out var matchLength))
+            {
+                return input[matchLength..];
             }
         }
 
@@ -561,18 +654,18 @@ public static class HeadlessStringExtensions
     /// <returns>
     /// The string without its leading matched prefix character, the same string if none of
     /// <paramref name="prefixes"/> match, or <see langword="null"/> if <paramref name="input"/> is
-    /// <see langword="null"/> or empty.
+    /// <see langword="null"/>.
     /// </returns>
     [SystemPure]
     [return: NotNullIfNotNull(nameof(input))]
     public static string? RemovePrefix(this string? input, params ReadOnlySpan<char> prefixes)
     {
-        if (input.IsNullOrEmpty())
+        if (input is null)
         {
             return null;
         }
 
-        if (prefixes.IsEmpty)
+        if (input.Length == 0 || prefixes.IsEmpty)
         {
             return input;
         }
@@ -581,9 +674,7 @@ public static class HeadlessStringExtensions
         {
             if (input.StartsWith(prefix, StringComparison.Ordinal))
             {
-                var len = input.Length - 1;
-
-                return input.Substring(input.Length - len, len);
+                return input[1..];
             }
         }
 
@@ -595,25 +686,23 @@ public static class HeadlessStringExtensions
     /// <param name="prefix">The prefix character to remove.</param>
     /// <returns>
     /// The string without its leading <paramref name="prefix"/>, the same string if it does not start with
-    /// <paramref name="prefix"/>, or <see langword="null"/> if <paramref name="input"/> is <see langword="null"/> or empty.
+    /// <paramref name="prefix"/>, or <see langword="null"/> if <paramref name="input"/> is <see langword="null"/>.
     /// </returns>
     [SystemPure]
     [return: NotNullIfNotNull(nameof(input))]
     public static string? RemovePrefix(this string? input, char prefix)
     {
-        if (input.IsNullOrEmpty())
+        if (input is null)
         {
             return null;
         }
 
-        if (input.StartsWith(prefix, StringComparison.Ordinal))
+        if (input.Length == 0)
         {
-            var len = input.Length - 1;
-
-            return input.Substring(input.Length - len, len);
+            return input;
         }
 
-        return input;
+        return input.StartsWith(prefix, StringComparison.Ordinal) ? input[1..] : input;
     }
 
     /// <summary>Encodes the string to a byte array using <see cref="Encoding.UTF8"/>.</summary>
@@ -718,15 +807,55 @@ public static class HeadlessStringExtensions
         return sb.ToString();
     }
 
-    /// <summary>Remove control characters from string.</summary>
-    /// <param name="input">The string to strip control characters from.</param>
-    /// <returns>A copy of <paramref name="input"/> with all control (hidden) characters removed.</returns>
+    /// <summary>
+    /// Removes C0/C1 control characters (other than tab, CR, and LF), lone UTF-16 surrogates, and XML 1.0
+    /// non-characters (<c>U+FFFE</c>, <c>U+FFFF</c>) while preserving valid surrogate pairs.
+    /// </summary>
+    /// <param name="input">The string to strip hidden/control characters from.</param>
+    /// <returns>A copy of <paramref name="input"/> with disallowed control and invalid characters removed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="input"/> is <see langword="null"/>.</exception>
-    /// <exception cref="RegexMatchTimeoutException">Thrown when the match exceeds the pattern's 200 ms timeout.</exception>
     [SystemPure]
     public static string RemoveHiddenChars(this string input)
     {
-        return RegexPatterns.HiddenChars.Replace(input, replacement: string.Empty);
+        Argument.IsNotNull(input);
+
+        StringBuilder? sb = null;
+
+        for (var i = 0; i < input.Length; i++)
+        {
+            var c = input[i];
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 < input.Length && char.IsLowSurrogate(input[i + 1]))
+                {
+                    sb?.Append(c).Append(input[i + 1]);
+                    i++;
+                    continue;
+                }
+            }
+            else if (_IsAllowedVisibleOrXmlChar(c))
+            {
+                sb?.Append(c);
+                continue;
+            }
+
+            sb ??= new StringBuilder(input.Length).Append(input, 0, i);
+        }
+
+        return sb is null ? input : sb.ToString();
+    }
+
+    private static bool _IsAllowedVisibleOrXmlChar(char c)
+    {
+        // Reject C0/C1 controls (U+0000-U+001F except tab/CR/LF, U+007F-U+009F), surrogates, and U+FFFE/U+FFFF.
+        return c
+            is '\t'
+                or '\n'
+                or '\r'
+                or (>= '\u0020' and <= '\u007E')
+                or (>= '\u00A0' and <= '\uD7FF')
+                or (>= '\uE000' and <= '\uFFFD');
     }
 
     /// <summary>Strips any single quotes or double quotes from the beginning and end of a string.</summary>
@@ -761,7 +890,6 @@ public static class HeadlessStringExtensions
     /// <param name="input">The string to trim.</param>
     /// <returns>The trimmed string, or <see langword="null"/> if <paramref name="input"/> is <see langword="null"/>, empty, or exclusively white-space.</returns>
     [SystemPure]
-    [return: NotNullIfNotNull(nameof(input))]
     public static string? NullableTrim(this string? input)
     {
         return input.IsNullOrWhiteSpace() ? null : input.Trim();
@@ -781,20 +909,36 @@ public static class HeadlessStringExtensions
     }
 
     /// <summary>
-    /// Converts string to enum value.
+    /// Converts a string containing a defined enum member name to its <typeparamref name="T"/> value.
+    /// Numeric values and comma-separated lists are rejected.
     /// </summary>
-    /// <typeparam name="T">Type of enum</typeparam>
-    /// <param name="value">String value to convert</param>
-    /// <param name="ignoreCase">Ignore a case</param>
-    /// <returns>Returns enum object</returns>
+    /// <typeparam name="T">Type of enum.</typeparam>
+    /// <param name="value">String value matching a defined member name of <typeparamref name="T"/>.</param>
+    /// <param name="ignoreCase">Ignore case when matching the member name.</param>
+    /// <returns>The matching enum value.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="value"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="value"/> does not match a defined name of <typeparamref name="T"/>.</exception>
-    /// <exception cref="OverflowException">Thrown when <paramref name="value"/> is outside the range of <typeparamref name="T"/>'s underlying type.</exception>
     [SystemPure]
     public static T ToEnum<T>(this string value, bool ignoreCase = true)
-        where T : struct
+        where T : struct, Enum
     {
-        return Enum.Parse<T>(Argument.IsNotNull(value), ignoreCase);
+        Argument.IsNotNull(value);
+
+        var trimmed = value.AsSpan().Trim();
+
+        if (
+            trimmed.IsEmpty
+            || trimmed.Contains(',')
+            || char.IsAsciiDigit(trimmed[0])
+            || trimmed[0] is '+' or '-'
+            || !Enum.TryParse<T>(trimmed, ignoreCase, out var result)
+            || !Enum.IsDefined(result)
+        )
+        {
+            throw new ArgumentException($"Requested value '{value}' was not found.", nameof(value));
+        }
+
+        return result;
     }
 
     /// <summary>Returns the index of the <paramref name="n"/>th occurrence of <paramref name="c"/> in the string.</summary>
@@ -872,8 +1016,13 @@ public static class HeadlessStringExtensions
             var dot = remaining.IndexOf('.');
             var part = dot < 0 ? remaining : remaining[..dot];
 
-            // NumberStyles.None rejects leading/trailing whitespace and a leading sign (e.g. "+1", " 1", "1 ").
-            if (++parts > 4 || !byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            // NumberStyles.None rejects leading/trailing whitespace and a leading sign (e.g. "+1", " 1", "1 "),
+            // and multi-digit octets starting with '0' are rejected to avoid octal-vs-decimal parser ambiguity.
+            if (
+                ++parts > 4
+                || (part.Length > 1 && part[0] == '0')
+                || !byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            )
             {
                 return false;
             }
@@ -1039,7 +1188,7 @@ public static class HeadlessStringExtensions
         return T.TryParse(str.AsSpan(), format, out value);
     }
 
-    /// <summary>Attempts to parse <paramref name="str"/> into a value of type <typeparamref name="T"/> using the invariant/default format.</summary>
+    /// <summary>Attempts to parse <paramref name="str"/> into a value of type <typeparamref name="T"/> using <see cref="CultureInfo.InvariantCulture"/>.</summary>
     /// <typeparam name="T">The parsable target type.</typeparam>
     /// <param name="str">The string to parse.</param>
     /// <param name="value">When this method returns, the parsed value if parsing succeeded; otherwise the default value of <typeparamref name="T"/>.</param>
@@ -1048,7 +1197,7 @@ public static class HeadlessStringExtensions
     public static bool TryParse<T>(this string str, [NotNullWhen(true)] out T? value)
         where T : ISpanParsable<T>
     {
-        return str.TryParse(null, out value);
+        return str.TryParse(CultureInfo.InvariantCulture, out value);
     }
 
     /// <summary>

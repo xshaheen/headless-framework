@@ -48,10 +48,18 @@ public static class HeadlessStringUriExtensions
     {
         if (url is not null)
         {
+            var hashIndex = url.IndexOf('#', StringComparison.Ordinal);
             var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
 
-            if (queryIndex >= 0)
+            if (queryIndex >= 0 && (hashIndex < 0 || queryIndex < hashIndex))
             {
+                if (hashIndex >= 0)
+                {
+                    queryString = url[queryIndex..hashIndex];
+
+                    return string.Concat(url.AsSpan(0, queryIndex), url.AsSpan(hashIndex));
+                }
+
                 queryString = url[queryIndex..];
 
                 return url[..queryIndex];

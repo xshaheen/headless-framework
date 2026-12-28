@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Checks;
 
 namespace Nito.AsyncEx;
 
@@ -20,8 +21,18 @@ public static class HeadlessAsyncExExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(resetEvent);
+
         using var timeoutCancellationTokenSource = timeout.ToCancellationTokenSource(cancellationToken);
-        await resetEvent.WaitAsync(timeoutCancellationTokenSource.Token).ConfigureAwait(false);
+
+        try
+        {
+            await resetEvent.WaitAsync(timeoutCancellationTokenSource.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     /// <summary>Waits for the <paramref name="resetEvent"/> to be set, returning silently if <paramref name="timeout"/> elapses first.</summary>
@@ -64,8 +75,18 @@ public static class HeadlessAsyncExExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(resetEvent);
+
         using var cts = timeout.ToCancellationTokenSource(cancellationToken);
-        await resetEvent.WaitAsync(cts.Token).ConfigureAwait(false);
+
+        try
+        {
+            await resetEvent.WaitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     /// <summary>Waits for the <paramref name="resetEvent"/> to be set, returning silently if <paramref name="timeout"/> elapses first.</summary>
@@ -112,12 +133,15 @@ public static class HeadlessAsyncExExtensions
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(countdownEvent);
+
         // Drive both sides off one CTS so the loser is cancelled the moment either side completes. Otherwise
         // Task.WhenAny abandons it: the delay timer (event-signalled path) or the wait registration (timeout
-        // path) lingers until it would have finished on its own.
+        // path) lingers until it would have finished on its own. Start Delay first so an invalid timeout throws
+        // before attaching a wait registration to countdownEvent.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var waitTask = countdownEvent.WaitAsync(cts.Token);
         var delayTask = (timeProvider ?? TimeProvider.System).Delay(timeout, cts.Token);
+        var waitTask = countdownEvent.WaitAsync(cts.Token);
 
         _ = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
 

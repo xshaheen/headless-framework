@@ -126,4 +126,24 @@ public sealed class StringBuilderExtensionsTests
             return $"PF({value.ToString(CultureInfo.InvariantCulture)})";
         }
     }
+
+    [Fact]
+    public void should_clear_builder_when_every_character_matches_trim_char()
+    {
+        var start = new StringBuilder("///");
+        start.TrimStart('/');
+        start.ToString().Should().BeEmpty();
+
+        var end = new StringBuilder("///");
+        end.TrimEnd('/');
+        end.ToString().Should().BeEmpty();
+
+        var both = new StringBuilder("///");
+        both.Trim('/');
+        both.ToString().Should().BeEmpty();
+
+        var mixed = new StringBuilder("//abc//");
+        mixed.Trim('/');
+        mixed.ToString().Should().Be("abc");
+    }
 }

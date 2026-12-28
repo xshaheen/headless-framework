@@ -32,9 +32,12 @@ public static class CultureHelper
         );
     }
 
+    private static readonly AsyncLocal<CultureScope?> _CurrentScope = new();
+
     /// <summary>
     /// Temporarily sets the current culture (and optionally the current UI culture) for the calling flow,
-    /// restoring the previous cultures when the returned scope is disposed.
+    /// restoring the previous cultures when the returned scope is disposed. Disposing nested scopes out of order
+    /// keeps the inner scope active and restores the outer baseline once the inner scope closes.
     /// </summary>
     /// <param name="culture">The <see cref="CultureInfo"/> to apply as the current culture.</param>
     /// <param name="uiCulture">
@@ -48,14 +51,112 @@ public static class CultureHelper
         var currentCulture = CultureInfo.CurrentCulture;
         var currentUiCulture = CultureInfo.CurrentUICulture;
 
+        var parent = _FindOpenScope(_CurrentScope.Value);
+        if (parent is not null)
+        {
+            _CompactClosedAncestors(parent, walkOpenAncestors: true);
+        }
+
+        var scope = new CultureScope(currentCulture, currentUiCulture, parent);
+        _CurrentScope.Value = scope;
+
         CultureInfo.CurrentCulture = culture;
         CultureInfo.CurrentUICulture = uiCulture ?? culture;
 
-        return DisposableFactory.Create((Culture: currentCulture, UiCulture: currentUiCulture), static scope =>
+        return scope;
+    }
+
+    private static CultureScope? _FindOpenScope(CultureScope? scope)
+    {
+        while (scope is { IsClosed: true })
         {
-            CultureInfo.CurrentCulture = scope.Culture;
-            CultureInfo.CurrentUICulture = scope.UiCulture;
-        });
+            scope = scope.State.Parent;
+        }
+
+        return scope;
+    }
+
+    private static void _CompactClosedAncestors(CultureScope scope, bool walkOpenAncestors)
+    {
+        CultureScope? current = scope;
+
+        while (current is not null)
+        {
+            var state = current.State;
+
+            if (state.Parent is not { IsClosed: true })
+            {
+                if (!walkOpenAncestors)
+                {
+                    return;
+                }
+
+                current = state.Parent;
+                continue;
+            }
+
+            var baselineCulture = state.Culture;
+            var baselineUiCulture = state.UiCulture;
+            var ancestor = state.Parent;
+
+            while (ancestor is { IsClosed: true })
+            {
+                var ancestorState = ancestor.State;
+                baselineCulture = ancestorState.Culture;
+                baselineUiCulture = ancestorState.UiCulture;
+                ancestor = ancestorState.Parent;
+            }
+
+            var compacted = new CultureScopeState(baselineCulture, baselineUiCulture, ancestor);
+
+            if (current.TryUpdateState(state, compacted))
+            {
+                if (!walkOpenAncestors)
+                {
+                    return;
+                }
+
+                current = ancestor;
+            }
+        }
+    }
+
+    private sealed record CultureScopeState(CultureInfo Culture, CultureInfo UiCulture, CultureScope? Parent);
+
+    private sealed class CultureScope(CultureInfo culture, CultureInfo uiCulture, CultureScope? parent) : IDisposable
+    {
+        private CultureScopeState _state = new(culture, uiCulture, parent);
+        private int _closed;
+
+        public CultureScopeState State => Volatile.Read(ref _state);
+
+        public bool IsClosed => Volatile.Read(ref _closed) != 0;
+
+        public bool TryUpdateState(CultureScopeState expected, CultureScopeState updated)
+        {
+            return ReferenceEquals(Interlocked.CompareExchange(ref _state, updated, expected), expected);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0)
+            {
+                return;
+            }
+
+            // Only the active top frame mutates the ambient thread cultures; an outer scope disposed early
+            // marks itself closed so the inner scope restores its baseline when unwinding.
+            if (!ReferenceEquals(_CurrentScope.Value, this))
+            {
+                return;
+            }
+
+            _CompactClosedAncestors(this, walkOpenAncestors: false);
+            var finalState = State;
+            _CurrentScope.Value = finalState.Parent;
+            CultureInfo.CurrentCulture = finalState.Culture;
+            CultureInfo.CurrentUICulture = finalState.UiCulture;
+        }
     }
 
     /// <summary>
