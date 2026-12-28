@@ -58,6 +58,7 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
     private readonly string _grantAfterSweepSql;
     private readonly string _holderLiveSql;
     private readonly string _regrantSql;
+    private readonly string _regrantProgressSql;
     private readonly string _statusSql;
     private readonly string _currentSql;
     private readonly string _revokeSql;
@@ -164,6 +165,10 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
                 $"SELECT CASE WHEN {t.ExpiresAt} > {now} THEN 1 ELSE 0 END, {t.Progress}, {t.ProgressContract} FROM {t.Table} WHERE {byKey};"
             )
         );
+
+        // In Allowed mode the grant fence already proved the refused row was live on its single clock snapshot, so
+        // only the progress needs to be read back for the caller's own live attempt.
+        _regrantProgressSql = $"SELECT {t.Progress}, {t.ProgressContract} FROM {t.Table} WHERE {byKey};";
 
         // No lock and no lock hint: a status read never waits on a grant or fence another transaction holds, and on
         // SQL Server it can still wait behind an uncommitted writer when READ_COMMITTED_SNAPSHOT is off.
@@ -370,15 +375,25 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
                 && string.Equals(granted.Before?.Holder, options.Holder, StringComparison.Ordinal)
             )
             {
-                // The refused row is the caller's own attempt: hand it back unchanged if the database clock still
-                // finds it live, so a grant retried after a lost response is idempotent.
+                if (!afterSweep)
+                {
+                    // In Allowed mode the fence refused only a live attempt on its single clock snapshot; hand the
+                    // caller's own attempt back with its progress without re-reading the clock.
+                    return await _RegrantLiveAsync(connection, transaction, key, granted.Before!, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                // In AfterSweep mode the fence refuses both live and expired active attempts: judge liveness once
+                // while the row is still locked and hand back either the live attempt or Expired.
                 var regranted = await _RegrantAsync(connection, transaction, key, granted.Before!, cancellationToken)
                     .ConfigureAwait(false);
 
-                if (regranted is not null)
-                {
-                    return regranted;
-                }
+                return regranted
+                    ?? LeaseGrantResult.Expired(
+                        decided.HolderGeneration!.Value,
+                        decided.ExpiresAt,
+                        decided.TakeoverCount
+                    );
             }
 
             if (decided is { Status: LeaseGrantStatus.Held } && afterSweep)
@@ -431,6 +446,32 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
             "Holder",
             SqlColumnType.Text(FencingFieldLimits.HolderMaxLength),
             options.Holder
+        );
+    }
+
+    private async Task<LeaseGrantResult> _RegrantLiveAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        LeaseKey key,
+        LeaseRow before,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _Command(_regrantProgressSql, connection, transaction, key);
+        await using var reader = await _ReaderAsync(command, cancellationToken).ConfigureAwait(false);
+
+        LeaseProgress? progress = null;
+
+        if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            progress = await _ReadProgressAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+        }
+
+        return LeaseGrantResult.Granted(
+            key.ToLease(before.Generation),
+            before.ExpiresAt,
+            before.TakeoverCount,
+            progress
         );
     }
 
@@ -713,7 +754,7 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
         Argument.IsNotNull(connection);
         _RequireCallerConnection(connection, transaction);
 
-        if (_superseded.Contains(key, generation))
+        if (transaction is null && _superseded.Contains(key, generation))
         {
             return LeaseFenceStatus.Stale;
         }
@@ -773,7 +814,9 @@ internal sealed class RelationalLeaseStore : ILeaseStore, ILeaseEnlistedGrantGua
 
         // A higher generation on the row means a later grant replaced this one, and generations only grow, so this
         // generation can never be current again. A lower one may be a grant still uncommitted, so it is not remembered.
-        if (row.Generation > generation)
+        // Only committed reads (no caller transaction) populate the process-wide cache: an uncommitted higher
+        // generation read inside an open transaction may roll back and leave this generation live again.
+        if (transaction is null && row.Generation > generation)
         {
             _superseded.Add(key, generation);
         }

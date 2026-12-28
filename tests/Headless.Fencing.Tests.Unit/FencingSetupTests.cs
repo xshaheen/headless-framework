@@ -18,7 +18,9 @@ public sealed class FencingSetupTests : TestBase
 
         var act = () => services.AddHeadlessFencing(static _ => { });
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*`UsePostgreSql`, or `UseSqlServer`*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*`UseInMemory`, `UsePostgreSql`, `UseSqlServer`, or `UseSqlite`*");
     }
 
     [Fact]
@@ -144,12 +146,34 @@ public sealed class FencingSetupTests : TestBase
         options.MinimumLeaseDuration.Should().Be(TimeSpan.FromSeconds(5));
     }
 
-    [Fact]
-    public void should_reject_a_minimum_duration_that_is_not_positive()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(1)]
+    [InlineData(9)]
+    public void should_reject_a_minimum_duration_below_one_microsecond(long ticks)
     {
-        var options = _Options(setup => setup.ConfigureOptions(o => o.MinimumLeaseDuration = TimeSpan.Zero));
+        var options = _Options(setup =>
+            setup.ConfigureOptions(o => o.MinimumLeaseDuration = TimeSpan.FromTicks(ticks))
+        );
 
         options.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*Minimum*");
+    }
+
+    [Fact]
+    public void should_reject_a_maximum_duration_past_the_portable_limit()
+    {
+        var atLimit = _Options(setup =>
+            setup.ConfigureOptions(o => o.MaximumLeaseDuration = TimeSpan.FromDays(36_500))
+        );
+        var overLimit = _Options(setup =>
+            setup.ConfigureOptions(o => o.MaximumLeaseDuration = TimeSpan.FromDays(36_500) + TimeSpan.FromTicks(1))
+        );
+        var max = _Options(setup => setup.ConfigureOptions(o => o.MaximumLeaseDuration = TimeSpan.MaxValue));
+
+        atLimit.Value.MaximumLeaseDuration.Should().Be(TimeSpan.FromDays(36_500));
+        overLimit.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*Maximum*");
+        max.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*Maximum*");
     }
 
     [Fact]

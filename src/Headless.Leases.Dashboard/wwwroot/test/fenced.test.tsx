@@ -178,7 +178,7 @@ describe('fenced leases', () => {
     expect(await within(panel).findByText(/has no row any more/)).toBeTruthy()
   })
 
-  it('refetches the list, the counts, and the open panel once each on Refresh', async () => {
+  it('refetches the list, the counts, the kinds, and the open panel once each on Refresh', async () => {
     const actor = user()
     const view = open(fake, { path: `?open=${encodeURIComponent(progress.id)}` })
 
@@ -187,12 +187,116 @@ describe('fenced leases', () => {
     const before = (path: string) => view.requests.filter((request) => request.path === path).length
     const list = before('leases/fenced')
     const counts = before('leases/fenced/counts')
+    const kinds = before('leases/fenced/kinds')
     const panel = before('leases/fenced/lease')
 
     await actor.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(before('leases/fenced/lease')).toBe(panel + 1))
     expect(before('leases/fenced')).toBe(list + 1)
     expect(before('leases/fenced/counts')).toBe(counts + 1)
+    expect(before('leases/fenced/kinds')).toBe(kinds + 1)
+  })
+
+  it('refetches the list, counts, kinds, and open panel on window focus and on remount', async () => {
+    const actor = user()
+    const view = open(fake, { path: `?open=${encodeURIComponent(progress.id)}` })
+
+    await screen.findByRole('region', { name: 'Lease export/2026-11-03' })
+    await screen.findByRole('grid', { name: 'Fenced leases' })
+    const before = (path: string) => view.requests.filter((request) => request.path === path).length
+
+    const list1 = before('leases/fenced')
+    const counts1 = before('leases/fenced/counts')
+    const kinds1 = before('leases/fenced/kinds')
+    const panel1 = before('leases/fenced/lease')
+
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(before('leases/fenced')).toBe(list1 + 1))
+    await waitFor(() => expect(before('leases/fenced/counts')).toBe(counts1 + 1))
+    await waitFor(() => expect(before('leases/fenced/kinds')).toBe(kinds1 + 1))
+    await waitFor(() => expect(before('leases/fenced/lease')).toBe(panel1 + 1))
+
+    // Navigate away to Distributed locks and return within the stream grace window: everything reads again on remount.
+    await actor.click(screen.getByRole('button', { name: 'Distributed locks' }))
+    await screen.findByRole('heading', { name: 'Distributed locks', level: 1 })
+
+    const list2 = before('leases/fenced')
+    const counts2 = before('leases/fenced/counts')
+    const kinds2 = before('leases/fenced/kinds')
+
+    await actor.click(screen.getByRole('button', { name: 'Fenced leases' }))
+    await screen.findByRole('grid', { name: 'Fenced leases' })
+    await waitFor(() => expect(before('leases/fenced')).toBe(list2 + 1))
+    await waitFor(() => expect(before('leases/fenced/counts')).toBe(counts2 + 1))
+    await waitFor(() => expect(before('leases/fenced/kinds')).toBe(kinds2 + 1))
+  })
+
+  it('shows a LoadError banner with Retry when counts or kinds fail while the lease list succeeds', async () => {
+    const actor = user()
+    let failCounts = true
+    let failKinds = false
+    open({
+      ...fake,
+      extra: (request) => {
+        if (failCounts && request.path === 'leases/fenced/counts') {
+          throw new DashboardApiError(500, 'Counts unavailable')
+        }
+
+        if (failKinds && request.path === 'leases/fenced/kinds') {
+          throw new DashboardApiError(500, 'Kinds unavailable')
+        }
+
+        return undefined
+      },
+    })
+
+    await screen.findByRole('grid', { name: 'Fenced leases' })
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Counts unavailable')
+
+    failCounts = false
+    await actor.click(screen.getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+
+    // Refresh failure on kinds keeps stale data visible and shows a LoadError alert.
+    failKinds = true
+    await actor.click(screen.getByRole('button', { name: 'Refresh' }))
+    const kindsAlert = await screen.findByRole('alert')
+    expect(kindsAlert.textContent).toContain('Kinds unavailable')
+
+    // Simultaneous failure on both counts and kinds shows one combined alert and Retry recovers both.
+    failCounts = true
+    await actor.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => {
+      const bothAlert = screen.getByRole('alert')
+      expect(bothAlert.textContent).toContain('counts and kinds')
+    })
+
+    failCounts = false
+    failKinds = false
+    await actor.click(screen.getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+
+  it('suppresses the secondary counts/kinds alert when the main leases list also fails', async () => {
+    open({
+      ...fake,
+      extra: (request) => {
+        if (
+          request.path === 'leases/fenced' ||
+          request.path === 'leases/fenced/counts' ||
+          request.path === 'leases/fenced/kinds'
+        ) {
+          throw new DashboardApiError(500, 'Store offline')
+        }
+
+        return undefined
+      },
+    })
+
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]!.textContent).toContain('Store offline')
   })
 
   it('offers Clear filters when a filter matches nothing', async () => {

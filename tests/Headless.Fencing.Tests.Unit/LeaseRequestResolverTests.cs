@@ -309,6 +309,36 @@ public sealed class LeaseRequestResolverTests : TestBase
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
+    [Fact]
+    public void should_reject_a_duration_that_truncates_below_the_minimum_or_to_zero()
+    {
+        var context = new FencingTestContext();
+        context.Options.MinimumLeaseDuration = TimeSpan.FromTicks(1);
+
+        var truncatesToZero = () => context.Resolver.ValidateDuration(TimeSpan.FromTicks(5));
+        truncatesToZero.Should().Throw<ArgumentOutOfRangeException>();
+
+        context.Options.MinimumLeaseDuration = TimeSpan.FromTicks(15);
+
+        var truncatesBelowMinimum = () => context.Resolver.ValidateDuration(TimeSpan.FromTicks(15));
+        truncatesBelowMinimum.Should().Throw<ArgumentOutOfRangeException>();
+
+        context.Resolver.ValidateDuration(TimeSpan.FromTicks(20)).Should().Be(TimeSpan.FromTicks(20));
+    }
+
+    [Fact]
+    public void should_reject_a_duration_past_the_portable_limit_even_when_options_exceed_it()
+    {
+        var context = new FencingTestContext();
+        context.Options.MaximumLeaseDuration = TimeSpan.MaxValue;
+
+        var overLimit = () => context.Resolver.ValidateDuration(TimeSpan.FromDays(3_000_000));
+        var max = () => context.Resolver.ValidateDuration(TimeSpan.MaxValue);
+
+        overLimit.Should().Throw<ArgumentOutOfRangeException>();
+        max.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(" job")]
@@ -349,6 +379,21 @@ public sealed class LeaseRequestResolverTests : TestBase
         var act = () => LeaseRequestResolver.ValidateProgress(progress);
 
         act.Should().Throw<ArgumentException>().WithParameterName("progress");
+    }
+
+    [Fact]
+    public void should_reject_a_progress_contract_no_provider_stores_unchanged()
+    {
+        string[] invalid = ["cursor\0v1", "cursor\ud800v1", " cursor", "cursor "];
+
+        foreach (var contract in invalid)
+        {
+            var progress = new LeaseProgress([1], contract);
+
+            var act = () => LeaseRequestResolver.ValidateProgress(progress);
+
+            act.Should().Throw<ArgumentException>().WithParameterName("progress");
+        }
     }
 
     [Theory]

@@ -128,18 +128,40 @@ internal sealed class LeaseRequestResolver(ICurrentTenant currentTenant, IOption
         // Read on every call so a bound changed through options reload applies to the next grant.
         var current = options.CurrentValue;
 
-        if (duration < current.MinimumLeaseDuration || duration > current.MaximumLeaseDuration)
+        if (
+            duration < current.MinimumLeaseDuration
+            || duration > current.MaximumLeaseDuration
+            || duration > FencingOptions.MaxAllowedLeaseDuration
+        )
         {
+            var maxBound =
+                current.MaximumLeaseDuration < FencingOptions.MaxAllowedLeaseDuration
+                    ? current.MaximumLeaseDuration
+                    : FencingOptions.MaxAllowedLeaseDuration;
+
             throw new ArgumentOutOfRangeException(
                 nameof(duration),
                 duration,
                 $"A lease duration must be between {current.MinimumLeaseDuration} and "
-                    + $"{current.MaximumLeaseDuration}; configure the bounds through FencingOptions."
+                    + $"{maxBound}; configure the bounds through FencingOptions."
             );
         }
 
-        // Checked before truncating, so a duration a tick past the maximum is refused rather than rounded into range.
-        return SqlPortable.Truncate(duration);
+        // Checked before truncating, so a duration a tick past the maximum is refused rather than rounded into range,
+        // and re-checked after truncating so sub-microsecond durations never round down to zero or below the minimum.
+        var truncated = SqlPortable.Truncate(duration);
+
+        if (truncated < current.MinimumLeaseDuration || truncated < SqlPortable.TimestampPrecision)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(duration),
+                duration,
+                $"A lease duration truncated to microsecond precision ({truncated}) must be at least "
+                    + $"{SqlPortable.TimestampPrecision} and at least {current.MinimumLeaseDuration}."
+            );
+        }
+
+        return truncated;
     }
 
     /// <summary>Checks a renewal's progress against the size limits, before anything is written.</summary>
@@ -165,6 +187,7 @@ internal sealed class LeaseRequestResolver(ICurrentTenant currentTenant, IOption
             FencingFieldLimits.ProgressContractMaxLength,
             paramName: nameof(progress)
         );
+        Argument.IsPortableKey(progress.Contract, paramName: nameof(progress));
 
         return progress;
     }

@@ -19,7 +19,9 @@ public sealed class UnitOfWorkLeasesAccessorTests : TestBase
         var act = () => unit.Leases;
 
         // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessFencing*UsePostgreSql*UseSqlServer*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*AddHeadlessFencing*UseInMemory*UsePostgreSql*UseSqlServer*UseSqlite*");
     }
 
     [Fact]

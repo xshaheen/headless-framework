@@ -98,6 +98,67 @@ public sealed class InMemoryLeaseStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_claim_uncommitted_expired_leases_staged_earlier_in_the_same_unit()
+    {
+        // given — an uncommitted lease granted inside the unit, plus a committed lease renewed inside the unit
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero));
+        await using var services = _CreateServices(clock);
+        var leases = services.GetRequiredService<IFencedLeases>();
+        var factory = services.GetRequiredService<IUnitOfWorkFactory>();
+
+        var committed = await leases.GrantAsync("job", "committed", TimeSpan.FromSeconds(10), AbortToken);
+        var settledInUnit = await leases.GrantAsync("job", "settled-in-unit", TimeSpan.FromSeconds(5), AbortToken);
+        var releasedInUnit = await leases.GrantAsync("job", "released-in-unit", TimeSpan.FromSeconds(5), AbortToken);
+        var renewedLive = await leases.GrantAsync("job", "renewed-live", TimeSpan.FromSeconds(5), AbortToken);
+
+        await using var unit = await factory.BeginAsync(cancellationToken: AbortToken);
+        var uncommitted = await unit.Leases.GrantAsync("job", "staged", TimeSpan.FromSeconds(5), AbortToken);
+        // Renew the committed lease inside the unit to a later expiry than the uncommitted lease.
+        await unit.Leases.RenewAsync(committed.Lease!, TimeSpan.FromSeconds(20), AbortToken);
+        // Settle, release, and extend committed leases inside the unit so they must not be claimed even after
+        // their originally committed expiry passes.
+        await unit.Leases.SettleAsync(settledInUnit.Lease!, AbortToken);
+        await unit.Leases.ReleaseAsync(releasedInUnit.Lease!, AbortToken);
+        await unit.Leases.RenewAsync(renewedLive.Lease!, TimeSpan.FromSeconds(60), AbortToken);
+
+        clock.Advance(TimeSpan.FromSeconds(25));
+
+        var first = await unit.Leases.ClaimExpiredAsync("job", cancellationToken: AbortToken);
+        var second = await unit.Leases.ClaimExpiredAsync("job", first, AbortToken);
+        var none = await unit.Leases.ClaimExpiredAsync("job", second, AbortToken);
+
+        await unit.CompleteAsync(AbortToken);
+
+        // then — the staged lease expired first (at +5s), the renewed committed lease expired second (at +20s),
+        // and the settled, released, and still-live renewed leases are excluded
+        first.Should().NotBeNull();
+        first!.Resource.Should().Be("staged");
+        first.Generation.Should().Be(uncommitted.Lease!.Generation);
+        second.Should().NotBeNull();
+        second!.Resource.Should().Be("committed");
+        second.ExpiresAt.Should().Be(new DateTimeOffset(2026, 9, 26, 12, 0, 20, TimeSpan.Zero));
+        none.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_honor_an_already_cancelled_token_when_purging_through_the_store()
+    {
+        // given
+        await using var services = _CreateServices();
+        var store = services.GetRequiredService<ILeaseStore>();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // when
+        var emptyTable = async () => await store.PurgeAsync("job", TimeSpan.Zero, cts.Token);
+        var hugeAge = async () => await store.PurgeBatchAsync("job", TimeSpan.MaxValue, 10, cts.Token);
+
+        // then
+        await emptyTable.Should().ThrowAsync<OperationCanceledException>();
+        await hugeAge.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task should_grant_exactly_one_holder_when_many_grants_race_in_one_process()
     {
         // given

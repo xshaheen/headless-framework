@@ -39,7 +39,7 @@ internal static class LeasesDashboardHost
     /// <param name="addLeases">Adds the module; <c>AddLeases()</c> by default.</param>
     public static async Task<WebApplication> StartAsync(
         CancellationToken cancellationToken,
-        FakeTimeProvider? time = null,
+        TimeProvider? time = null,
         bool fencing = false,
         bool locks = false,
         Action<IServiceCollection>? before = null,

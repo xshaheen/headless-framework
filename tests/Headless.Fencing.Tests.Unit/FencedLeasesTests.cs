@@ -394,6 +394,107 @@ public sealed class FencedLeasesTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_the_lease_as_handled_and_alert_when_a_post_commit_callback_throws()
+    {
+        // given — CompleteAsync commits (unit.State becomes Completed) and then surfaces an OnCompleted fault
+        var context = new FencingTestContext();
+        context.Options.TakeoverWarningThreshold = 1;
+        var first = _Expired("a", 1) with { TakeoverCount = 1 };
+        var second = _Expired("b", 2) with { TakeoverCount = 1 };
+        var units = _QueueUnits(context, 3);
+        _QueueClaims(context, first, second, null);
+
+        var firstState = UnitOfWorkState.Active;
+        units[0].Unit.State.Returns(_ => firstState);
+        units[0]
+            .Unit.CompleteAsync(CancellationToken.None)
+            .Returns(_ =>
+            {
+                firstState = UnitOfWorkState.Completed;
+
+                return ValueTask.FromException(new InvalidOperationException("post-commit callback fault"));
+            });
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var secondState = UnitOfWorkState.Active;
+        units[1].Unit.State.Returns(_ => secondState);
+        units[1]
+            .Unit.CompleteAsync(CancellationToken.None)
+            .Returns(_ =>
+            {
+                secondState = UnitOfWorkState.Completed;
+
+                return ValueTask.FromException(
+                    new OperationCanceledException("post-commit callback cancelled", cts.Token)
+                );
+            });
+
+        // when
+        var result = await context.Leases.SweepExpiredAsync(
+            "job",
+            async (lease, _, _) =>
+            {
+                if (lease == second)
+                {
+                    await cts.CancelAsync();
+                }
+            },
+            limit: 2,
+            cts.Token
+        );
+
+        // then — both claims committed, so both are Handled, alerted, logged as warnings, and never rolled back
+        result.Handled.Should().Equal(first, second);
+        result.Failures.Should().BeEmpty();
+        await units[0].Unit.DidNotReceive().RollbackAsync();
+        await units[1].Unit.DidNotReceive().RollbackAsync();
+        context
+            .Logs.Entries.Where(static e =>
+                string.Equals(e.EventId.Name, "FencedLeaseAbandonThresholdReached", StringComparison.Ordinal)
+            )
+            .Should()
+            .HaveCount(2);
+        var drainWarnings = context
+            .Logs.Entries.Where(static e =>
+                string.Equals(e.EventId.Name, "FencedLeaseSweepPostCommitDrainFaulted", StringComparison.Ordinal)
+            )
+            .ToList();
+        drainWarnings.Should().HaveCount(2);
+        drainWarnings.Should().AllSatisfy(static e => e.Level.Should().Be(LogLevel.Warning));
+    }
+
+    [Fact]
+    public async Task should_report_the_lease_as_failed_and_roll_back_when_commit_fails_before_completion()
+    {
+        // given — CompleteAsync throws while unit.State is Failed (transaction never committed)
+        var context = new FencingTestContext();
+        context.Options.TakeoverWarningThreshold = 1;
+        var lease = _Expired("a", 1) with { TakeoverCount = 1 };
+        var units = _QueueUnits(context, 2);
+        _QueueClaims(context, lease, null);
+
+        var state = UnitOfWorkState.Active;
+        units[0].Unit.State.Returns(_ => state);
+        units[0]
+            .Unit.CompleteAsync(CancellationToken.None)
+            .Returns(_ =>
+            {
+                state = UnitOfWorkState.Failed;
+
+                return ValueTask.FromException(new InvalidOperationException("commit failed"));
+            });
+
+        // when
+        var result = await context.Leases.SweepExpiredAsync("job", (_, _, _) => ValueTask.CompletedTask, 2, AbortToken);
+
+        // then — uncommitted failure lands in Failures, rolls back, and emits neither alert nor post-commit warning
+        result.Handled.Should().BeEmpty();
+        result.Failures.Should().ContainSingle().Which.Lease.Should().Be(lease);
+        await units[0].Unit.Received(1).RollbackAsync();
+        context.Logs.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_validate_sweep_arguments_before_the_store()
     {
         var context = new FencingTestContext();

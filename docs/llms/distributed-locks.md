@@ -45,7 +45,7 @@ Use `IDistributedReadWriteLock` when concurrent readers are safe and writers nee
 - Use `Headless.DistributedLocks.PostgreSql` when the protected resource is already in PostgreSQL or when transaction-coupled advisory locks are required. Session-scoped PostgreSQL locks need direct connections or PgBouncer session pooling.
 - Dispose every PostgreSQL and SQL Server lock handle (`await using`) or call `ReleaseAsync()`. These locks have no TTL and no finalizer: an abandoned handle holds its connection and lock until the provider is disposed.
 - `Headless.Messaging` resolves a keyed `IDistributedLock` registered under `"headless.messaging"`. An un-keyed app lock provider is not used by message retry processors.
-- The Tus file-lock adapter (`Headless.Tus.DistributedLocks`) auto-extends its lease but cannot observe `LostToken`, so a request whose lease is lost keeps writing until it ends. See [Tus](tus.md#concurrent-patch-safety).
+- The Tus file-lock adapter (`Headless.Tus.DistributedLocks`) auto-extends its lease and forwards `IDistributedLease.LostToken` to tusdotnet through `ITusLeasedFileLock`, aborting an in-flight write with `409 Conflict` once lease loss is observed; writes that landed before loss was observed still rely on the store's conditional write fencing. See [Tus](tus.md#concurrent-patch-safety).
 
 ## How this differs from fenced leases and idempotency
 

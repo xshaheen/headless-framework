@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using Headless.Fencing;
 using Headless.Testing.Tests;
 
@@ -196,6 +197,30 @@ public sealed class RowLeaseRulesTests : TestBase
 
         // then
         act.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_throw_when_the_grant_takeover_is_undefined()
+    {
+        // when
+        var act = () =>
+            RowLeaseRules.Grant(_Expired(), _Now, _Duration, new LeaseGrantOptions { Takeover = (LeaseTakeover)99 });
+
+        // then
+        act.Should().Throw<InvalidEnumArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_when_the_grant_holder_is_blank_or_unportable()
+    {
+        string[] invalid = ["", " ", " node-a", "node-a ", "node\0a", "node\ud800a"];
+
+        foreach (var holder in invalid)
+        {
+            var act = () => RowLeaseRules.Grant(default, _Now, _Duration, new LeaseGrantOptions { Holder = holder });
+
+            act.Should().Throw<ArgumentException>(because: $"holder '{holder}' is not portable");
+        }
     }
 
     // Renew

@@ -31,7 +31,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     protected TFixture Fixture { get; } = fixture;
 
-    private void _SkipUnlessEnlistedGrant()
+    protected void SkipUnlessEnlistedGrant()
     {
         Assert.SkipUnless(
             Fixture.SupportsEnlistedGrant,
@@ -384,7 +384,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     [Fact]
     public virtual async Task should_refuse_the_fence_once_the_ttl_elapses_inside_an_open_transaction()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
@@ -432,7 +432,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     [Fact]
     public virtual async Task should_issue_a_higher_generation_to_a_grant_that_waited_on_an_open_enlisted_grant()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
@@ -457,7 +457,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     [Fact]
     public virtual async Task should_leave_no_row_when_an_enlisted_grant_rolls_back()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         long rolledBack;
@@ -479,7 +479,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
     public virtual async Task should_mark_only_an_observed_unit_non_retryable_and_only_for_writes()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         FencedLease lease;
@@ -1166,7 +1166,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     [Fact]
     public virtual async Task should_refuse_an_enlisted_grant_over_an_expired_attempt_when_it_waits_for_the_sweep()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         var key = HostKey(kind, resource);
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
@@ -1460,7 +1460,7 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
     [Fact]
     public virtual async Task should_return_the_held_lease_to_its_live_holder_inside_a_unit()
     {
-        _SkipUnlessEnlistedGrant();
+        SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var mine = new LeaseGrantOptions { Holder = "cluster/node-1@1" };

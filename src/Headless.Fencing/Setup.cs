@@ -15,8 +15,8 @@ public static class SetupFencing
     {
         /// <summary>
         /// Registers <see cref="IFencedLeases" />, <see cref="IFencedLeaseInspector" />, the enlisted <c>unit.Leases</c> feature, and the chosen provider.
-        /// Exactly one <c>setup.Use…</c> call (<c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>) is
-        /// required.
+        /// Exactly one <c>setup.Use…</c> call (<c>UseInMemory</c>, <c>UsePostgreSql</c>, <c>UseSqlServer</c>, or
+        /// <c>UseSqlite</c>) is required.
         /// </summary>
         /// <param name="configure">Chooses the provider and configures duration bounds and storage.</param>
         /// <returns>The service collection, to allow chaining.</returns>
@@ -35,7 +35,7 @@ public static class SetupFencing
                 setup.Extensions.Count,
                 setup.Extensions.Count == 1 ? setup.Extensions[0].GetType().FullName ?? "unknown" : "unknown",
                 "Headless.Fencing",
-                ["UseInMemory", "UsePostgreSql", "UseSqlServer"],
+                ["UseInMemory", "UsePostgreSql", "UseSqlServer", "UseSqlite"],
                 static name => new FencingProviderRegistration(name)
             );
 

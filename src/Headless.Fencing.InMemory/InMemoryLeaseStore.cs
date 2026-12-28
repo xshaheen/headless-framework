@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -36,6 +37,10 @@ internal sealed class InMemoryLeaseStore(
 {
     // The inspector's order: tenant, kind, then resource, each ordinal, as the relational key compares.
     private static readonly Comparer<LeaseKey> _KeyOrder = Comparer<LeaseKey>.Create(_CompareKeys);
+
+    // Tracks keys staged inside each active unit so ClaimExpiredEnlistedAsync observes uncommitted writes made
+    // earlier in the same unit alongside committed rows without widening UnitRowTransaction's API surface.
+    private readonly ConditionalWeakTable<IUnitOfWork, UnitStagedKeys> _unitStagedKeys = [];
 
     private InMemoryRowTable<LeaseKey, InMemoryLease> Table => storage.Table;
 
@@ -97,7 +102,7 @@ internal sealed class InMemoryLeaseStore(
 
         if (row is not null)
         {
-            transaction.Stage(key, row);
+            _Stage(unitOfWork, transaction, key, row);
         }
 
         return result;
@@ -208,7 +213,7 @@ internal sealed class InMemoryLeaseStore(
 
         if (row is not null)
         {
-            transaction.Stage(key, row);
+            _Stage(unitOfWork, transaction, key, row);
         }
 
         return result;
@@ -250,7 +255,7 @@ internal sealed class InMemoryLeaseStore(
 
         if (row is not null)
         {
-            transaction.Stage(key, row);
+            _Stage(unitOfWork, transaction, key, row);
         }
 
         return status;
@@ -292,7 +297,7 @@ internal sealed class InMemoryLeaseStore(
 
         if (row is not null)
         {
-            transaction.Stage(key, row);
+            _Stage(unitOfWork, transaction, key, row);
         }
 
         return status;
@@ -615,11 +620,32 @@ internal sealed class InMemoryLeaseStore(
             ? (LeaseCursor?)null
             : new LeaseCursor(after.ExpiresAt, after.TenantId ?? "", after.Resource);
 
-        var candidates = Table
-            .Rows.Where(pair => _IsClaimable(pair.Key, pair.Value, kind, now, cursor))
-            .Select(static pair => new LeaseCursor(pair.Value.ExpiresAt, pair.Key.TenantId, pair.Key.Resource))
-            .Order()
-            .ToList();
+        var stagedKeys = _unitStagedKeys.TryGetValue(unitOfWork, out var tracked) ? tracked.Snapshot() : [];
+        HashSet<LeaseKey>? stagedSet = stagedKeys.Length > 0 ? [.. stagedKeys] : null;
+        var candidates = new List<LeaseCursor>();
+
+        foreach (var (key, row) in Table.Rows)
+        {
+            if (stagedSet is not null && stagedSet.Contains(key))
+            {
+                continue;
+            }
+
+            if (_IsClaimable(key, row, kind, now, cursor))
+            {
+                candidates.Add(new LeaseCursor(row.ExpiresAt, key.TenantId, key.Resource));
+            }
+        }
+
+        foreach (var key in stagedKeys)
+        {
+            if (transaction.Read(key) is { } row && _IsClaimable(key, row, kind, now, cursor))
+            {
+                candidates.Add(new LeaseCursor(row.ExpiresAt, key.TenantId, key.Resource));
+            }
+        }
+
+        candidates.Sort();
 
         foreach (var candidate in candidates)
         {
@@ -648,7 +674,7 @@ internal sealed class InMemoryLeaseStore(
                 EndedAt = now,
                 TakeoverCount = row.TakeoverCount + 1,
             };
-            transaction.Stage(key, abandoned);
+            _Stage(unitOfWork, transaction, key, abandoned);
 
             return ValueTask.FromResult<ExpiredLease?>(
                 key.ToExpiredLease(
@@ -676,6 +702,7 @@ internal sealed class InMemoryLeaseStore(
         Argument.IsNotNull(kind);
         Argument.IsPositiveOrZero(olderThan);
         Argument.IsPositive(batchSize);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var now = timeProvider.GetUtcNow();
 
@@ -745,6 +772,17 @@ internal sealed class InMemoryLeaseStore(
 
     #region Helpers
 
+    private void _Stage(
+        IUnitOfWork unitOfWork,
+        UnitRowTransaction<LeaseKey, InMemoryLease> transaction,
+        LeaseKey key,
+        InMemoryLease row
+    )
+    {
+        transaction.Stage(key, row);
+        _unitStagedKeys.GetOrCreateValue(unitOfWork).Add(key);
+    }
+
     private async ValueTask<UnitRowTransaction<LeaseKey, InMemoryLease>> _LockAsync(
         IUnitOfWork unitOfWork,
         LeaseKey key,
@@ -793,6 +831,28 @@ internal sealed class InMemoryLeaseStore(
     }
 
     #endregion
+
+    private sealed class UnitStagedKeys
+    {
+        private readonly Lock _gate = new();
+        private readonly HashSet<LeaseKey> _keys = [];
+
+        public void Add(LeaseKey key)
+        {
+            lock (_gate)
+            {
+                _keys.Add(key);
+            }
+        }
+
+        public LeaseKey[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return [.. _keys];
+            }
+        }
+    }
 
     /// <summary>The sweep's visiting order: expiry, then tenant, then resource, each compared ordinally.</summary>
     private readonly record struct LeaseCursor(DateTimeOffset ExpiresAt, string TenantId, string Resource)

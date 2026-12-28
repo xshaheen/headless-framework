@@ -440,17 +440,24 @@ public sealed class FencedRowTable<TKey>
     }
 
     /// <summary>
-    /// Revokes up to the batch size of active attempts held by any of <paramref name="holderCount" /> holders, bound as
-    /// <c>@LeaseHolder0</c> onward, skipping rows another transaction holds, narrowed by <paramref name="condition" /> and
-    /// applying <paramref name="set" /> beside the revocation, both optional.
+    /// Revokes up to the batch size of active attempts held by any of the holders bound as one list parameter under
+    /// <see cref="HolderParameter" />, skipping rows another transaction holds, narrowed by
+    /// <paramref name="condition" /> and applying <paramref name="set" /> beside the revocation, both optional.
     /// </summary>
-    internal string RenderRevokeHeldBy(int holderCount, string? condition, string? set)
+    internal string RenderRevokeHeldBy(string? condition, string? set)
     {
-        var holders = string.Join(
-            ", ",
-            Enumerable.Range(0, holderCount).Select(static i => "@" + HolderListParameter(i))
-        );
-        var filter = $"{State} = {ActiveLiteral} AND {Holder} IN ({holders})";
+        var holderType = SqlColumnType.Text(HolderMaxLength);
+        var holderMatch = Dialect.InList(Holder, HolderParameter, holderType);
+
+        // SQL Server columns without a binary collation compare case-insensitively by default; keep the index-sargable
+        // predicate and narrow with a binary collation check so holder matching stays ordinal across every engine.
+        if (string.Equals(Dialect.DisplayName, "SQL Server", StringComparison.Ordinal))
+        {
+            holderMatch =
+                $"{holderMatch} AND {Dialect.InList($"{Holder} COLLATE Latin1_General_100_BIN2", HolderParameter, holderType)}";
+        }
+
+        var filter = $"{State} = {ActiveLiteral} AND {holderMatch}";
         var assignments = EndAssignments(RowLeaseState.Revoked);
 
         return Dialect.Render(
@@ -465,9 +472,6 @@ public sealed class FencedRowTable<TKey>
             )
         );
     }
-
-    internal static string HolderListParameter(int index) =>
-        HolderParameter + index.ToString(CultureInfo.InvariantCulture);
 
     internal string RenderTransition(string fence, string? set, IReadOnlyList<string> returning)
     {

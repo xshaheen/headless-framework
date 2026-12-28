@@ -163,12 +163,14 @@ public sealed class FencedRowGrantScope<TKey>
     /// either way, since a rendered deadline may still read it.
     /// </param>
     /// <param name="holder">The holder to record on each row, or <see langword="null" />.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="duration" /> is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="duration" /> is below 1 microsecond or above 36,500 days.
+    /// </exception>
     /// <exception cref="ArgumentException"><paramref name="holder" /> is blank or longer than its limit.</exception>
     public void Bind(DbCommand command, TimeSpan duration, string? holder)
     {
         Argument.IsNotNull(command);
-        Argument.IsPositive(duration);
+        duration = FencedRows.ValidateDuration(duration);
         LeaseRequestResolver.ValidateGrantOptions(new LeaseGrantOptions { Holder = holder }, _table.HolderMaxLength);
 
         _table.Dialect.AddDuration(command, Prefix + "Duration", duration);

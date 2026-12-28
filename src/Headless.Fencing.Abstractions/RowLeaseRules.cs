@@ -41,9 +41,15 @@ public static class RowLeaseRules
     /// <see cref="LeaseGrantStatus.Held" /> over any other live attempt.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="options" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <see cref="LeaseGrantOptions.Holder" /> is empty, white space, or not portable key text.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="duration" /> is not positive, or <paramref name="nextGeneration" /> is not above the row's
     /// generation.
+    /// </exception>
+    /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
+    /// <see cref="LeaseGrantOptions.Takeover" /> is not a defined value.
     /// </exception>
     public static RowLeaseTransition<LeaseGrantStatus> Grant(
         RowLeaseSnapshot lease,
@@ -55,6 +61,13 @@ public static class RowLeaseRules
     {
         Argument.IsNotNull(options);
         Argument.IsPositive(duration);
+        Argument.IsInEnum(options.Takeover, paramName: nameof(options));
+
+        if (options.Holder is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(options.Holder, paramName: nameof(options));
+            Argument.IsPortableKey(options.Holder, paramName: nameof(options));
+        }
 
         if (nextGeneration is { } drawn)
         {
@@ -66,8 +79,7 @@ public static class RowLeaseRules
             // The caller's own attempt is handed back as it is, so a grant retried after a lost response is idempotent;
             // the expiry is not extended, which is what renew is for.
             var own =
-                !string.IsNullOrWhiteSpace(options.Holder)
-                && string.Equals(lease.Holder, options.Holder, StringComparison.Ordinal);
+                options.Holder is not null && string.Equals(lease.Holder, options.Holder, StringComparison.Ordinal);
 
             return new(own ? LeaseGrantStatus.Granted : LeaseGrantStatus.Held, lease, Wrote: false);
         }

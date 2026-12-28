@@ -1,11 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Linq.Expressions;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Microsoft.EntityFrameworkCore;
 
@@ -14,6 +16,14 @@ public static class HeadlessFencingModelBuilderExtensions
 {
     // Marks a complex property HasRowLease mapped, so the descriptor refuses a lease mapped by hand with other types.
     internal const string RowLeaseAnnotation = "Headless:Fencing:RowLease";
+
+    private const string _SqliteClockAnnotation = "Headless:Fencing:SqliteClock";
+
+    // Matches SqliteDialect's fixed-width UTC text shape so EF Core writes compare identically to SQLite's database clock.
+    private static readonly ValueConverter<DateTimeOffset, string> _SqliteInstantConverter = new(
+        instant => instant.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "+00:00",
+        text => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture)
+    );
 
     /// <summary>
     /// Maps <paramref name="lease" /> as a complex property onto the five lease columns of the entity's table: the
@@ -71,7 +81,14 @@ public static class HeadlessFencingModelBuilderExtensions
                     .HasConversion<short>()
                     .HasDefaultValue(RowLeaseState.Idle)
             );
-            _LeaseColumn(complex.Property(l => l.ExpiresAt).HasColumnName(columns.ExpiresAt));
+            var expiresAt = complex.Property(l => l.ExpiresAt).HasColumnName(columns.ExpiresAt);
+
+            if (builder.Metadata.Model.FindAnnotation(_SqliteClockAnnotation)?.Value is true)
+            {
+                expiresAt.HasConversion(_SqliteInstantConverter);
+            }
+
+            _LeaseColumn(expiresAt);
             _LeaseColumn(
                 complex
                     .Property(l => l.Holder)
@@ -111,7 +128,32 @@ public static class HeadlessFencingModelBuilderExtensions
             .HasDbFunction(FencingDatabaseClock.IsBeforeExpiryMethod)
             .HasTranslation(arguments => FencingDatabaseClock.Translate(arguments[0], clock));
 
+        if (string.Equals(dialect.DisplayName, "SQLite", StringComparison.Ordinal))
+        {
+            modelBuilder.Model.SetAnnotation(_SqliteClockAnnotation, value: true);
+
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                _ApplySqliteInstantConverter(entityType.GetComplexProperties());
+            }
+        }
+
         return modelBuilder;
+    }
+
+    private static void _ApplySqliteInstantConverter(IEnumerable<IMutableComplexProperty> complexProperties)
+    {
+        foreach (var complex in complexProperties)
+        {
+            if (complex.FindAnnotation(RowLeaseAnnotation)?.Value is true)
+            {
+                complex
+                    .ComplexType.FindProperty(nameof(RowLeaseSnapshot.ExpiresAt))
+                    ?.SetValueConverter(_SqliteInstantConverter);
+            }
+
+            _ApplySqliteInstantConverter(complex.ComplexType.GetComplexProperties());
+        }
     }
 
     private static void _LeaseColumn<TProperty>(ComplexTypePropertyBuilder<TProperty> property)

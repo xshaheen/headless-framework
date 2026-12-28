@@ -13,16 +13,18 @@ import {
   StatStrip,
   usePageFrame,
 } from '@headless/dashboard-sdk/components'
-import { useDashboardKeysetList } from '@headless/dashboard-sdk/data'
+import { listKey, useDashboardKeysetList } from '@headless/dashboard-sdk/data'
 import { ListIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQueryClient } from '@headless/dashboard-sdk/query'
 import { DataTable } from '@headless/dashboard-sdk/table'
+import { useCallback, useEffect } from 'react'
 import {
   fetchLocks,
   locksTopic,
   pageReadAt,
   pageTotal,
+  parseLockId,
   queryKeys,
   useLock,
   useSummary,
@@ -51,16 +53,43 @@ export default function DistributedLocksView() {
   })
   const frame = usePageFrame({ viewId: 'leases.locks', rows: locks.rows })
   const openId = frame.openId
+  const selected = openId ? locks.rows.find((row) => row.id === openId) : undefined
+  const parsedOpen = openId ? parseLockId(openId) : undefined
+  const openResource = selected?.resource ?? parsedOpen?.resource
+  const openLeaseId =
+    parsedOpen?.leaseId ?? (selected && selected.id !== selected.resource ? (selected.leaseId ?? undefined) : undefined)
   const firstPage = locks.query.data?.pages[0]
   const total = hasLocks ? pageTotal(firstPage) : undefined
 
-  function refresh() {
-    void locks.query.refetch()
-
-    if (openId) {
-      void client.invalidateQueries({ queryKey: queryKeys.lock(openId) })
+  const refresh = useCallback(() => {
+    if (!hasLocks) {
+      return
     }
-  }
+
+    void client.invalidateQueries({ queryKey: listKey(locksTopic) })
+
+    if (openResource) {
+      void client.invalidateQueries({ queryKey: queryKeys.lock(openResource, openLeaseId) })
+    }
+  }, [client, hasLocks, openLeaseId, openResource])
+
+  // Nothing publishes on the locks topic, so returning to the tab reads the list and open panel again.
+  useEffect(() => {
+    if (!hasLocks) {
+      return
+    }
+
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
+  }, [hasLocks, refresh])
+
+  // Within the stream grace window a remount reuses cached pages; invalidate once on mount when cached data exists.
+  useEffect(() => {
+    if (hasLocks && client.getQueriesData({ queryKey: listKey(locksTopic) }).some(([, data]) => data !== undefined)) {
+      void client.invalidateQueries({ queryKey: listKey(locksTopic) })
+    }
+  }, [client, hasLocks])
 
   if (summary.data && !summary.data.locks) {
     return (
@@ -94,7 +123,7 @@ export default function DistributedLocksView() {
           actions={<ReadAt at={pageReadAt(firstPage)} isRefreshing={locks.query.isFetching} onRefresh={refresh} />}
         />
       }
-      panel={openId ? <LockPanel resource={openId} /> : undefined}
+      panel={openResource ? <LockPanel resource={openResource} leaseId={openLeaseId} /> : undefined}
     >
       {hasLocks ? <Banner>{scopeNote}</Banner> : null}
       <QueryState query={summary} label="Loading locks" rows={4} shape="table">
@@ -161,9 +190,9 @@ function ttlText(lock: HeldLock, duration: (ms: number) => string) {
   return lock.ttlMilliseconds == null ? 'No expiry' : duration(lock.ttlMilliseconds)
 }
 
-function LockPanel({ resource }: { resource: string }) {
+function LockPanel({ resource, leaseId }: { resource: string; leaseId?: string }) {
   const format = useFormat()
-  const detail = useLock(resource)
+  const detail = useLock(resource, leaseId)
 
   if (isNotFound(detail.error)) {
     return (
