@@ -535,7 +535,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         }
 
         logs.Entries.Should()
-            .ContainSingle(entry => entry.EventId.Id == 4165)
+            .ContainSingle(entry => entry.EventId.Id == 4168)
             .Which.Message.Should()
             .Contain(_BatchConsumer);
     }

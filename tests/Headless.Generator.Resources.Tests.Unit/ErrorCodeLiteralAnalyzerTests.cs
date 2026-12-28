@@ -155,13 +155,13 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
             {
                 public static void Examples(string dynamicSuffix)
                 {
-                    _ = new ErrorDescriptor("order:" + "cancelled", "Concatenated literals");
+                    _ = new ConflictError("order:" + "cancelled", "Concatenated literals");
                     _ = Error.Conflict("order:" + "payment:" + "dup", "Multi-part concatenation");
                     _ = Error.Conflict("order:" + dynamicSuffix, "Literal plus variable");
                     _ = Error.Conflict(SampleErrorCodes.Prefix + "raw", "Constant plus literal");
 
                     // Valid: pure constant concatenation contains no raw literal.
-                    _ = new ErrorDescriptor(SampleErrorCodes.Prefix + SampleErrorCodes.Suffix, "Ok");
+                    _ = new ConflictError(SampleErrorCodes.Prefix + SampleErrorCodes.Suffix, "Ok");
                 }
             }
             """;

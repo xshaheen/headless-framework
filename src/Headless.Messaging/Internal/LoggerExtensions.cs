@@ -1516,7 +1516,7 @@ internal static partial class LoggerExtensions
     );
 
     [LoggerMessage(
-        EventId = 4165,
+        EventId = 4168,
         EventName = "ConsumeBatchNotRehearsed",
         Level = LogLevel.Warning,
         Message = "A batch for consumer '{Consumer}' ran once, without a rehearsal, because a message body could not be read a second time."
