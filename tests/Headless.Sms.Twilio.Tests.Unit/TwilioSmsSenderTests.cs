@@ -274,6 +274,28 @@ public sealed class TwilioSmsSenderTests : TestBase
         response.FailureError.Should().Be(expectedError);
     }
 
+    [Theory]
+    [InlineData("""{"sid":"SM0123456789abcdef0123456789abcdef","status":"failed","error_code":null}""")]
+    [InlineData("""{"sid":"SM0123456789abcdef0123456789abcdef","status":"undelivered","error_code":null}""")]
+    [InlineData("""{"sid":"SM0123456789abcdef0123456789abcdef","status":"canceled","error_code":null}""")]
+    [InlineData("""{}""")]
+    [InlineData("""{"sid":"","status":"queued","error_code":null}""")]
+    [InlineData("null")]
+    public async Task should_fail_when_accepted_response_has_terminal_failure_status_without_error_code_or_missing_sid(
+        string body
+    )
+    {
+        var client = new ScriptedTwilioClient(new TwilioHttp.Response(HttpStatusCode.Created, body));
+        var logger = new RecordingLogger<TwilioSmsSender>();
+
+        var response = await _CreateSender(client, logger: logger).SendAsync(_Request(), AbortToken);
+
+        response.Success.Should().BeFalse();
+        response.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        response.FailureError.Should().Be("twilio:unknown");
+        logger.Rendered.Should().Contain("twilio:unknown");
+    }
+
     [Fact]
     public async Task should_capture_http_status_and_avoid_retry_when_edge_returns_html_502()
     {

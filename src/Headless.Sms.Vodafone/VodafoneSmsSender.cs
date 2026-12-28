@@ -44,6 +44,11 @@ internal sealed class VodafoneSmsSender(
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
+
         // Vodafone Egypt accepts a comma-separated recipient list and reports a single batch status, so the
         // same outcome applies to every recipient.
         var outcome = await _SendAsync(request.Destinations, request.Text, cancellationToken).ConfigureAwait(false);
@@ -61,13 +66,13 @@ internal sealed class VodafoneSmsSender(
         {
             return await _SendCoreAsync(destinations, text, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, destinations.Count);
+            logger.LogSmsSendException(destinations.Count, e.GetType().Name);
 
             return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }

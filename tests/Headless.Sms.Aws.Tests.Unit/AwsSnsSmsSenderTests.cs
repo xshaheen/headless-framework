@@ -6,7 +6,9 @@ using Amazon.SimpleNotificationService.Model;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Aws;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
 
@@ -14,13 +16,16 @@ namespace Tests;
 
 public sealed class AwsSnsSmsSenderTests : TestBase
 {
-    private static AwsSnsSmsSender _CreateSender(IAmazonSimpleNotificationService client)
+    private static AwsSnsSmsSender _CreateSender(
+        IAmazonSimpleNotificationService client,
+        ILogger<AwsSnsSmsSender>? logger = null
+    )
     {
         var options = new OptionsMonitorWrapper<AwsSnsSmsOptions>(
             new AwsSnsSmsOptions { SenderId = "SENDER", MaxPrice = null }
         );
 
-        return new AwsSnsSmsSender(client, options, optionsName: null, NullLogger<AwsSnsSmsSender>.Instance);
+        return new AwsSnsSmsSender(client, options, optionsName: null, logger ?? NullLogger<AwsSnsSmsSender>.Instance);
     }
 
     [Fact]
@@ -86,6 +91,44 @@ public sealed class AwsSnsSmsSenderTests : TestBase
         result.Success.Should().BeFalse();
         result.FailureError.Should().Be(exception.Message);
         result.FailureKind.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task should_return_unknown_failure_on_sdk_timeout_when_caller_did_not_cancel()
+    {
+        var client = Substitute.For<IAmazonSimpleNotificationService>();
+        client
+            .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new TaskCanceledException("Timed out.", new TimeoutException()));
+
+        var result = await _CreateSender(client).SendAsync(SmsRequests.Single(), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+    }
+
+    [Fact]
+    public async Task should_not_log_raw_provider_exception_message()
+    {
+        const string phoneNumber = "1001234567";
+        var exception = new InvalidParameterException(
+            $"Invalid parameter: PhoneNumber +20{phoneNumber} is not valid",
+            Amazon.Runtime.ErrorType.Sender,
+            "InvalidParameter",
+            "req-123",
+            HttpStatusCode.BadRequest
+        );
+        var client = Substitute.For<IAmazonSimpleNotificationService>();
+        client.PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(exception);
+        using var loggerProvider = new RecordingLoggerProvider();
+
+        var result = await _CreateSender(client, loggerProvider.CreateLogger<AwsSnsSmsSender>())
+            .SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
+
+        result.Success.Should().BeFalse();
+        var entry = loggerProvider.Entries.Should().ContainSingle().Subject;
+        entry.Exception.Should().BeNull();
+        entry.Message.Should().Contain("InvalidParameter").And.Contain("req-123").And.NotContain(phoneNumber);
     }
 
     private static AmazonSimpleNotificationServiceException _CreateSnsException(string exceptionKind)

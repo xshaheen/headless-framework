@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using System.Diagnostics;
 using Headless.Checks;
 using Headless.Context;
@@ -19,19 +20,16 @@ internal sealed class DevSmsSender(
     DevSmsOptions options,
     SmsCaptureStore store,
     string senderName = "",
-    ICorrelationIdProvider? correlationIdProvider = null
+    ICorrelationIdProvider? correlationIdProvider = null,
+    DevSmsFileWriteLocks? fileWriteLocks = null
 ) : ISmsSender, IBulkSmsSender, IDisposable
 {
     private const string _Separator = "--------------------";
     private readonly DevSmsOptions _options = Argument.IsNotNull(options);
     private readonly SmsCaptureStore _store = Argument.IsNotNull(store);
     private readonly string _senderName = Argument.IsNotNull(senderName);
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
-
-    private static readonly JsonSerializerOptions _JsonOptions = new()
-    {
-        TypeInfoResolver = DevSmsJsonSerializerContext.Default,
-    };
+    private readonly DevSmsFileWriteLocks _fileWriteLocks = fileWriteLocks ?? new DevSmsFileWriteLocks();
+    private readonly bool _ownsFileWriteLocks = fileWriteLocks is null;
 
     public async ValueTask<SendSingleSmsResponse> SendAsync(
         SendSingleSmsRequest request,
@@ -65,6 +63,11 @@ internal sealed class DevSmsSender(
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         var outcome = await _SendAsync(
@@ -82,7 +85,10 @@ internal sealed class DevSmsSender(
 
     public void Dispose()
     {
-        _writeLock.Dispose();
+        if (_ownsFileWriteLocks)
+        {
+            _fileWriteLocks.Dispose();
+        }
     }
 
     private async ValueTask<SendSingleSmsResponse> _SendAsync(
@@ -166,16 +172,14 @@ internal sealed class DevSmsSender(
 
         if (properties is not null)
         {
-            sb.Append("Properties: ").AppendLine(JsonSerializer.Serialize(properties, _JsonOptions));
+            sb.Append("Properties: ").AppendLine(_SerializeProperties(properties));
         }
 
         sb.AppendLine(_Separator);
 
-        // The sender is registered as a singleton and shares one file across concurrent callers;
-        // serialize the appends so they do not interleave.
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
+        // Multiple named development senders in one host can target the same file path;
+        // serialize appends per normalized path so writes do not interleave or collide.
+        using (await _fileWriteLocks.LockAsync(filePath, cancellationToken).ConfigureAwait(false))
         {
             var directory = Path.GetDirectoryName(filePath);
 
@@ -188,9 +192,91 @@ internal sealed class DevSmsSender(
 
             await File.AppendAllTextAsync(filePath, sb.ToString(), cancellationToken).ConfigureAwait(false);
         }
-        finally
+    }
+
+    private static string _SerializeProperties(IDictionary<string, object> properties)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
         {
-            _writeLock.Release();
+            writer.WriteStartObject();
+
+            foreach (var (key, value) in properties)
+            {
+                writer.WritePropertyName(key);
+                _WritePropertyValue(writer, value);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void _WritePropertyValue(Utf8JsonWriter writer, object? value)
+    {
+        switch (value)
+        {
+            case null:
+                writer.WriteNullValue();
+                break;
+            case string s:
+                writer.WriteStringValue(s);
+                break;
+            case bool b:
+                writer.WriteBooleanValue(b);
+                break;
+            case byte n:
+                writer.WriteNumberValue(n);
+                break;
+            case sbyte n:
+                writer.WriteNumberValue(n);
+                break;
+            case short n:
+                writer.WriteNumberValue(n);
+                break;
+            case ushort n:
+                writer.WriteNumberValue(n);
+                break;
+            case int n:
+                writer.WriteNumberValue(n);
+                break;
+            case uint n:
+                writer.WriteNumberValue(n);
+                break;
+            case long n:
+                writer.WriteNumberValue(n);
+                break;
+            case ulong n:
+                writer.WriteNumberValue(n);
+                break;
+            case float n when float.IsFinite(n):
+                writer.WriteNumberValue(n);
+                break;
+            case double n when double.IsFinite(n):
+                writer.WriteNumberValue(n);
+                break;
+            case decimal n:
+                writer.WriteNumberValue(n);
+                break;
+            case Guid g:
+                writer.WriteStringValue(g);
+                break;
+            case DateTime dt:
+                writer.WriteStringValue(dt);
+                break;
+            case DateTimeOffset dto:
+                writer.WriteStringValue(dto);
+                break;
+            case JsonElement { ValueKind: not JsonValueKind.Undefined } element:
+                element.WriteTo(writer);
+                break;
+            case JsonElement:
+                writer.WriteNullValue();
+                break;
+            default:
+                writer.WriteStringValue(Convert.ToString(value, CultureInfo.InvariantCulture));
+                break;
         }
     }
 }

@@ -39,7 +39,9 @@ public sealed class SendBulkSmsResponse
     /// <param name="results">One result per recipient.</param>
     /// <param name="providerBatchId">The provider-assigned batch identifier, when available.</param>
     /// <returns>A new <see cref="SendBulkSmsResponse"/> instance.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="results"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="results"/> is <see langword="null"/>, or any entry (or its destination/result) is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentException"><paramref name="results"/> is empty.</exception>
     public static SendBulkSmsResponse FromResults(
         IReadOnlyList<SmsRecipientResult> results,
@@ -48,6 +50,13 @@ public sealed class SendBulkSmsResponse
     {
         Argument.IsNotNull(results);
         Argument.IsNotEmpty(results);
+
+        foreach (var result in results)
+        {
+            Argument.IsNotNull(result, nameof(results));
+            Argument.IsNotNull(result.Destination, nameof(results));
+            Argument.IsNotNull(result.Result, nameof(results));
+        }
 
         return new SendBulkSmsResponse(results, providerBatchId);
     }
@@ -61,7 +70,8 @@ public sealed class SendBulkSmsResponse
     /// <param name="providerBatchId">The provider-assigned batch identifier, when available.</param>
     /// <returns>A new <see cref="SendBulkSmsResponse"/> instance.</returns>
     /// <exception cref="ArgumentNullException">
-    /// <paramref name="destinations"/> or <paramref name="outcome"/> is <see langword="null"/>.
+    /// <paramref name="destinations"/>, any element of <paramref name="destinations"/>, or <paramref name="outcome"/>
+    /// is <see langword="null"/>.
     /// </exception>
     /// <exception cref="ArgumentException"><paramref name="destinations"/> is empty.</exception>
     public static SendBulkSmsResponse FromAggregate(
@@ -73,7 +83,14 @@ public sealed class SendBulkSmsResponse
         Argument.IsNotNull(destinations);
         Argument.IsNotNull(outcome);
 
-        var results = destinations.Select(destination => new SmsRecipientResult(destination, outcome)).ToList();
+        var results = new List<SmsRecipientResult>();
+
+        foreach (var destination in destinations)
+        {
+            Argument.IsNotNull(destination, nameof(destinations));
+            results.Add(new SmsRecipientResult(destination, outcome));
+        }
+
         Argument.IsNotEmpty(results, paramName: nameof(destinations));
 
         return new SendBulkSmsResponse(results, providerBatchId);

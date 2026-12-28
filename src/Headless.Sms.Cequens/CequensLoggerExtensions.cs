@@ -51,15 +51,15 @@ internal static partial class CequensLoggerExtensions
         EventId = 5,
         EventName = "SmsSendException",
         Level = LogLevel.Error,
-        Message = "Failed to send SMS using Cequens API to {DestinationCount} destination(s)"
+        Message = "Failed to send SMS using Cequens API to {DestinationCount} destination(s). ExceptionType={ExceptionType}"
     )]
-    internal static partial void LogSmsSendException(this ILogger logger, Exception exception, int destinationCount);
+    internal static partial void LogSmsSendException(this ILogger logger, int destinationCount, string exceptionType);
 
     [LoggerMessage(
         EventId = 6,
         EventName = "FailedToGetTokenException",
         Level = LogLevel.Warning,
-        Message = "Failed to get authentication token from Cequens API"
+        Message = "Failed to get authentication token from Cequens API. ExceptionType={ExceptionType}"
     )]
-    internal static partial void LogFailedToGetTokenException(this ILogger logger, Exception exception);
+    internal static partial void LogFailedToGetTokenException(this ILogger logger, string exceptionType);
 }

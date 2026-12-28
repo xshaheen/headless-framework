@@ -20,18 +20,13 @@ internal static partial class InfobipSmsLoggerExtensions
         Level = LogLevel.Error,
         Message = "Infobip SMS failed to {DestinationCount} recipients, ErrorCode={ErrorCode}"
     )]
-    internal static partial void LogSmsSendFailed(
-        this ILogger logger,
-        Exception exception,
-        int destinationCount,
-        int errorCode
-    );
+    internal static partial void LogSmsSendFailed(this ILogger logger, int destinationCount, int errorCode);
 
     [LoggerMessage(
         EventId = 3,
         EventName = "SmsSendException",
         Level = LogLevel.Error,
-        Message = "Failed to send SMS using Infobip API to {DestinationCount} recipients"
+        Message = "Failed to send SMS using Infobip API to {DestinationCount} recipients. ExceptionType={ExceptionType}"
     )]
-    internal static partial void LogSmsSendException(this ILogger logger, Exception exception, int destinationCount);
+    internal static partial void LogSmsSendException(this ILogger logger, int destinationCount, string exceptionType);
 }

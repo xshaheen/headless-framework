@@ -223,21 +223,21 @@ internal sealed partial class TwilioSmsOptionsValidator : AbstractValidator<Twil
     }
 
     [GeneratedRegex(
-        "^SK[0-9a-fA-F]{32}$",
+        @"^SK[0-9a-fA-F]{32}\z",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]
     private static partial Regex ApiKeySidRegex { get; }
 
     [GeneratedRegex(
-        "^MG[0-9a-fA-F]{32}$",
+        @"^MG[0-9a-fA-F]{32}\z",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]
     private static partial Regex MessagingServiceSidRegex { get; }
 
     [GeneratedRegex(
-        @"^\+[1-9][0-9]{7,14}$",
+        @"^\+[1-9][0-9]{7,14}\z",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]
@@ -245,7 +245,7 @@ internal sealed partial class TwilioSmsOptionsValidator : AbstractValidator<Twil
 
     // At least one ASCII letter; 1–11 characters of ASCII letters, digits, and internal spaces.
     [GeneratedRegex(
-        "^(?=.*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9 ]{0,9}[A-Za-z0-9])?$",
+        @"^(?=.*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9 ]{0,9}[A-Za-z0-9])?\z",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
     )]

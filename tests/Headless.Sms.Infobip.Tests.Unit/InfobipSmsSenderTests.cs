@@ -4,7 +4,9 @@ using System.Net;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Infobip;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
@@ -34,7 +36,11 @@ public sealed class InfobipSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
         _fixture.Reset();
     }
 
-    private InfobipSmsSender _CreateSender(string? basePath = null)
+    private InfobipSmsSender _CreateSender(
+        string? basePath = null,
+        IHttpClientFactory? httpClientFactory = null,
+        ILogger<InfobipSmsSender>? logger = null
+    )
     {
         var options = new OptionsMonitorWrapper<InfobipSmsOptions>(
             new InfobipSmsOptions
@@ -46,11 +52,11 @@ public sealed class InfobipSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
         );
 
         return new InfobipSmsSender(
-            _fixture.HttpClientFactory,
+            httpClientFactory ?? _fixture.HttpClientFactory,
             SetupInfobip.HttpClientName,
             options,
             optionsName: null,
-            NullLogger<InfobipSmsSender>.Instance
+            logger ?? NullLogger<InfobipSmsSender>.Instance
         );
     }
 
@@ -367,5 +373,59 @@ public sealed class InfobipSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
 
         result.Success.Should().BeTrue();
         result.ProviderMessageId.Should().Be("bulk-15");
+    }
+
+    [Fact]
+    public async Task should_return_unknown_failure_on_http_timeout_when_caller_did_not_cancel()
+    {
+        var sender = _CreateSender(
+            basePath: "https://infobip.example.test",
+            httpClientFactory: new ThrowingHttpClientFactory(
+                new TaskCanceledException("Timed out.", new TimeoutException())
+            )
+        );
+
+        var single = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        var bulk = await sender.SendBulkAsync(SmsRequests.Bulk("hi", (20, "1001"), (20, "1002")), AbortToken);
+
+        single.Success.Should().BeFalse();
+        single.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        bulk.AllSucceeded.Should().BeFalse();
+        bulk.Results.Should().AllSatisfy(r => r.Result.FailureKind.Should().Be(SmsFailureKind.Unknown));
+    }
+
+    [Fact]
+    public async Task should_not_log_raw_api_exception_body()
+    {
+        const string phoneNumber = "1001234567";
+        _fixture
+            .Server.Given(Request.Create().UsingPost())
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithStatusCode(HttpStatusCode.BadRequest)
+                    .WithHeader("Content-Type", "application/json")
+                    .WithBody(
+                        "{\"requestError\":{\"serviceException\":{\"messageId\":\"BAD_REQUEST\",\"text\":\"Invalid recipient 20"
+                            + phoneNumber
+                            + "\"}}}"
+                    )
+            );
+        using var loggerProvider = new RecordingLoggerProvider();
+        var sender = _CreateSender(logger: loggerProvider.CreateLogger<InfobipSmsSender>());
+
+        var single = await sender.SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
+        var bulk = await sender.SendBulkAsync(SmsRequests.Bulk("hi", (20, phoneNumber)), AbortToken);
+
+        single.Success.Should().BeFalse();
+        bulk.AllSucceeded.Should().BeFalse();
+        loggerProvider.Entries.Should().HaveCount(2);
+        loggerProvider
+            .Entries.Should()
+            .AllSatisfy(entry =>
+            {
+                entry.Exception.Should().BeNull();
+                entry.Message.Should().Contain("400").And.NotContain(phoneNumber);
+            });
     }
 }

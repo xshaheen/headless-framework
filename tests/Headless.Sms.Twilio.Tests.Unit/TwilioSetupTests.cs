@@ -175,15 +175,19 @@ public sealed class TwilioSetupTests : TestBase
     [InlineData(null, null, "secret")]
     [InlineData("token", "USE_VALID_SK", null)]
     [InlineData("token", null, "secret")]
+    [InlineData(null, "USE_VALID_SK_NEWLINE", "secret")]
     public void should_reject_invalid_credential_combinations(
         string? authToken,
         string? apiKeySid,
         string? apiKeySecret
     )
     {
-        var resolvedKeySid = string.Equals(apiKeySid, "USE_VALID_SK", StringComparison.Ordinal)
-            ? _ValidApiKeySid
-            : apiKeySid;
+        var resolvedKeySid = apiKeySid switch
+        {
+            "USE_VALID_SK" => _ValidApiKeySid,
+            "USE_VALID_SK_NEWLINE" => _ValidApiKeySid + "\n",
+            _ => apiKeySid,
+        };
 
         var act = () =>
             _ValidateOptions(options =>
@@ -224,8 +228,11 @@ public sealed class TwilioSetupTests : TestBase
     [InlineData("TwelveLetter", null)]
     [InlineData(" MyApp", null)]
     [InlineData("MyApp ", null)]
+    [InlineData("+15551234567\n", null)]
+    [InlineData("MyApp\n", null)]
     [InlineData(null, "AC0000000000000000000000000000000")]
     [InlineData(null, "MGshort")]
+    [InlineData(null, _ValidMessagingServiceSid + "\n")]
     public void should_reject_invalid_sender_configurations(string? from, string? messagingServiceSid)
     {
         var act = () =>

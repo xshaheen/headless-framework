@@ -4,7 +4,9 @@ using System.Net;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Vodafone;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
@@ -21,7 +23,10 @@ public sealed class VodafoneSmsSenderTests : TestBase, IClassFixture<SmsWireMock
         _fixture.Reset();
     }
 
-    private VodafoneSmsSender _CreateSender()
+    private VodafoneSmsSender _CreateSender(
+        IHttpClientFactory? httpClientFactory = null,
+        ILogger<VodafoneSmsSender>? logger = null
+    )
     {
         var options = new OptionsMonitorWrapper<VodafoneSmsOptions>(
             new VodafoneSmsOptions
@@ -35,11 +40,11 @@ public sealed class VodafoneSmsSenderTests : TestBase, IClassFixture<SmsWireMock
         );
 
         return new VodafoneSmsSender(
-            _fixture.HttpClientFactory,
+            httpClientFactory ?? _fixture.HttpClientFactory,
             SetupVodafone.HttpClientName,
             options,
             optionsName: null,
-            NullLogger<VodafoneSmsSender>.Instance
+            logger ?? NullLogger<VodafoneSmsSender>.Instance
         );
     }
 
@@ -101,5 +106,26 @@ public sealed class VodafoneSmsSenderTests : TestBase, IClassFixture<SmsWireMock
 
         var body = _fixture.Server.LogEntries.Single().RequestMessage?.Body;
         body.Should().Contain("a &amp; b &lt; c");
+    }
+
+    [Fact]
+    public async Task should_return_unknown_failure_on_http_timeout_when_caller_did_not_cancel()
+    {
+        const string phoneNumber = "1001234567";
+        using var loggerProvider = new RecordingLoggerProvider();
+        var sender = _CreateSender(
+            httpClientFactory: new ThrowingHttpClientFactory(
+                new TaskCanceledException($"Timed out sending to 20{phoneNumber}.", new TimeoutException())
+            ),
+            logger: loggerProvider.CreateLogger<VodafoneSmsSender>()
+        );
+
+        var result = await sender.SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        var entry = loggerProvider.Entries.Should().ContainSingle().Subject;
+        entry.Exception.Should().BeNull();
+        entry.Message.Should().Contain(nameof(TaskCanceledException)).And.NotContain(phoneNumber);
     }
 }

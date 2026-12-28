@@ -76,17 +76,18 @@ internal sealed class InfobipSmsSender(
         }
         catch (ApiException e)
         {
-            logger.LogSmsSendFailed(e, destinationCount: 1, e.ErrorCode);
+            // Log only the status/error code — the raw ApiException message includes the API error payload.
+            logger.LogSmsSendFailed(destinationCount: 1, e.ErrorCode);
 
             return SendSingleSmsResponse.Failed(_FormatApiError(e));
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, destinationCount: 1);
+            logger.LogSmsSendException(destinationCount: 1, e.GetType().Name);
 
             return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }
@@ -101,6 +102,11 @@ internal sealed class InfobipSmsSender(
         Argument.IsNotNull(request.Destinations);
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
+
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
 
         var destinations = request
             .Destinations.Select(
@@ -124,20 +130,20 @@ internal sealed class InfobipSmsSender(
         }
         catch (ApiException e)
         {
-            logger.LogSmsSendFailed(e, request.Destinations.Count, e.ErrorCode);
+            logger.LogSmsSendFailed(request.Destinations.Count, e.ErrorCode);
 
             return SendBulkSmsResponse.FromAggregate(
                 request.Destinations,
                 SendSingleSmsResponse.Failed(_FormatApiError(e))
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, request.Destinations.Count);
+            logger.LogSmsSendException(request.Destinations.Count, e.GetType().Name);
 
             return SendBulkSmsResponse.FromAggregate(
                 request.Destinations,

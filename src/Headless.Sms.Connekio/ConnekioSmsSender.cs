@@ -76,6 +76,11 @@ internal sealed class ConnekioSmsSender(
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
+
         // Connekio has a dedicated batch endpoint that returns a single status, so the same outcome applies to
         // every recipient.
         var outcome = await _SendAsync(
@@ -119,13 +124,13 @@ internal sealed class ConnekioSmsSender(
 
             return await _PostAsync(endpoint, content, destinationCount, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, destinationCount);
+            logger.LogSmsSendException(destinationCount, e.GetType().Name);
 
             return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }

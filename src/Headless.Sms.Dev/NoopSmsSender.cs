@@ -30,6 +30,11 @@ internal sealed class NoopSmsSender : ISmsSender, IBulkSmsSender
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         return ValueTask.FromResult(

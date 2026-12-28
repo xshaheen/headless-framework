@@ -51,6 +51,11 @@ internal sealed class VictoryLinkSmsSender(
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, nameof(request));
+        }
+
         // VictoryLink accepts a comma-separated receiver list and returns a single response code, so the same
         // outcome applies to every recipient.
         var outcome = await _SendAsync(request.Destinations, request.Text, request.MessageId, cancellationToken)
@@ -70,13 +75,13 @@ internal sealed class VictoryLinkSmsSender(
         {
             return await _SendCoreAsync(destinations, text, messageId, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, destinations.Count);
+            logger.LogSmsSendException(destinations.Count, e.GetType().Name);
 
             return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }
@@ -123,7 +128,9 @@ internal sealed class VictoryLinkSmsSender(
 
         var responseMessage = VictoryLinkResponseCodes.GetCodeMeaning(code);
 
-        logger.LogFailedToSendSms(destinations.Count, responseMessage);
+        // Log only known fixed descriptions so an unrecognized error body (such as a gateway page echoing
+        // request parameters) never reaches log sinks.
+        logger.LogFailedToSendSms(destinations.Count, VictoryLinkResponseCodes.GetLogDescription(code));
 
         return SendSingleSmsResponse.Failed(responseMessage, VictoryLinkResponseCodes.GetFailureKind(code));
     }
