@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
 using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Http;
@@ -122,6 +123,8 @@ public sealed class HeadlessCorsOptions
 
 internal sealed class HeadlessCorsOptionsValidator : AbstractValidator<HeadlessCorsOptions>
 {
+    private static readonly SearchValues<char> _AuthorityDelimiters = SearchValues.Create(['/', '\\', '?', '#']);
+
     public HeadlessCorsOptionsValidator()
         : this(environment: null) { }
 
@@ -277,9 +280,14 @@ internal sealed class HeadlessCorsOptionsValidator : AbstractValidator<HeadlessC
 
         // Any scheme with a host is a real origin: hybrid mobile webviews send 'capacitor://localhost' or
         // 'ionic://localhost'. A file URL serializes to the opaque origin 'null', so it can never match.
+        // Require '://' immediately after the scheme so backslash-normalized inputs such as
+        // 'https:\\app.example.com/://foo' cannot smuggle a later '://' as the authority boundary.
+        var separatorIndex = origin.IndexOf("://", StringComparison.Ordinal);
+
         if (
-            !origin.Contains("://", StringComparison.Ordinal)
+            separatorIndex < 0
             || !Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+            || separatorIndex != uri.Scheme.Length
             || string.IsNullOrEmpty(uri.Host)
             || string.Equals(uri.Scheme, Uri.UriSchemeFile, StringComparison.Ordinal)
         )
@@ -287,7 +295,12 @@ internal sealed class HeadlessCorsOptionsValidator : AbstractValidator<HeadlessC
             return "must be an absolute origin with a scheme and host, such as 'https://app.example.com'.";
         }
 
-        if (!string.IsNullOrEmpty(uri.UserInfo))
+        var afterScheme = origin.AsSpan(separatorIndex + 3);
+        var delimiterIndex = afterScheme.IndexOfAny(_AuthorityDelimiters);
+        var authority = delimiterIndex >= 0 ? afterScheme[..delimiterIndex] : afterScheme;
+
+        // Uri.UserInfo is empty for a bare '@' ('https://@app.example.com'), so check the raw authority too.
+        if (!string.IsNullOrEmpty(uri.UserInfo) || authority.Contains('@'))
         {
             return "must not contain user info.";
         }
@@ -297,11 +310,9 @@ internal sealed class HeadlessCorsOptionsValidator : AbstractValidator<HeadlessC
             return "must not contain a query or fragment.";
         }
 
-        // Uri normalizes an empty path to '/', so read the raw string: 'https://a.com/' and 'https://a.com/x' both
-        // fail, since the browser's Origin header never carries a path.
-        var authorityStart = origin.IndexOf("://", StringComparison.Ordinal) + 3;
-
-        if (origin.IndexOf('/', authorityStart, StringComparison.Ordinal) >= 0)
+        // Uri normalizes an empty path and backslashes to '/', so read the raw string: 'https://a.com/',
+        // 'https://a.com/x', and backslash paths fail, since the browser's Origin header never carries a path.
+        if (delimiterIndex >= 0)
         {
             return "must not contain a path or trailing slash.";
         }
@@ -309,8 +320,6 @@ internal sealed class HeadlessCorsOptionsValidator : AbstractValidator<HeadlessC
         // Browsers drop a default port from the Origin header, and ASP.NET compares configured origins as lowercased
         // strings without dropping it, so 'https://a.com:443' would never match. The bracket check keeps an IPv6
         // literal's colons from reading as a port.
-        var authority = origin.AsSpan(authorityStart);
-
         if (uri.IsDefaultPort && authority.LastIndexOf(':') > authority.LastIndexOf(']'))
         {
             return $"must not spell out the default port; write it as '{uri.Scheme}://{uri.Authority}'.";
