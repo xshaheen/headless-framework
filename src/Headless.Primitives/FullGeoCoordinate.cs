@@ -209,12 +209,16 @@ public sealed class FullGeoCoordinate : IEquatable<FullGeoCoordinate>
     ///     The distance between the two coordinates, in meters.
     /// </returns>
     /// <param name="other">The GeoCoordinate for the location to calculate the distance to.</param>
+    /// <exception cref="ArgumentNullException">
+    ///     Thrown when <paramref name="other"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentException">
     ///     Thrown when the latitude or longitude of either this coordinate or <paramref name="other"/> is
     ///     <see cref="double.NaN"/>.
     /// </exception>
     public double GetDistanceTo(FullGeoCoordinate other)
     {
+        Argument.IsNotNull(other);
         Argument.IsNotNaN(Latitude);
         Argument.IsNotNaN(Longitude);
         Argument.IsNotNaN(other.Latitude);
@@ -228,7 +232,7 @@ public sealed class FullGeoCoordinate : IEquatable<FullGeoCoordinate>
         // sin(x)^2 via a multiply instead of Math.Pow(..., 2.0): same result, avoids the general pow() path.
         var sinLat = Math.Sin((d2 - d1) / 2.0);
         var sinLon = Math.Sin(num2 / 2.0);
-        var d3 = (sinLat * sinLat) + (Math.Cos(d1) * Math.Cos(d2) * sinLon * sinLon);
+        var d3 = Math.Clamp((sinLat * sinLat) + (Math.Cos(d1) * Math.Cos(d2) * sinLon * sinLon), 0.0, 1.0);
 
         // 6_376_500 m: Earth radius constant carried over verbatim from the original System.Device.Location /
         // GeoCoordinatePortable implementation (kept for parity); not the WGS-84 mean radius of 6_371_000 m.

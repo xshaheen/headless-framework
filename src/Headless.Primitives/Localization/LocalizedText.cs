@@ -2,6 +2,7 @@
 
 using System.Buffers;
 using System.Collections;
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -36,6 +37,10 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
+
+    // Precomputed bounded lookup of known non-invariant runtime cultures so untrusted JSON keys never call
+    // CultureInfo.GetCultureInfo directly and grow .NET's process-wide culture cache without bound.
+    private static readonly FrozenDictionary<string, CultureInfo> _KnownCultures = _BuildKnownCultures();
 
     private readonly Dictionary<string, string> _values;
     private readonly string[] _orderedKeys;
@@ -627,21 +632,11 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
             return false;
         }
 
-        try
+        if (_KnownCultures.TryGetValue(culture, out var info))
         {
-            var info = CultureInfo.GetCultureInfo(culture);
+            normalized = info.Name;
 
-            if (!string.IsNullOrEmpty(info.Name))
-            {
-                normalized = info.Name;
-
-                return true;
-            }
-        }
-        catch (CultureNotFoundException)
-        {
-            // Globalization-invariant mode (or a runtime lacking ICU data for a valid tag): fall back to structural
-            // BCP-47 canonical casing so tags still behave consistently.
+            return true;
         }
 
         normalized = _CanonicalizeBcp47(culture);
@@ -691,20 +686,11 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
 
     private static void _AppendCultureChain(string normalizedCulture, List<string> target, HashSet<string> seen)
     {
-        try
+        if (_KnownCultures.TryGetValue(normalizedCulture, out var info))
         {
-            var info = CultureInfo.GetCultureInfo(normalizedCulture);
+            _AppendCultureInfoChain(info, target, seen);
 
-            if (!string.IsNullOrEmpty(info.Name))
-            {
-                _AppendCultureInfoChain(info, target, seen);
-
-                return;
-            }
-        }
-        catch (CultureNotFoundException)
-        {
-            // Invariant globalization mode: strip trailing hyphenated subtags to mirror parent fallback.
+            return;
         }
 
         var current = normalizedCulture;
@@ -826,6 +812,90 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
         }
 
         return part.ToLowerInvariant();
+    }
+
+    private static FrozenDictionary<string, CultureInfo> _BuildKnownCultures()
+    {
+        var cultures = new Dictionary<string, CultureInfo>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var enumerated in CultureInfo.GetCultures(CultureTypes.AllCultures))
+        {
+            if (string.IsNullOrEmpty(enumerated.Name))
+            {
+                continue;
+            }
+
+            var canonical = CultureInfo.GetCultureInfo(enumerated.Name);
+
+            if (!string.IsNullOrEmpty(canonical.Name))
+            {
+                cultures.TryAdd(canonical.Name, canonical);
+            }
+        }
+
+        if (cultures.Count == 0)
+        {
+            return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // Script-specific runtime cultures (for example zh-Hans-CN) are often written in short form (zh-CN).
+        foreach (var name in cultures.Keys.ToArray())
+        {
+            if (name.Split('-') is not [var language, { Length: 4 }, var region])
+            {
+                continue;
+            }
+
+            var shortForm = $"{language}-{region}";
+
+            if (!cultures.ContainsKey(shortForm) && _GetCultureOrDefault(shortForm) is { } culture)
+            {
+                cultures.Add(shortForm, culture);
+            }
+        }
+
+        ReadOnlySpan<string> knownAliases =
+        [
+            "zh-CHS",
+            "zh-CHT",
+            "no",
+            "iw",
+            "in",
+            "ji",
+            "tl",
+            "sh",
+            "sr-SP-Cyrl",
+            "sr-SP-Latn",
+        ];
+
+        foreach (var alias in knownAliases)
+        {
+            if (cultures.ContainsKey(alias))
+            {
+                continue;
+            }
+
+            if (_GetCultureOrDefault(alias) is { } resolved && cultures.ContainsKey(resolved.Name))
+            {
+                cultures[alias] = resolved;
+            }
+        }
+
+        return cultures.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static CultureInfo? _GetCultureOrDefault(string name)
+    {
+        try
+        {
+            var culture = CultureInfo.GetCultureInfo(name);
+
+            return string.IsNullOrEmpty(culture.Name) ? null : culture;
+        }
+        catch (CultureNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static bool _IsAllAsciiLetters(string value)

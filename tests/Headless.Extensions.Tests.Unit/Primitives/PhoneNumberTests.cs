@@ -117,4 +117,27 @@ public sealed class PhoneNumberTests
         // then
         act.Should().Throw<ArgumentException>();
     }
+
+    [Theory]
+    [InlineData("---")]
+    [InlineData("   ")]
+    [InlineData("abc-def")]
+    public void should_throw_when_number_contains_no_digits(string number)
+    {
+        var act = () => new PhoneNumber(1, number);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_normalize_unicode_decimal_digits_to_ascii()
+    {
+        var arabicIndic = new PhoneNumber(20, "٠١٠١٢٣٤٥٦٧");
+        var ascii = new PhoneNumber(20, "0101234567");
+
+        arabicIndic.Number.Should().Be("0101234567");
+        arabicIndic.ToString().Should().Be("+20 0101234567");
+        arabicIndic.Equals(ascii).Should().BeTrue();
+        arabicIndic.GetHashCode().Should().Be(ascii.GetHashCode());
+    }
 }

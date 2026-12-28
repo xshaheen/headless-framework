@@ -28,12 +28,12 @@ internal static class TenantIdentifierIntegrityChecker
         HttpTenantResolutionOptions options
     )
     {
-        if (principal is null)
+        if (!ClaimsPrincipalAuthentication.IsAuthenticated(principal))
         {
             return false;
         }
 
-        var claimTenantId = TenantClaimReader.GetTenantId(principal, options);
+        var claimTenantId = TenantClaimReader.GetTenantId(principal!, options);
 
         return claimTenantId is not null && !string.Equals(claimTenantId, resolvedTenantId, StringComparison.Ordinal);
     }

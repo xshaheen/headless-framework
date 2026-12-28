@@ -103,6 +103,21 @@ public sealed class PaginationTests
         page.HasNext.Should().BeFalse();
     }
 
+    [Fact]
+    public void should_not_report_has_next_or_negative_total_pages_for_negative_inputs()
+    {
+        var emptyNegativeIndex = new IndexPage<int>([], index: -2, size: 10, totalItems: 0);
+        var negativeSize = new IndexPage<int>([], index: 0, size: -5, totalItems: 10);
+        var minTotalNegativeSize = new IndexPage<int>([], index: 0, size: -1, totalItems: int.MinValue);
+
+        emptyNegativeIndex.TotalPages.Should().Be(0);
+        emptyNegativeIndex.HasNext.Should().BeFalse();
+        negativeSize.TotalPages.Should().Be(0);
+        negativeSize.HasNext.Should().BeFalse();
+        minTotalNegativeSize.TotalPages.Should().Be(0);
+        minTotalNegativeSize.HasNext.Should().BeFalse();
+    }
+
     #endregion
 
     #region IndexPage - Select & Where

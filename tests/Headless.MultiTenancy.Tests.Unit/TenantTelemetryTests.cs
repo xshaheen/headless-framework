@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.MultiTenancy;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -136,4 +137,23 @@ public sealed class TenantTelemetryTests : TestBase
         // then
         options.LogAttributeName.Should().BeEmpty();
     }
+
+    [Fact]
+    public void should_still_validate_telemetry_options_when_a_validator_was_registered_earlier()
+    {
+        // given - an IValidator<TenantTelemetryOptions> registered before AddHeadlessTenancy must not disable options validation
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IValidator<TenantTelemetryOptions>, PassthroughTelemetryValidator>();
+        builder.AddHeadlessTenancy(tenancy => tenancy.Telemetry(options => options.AttributeName = ""));
+
+        using var provider = builder.Services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<TenantTelemetryOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    private sealed class PassthroughTelemetryValidator : AbstractValidator<TenantTelemetryOptions>;
 }

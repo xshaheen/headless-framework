@@ -100,6 +100,7 @@ internal sealed class TenantCatalogOptionsValidator : AbstractValidator<TenantCa
         RuleFor(x => x.MaxIdentifierLength).InclusiveBetween(1, TenantCatalogOptions.MaxIdentifierLengthLimit);
         RuleFor(x => x.IdentifierPattern).NotNull();
         RuleFor(x => x.IdentifierPattern).Must(_HaveMatchTimeout).WithMessage(_InfiniteMatchTimeoutMessage);
+        RuleFor(x => x.IgnoredIdentifiers).NotNull();
         RuleForEach(x => x.IgnoredIdentifiers).NotEmpty();
     }
 

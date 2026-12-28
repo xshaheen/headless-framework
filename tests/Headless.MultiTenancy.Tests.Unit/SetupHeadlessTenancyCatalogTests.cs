@@ -311,4 +311,53 @@ public sealed class SetupHeadlessTenancyCatalogTests : TestBase
         // then
         all.Should().HaveCount(2);
     }
+
+    [Fact]
+    public async Task should_preserve_consumer_current_tenant_info_registered_before_add_headless_tenancy()
+    {
+        // given
+        var builder = Host.CreateApplicationBuilder();
+        var custom = Substitute.For<ICurrentTenantInfo>();
+        builder.Services.AddScoped(_ => custom);
+
+        // when
+        builder.AddHeadlessTenancy(tenancy => tenancy.Catalog(catalog => catalog.UseInMemory(_ => { })));
+        builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+        builder.Services.AddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
+        builder.Services.AddSingleton<ICurrentTenant, CurrentTenant>();
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // then - Catalog(...) replaces only the NullCurrentTenantInfo fallback, never a consumer's implementation
+        scope.ServiceProvider.GetRequiredService<ICurrentTenantInfo>().Should().BeSameAs(custom);
+    }
+
+    [Fact]
+    public async Task should_fail_startup_with_catalog_resolution_without_store_when_catalog_is_omitted()
+    {
+        // given - resolution capability recorded without configuring Catalog(...)
+        var builder = Host.CreateApplicationBuilder();
+        builder.AddHeadlessTenancy(tenancy =>
+            tenancy.RecordSeam(
+                TenantCatalogPosture.Seam,
+                TenantPostureStatus.Enforcing,
+                TenantCatalogPosture.ResolutionCapability
+            )
+        );
+
+        await using var provider = builder.Services.BuildServiceProvider();
+        var validator = provider
+            .GetServices<IHeadlessStartupValidator>()
+            .Single(service =>
+                string.Equals(service.GetType().Name, "HeadlessTenancyStartupValidator", StringComparison.Ordinal)
+            );
+
+        // when
+        var act = () => validator.ValidateAsync(AbortToken);
+
+        // then
+        var exception = (await act.Should().ThrowAsync<HeadlessTenancyValidationException>()).Which;
+        exception.Diagnostics.Should().Contain(diagnostic => diagnostic.Code == "CATALOG_RESOLUTION_WITHOUT_STORE");
+    }
 }

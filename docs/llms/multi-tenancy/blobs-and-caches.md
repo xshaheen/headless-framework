@@ -69,7 +69,7 @@ public sealed class ProfileReader(ICache<UserProfile> cache)
 `AddTenantScopedCache<T>()` (in `Headless.MultiTenancy`) registers `ICache<T>` over the default `ICache` with the key scope `t:{ICurrentTenant.Id}`, the layout the permission grant cache uses.
 
 - Call it before or after `AddHeadlessCaching`. A second call for the same type does nothing. A call for a type that already has its own `ICache<T>` registration throws.
-- The host must register an `ICurrentTenant`, as HTTP tenancy and `AddHeadlessDbContextServices()` do. Otherwise startup fails with `MissingRequiredServiceException`.
+- The host must register an `ICurrentTenant` as a singleton, as HTTP tenancy and `AddHeadlessDbContextServices()` do. Otherwise startup fails with `MissingRequiredServiceException` (when missing) or `InvalidServiceLifetimeException` (when scoped or transient).
 - **No tenant, no operation.** With no ambient tenant, an operation throws `MissingTenantContextException`. Keep values every tenant shares in the unscoped `ICache`. A tenant id containing `:` is refused, because `t:a:b:x` could be tenant `a` with key `b:x` or tenant `a:b` with key `x`.
 - **Per-tenant eviction.** Under a tenant, `RemoveByPrefixAsync("")` evicts every entry that tenant has in the underlying cache, including other tenant-scoped types and permission grants, which share the `t:{tenantId}:` scope. Give each type its own key prefix (`profile:`) and pass that prefix to narrow the eviction. To evict another tenant's entries from host code, run the call inside `ICurrentTenant.Change(tenantId)`.
 - **Not tenant-isolated.** `RemoveByTagAsync`, `ClearAsync`, and `FlushAsync` act on the whole underlying cache, and `ICache<T>.Events` does nothing. See `ScopedCache<T>` in [Caching](../caching.md).

@@ -479,6 +479,44 @@ public sealed class AsyncEventTests : TestBase
         nextRan.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_consume_synchronously_completed_value_task_sources_when_parallel_invoke()
+    {
+        // given - a pooled IValueTaskSource requires GetResult to be invoked even when completed synchronously
+        var asyncEvent = new AsyncEvent<TestEventArgs>(parallelInvoke: true);
+        var source = new TrackingValueTaskSource();
+
+        using var _1 = asyncEvent.AddHandler((_, _, _) => new ValueTask(source, source.Version));
+        using var _2 = asyncEvent.AddHandler((_, _, _) => default);
+
+        // when
+        await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
+
+        // then
+        source.GetResultCallCount.Should().Be(1);
+    }
+
+    private sealed class TrackingValueTaskSource : System.Threading.Tasks.Sources.IValueTaskSource
+    {
+        public short Version => 1;
+        public int GetResultCallCount { get; private set; }
+
+        public void GetResult(short token)
+        {
+            GetResultCallCount++;
+        }
+
+        public System.Threading.Tasks.Sources.ValueTaskSourceStatus GetStatus(short token) =>
+            System.Threading.Tasks.Sources.ValueTaskSourceStatus.Succeeded;
+
+        public void OnCompleted(
+            Action<object?> continuation,
+            object? state,
+            short token,
+            System.Threading.Tasks.Sources.ValueTaskSourceOnCompletedFlags flags
+        ) => continuation(state);
+    }
+
     // An async void handler rethrows its exception on the context it started on, or on the thread pool, where it ends
     // the test process. Recording it here keeps a regression a failed assertion.
     private sealed class RecordingSynchronizationContext : SynchronizationContext

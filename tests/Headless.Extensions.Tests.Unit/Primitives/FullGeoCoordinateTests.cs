@@ -134,5 +134,30 @@ public sealed class FullGeoCoordinateTests
         forward.Should().BeApproximately(backward, 1e-6);
     }
 
+    [Fact]
+    public void should_throw_argument_null_exception_when_other_is_null()
+    {
+        var point = new FullGeoCoordinate(latitude: 30.0444, longitude: 31.2357);
+
+        var act = () => point.GetDistanceTo(null!);
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("other");
+    }
+
+    [Fact]
+    public void should_return_finite_half_circumference_for_antipodal_coordinates()
+    {
+        // given - IEEE-754 rounding pushes the raw haversine sum slightly above 1.0 for this antipodal pair
+        var a = new FullGeoCoordinate(latitude: 0.08, longitude: 0.0);
+        var b = new FullGeoCoordinate(latitude: -0.08, longitude: 180.0);
+
+        // when
+        var distance = a.GetDistanceTo(b);
+
+        // then
+        double.IsFinite(distance).Should().BeTrue();
+        distance.Should().BeApproximately(6_376_500.0 * Math.PI, 1.0);
+    }
+
     #endregion
 }

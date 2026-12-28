@@ -25,6 +25,24 @@ public sealed class IsInRangeForTests
         action.Should().ThrowExactly<ArgumentOutOfRangeException>();
     }
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, -1)]
+    [InlineData(100, -1)]
+    [InlineData(-2, -1)]
+    [InlineData(0, int.MinValue)]
+    public void should_throw_when_is_in_range_for_negative_count(int index, int count)
+    {
+        var action = () => Argument.IsInRangeFor(index, count);
+        action
+            .Should()
+            .ThrowExactly<ArgumentOutOfRangeException>()
+            .WithParameterName(nameof(index))
+            .Which.Message.Should()
+            .Contain("(No valid index exists)")
+            .And.NotContain("Valid range");
+    }
+
     [Fact]
     public void should_format_message_when_is_in_range_for()
     {

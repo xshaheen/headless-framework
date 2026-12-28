@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using FluentValidation;
 using Headless.Checks;
 using Headless.ConfigurationSchema;
 using Headless.MultiTenancy;
@@ -95,9 +94,12 @@ public static class SetupHeadlessTenancyTelemetry
 
     private static void _EnsureValidated(IServiceCollection services)
     {
-        if (!services.Any(static s => s.ServiceType == typeof(IValidator<TenantTelemetryOptions>)))
+        if (!services.Any(static s => s.ServiceType == typeof(TenantTelemetryOptionsValidationRegistration)))
         {
+            services.AddSingleton<TenantTelemetryOptionsValidationRegistration>();
             services.AddOptions<TenantTelemetryOptions, TenantTelemetryOptionsValidator>();
         }
     }
+
+    private sealed class TenantTelemetryOptionsValidationRegistration;
 }

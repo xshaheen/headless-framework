@@ -38,8 +38,8 @@ public static class SetupTenantScopedCache
         /// </para>
         /// <para>
         /// Calling this more than once for the same <typeparamref name="T"/> is a no-op. The host must register an
-        /// <see cref="ICurrentTenant"/>, as the HTTP tenancy seam and <c>AddHeadlessDbContextServices()</c> do;
-        /// startup fails otherwise.
+        /// <see cref="ICurrentTenant"/> as a singleton, as the HTTP tenancy seam and <c>AddHeadlessDbContextServices()</c>
+        /// do; startup fails otherwise.
         /// </para>
         /// </remarks>
         public IServiceCollection AddTenantScopedCache<T>()
@@ -77,12 +77,12 @@ public static class SetupTenantScopedCache
                 remedy: "Call AddHeadlessCaching(...) with a provider (UseInMemory / UseRedis / UseHybrid)."
             );
 
-            // Headless.MultiTenancy carries no ICurrentTenant implementation, and a fallback whose Id is always null
-            // would only turn a wiring mistake into a MissingTenantContextException on every call.
-            services.RequireRegisteredService<ICurrentTenant>(
+            // Headless.MultiTenancy carries no ICurrentTenant implementation, and the singleton ICache<T> factory
+            // resolves ICurrentTenant from the root provider; a missing, scoped, or transient registration fails startup.
+            services.RequireSingletonService<ICurrentTenant>(
                 requiredBy: $"Tenant-scoped cache ICache<{typeof(T).Name}>",
-                remedy: "Register a tenant source: AddHeadlessTenancy(t => t.Http(http => http.ResolveFromClaims())), "
-                    + "AddHeadlessDbContextServices(), or your own ICurrentTenant implementation."
+                remedy: "Register a singleton tenant source: AddHeadlessTenancy(t => t.Http(http => http.ResolveFromClaims())), "
+                    + "AddHeadlessDbContextServices(), or your own singleton ICurrentTenant implementation."
             );
 
             return services;

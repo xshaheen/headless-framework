@@ -98,4 +98,57 @@ public sealed class IsOneOfTests
                 $"The argument \"argument\"=\"invalid\" must be one of {expectedList}. (Parameter 'argument')"
             );
     }
+
+    [Fact]
+    public void should_throw_argument_null_exception_when_values_collection_is_null()
+    {
+        ((Action)(() => Argument.IsOneOf(1, (HashSet<int>)null!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("values");
+        ((Action)(() => Argument.IsOneOf(1, (List<int>)null!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("values");
+        ((Action)(() => Argument.IsOneOf(1, (IReadOnlyCollection<int>)null!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("validValues");
+    }
+
+    [Fact]
+    public void should_format_allowed_values_invariantly_under_comma_decimal_culture()
+    {
+        var previous = CultureInfo.CurrentCulture;
+
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            const float argument = 4.5f;
+            ReadOnlySpan<float> spanValues = [1.0f, 2.5f, 3.0f];
+            IReadOnlyCollection<float> collectionValues = [1.0f, 2.5f, 3.0f];
+
+            string? spanMessage = null;
+
+            try
+            {
+                Argument.IsOneOf(argument, spanValues);
+            }
+            catch (ArgumentException ex)
+            {
+                spanMessage = ex.Message;
+            }
+
+            spanMessage.Should().Be("The argument \"argument\"=<4.5> must be one of [1,2.5,3]. (Parameter 'argument')");
+
+            ((Action)(() => Argument.IsOneOf(argument, collectionValues)))
+                .Should()
+                .ThrowExactly<ArgumentException>()
+                .WithMessage("The argument \"argument\"=<4.5> must be one of [1,2.5,3]. (Parameter 'argument')");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
 }

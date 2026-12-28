@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Primitives;
 
 /// <summary>
@@ -7,7 +9,6 @@ namespace Headless.Primitives;
 /// bound (<see cref="To"/>). A <see langword="null"/> bound means the interval is unbounded on that side.
 /// </summary>
 /// <typeparam name="T">The comparable element type of the interval bounds.</typeparam>
-#pragma warning disable CA1036  // Override methods on comparable types
 public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     where T : IComparable<T>
 {
@@ -85,32 +86,44 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     /// <summary>Determines whether <paramref name="range"/> is fully contained within this interval, with both bounds inclusive.</summary>
     /// <param name="range">The range to test for containment.</param>
     /// <returns><see langword="true"/> if both bounds of <paramref name="range"/> lie within <c>[From, To]</c>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="range"/> is <see langword="null"/>.</exception>
     public bool InclusiveHas(Range<T> range)
     {
+        Argument.IsNotNull(range);
+
         return _LowerBoundLessThanOrEqual(From, range.From) && _UpperBoundGreaterThanOrEqual(To, range.To);
     }
 
     /// <summary>Determines whether <paramref name="range"/> is fully contained within this interval, with both bounds exclusive.</summary>
     /// <param name="range">The range to test for containment.</param>
     /// <returns><see langword="true"/> if both bounds of <paramref name="range"/> lie within <c>(From, To)</c>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="range"/> is <see langword="null"/>.</exception>
     public bool ExclusiveHas(Range<T> range)
     {
+        Argument.IsNotNull(range);
+
         return _LowerBoundLessThan(From, range.From) && _UpperBoundGreaterThan(To, range.To);
     }
 
     /// <summary>Determines whether <paramref name="range"/> lies within this interval using inclusive-lower, exclusive-upper containment for both of its bounds.</summary>
     /// <param name="range">The range to test for containment.</param>
     /// <returns><see langword="true"/> if both bounds of <paramref name="range"/> lie within <c>[From, To)</c>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="range"/> is <see langword="null"/>.</exception>
     public bool InRangeLowerInclusive(Range<T> range)
     {
+        Argument.IsNotNull(range);
+
         return _LowerBoundLessThanOrEqual(From, range.From) && _UpperBoundGreaterThan(To, range.To);
     }
 
     /// <summary>Determines whether <paramref name="range"/> lies within this interval using exclusive-lower, inclusive-upper containment for both of its bounds.</summary>
     /// <param name="range">The range to test for containment.</param>
     /// <returns><see langword="true"/> if both bounds of <paramref name="range"/> lie within <c>(From, To]</c>; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="range"/> is <see langword="null"/>.</exception>
     public bool FromExclusiveToInclusiveHas(Range<T> range)
     {
+        Argument.IsNotNull(range);
+
         return _LowerBoundLessThan(From, range.From) && _UpperBoundGreaterThanOrEqual(To, range.To);
     }
 
@@ -121,8 +134,11 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     /// <summary>Determines whether this interval overlaps <paramref name="other"/> using inclusive bounds.</summary>
     /// <param name="other">The range to test for overlap.</param>
     /// <returns><see langword="true"/> if the intervals share at least one point; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is <see langword="null"/>.</exception>
     public bool IsOverlap(Range<T> other)
     {
+        Argument.IsNotNull(other);
+
         return _LowerBoundLessThanOrEqualToUpperBound(From, other.To)
             && _LowerBoundLessThanOrEqualToUpperBound(other.From, To);
     }
@@ -132,27 +148,37 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     /// <param name="addOne">A function returning the successor of a bound, used to start a remaining part just past <paramref name="other"/>'s upper bound.</param>
     /// <param name="subtractOne">A function returning the predecessor of a bound, used to end a remaining part just before <paramref name="other"/>'s lower bound.</param>
     /// <returns>The non-overlapping sub-ranges of this range; an empty sequence when this range is fully covered by <paramref name="other"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/>, <paramref name="addOne"/>, or <paramref name="subtractOne"/> is <see langword="null"/>.</exception>
     public IEnumerable<Range<T>> RemoveConflictRangeParts(Range<T> other, Func<T, T> addOne, Func<T, T> subtractOne)
     {
-        if (!IsOverlap(other))
-        {
-            yield return this;
-            yield break;
-        }
+        Argument.IsNotNull(other);
+        Argument.IsNotNull(addOne);
+        Argument.IsNotNull(subtractOne);
 
-        if (other.InclusiveHas(this))
-        {
-            yield break;
-        }
+        return iterator();
 
-        if (other.From is not null && _LowerBoundLessThan(From, other.From))
+        IEnumerable<Range<T>> iterator()
         {
-            yield return new(From, subtractOne(other.From));
-        }
+            if (!IsOverlap(other))
+            {
+                yield return this;
+                yield break;
+            }
 
-        if (other.To is not null && _UpperBoundGreaterThan(To, other.To))
-        {
-            yield return new(addOne(other.To), To);
+            if (other.InclusiveHas(this))
+            {
+                yield break;
+            }
+
+            if (other.From is not null && _LowerBoundLessThan(From, other.From))
+            {
+                yield return new(From, subtractOne(other.From));
+            }
+
+            if (other.To is not null && _UpperBoundGreaterThan(To, other.To))
+            {
+                yield return new(addOne(other.To), To);
+            }
         }
     }
 
@@ -312,6 +338,18 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>>
     {
         return HashCode.Combine(From, To);
     }
+
+    /// <summary>Determines whether two ranges have equal bounds.</summary>
+    /// <param name="left">The first range to compare.</param>
+    /// <param name="right">The second range to compare.</param>
+    /// <returns><see langword="true"/> if both ranges are <see langword="null"/> or have equal bounds; otherwise, <see langword="false"/>.</returns>
+    public static bool operator ==(Range<T>? left, Range<T>? right) => Equals(left, right);
+
+    /// <summary>Determines whether two ranges have different bounds.</summary>
+    /// <param name="left">The first range to compare.</param>
+    /// <param name="right">The second range to compare.</param>
+    /// <returns><see langword="true"/> if the ranges differ; otherwise, <see langword="false"/>.</returns>
+    public static bool operator !=(Range<T>? left, Range<T>? right) => !Equals(left, right);
 
     /// <summary>Determines whether <paramref name="left"/> sorts before <paramref name="right"/>.</summary>
     /// <param name="left">The first range to compare.</param>

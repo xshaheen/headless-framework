@@ -218,4 +218,37 @@ public sealed class EqualityBaseTests
         public StringIdAggregateRoot(string id)
             : base(id) { }
     }
+
+    [Fact]
+    public void should_format_composite_entity_key_invariantly_across_cultures()
+    {
+        // given - sv-SE uses U+2212 minus and comma decimal separator; de-DE uses comma decimal separator
+        IEntity entity = new CompositeKeyEntity(-42, 1.5m, new DateOnly(2024, 5, 6));
+        var previous = CultureInfo.CurrentCulture;
+
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
+            var svKey = entity.GetKey();
+
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            var deKey = entity.GetKey();
+
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            var invariantKey = entity.GetKey();
+
+            svKey.Should().Be(invariantKey);
+            deKey.Should().Be(invariantKey);
+            invariantKey.Should().Be("-42:1.5:05/06/2024");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    private sealed class CompositeKeyEntity(int code, decimal rate, DateOnly effectiveOn) : Entity
+    {
+        public override IReadOnlyList<object> GetKeys() => [code, rate, effectiveOn];
+    }
 }

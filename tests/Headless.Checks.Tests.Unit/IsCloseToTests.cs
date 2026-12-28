@@ -132,5 +132,36 @@ public sealed class IsCloseToTests
         _AssertThrows(() => Argument.IsNotCloseTo((nint)value, target, (nuint)2));
     }
 
+    [Fact]
+    public void should_not_overflow_on_distant_decimal_values()
+    {
+        Argument.IsNotCloseTo(decimal.MaxValue, -1m, 1m).Should().Be(decimal.MaxValue);
+        Argument.IsNotCloseTo(decimal.MinValue, 1m, 1m).Should().Be(decimal.MinValue);
+        Argument.IsNotCloseTo(decimal.MaxValue, decimal.MinValue, decimal.MaxValue).Should().Be(decimal.MaxValue);
+        Argument.IsCloseTo(decimal.MaxValue - 1m, -1m, decimal.MaxValue).Should().Be(decimal.MaxValue - 1m);
+
+        _AssertThrows(() => Argument.IsCloseTo(decimal.MaxValue, decimal.MinValue, 1m));
+        _AssertThrows(() => Argument.IsCloseTo(decimal.MaxValue, -1m, decimal.MaxValue));
+    }
+
+    [Fact]
+    public void should_treat_infinities_as_not_close_even_with_infinite_delta()
+    {
+        _AssertThrows(() => Argument.IsCloseTo(double.PositiveInfinity, 0.0, double.PositiveInfinity));
+        _AssertThrows(() => Argument.IsCloseTo(double.NegativeInfinity, 0.0, double.PositiveInfinity));
+        _AssertThrows(() => Argument.IsCloseTo(0.0, double.PositiveInfinity, double.PositiveInfinity));
+        _AssertThrows(() => Argument.IsCloseTo(float.PositiveInfinity, 0f, float.PositiveInfinity));
+
+        Argument
+            .IsNotCloseTo(double.PositiveInfinity, 0.0, double.PositiveInfinity)
+            .Should()
+            .Be(double.PositiveInfinity);
+        Argument
+            .IsNotCloseTo(double.NegativeInfinity, 0.0, double.PositiveInfinity)
+            .Should()
+            .Be(double.NegativeInfinity);
+        Argument.IsNotCloseTo(0.0, double.PositiveInfinity, double.PositiveInfinity).Should().Be(0.0);
+    }
+
     private static void _AssertThrows(Action action) => action.Should().ThrowExactly<ArgumentException>();
 }

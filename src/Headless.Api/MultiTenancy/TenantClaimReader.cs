@@ -23,10 +23,40 @@ internal static class TenantClaimReader
     {
         var claimType = string.IsNullOrWhiteSpace(options.ClaimType) ? UserClaimTypes.TenantId : options.ClaimType;
 
-        var value = string.Equals(claimType, UserClaimTypes.TenantId, StringComparison.Ordinal)
+        var value = string.Equals(claimType, UserClaimTypes.TenantId, StringComparison.OrdinalIgnoreCase)
             ? principal.GetTenantId()
-            : principal.FindFirst(claimType)?.Value;
+            : _FindFirstAuthenticatedClaim(principal, claimType)?.Value;
 
         return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
+    private static Claim? _FindFirstAuthenticatedClaim(ClaimsPrincipal principal, string claimType)
+    {
+        ClaimsIdentity? primary = null;
+
+        if (principal.Identity is ClaimsIdentity { IsAuthenticated: true } primaryIdentity)
+        {
+            primary = primaryIdentity;
+
+            if (primaryIdentity.FindFirst(claimType) is { } primaryClaim)
+            {
+                return primaryClaim;
+            }
+        }
+
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated || ReferenceEquals(identity, primary))
+            {
+                continue;
+            }
+
+            if (identity.FindFirst(claimType) is { } claim)
+            {
+                return claim;
+            }
+        }
+
+        return null;
     }
 }

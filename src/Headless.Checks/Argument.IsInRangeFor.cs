@@ -27,7 +27,9 @@ public static partial class Argument
         [CallerArgumentExpression(nameof(index))] string? paramName = null
     )
     {
-        return (uint)index < (uint)count ? index : _ThrowIndexOutOfRangeFor(index, count, message, paramName);
+        return count > 0 && (uint)index < (uint)count
+            ? index
+            : _ThrowIndexOutOfRangeFor(index, count, message, paramName);
     }
 
     /// <summary>
@@ -84,13 +86,17 @@ public static partial class Argument
     [DoesNotReturn]
     private static int _ThrowIndexOutOfRangeFor(int index, int count, string? message, string? paramName)
     {
-        throw new ArgumentOutOfRangeException(
-            paramName,
-            message
-                ?? string.Create(
+        var defaultMessage =
+            count > 0
+                ? string.Create(
                     CultureInfo.InvariantCulture,
                     $"The argument {paramName.ToAssertString()} = {index} must be a valid index for a collection of {count} item(s) (Valid range [0, {count - 1}])."
                 )
-        );
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The argument {paramName.ToAssertString()} = {index} must be a valid index for a collection of {count} item(s) (No valid index exists)."
+                );
+
+        throw new ArgumentOutOfRangeException(paramName, message ?? defaultMessage);
     }
 }

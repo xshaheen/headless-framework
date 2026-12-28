@@ -222,11 +222,28 @@ public static partial class Argument
     private static bool _IsWithinDelta<T>(T value, T target, T delta)
         where T : INumber<T>
     {
+        // Non-finite values (NaN, infinities) are never close, even with an infinite delta; a negative or NaN delta matches nothing.
+        if (!T.IsFinite(value) || !T.IsFinite(target) || T.IsNaN(delta) || delta < T.Zero)
+        {
+            return false;
+        }
+
+        if (typeof(T) == typeof(decimal))
+        {
+            var decValue = Unsafe.As<T, decimal>(ref value);
+            var decTarget = Unsafe.As<T, decimal>(ref target);
+            var decDelta = Unsafe.As<T, decimal>(ref delta);
+            var (lo, hi) = decValue <= decTarget ? (decValue, decTarget) : (decTarget, decValue);
+
+            // Same-sign subtraction fits in decimal; opposite signs (lo < 0 <= hi) rewrite as hi - delta <= lo,
+            // which stays within [decimal.MinValue, decimal.MaxValue] for all hi >= 0 and delta >= 0.
+            return hi < 0m || lo >= 0m ? hi - lo <= decDelta : hi - decDelta <= lo;
+        }
+
         var difference = value >= target ? value - target : target - value;
 
         // A negative result means the true distance overflowed T's signed range (for example int.MaxValue vs int.MinValue),
-        // so the operands are far apart; reject it instead of treating the wrapped value as a small distance. NaN
-        // differences also fail this comparison, so non-finite operands are treated as not close.
+        // so the operands are far apart; reject it instead of treating the wrapped value as a small distance.
         return difference >= T.Zero && difference <= delta;
     }
 

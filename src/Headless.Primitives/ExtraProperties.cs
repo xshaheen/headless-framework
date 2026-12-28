@@ -36,14 +36,28 @@ public static class ExtraPropertyExtensions
         /// <param name="key">The key whose value is read.</param>
         /// <returns>
         /// The value as <typeparamref name="T"/>, or <see langword="default"/> when the stored value is
-        /// <see langword="null"/> or its string representation is <see langword="null"/>.
+        /// <see langword="null"/>, a JSON <see langword="null"/> element, or its string representation is <see langword="null"/>.
         /// </returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="extraProperties"/> is <see langword="null"/>.</exception>
         /// <exception cref="KeyNotFoundException">Thrown when <paramref name="key"/> is not present in the dictionary.</exception>
         /// <exception cref="ArgumentException">Thrown when the stored text does not match a defined name or value of <typeparamref name="T"/>.</exception>
         public T? ToEnum<T>(string key)
             where T : Enum
         {
+            Argument.IsNotNull(extraProperties);
+
             var value = extraProperties[key];
+
+            if (value is JsonElement element)
+            {
+                value = element.ValueKind switch
+                {
+                    JsonValueKind.Null or JsonValueKind.Undefined => null,
+                    JsonValueKind.String => element.GetString(),
+                    JsonValueKind.Number => element.GetRawText(),
+                    _ => element.ToString(),
+                };
+            }
 
             if (value is null)
             {
@@ -55,7 +69,7 @@ public static class ExtraPropertyExtensions
                 return (T)value;
             }
 
-            var text = value.ToString();
+            var text = Convert.ToString(value, CultureInfo.InvariantCulture);
 
             if (text is null)
             {
@@ -257,7 +271,9 @@ public static class HasExtraPropertiesExtensions
 
         if (conversionType == typeof(DateTimeOffset) && value is DateTime dateTime)
         {
-            return new DateTimeOffset(dateTime);
+            return dateTime.Kind == DateTimeKind.Unspecified
+                ? new DateTimeOffset(dateTime, TimeSpan.Zero)
+                : new DateTimeOffset(dateTime);
         }
 
         return InvariantConvert.ChangeType(value, conversionType);
@@ -293,8 +309,166 @@ public static class HasExtraPropertiesExtensions
             return decimal.Parse(text, NumberStyles.Float, culture);
         }
 
+        if (_IsIntegralType(conversionType) && text.AsSpan().IndexOfAny('e', 'E') >= 0)
+        {
+            return _ParseScientificIntegral(text, conversionType, culture);
+        }
+
         return Convert.ChangeType(text, conversionType, culture);
     }
+
+    private static object _ParseScientificIntegral(string text, Type conversionType, CultureInfo culture)
+    {
+        var span = text.AsSpan().Trim();
+        var expIndex = span.IndexOfAny('e', 'E');
+
+        if (expIndex <= 0 || expIndex >= span.Length - 1)
+        {
+            throw new FormatException($"The input string '{text}' was not in a correct format.");
+        }
+
+        var mantissa = span[..expIndex];
+        var expSpan = span[(expIndex + 1)..];
+
+        var isNegative = false;
+
+        if (mantissa[0] is '+' or '-')
+        {
+            isNegative = mantissa[0] == '-';
+            mantissa = mantissa[1..];
+        }
+
+        if (mantissa.IsEmpty)
+        {
+            throw new FormatException($"The input string '{text}' was not in a correct format.");
+        }
+
+        var dotIndex = -1;
+        var digitCount = 0;
+        var firstNonZero = -1;
+        var lastNonZero = -1;
+
+        for (var i = 0; i < mantissa.Length; i++)
+        {
+            var c = mantissa[i];
+
+            if (c == '.')
+            {
+                if (dotIndex >= 0)
+                {
+                    throw new FormatException($"The input string '{text}' was not in a correct format.");
+                }
+
+                dotIndex = i;
+            }
+            else if (char.IsAsciiDigit(c))
+            {
+                digitCount++;
+
+                if (c != '0')
+                {
+                    if (firstNonZero < 0)
+                    {
+                        firstNonZero = i;
+                    }
+
+                    lastNonZero = i;
+                }
+            }
+            else
+            {
+                throw new FormatException($"The input string '{text}' was not in a correct format.");
+            }
+        }
+
+        if (digitCount == 0)
+        {
+            throw new FormatException($"The input string '{text}' was not in a correct format.");
+        }
+
+        var expDigitsStart = expSpan[0] is '+' or '-' ? 1 : 0;
+
+        if (expDigitsStart >= expSpan.Length)
+        {
+            throw new FormatException($"The input string '{text}' was not in a correct format.");
+        }
+
+        for (var i = expDigitsStart; i < expSpan.Length; i++)
+        {
+            if (!char.IsAsciiDigit(expSpan[i]))
+            {
+                throw new FormatException($"The input string '{text}' was not in a correct format.");
+            }
+        }
+
+        if (firstNonZero < 0)
+        {
+            return Convert.ChangeType(0, conversionType, culture);
+        }
+
+        if (!long.TryParse(expSpan, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent))
+        {
+            if (expSpan[0] == '-')
+            {
+                throw new FormatException($"The input string '{text}' was not in a correct format.");
+            }
+
+            throw new OverflowException($"Value was either too large or too small for {conversionType.Name}.");
+        }
+
+        var effectiveDot = dotIndex >= 0 ? dotIndex : mantissa.Length;
+        var highestPlace = firstNonZero < effectiveDot ? effectiveDot - 1 - firstNonZero : effectiveDot - firstNonZero;
+        var lowestPlace = lastNonZero < effectiveDot ? effectiveDot - 1 - lastNonZero : effectiveDot - lastNonZero;
+
+        var netLowestPlace = (Int128)lowestPlace + exponent;
+
+        if (netLowestPlace < 0)
+        {
+            throw new FormatException($"The input string '{text}' was not in a correct format.");
+        }
+
+        var netHighestPlace = (Int128)highestPlace + exponent;
+
+        // Every supported integral type fits in at most 20 base-10 digits (ulong.MaxValue has 20).
+        if (netHighestPlace >= 20)
+        {
+            throw new OverflowException($"Value was either too large or too small for {conversionType.Name}.");
+        }
+
+        Span<char> buffer = stackalloc char[21];
+        var pos = 0;
+
+        if (isNegative)
+        {
+            buffer[pos++] = '-';
+        }
+
+        for (var i = firstNonZero; i <= lastNonZero; i++)
+        {
+            if (mantissa[i] != '.')
+            {
+                buffer[pos++] = mantissa[i];
+            }
+        }
+
+        for (var i = 0; i < (int)netLowestPlace; i++)
+        {
+            buffer[pos++] = '0';
+        }
+
+        return Convert.ChangeType(new string(buffer[..pos]), conversionType, culture);
+    }
+
+    private static bool _IsIntegralType(Type type) =>
+        Type.GetTypeCode(type)
+            is TypeCode.SByte
+                or TypeCode.Byte
+                or TypeCode.Int16
+                or TypeCode.UInt16
+                or TypeCode.Int32
+                or TypeCode.UInt32
+                or TypeCode.Int64
+                or TypeCode.UInt64;
 
     extension<TSource>(TSource source)
         where TSource : IHasExtraProperties

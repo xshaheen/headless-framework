@@ -54,4 +54,63 @@ public sealed class TypeTests
                 "The argument \"testArgument\" must be assignable to <System.String>. (Actual type <System.Int32>) (Parameter 'testArgument')"
             );
     }
+
+    [Fact]
+    public void should_throw_argument_null_exception_when_argument_or_type_is_null()
+    {
+        object? value = null;
+        Type? targetType = null;
+
+        ((Action)(() => Argument.IsOfType<int>(value!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsOfType(value!, typeof(int))))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsOfType(123, targetType!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("type");
+
+        ((Action)(() => Argument.IsNotOfType<int>(value!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsNotOfType(value!, typeof(int))))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsNotOfType(123, targetType!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("type");
+
+        ((Action)(() => Argument.IsAssignableToType<string>(value!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsAssignableToType(value!, typeof(string))))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsAssignableToType(123, targetType!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("type");
+
+        ((Action)(() => Argument.IsNotAssignableToType<string>(value!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsNotAssignableToType(value!, typeof(string))))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName(nameof(value));
+        ((Action)(() => Argument.IsNotAssignableToType(123, targetType!)))
+            .Should()
+            .ThrowExactly<ArgumentNullException>()
+            .WithParameterName("type");
+    }
 }

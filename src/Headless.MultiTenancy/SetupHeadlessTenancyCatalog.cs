@@ -81,14 +81,27 @@ public static class SetupHeadlessTenancyCatalog
 
         services.RequireRegisteredService<ICache<TenantInfoCacheItem>>(catalogRequiredBy, catalogRemedy);
 
-        // Overrides the NullCurrentTenantInfo default that AddHeadlessTenancyCore registered — Catalog(...)
-        // always runs after that registration since it is only reachable through the AddHeadlessTenancy
-        // configure callback.
-        services.Replace(ServiceDescriptor.Scoped<ICurrentTenantInfo, TenantCatalogCurrentTenantInfo>());
+        // Replace only the NullCurrentTenantInfo fallback that AddHeadlessTenancyCore registered so a consumer
+        // implementation registered before AddHeadlessTenancy(...) is preserved regardless of registration order.
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            var descriptor = services[i];
 
-        services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IHeadlessTenancyValidator, TenantCatalogPostureValidator>()
-        );
+            if (descriptor.IsKeyedService || descriptor.ServiceType != typeof(ICurrentTenantInfo))
+            {
+                continue;
+            }
+
+            if (
+                descriptor.ImplementationType == typeof(NullCurrentTenantInfo)
+                || descriptor.ImplementationInstance is NullCurrentTenantInfo
+            )
+            {
+                services.RemoveAt(i);
+            }
+        }
+
+        services.TryAddScoped<ICurrentTenantInfo, TenantCatalogCurrentTenantInfo>();
 
         builder.RecordSeam(
             TenantCatalogPosture.Seam,

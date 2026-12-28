@@ -44,6 +44,9 @@ public static class SetupHeadlessTenancy
 
         var manifest = services.GetOrAddTenantPostureManifest();
         services.AddStartupValidator<HeadlessTenancyStartupValidator>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IHeadlessTenancyValidator, TenantCatalogPostureValidator>()
+        );
 
         // Default no-op accessor: every read returns null until Catalog(...) replaces this
         // registration with the catalog-backed implementation.

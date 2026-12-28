@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Primitives;
 
 namespace Tests.Primitives;
@@ -11,6 +12,31 @@ public sealed class ExtraPropertiesTests
         Red,
         Green,
         Blue,
+    }
+
+    private enum SignedState
+    {
+        Failed = -1,
+        Ok = 0,
+    }
+
+    private enum OverlappingNames
+    {
+        Open = 0,
+
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("OPEN")]
+        Reopened = 1,
+    }
+
+    [Flags]
+    private enum OverlappingFlags
+    {
+        None = 0,
+        Read = 1,
+
+        [System.Text.Json.Serialization.JsonStringEnumMemberName("READ")]
+        ReadAll = 2,
+        Write = 4,
     }
 
     [Fact]
@@ -141,5 +167,46 @@ public sealed class ExtraPropertiesTests
 
         // then
         a.HasSameItems(b).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_return_default_when_to_enum_reads_json_null_element()
+    {
+        // given - a boxed JsonElement of JsonValueKind.Null stored directly in the bag
+        using var document = JsonDocument.Parse("null");
+        var props = new ExtraProperties { ["color"] = document.RootElement.Clone() };
+
+        // when
+        var result = props.ToEnum<Color>("color");
+
+        // then
+        result.Should().Be(default);
+    }
+
+    [Fact]
+    public void should_parse_negative_numeric_value_under_unicode_minus_culture_when_to_enum()
+    {
+        // given - sv-SE uses U+2212 (MINUS SIGN) rather than ASCII '-'
+        var props = new ExtraProperties { ["state"] = -1 };
+
+        using (CultureHelper.Use("sv-SE", "sv-SE"))
+        {
+            // when
+            var result = props.ToEnum<SignedState>("state");
+
+            // then
+            result.Should().Be(SignedState.Failed);
+        }
+    }
+
+    [Fact]
+    public void should_prefer_json_string_enum_member_name_over_case_insensitive_member_name()
+    {
+        // given
+        var props = new ExtraProperties { ["state"] = "OPEN", ["flags"] = "READ, Write" };
+
+        // when / then
+        props.ToEnum<OverlappingNames>("state").Should().Be(OverlappingNames.Reopened);
+        props.ToEnum<OverlappingFlags>("flags").Should().Be(OverlappingFlags.ReadAll | OverlappingFlags.Write);
     }
 }

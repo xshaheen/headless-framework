@@ -17,7 +17,7 @@ public sealed class IndexPage<T>
         Index = index;
         Size = size;
         TotalItems = totalItems;
-        TotalPages = TotalItems == 0 || Size == 0 ? 0 : (int)Math.Ceiling(TotalItems / (decimal)Size);
+        TotalPages = TotalItems <= 0 || Size <= 0 ? 0 : (int)Math.Ceiling(TotalItems / (decimal)Size);
     }
 
     /// <summary>The items on this page.</summary>
@@ -32,14 +32,14 @@ public sealed class IndexPage<T>
     /// <summary>The total number of items across all pages.</summary>
     public int TotalItems { get; }
 
-    /// <summary>The total number of pages, or <c>0</c> when there are no items or the page size is zero.</summary>
+    /// <summary>The total number of pages, or <c>0</c> when there are no items or the page size is not positive.</summary>
     public int TotalPages { get; }
 
     /// <summary><see langword="true"/> when a previous page exists (the page index is greater than zero).</summary>
     public bool HasPrevious => Index > 0;
 
-    /// <summary><see langword="true"/> when a further page exists (the page index is before the last page).</summary>
-    public bool HasNext => Index < TotalPages - 1;
+    /// <summary><see langword="true"/> when a further page exists (the page index is non-negative and before the last page).</summary>
+    public bool HasNext => TotalPages > 0 && Index >= 0 && Index < TotalPages - 1;
 
     /// <summary>Projects each item to a new form, preserving the <see cref="Index"/>, <see cref="Size"/>, and <see cref="TotalItems"/>.</summary>
     /// <typeparam name="TOutput">The projected item type.</typeparam>
