@@ -125,7 +125,9 @@ public sealed class SequencesSummaryTests : TestBase
     {
         // given: a provider or driver throwing ArgumentException (such as a bad connection string) is a store failure
         var inspector = Substitute.For<ISequenceInspector>();
+#pragma warning disable MA0015 // Intentionally simulates a driver ArgumentException naming an unrelated provider parameter.
         var failure = new ArgumentException("Keyword not supported: 'secret_opt'.", "connectionString");
+#pragma warning restore MA0015
         inspector.GetSummaryAsync(Arg.Any<SequenceSummaryQuery>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         inspector.ListCountersAsync(Arg.Any<SequenceCounterQuery>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         inspector

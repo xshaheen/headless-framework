@@ -135,7 +135,7 @@ internal sealed class RelationalSequenceStore(
             .ConfigureAwait(false);
     }
 
-    public async ValueTask<long> AdvanceEnlistedAsync(
+    public async ValueTask<long?> AdvanceEnlistedAsync(
         IUnitOfWork unitOfWork,
         SequenceKey key,
         long value,
@@ -153,7 +153,7 @@ internal sealed class RelationalSequenceStore(
             .ConfigureAwait(false);
     }
 
-    private async Task<long> _AdvanceAsync(
+    private async Task<long?> _AdvanceAsync(
         DbConnection connection,
         DbTransaction transaction,
         SequenceKey key,
@@ -169,7 +169,7 @@ internal sealed class RelationalSequenceStore(
             await using var read = _Command(connection, transaction, _advanceReadSql, key);
             await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : baseline;
+            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
         }
 
         // Insert the accepted value directly when no row exists so two racing first reports serialize on the key and a
@@ -190,7 +190,7 @@ internal sealed class RelationalSequenceStore(
 
             if (inserted.IsAccepted)
             {
-                return baseline;
+                return null;
             }
         }
 

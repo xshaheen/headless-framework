@@ -73,9 +73,9 @@ public interface ISequenceStore
     /// <param name="baseline">The value a new counter starts at: one step below the first value expected.</param>
     /// <param name="cancellationToken">Token used to cancel the database commands.</param>
     /// <returns>
-    /// The value stored before this call, read under the row lock, or <paramref name="baseline" /> when no row existed.
+    /// The value stored before this call, read under the row lock, or <see langword="null" /> when no row existed.
     /// </returns>
-    ValueTask<long> AdvanceEnlistedAsync(
+    ValueTask<long?> AdvanceEnlistedAsync(
         IUnitOfWork unitOfWork,
         SequenceKey key,
         long value,

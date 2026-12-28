@@ -82,19 +82,21 @@ public sealed class DataKeyRingTests : TestBase
         await kek.Entered.WaitAsync(AbortToken);
 
         // Attach a synchronous continuation on first's completion to race the slot removal.
-        var retryTask = first.ContinueWith(
-            _ => ring.TryGetAsync(keyId, AbortToken).AsTask(),
-            AbortToken,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
+        var retryTask = first
+            .ContinueWith(
+                _ => ring.TryGetAsync(keyId, AbortToken).AsTask(),
+                AbortToken,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            )
+            .Unwrap();
 
         kek.ReleaseFailure();
 
         await first.Invoking(static t => t).Should().ThrowAsync<InvalidOperationException>();
         await second.Invoking(static t => t).Should().ThrowAsync<InvalidOperationException>();
 
-        using var recovered = await await retryTask;
+        using var recovered = await retryTask;
 
         // then
         recovered.Should().NotBeNull();
@@ -161,7 +163,7 @@ public sealed class DataKeyRingTests : TestBase
             unwrapEntered.TrySetResult();
             await releaseUnwrap.Task.ConfigureAwait(false);
 
-            return wrapped.Ciphertext.ToArray();
+            return [.. wrapped.Ciphertext];
         }
     }
 
@@ -201,7 +203,7 @@ public sealed class DataKeyRingTests : TestBase
                 throw new InvalidOperationException("transient KMS failure");
             }
 
-            return wrapped.Ciphertext.ToArray();
+            return [.. wrapped.Ciphertext];
         }
     }
 
@@ -228,7 +230,7 @@ public sealed class DataKeyRingTests : TestBase
                 cache.Clear();
             }
 
-            return ValueTask.FromResult(wrapped.Ciphertext.ToArray());
+            return ValueTask.FromResult<byte[]>([.. wrapped.Ciphertext]);
         }
     }
 }

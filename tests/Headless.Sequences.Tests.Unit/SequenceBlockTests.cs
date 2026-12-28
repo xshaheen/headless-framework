@@ -325,7 +325,7 @@ public sealed class SequenceBlockTests : TestBase
             CancellationToken cancellationToken = default
         ) => throw new NotSupportedException();
 
-        public ValueTask<long> AdvanceEnlistedAsync(
+        public ValueTask<long?> AdvanceEnlistedAsync(
             IUnitOfWork unitOfWork,
             SequenceKey key,
             long value,

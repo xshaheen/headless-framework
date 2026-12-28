@@ -343,8 +343,7 @@ public sealed class SequenceInspectorTests : TestBase
         await badBefore.Should().ThrowAsync<ArgumentException>();
     }
 
-    public static TheoryData<string> UnportableSearches =>
-        new() { "inv\0", "\0", "inv" + (char)0xD800, (char)0xDC00 + "inv" };
+    public static TheoryData<string> UnportableSearches => ["inv\0", "\0", "inv" + (char)0xD800, (char)0xDC00 + "inv"];
 
     [Theory]
     [MemberData(nameof(UnportableSearches))]

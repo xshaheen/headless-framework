@@ -9,15 +9,15 @@ namespace Tests;
 public sealed class SequenceAdvanceTests : TestBase
 {
     [Theory]
-    [InlineData(0L, 1L, SequenceAdvanceStatus.Next, null)]
-    [InlineData(0L, 4L, SequenceAdvanceStatus.Skipped, null)]
-    [InlineData(0L, 0L, SequenceAdvanceStatus.Stale, null)]
+    [InlineData(null, 1L, SequenceAdvanceStatus.Next, null)]
+    [InlineData(null, 4L, SequenceAdvanceStatus.Skipped, null)]
+    [InlineData(null, 0L, SequenceAdvanceStatus.Stale, null)]
     [InlineData(7L, 8L, SequenceAdvanceStatus.Next, 7L)]
     [InlineData(7L, 10L, SequenceAdvanceStatus.Skipped, 7L)]
     [InlineData(7L, 7L, SequenceAdvanceStatus.Stale, 7L)]
     [InlineData(7L, 3L, SequenceAdvanceStatus.Stale, 7L)]
     public async Task should_classify_a_reported_value_against_the_value_stored_before(
-        long stored,
+        long? stored,
         long reported,
         SequenceAdvanceStatus expected,
         long? previous
@@ -49,13 +49,34 @@ public sealed class SequenceAdvanceTests : TestBase
             Step = 5,
         };
         var (unit, _) = SequenceTestContext.ActiveUnit();
-        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns(95);
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns((long?)null);
 
         // when
         var advance = await context.Feature.AdvanceToAsync(unit, "pos", 100, cancellationToken: AbortToken);
 
         // then
         advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+    }
+
+    [Fact]
+    public async Task should_preserve_previous_when_stored_value_equals_current_baseline()
+    {
+        // given: counter already accepted 95 before Start/Step were raised to baseline 95
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = 100,
+            Step = 5,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns(95L);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", 100, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 95L));
     }
 
     [Fact]
@@ -127,7 +148,9 @@ public sealed class SequenceAdvanceTests : TestBase
             Step = step,
         };
         var (unit, _) = SequenceTestContext.ActiveUnit();
-        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), reported, 0, AbortToken).Returns(stored);
+        context
+            .Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), reported, 0, AbortToken)
+            .Returns((long?)stored);
 
         // when
         var advance = await context.Feature.AdvanceToAsync(unit, "pos", reported, cancellationToken: AbortToken);

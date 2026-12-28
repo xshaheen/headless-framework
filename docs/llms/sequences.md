@@ -124,7 +124,7 @@ if (advance.Status == SequenceAdvanceStatus.Skipped)
 }
 ```
 
-The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
+The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes, and a stale first report on a new counter creates no row in the database. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
 
 ### Ranges
 

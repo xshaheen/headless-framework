@@ -5,6 +5,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sequencesModule from '../src/module.ts'
+import { readCounter } from '../src/api.ts'
 import {
   acmeInvoice,
   acmeInvoiceLastYear,
@@ -417,6 +418,14 @@ describe('the counter list', () => {
     expect(panel.getByText('9,223,372,036,854,775,807')).toBeTruthy()
     const partitions = within(panel.getByRole('table', { name: 'Partitions' }))
     await waitFor(() => expect(partitions.getByText(/9,007,199,254,740,993/)).toBeTruthy())
+  })
+
+  it('rejects non-string or out-of-range 64-bit integer values in counter payloads', () => {
+    expect(() => readCounter({ ...acmeInvoice, value: 42 })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '9223372036854775808' })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '-9223372036854775809' })).toThrow()
+    expect(() => readCounter({ ...acmeInvoice, value: '12.5' })).toThrow()
+    expect(readCounter({ ...acmeInvoice, value: '-9223372036854775808' }).value).toBe('-9223372036854775808')
   })
 })
 

@@ -87,18 +87,20 @@ internal sealed class UnitOfWorkSequencesFeature(
             .AdvanceEnlistedAsync(unitOfWork, key, value, baseline, cancellationToken)
             .ConfigureAwait(false);
 
-        if (value <= previous)
+        var floor = previous ?? baseline;
+
+        if (value <= floor)
         {
-            return new SequenceAdvance(SequenceAdvanceStatus.Stale, previous == baseline ? null : previous);
+            return new SequenceAdvance(SequenceAdvanceStatus.Stale, previous);
         }
 
-        // Unsigned distance avoids overflowing Int64.MaxValue when previous is within Step of the limit.
+        // Unsigned distance avoids overflowing Int64.MaxValue when the stored value is within Step of the limit.
         var status =
-            unchecked((ulong)value - (ulong)previous) == (ulong)policy.Step
+            unchecked((ulong)value - (ulong)floor) == (ulong)policy.Step
                 ? SequenceAdvanceStatus.Next
                 : SequenceAdvanceStatus.Skipped;
 
-        return new SequenceAdvance(status, previous == baseline ? null : previous);
+        return new SequenceAdvance(status, previous);
     }
 
     private static void _EnsureGapFree(string name, SequencePolicy policy)

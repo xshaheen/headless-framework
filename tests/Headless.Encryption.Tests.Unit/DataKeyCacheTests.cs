@@ -220,10 +220,11 @@ public sealed class DataKeyCacheTests : TestBase
         otherLease.Should().NotBeNull();
     }
 
-    [Fact]
-    public void should_bound_invalidation_watermarks_and_active_entries_across_many_scopes()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void should_bound_invalidation_watermarks_and_active_entries_across_many_scopes(int size)
     {
-        const int size = 4;
         using var cache = _Cache(size: size);
         var staleGeneration = cache.Generation;
 
