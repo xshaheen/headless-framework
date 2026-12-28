@@ -603,6 +603,7 @@ public sealed partial class HybridCache
     {
         _ThrowIfDisposed();
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(amount), "The increment amount must be a finite number.", nameof(amount));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -653,6 +654,7 @@ public sealed partial class HybridCache
     {
         _ThrowIfDisposed();
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -703,6 +705,7 @@ public sealed partial class HybridCache
     {
         _ThrowIfDisposed();
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 

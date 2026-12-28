@@ -266,7 +266,9 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
                 CreatedAt: entry.CreatedAt,
                 Tags: entry.Tags,
                 ConcurrencyStamp: Guid.NewGuid().ToString("N"),
-                ThrottledUntil: entry.ThrottledUntil
+                ThrottledUntil: entry.ThrottledUntil,
+                SkipMemoryCacheWrite: entry.SkipMemoryCacheWrite,
+                SkipDistributedCacheWrite: entry.SkipDistributedCacheWrite
             );
         }
 
@@ -335,6 +337,8 @@ internal sealed class FakeFactoryCacheStore : IFactoryCacheStore
         IReadOnlyCollection<string>? Tags = null,
         string ConcurrencyStamp = "",
         bool ServeStaleImmediately = false,
-        DateTime? ThrottledUntil = null
+        DateTime? ThrottledUntil = null,
+        bool SkipMemoryCacheWrite = false,
+        bool SkipDistributedCacheWrite = false
     );
 }

@@ -146,7 +146,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(redis);
 builder.Services.AddHeadlessCaching(setup => setup.UseRedis(options => options.KeyPrefix = "myapp:"));
 ```
 
-`UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`); named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
+`UseRedis()` and `AddRedisTier()` bind `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`) when `IConfiguration` is registered in DI; named `UseRedis()` binds `Headless:Caching:Redis:{name}` without inheriting defaults. Every shape, the parameterless and `IConfiguration` ones included, uses the registered `IConnectionMultiplexer` when `ConnectionMultiplexer` is unset. Set it in code to give one cache its own connection. Options validation fails at startup when neither exists. The setup never creates a multiplexer.
 
 **Verify:** the readiness health check `cache-redis` (tags `ready`, `headless`, `redis`) reports Redis reachable; a named instance adds `cache-redis-{name}`. See [Health checks](../utilities.md#health-checks).
 

@@ -381,4 +381,25 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         // then
         result.Value.Should().BeEquivalentTo([2]);
     }
+
+    [Fact]
+    public async Task should_round_trip_literal_null_sentinel_string_in_set()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+
+        // when
+        var added = await cache.SetAddAsync(key, ["@@NULL"], TimeSpan.FromMinutes(5), AbortToken);
+        var paged = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        var all = await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+
+        // then
+        added.Should().Be(1);
+        paged.HasValue.Should().BeTrue();
+        paged.Value.Should().Equal("@@NULL");
+        all.HasValue.Should().BeTrue();
+        all.Value.Should().Equal("@@NULL");
+    }
 }

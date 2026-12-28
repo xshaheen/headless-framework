@@ -773,6 +773,10 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(amount), "The increment amount must be a finite number.", nameof(amount));
+
         return _RunNumericOpAsync(
             key,
             amount,
@@ -815,6 +819,10 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
+
         return _RunNumericOpAsync(
             key,
             value,
@@ -857,6 +865,10 @@ public sealed class InMemoryCache
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfDisposed();
+        Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
+
         return _RunNumericOpAsync(
             key,
             value,
@@ -1899,6 +1911,13 @@ public sealed class InMemoryCache
         if (existingEntry.ShouldRemoveAt(now.Ticks))
         {
             _TryRemoveExpiredEntry(state, key, existingEntry);
+            return new ValueTask<bool>(result: false);
+        }
+
+        // An entry already logically expired or invalidated by a tag/clear marker is not live: report false and
+        // leave its fail-safe reserve and active ThrottledUntil untouched, matching RedisCache.
+        if (existingEntry.IsLogicallyExpiredAt(now) || _IsTagInvalidated(state, existingEntry))
+        {
             return new ValueTask<bool>(result: false);
         }
 

@@ -858,6 +858,7 @@ public sealed class RedisCache(
     )
     {
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(amount), "The increment amount must be a finite number.", nameof(amount));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -873,7 +874,8 @@ public sealed class RedisCache(
                 key,
                 amount,
                 expiration,
-                cancellationToken
+                cancellationToken,
+                isFloat: true
             )
             .ConfigureAwait(false);
 
@@ -918,6 +920,7 @@ public sealed class RedisCache(
     )
     {
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -978,6 +981,7 @@ public sealed class RedisCache(
     )
     {
         Argument.IsNotNullOrEmpty(key);
+        Argument.IsTrue(double.IsFinite(value), "The value must be a finite number.", nameof(value));
         Argument.IsPositiveOrZero(expiration);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -1052,7 +1056,8 @@ public sealed class RedisCache(
 
         // Relative ttl only: Redis derives the member score and the prune cutoff from its OWN clock inside the
         // script, so a skewed app clock cannot shift when these members expire. -1 means "never expires".
-        var ttlMilliseconds = expiration.HasValue ? (long)expiration.Value.TotalMilliseconds : -1L;
+        // Round positive sub-millisecond spans up to 1 ms like every other Redis write path.
+        var ttlMilliseconds = _GetExpirationMilliseconds(expiration, timeProvider.GetUtcNow()) ?? -1L;
 
         if (value is string stringValue)
         {
@@ -1277,7 +1282,7 @@ public sealed class RedisCache(
                 return CacheValue<T>.Null;
             }
 
-            var value = _FromRedisValue<T>(redisValue);
+            var value = _DeserializeUnframedValue<T>((ReadOnlyMemory<byte>)redisValue);
             return new CacheValue<T>(value, hasValue: true);
         }
         catch (Exception e)
@@ -1360,7 +1365,7 @@ public sealed class RedisCache(
         await _PrefetchTagMarkersAsync(decodedFrames, now).ConfigureAwait(false);
 
         // First pass: resolve marker checks + collect keys requiring live TTL probes.
-        List<(int Index, RedisKey RedisKey, T? Value)>? slidingOrLegacyHits = null;
+        List<(int Index, RedisKey RedisKey, T? Value, bool HasFiniteTtl)>? slidingOrLegacyHits = null;
 
         for (var i = 0; i < originalKeys.Count; i++)
         {
@@ -1395,15 +1400,17 @@ public sealed class RedisCache(
                     {
                         // Sliding: logical expiry is maintained by TTL re-arms; the frame's LogicalExpiresAt is a
                         // lower bound, not the live value. Collect for a single pipelined TTL batch below.
+                        var hasFiniteTtl = frame.LogicalExpiresAt.HasValue;
+
                         if (!frame.IsNull)
                         {
                             var slidingValue = _DeserializeValueSegment<T>(frame.ValueSegment);
-                            (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], slidingValue));
+                            (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], slidingValue, hasFiniteTtl));
                         }
                         else
                         {
                             // Null-sentinel sliding entry: still needs live TTL.
-                            (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], default));
+                            (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], default, hasFiniteTtl));
                         }
 
                         continue;
@@ -1433,9 +1440,10 @@ public sealed class RedisCache(
                 else
                 {
                     // Non-framed (legacy) entry: no embedded expiration metadata — needs live TTL probe.
-                    var legacyValue = rawValue == _NullValue ? default : _FromRedisValue<T>(rawValue);
+                    var legacyValue =
+                        rawValue == _NullValue ? default : _DeserializeUnframedValue<T>((ReadOnlyMemory<byte>)rawValue);
 
-                    (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], legacyValue));
+                    (slidingOrLegacyHits ??= []).Add((i, redisKeys[i], legacyValue, HasFiniteTtl: false));
                 }
             }
             catch (Exception e)
@@ -1462,17 +1470,14 @@ public sealed class RedisCache(
 
             for (var j = 0; j < slidingOrLegacyHits.Count; j++)
             {
-                var (idx, _, val) = slidingOrLegacyHits[j];
+                var (idx, _, val, hasFiniteTtl) = slidingOrLegacyHits[j];
                 var ttl = ttlResults[j];
 
-                // ttl == null  → Redis reports no expiry on the key (persistent / legacy-unframed entry that was
-                //                 written without a TTL). The key was confirmed present in pass 1, so null here
-                //                 means "no expiry", NOT "key missing". Emit as a hit with Expiration = null,
-                //                 matching GetExpirationAsync / GetAsync / InMemoryRemoteCacheAdapter contract.
-                //
-                // ttl.Value <= Zero → The key has a TTL but it has already elapsed (eviction race between pass 1
-                //                     and this probe). Treat as a miss and skip.
-                if (ttl is { Ticks: <= 0 })
+                // StackExchange.Redis maps both PTTL -1 (no expiry) and PTTL -2 (key missing) to null.
+                // A sliding entry with a finite LogicalExpiresAt always carries a TTL, so null means it
+                // expired or was deleted between pass 1 and this probe (miss). Legacy unframed entries
+                // can legitimately be persistent, so null remains "no expiry".
+                if (ttl is { Ticks: <= 0 } || (ttl is null && hasFiniteTtl))
                 {
                     continue;
                 }
@@ -1496,7 +1501,24 @@ public sealed class RedisCache(
         Argument.IsNotNullOrEmpty(prefix);
 
         var keys = await GetAllKeysByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
-        return await GetAllAsync<T>(keys, cancellationToken).ConfigureAwait(false);
+        var entries = await GetAllAsync<T>(keys, cancellationToken).ConfigureAwait(false);
+
+        if (entries.Count is 0)
+        {
+            return entries;
+        }
+
+        var live = new Dictionary<string, CacheValue<T>>(entries.Count, StringComparer.Ordinal);
+
+        foreach (var (key, value) in entries)
+        {
+            if (value.HasValue)
+            {
+                live[key] = value;
+            }
+        }
+
+        return live.AsReadOnly();
     }
 
     public async ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
@@ -1614,7 +1636,7 @@ public sealed class RedisCache(
         if (mode == _CountFixedMetadata)
         {
             var metadataBefore = await _ReadFixedMetadataAsync(knownMetadataKeys).ConfigureAwait(false);
-            var sizes = await Task.WhenAll(primaries.Select(_SafeDatabaseSizeAsync)).ConfigureAwait(false);
+            var sizes = await Task.WhenAll(primaries.Select(_ReadDatabaseSizeAsync)).ConfigureAwait(false);
             var metadataAfter = await _ReadFixedMetadataAsync(knownMetadataKeys).ConfigureAwait(false);
 
             // A writer arms scan mode before introducing variable metadata. A flush can also change fixed keys
@@ -1681,7 +1703,7 @@ public sealed class RedisCache(
         {
             // The set-add script keeps the server TTL at the expiration of the longest-lived member.
             return await _SetHasLiveMemberAsync(prefixedKey, cancellationToken).ConfigureAwait(false)
-                ? await _database.KeyTimeToLiveAsync(prefixedKey).ConfigureAwait(false)
+                ? await _database.KeyTimeToLiveAsync(prefixedKey, cacheOptions.ReadMode).ConfigureAwait(false)
                 : null;
         }
 
@@ -1703,7 +1725,7 @@ public sealed class RedisCache(
             if (!frame.IsFramed)
             {
                 // Raw values carry no logical expiration, so use the server TTL.
-                return await _database.KeyTimeToLiveAsync(prefixedKey).ConfigureAwait(false);
+                return await _database.KeyTimeToLiveAsync(prefixedKey, cacheOptions.ReadMode).ConfigureAwait(false);
             }
 
             var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -1723,7 +1745,7 @@ public sealed class RedisCache(
 
             if (frame.SlidingExpiration.HasValue)
             {
-                return await _database.KeyTimeToLiveAsync(prefixedKey).ConfigureAwait(false);
+                return await _database.KeyTimeToLiveAsync(prefixedKey, cacheOptions.ReadMode).ConfigureAwait(false);
             }
 
             if (_IsExpired(frame.LogicalExpiresAt, now))
@@ -1801,17 +1823,20 @@ public sealed class RedisCache(
                     {
                         ttl = TimeSpan.FromMilliseconds(rearmTtlMs.Value);
                     }
-                    else if (rearmTtlMs is -1 or -2)
+                    else if (rearmTtlMs == -2)
                     {
-                        // -1 persistent, -2 missing: KeyTimeToLiveAsync reports both as null (no expiry), and this
-                        // path already served that as a hit with no expiration.
+                        // PTTL -2 means the key disappeared between the read and re-arm.
+                        return new CacheValueWithExpiration<T>(CacheValue<T>.NoValue, expiration: null);
+                    }
+                    else if (rearmTtlMs == -1)
+                    {
                         ttl = null;
                     }
                     else
                     {
-                        ttl = await _database.KeyTimeToLiveAsync(redisKey).ConfigureAwait(false);
+                        ttl = await _database.KeyTimeToLiveAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
 
-                        if (ttl is { Ticks: <= 0 })
+                        if (ttl is { Ticks: <= 0 } || (ttl is null && frame.LogicalExpiresAt.HasValue))
                         {
                             return new CacheValueWithExpiration<T>(CacheValue<T>.NoValue, expiration: null);
                         }
@@ -1842,9 +1867,9 @@ public sealed class RedisCache(
             // Fall back to the live server TTL for the expiration component.
             var legacyValue = _IsNullSentinel(raw.Span)
                 ? CacheValue<T>.Null
-                : new CacheValue<T>(_DeserializeValueSegment<T>(raw), hasValue: true);
+                : new CacheValue<T>(_DeserializeUnframedValue<T>(raw), hasValue: true);
 
-            var legacyTtl = await _database.KeyTimeToLiveAsync(redisKey).ConfigureAwait(false);
+            var legacyTtl = await _database.KeyTimeToLiveAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
 
             if (legacyTtl is { Ticks: <= 0 })
             {
@@ -1979,7 +2004,9 @@ public sealed class RedisCache(
 
         try
         {
-            redisValue = await _database.StringGetAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+            // Read from primary: ExpireAsync is a read-modify-write mutation, so a stale replica
+            // view can skip expiring a newly written entry or act on an already-deleted one.
+            redisValue = await _database.StringGetAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
         }
         catch (RedisServerException exception) when (_KeyHoldsSet(exception))
         {
@@ -2019,7 +2046,45 @@ public sealed class RedisCache(
 
         if (_IsExpired(frame.PhysicalExpiresAt, now))
         {
-            await _DeleteNativeAwareKeysAsync([redisKey]).ConfigureAwait(false);
+            await _database
+                .ScriptEvaluateAsync(
+                    NativeGenerationScript.DeleteIfUnchanged,
+                    [redisKey, _NativeGenerationKey(redisKey)],
+                    [redisValue]
+                )
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        var (clearAndTagMs, removeMs) = await _ResolveMarkersMsAsync(frame.Tags).ConfigureAwait(false);
+        var removeMarker =
+            removeMs == _MarkerAbsent ? (DateTime?)null : RedisCacheEntryFrame.FromUnixTimeMilliseconds(removeMs);
+
+        if (CacheTagInvalidation.IsInvalidated(frame.CreatedAt, removeMarker))
+        {
+            await _database
+                .ScriptEvaluateAsync(
+                    NativeGenerationScript.DeleteIfUnchanged,
+                    [redisKey, _NativeGenerationKey(redisKey)],
+                    [redisValue]
+                )
+                .ConfigureAwait(false);
+            return false;
+        }
+
+        var clearAndTagMarker =
+            clearAndTagMs == _MarkerAbsent
+                ? (DateTime?)null
+                : RedisCacheEntryFrame.FromUnixTimeMilliseconds(clearAndTagMs);
+
+        // An entry already logically expired (by its own LogicalExpiresAt on a non-sliding entry or by a
+        // clear/tag marker) is not live: report false and leave its fail-safe reserve and ThrottledUntil untouched.
+        var isLogicallyExpired =
+            (!frame.SlidingExpiration.HasValue && _IsExpired(frame.LogicalExpiresAt, now))
+            || CacheTagInvalidation.IsInvalidated(frame.CreatedAt, clearAndTagMarker);
+
+        if (isLogicallyExpired)
+        {
             return false;
         }
 
@@ -2050,6 +2115,9 @@ public sealed class RedisCache(
             lastModifiedAt: frame.LastModifiedAt,
             tags: frame.Tags,
             // Logical-expire-in-place is a re-stamp, not a new value: preserve the entry's original birth time.
+            // Do not carry ThrottledUntil: already logically-expired or invalidated reserves returned false above,
+            // so reaching this branch expires a live entry and must allow the next factory read to run — matching
+            // InMemoryCache.
             createdAt: frame.CreatedAt
         );
 
@@ -2676,7 +2744,8 @@ public sealed class RedisCache(
         string key,
         RedisValue value,
         TimeSpan? expiration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool isFloat = false
     )
     {
         var expiresMs = _GetExpirationMilliseconds(expiration, timeProvider.GetUtcNow());
@@ -2697,6 +2766,7 @@ public sealed class RedisCache(
                             flushGeneration = generation,
                             value,
                             expires = expiresArg,
+                            isFloat = isFloat ? "1" : "0",
                         },
                         cancellationToken
                     ),
@@ -3141,7 +3211,12 @@ public sealed class RedisCache(
 
         for (var i = 0; i < toRemove; i++)
         {
-            _markerCache.TryRemove(snapshot[i].Key, out _);
+            _markerCache.TryRemove(
+                new KeyValuePair<string, (long MarkerMs, long FetchedTicks)>(
+                    snapshot[i].Key,
+                    (snapshot[i].MarkerMs, snapshot[i].FetchedTicks)
+                )
+            );
         }
     }
 
@@ -3338,7 +3413,7 @@ public sealed class RedisCache(
                 return CacheValue<T>.Null;
             }
 
-            var value = _DeserializeValueSegment<T>(raw);
+            var value = _DeserializeUnframedValue<T>(raw);
             return new CacheValue<T>(value, hasValue: true);
         }
         catch (Exception e)
@@ -3506,14 +3581,16 @@ public sealed class RedisCache(
 
         foreach (var redisValue in redisValues)
         {
-            if (!redisValue.HasValue || redisValue == _NullValue)
+            // SetAddAsync filters null elements out before writing, so any stored member (including a literal
+            // string equal to _NullValue) is a real member and must not be treated as a cached null sentinel.
+            if (!redisValue.HasValue)
             {
                 continue;
             }
 
             try
             {
-                var value = _FromRedisValue<T>(redisValue);
+                var value = _FromRedisValue<T>(redisValue, treatNullSentinel: false);
 
                 if (value is not null)
                 {
@@ -3581,6 +3658,7 @@ public sealed class RedisCache(
         RedisValue keyTtlMs,
         When when = When.Always,
         RedisValue expectedValue = default,
+        bool hasExpectedStamp = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -3601,6 +3679,7 @@ public sealed class RedisCache(
                     generationKey = _NativeGenerationKey(key),
                     value,
                     expectedValue = expectedValue.IsNull ? RedisValue.EmptyString : expectedValue,
+                    hasExpectedStamp = hasExpectedStamp ? 1 : 0,
                     keyTtlMs,
                     condition,
                     headerLen = RedisCacheEntryFrame.HeaderLength,
@@ -3841,6 +3920,7 @@ public sealed class RedisCache(
                     RedisValue.EmptyString,
                     0L,
                     expectedValue: expiredExpectedValue,
+                    hasExpectedStamp: true,
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -3875,6 +3955,7 @@ public sealed class RedisCache(
                 framed.Value,
                 _FrameTtl(expiresIn),
                 expectedValue: expectedValue,
+                hasExpectedStamp: hasExpectedStamp,
                 cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
@@ -4215,7 +4296,7 @@ public sealed class RedisCache(
         return new CacheStoreEntry<T>(
             Found: true,
             IsNull: false,
-            Value: _DeserializeValueSegment<T>(rawValue),
+            Value: _DeserializeUnframedValue<T>(rawValue),
             LogicalExpiresAt: null,
             PhysicalExpiresAt: null,
             SlidingExpiration: null
@@ -4617,6 +4698,132 @@ public sealed class RedisCache(
         return left <= right ? left : right;
     }
 
+    private T? _DeserializeUnframedValue<T>(ReadOnlyMemory<byte> raw)
+    {
+        // Atomic counters (IncrementAsync, SetIfHigherAsync, SetIfLowerAsync) are stored as plain invariant-culture
+        // ASCII numeric strings so Redis's native INCRBY/INCRBYFLOAT commands can mutate them. Parse those directly
+        // rather than routing them through ISerializer, which for binary codecs like MessagePack would misinterpret
+        // ASCII digits (e.g. '5' = 0x35 = fixint 53). Non-numeric legacy payloads fall back to the value serializer.
+        if (_TryParseNativeCounter<T>(raw.Span, out var counterValue))
+        {
+            return counterValue;
+        }
+
+        return _DeserializeValueSegment<T>(raw);
+    }
+
+    private static bool _TryParseNativeCounter<T>(ReadOnlySpan<byte> utf8, out T? value)
+    {
+        if (utf8.IsEmpty)
+        {
+            value = default;
+            return false;
+        }
+
+        var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        const NumberStyles signedIntStyles = NumberStyles.AllowLeadingSign;
+        const NumberStyles floatStyles =
+            NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+
+        if (targetType == typeof(long))
+        {
+            if (long.TryParse(utf8, signedIntStyles, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(int))
+        {
+            if (int.TryParse(utf8, signedIntStyles, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(double))
+        {
+            if (
+                double.TryParse(utf8, floatStyles, CultureInfo.InvariantCulture, out var parsed)
+                && double.IsFinite(parsed)
+            )
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(decimal))
+        {
+            if (decimal.TryParse(utf8, floatStyles, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(float))
+        {
+            if (
+                float.TryParse(utf8, floatStyles, CultureInfo.InvariantCulture, out var parsed)
+                && float.IsFinite(parsed)
+            )
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(short))
+        {
+            if (short.TryParse(utf8, signedIntStyles, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(sbyte))
+        {
+            if (sbyte.TryParse(utf8, signedIntStyles, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(ulong))
+        {
+            if (ulong.TryParse(utf8, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(uint))
+        {
+            if (uint.TryParse(utf8, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(ushort))
+        {
+            if (ushort.TryParse(utf8, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+        else if (targetType == typeof(byte))
+        {
+            if (byte.TryParse(utf8, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+            {
+                value = (T)(object)parsed;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
     private T? _DeserializeValueSegment<T>(ReadOnlyMemory<byte> segment)
     {
         // Deserialize the framed value segment off the raw bytes; an empty non-null segment yields the
@@ -4880,7 +5087,7 @@ public sealed class RedisCache(
         return slotBuckets;
     }
 
-    private async Task<long> _SafeDatabaseSizeAsync(IServer server)
+    private async Task<long> _ReadDatabaseSizeAsync(IServer server)
     {
         try
         {
@@ -4889,7 +5096,7 @@ public sealed class RedisCache(
         catch (Exception e)
         {
             _logger.LogUnableToReadDatabaseSize(e, server.EndPoint);
-            return 0;
+            throw;
         }
     }
 

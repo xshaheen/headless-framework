@@ -33,7 +33,7 @@ internal sealed class CacheTaggedSetScriptDefinition : RedisScriptDefinition
     private CacheTaggedSetScriptDefinition()
         : base(
             """
-            if @expectedValue ~= nil and string.len(@expectedValue) > 0 then
+            if tonumber(@hasExpectedStamp) == 1 then
               -- pcall also treats a replacement of a different Redis type as a mismatch.
               local current = redis.pcall('get', @key)
               if type(current) ~= 'string' then

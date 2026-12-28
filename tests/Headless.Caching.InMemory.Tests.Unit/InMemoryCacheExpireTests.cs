@@ -382,6 +382,131 @@ public sealed class InMemoryCacheExpireTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_return_false_and_preserve_throttled_until_when_expiring_cleared_tag_invalidated_or_logically_expired_entries()
+    {
+        // given - fail-safe entry that was tag-invalidated and entered a fail-safe throttle window
+        using var cache = _CreateCache();
+        var throttledKey = Faker.Random.AlphaNumeric(10);
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+            FailSafeThrottleDuration = TimeSpan.FromSeconds(30),
+            Tags = ["group"],
+        };
+        await cache.UpsertEntryAsync(throttledKey, "original", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await cache.RemoveByTagAsync("group", AbortToken);
+
+        var factoryCalls = 0;
+        var stale = await cache.GetOrAddAsync<string>(
+            throttledKey,
+            _ =>
+            {
+                factoryCalls++;
+                throw new InvalidOperationException("origin down");
+            },
+            options,
+            AbortToken
+        );
+        stale.IsStale.Should().BeTrue();
+        factoryCalls.Should().Be(1);
+
+        // when - ExpireAsync runs on the already tag-invalidated, throttled fail-safe reserve
+        var expiredTagInvalidated = await cache.ExpireAsync(throttledKey, AbortToken);
+
+        // then - returns false and keeps the active fail-safe ThrottledUntil window intact
+        expiredTagInvalidated.Should().BeFalse();
+        var duringThrottle = await cache.GetOrAddAsync<string>(
+            throttledKey,
+            _ =>
+            {
+                factoryCalls++;
+                throw new InvalidOperationException("should not hammer origin while throttled");
+            },
+            options,
+            AbortToken
+        );
+        duringThrottle.Value.Should().Be("original");
+        factoryCalls.Should().Be(1);
+
+        // given - already logically expired fail-safe entry
+        var expiredKey = Faker.Random.AlphaNumeric(10);
+        var plainFailSafe = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromSeconds(5),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(5),
+            FailSafeThrottleDuration = TimeSpan.FromSeconds(30),
+        };
+        await cache.UpsertEntryAsync(expiredKey, "old", plainFailSafe, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(10));
+
+        // when / then - already logically expired -> returns false
+        (await cache.ExpireAsync(expiredKey, AbortToken)).Should().BeFalse();
+
+        // given - cleared entry
+        var clearedKey = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertEntryAsync(clearedKey, "before-clear", plainFailSafe, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await cache.ClearAsync(AbortToken);
+
+        // when / then - cleared entry is already logically invalidated -> returns false
+        (await cache.ExpireAsync(clearedKey, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_clear_throttled_until_and_invoke_factory_when_expiring_a_live_throttled_fail_safe_entry()
+    {
+        // given - fail-safe entry that logically expired, then failed factory refresh to enter a live throttle window
+        using var cache = _CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromSeconds(5),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+            FailSafeThrottleDuration = TimeSpan.FromSeconds(30),
+        };
+        await cache.UpsertEntryAsync(key, "stale-v1", options, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(10));
+
+        var factoryCalls = 0;
+        var throttled = await cache.GetOrAddAsync<string>(
+            key,
+            _ =>
+            {
+                factoryCalls++;
+                throw new InvalidOperationException("origin down");
+            },
+            options,
+            AbortToken
+        );
+        throttled.IsStale.Should().BeTrue();
+        factoryCalls.Should().Be(1);
+
+        // when - caller explicitly expires the live throttled entry
+        var expired = await cache.ExpireAsync(key, AbortToken);
+
+        // then - ExpireAsync succeeds and clears ThrottledUntil so the next GetOrAddAsync runs the factory
+        expired.Should().BeTrue();
+        var refreshed = await cache.GetOrAddAsync<string>(
+            key,
+            _ =>
+            {
+                factoryCalls++;
+                return ValueTask.FromResult<string?>("fresh-v2");
+            },
+            options,
+            AbortToken
+        );
+        factoryCalls.Should().Be(2);
+        refreshed.Value.Should().Be("fresh-v2");
+        refreshed.IsStale.Should().BeFalse();
+    }
+
     private sealed class CallbackTimeProvider(TimeProvider inner) : TimeProvider
     {
         public Action? BeforeNextRead { get; set; }

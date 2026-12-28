@@ -179,7 +179,14 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
         TEvent eventArgs,
         Action<Exception> onHandlerError,
         CancellationToken cancellationToken = default
-    ) => _SafeInvokeAsync((Subscription[])handlerSnapshot, sender, eventArgs, onHandlerError, cancellationToken);
+    ) =>
+        _SafeInvokeHandlerSnapshotAsync(
+            (Subscription[])handlerSnapshot,
+            sender,
+            eventArgs,
+            onHandlerError,
+            cancellationToken
+        );
 
     /// <inheritdoc />
     [OverloadResolutionPriority(2)] // The compiler reads the priority from the type the call goes through.
@@ -359,6 +366,33 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
         }
 
         return pending is null ? default : new ValueTask(Task.WhenAll(pending).WithAggregatedExceptions());
+    }
+
+    private static async ValueTask _SafeInvokeHandlerSnapshotAsync(
+        Subscription[] handlers,
+        object sender,
+        TEvent eventArgs,
+        Action<Exception> onHandlerError,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var handler in handlers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                await handler.Callback(sender, eventArgs, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                onHandlerError(exception);
+            }
+        }
     }
 
     private static async ValueTask _SafeInvokeAsync(
