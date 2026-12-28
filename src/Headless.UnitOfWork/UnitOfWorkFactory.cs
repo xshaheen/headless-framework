@@ -177,6 +177,7 @@ internal sealed partial class UnitOfWorkFactory(
                 await _RollbackUncommittedAsync(marked).ConfigureAwait(false);
             }
 
+            _ReleaseBeforeDrain(unit.Resource);
             unit.PublishCompletionOutcome(failure);
             await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
 
@@ -218,6 +219,7 @@ internal sealed partial class UnitOfWorkFactory(
                 // dies; roll it back best-effort. A resource whose commit did land reports the transaction as
                 // finished and treats this as a dispose.
                 await _RollbackUncommittedAsync(resource).ConfigureAwait(false);
+                _ReleaseBeforeDrain(resource);
                 unit.PublishCompletionOutcome(failure);
                 await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
 
@@ -242,6 +244,7 @@ internal sealed partial class UnitOfWorkFactory(
             }
         }
 
+        _ReleaseBeforeDrain(unit.Resource);
         unit.PublishCompletionOutcome(failure: null);
         await Internal.UnitOfWork.DrainCompletedAsync(claim).ConfigureAwait(false);
     }
@@ -284,6 +287,7 @@ internal sealed partial class UnitOfWorkFactory(
         // A unit already terminal keeps its outcome; the caller still learns the commit's own classification.
         if (unit.TryClaimFailed(failure, out var claim))
         {
+            _ReleaseBeforeDrain(unit.Resource);
             await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
         }
 
@@ -387,6 +391,8 @@ internal sealed partial class UnitOfWorkFactory(
             }
         }
 
+        _ReleaseBeforeDrain(unit.Resource);
+
         if (propagateDrainFault && rollbackFault is null)
         {
             await Internal.UnitOfWork.DrainFailedAsync(claim, failure).ConfigureAwait(false);
@@ -397,6 +403,23 @@ internal sealed partial class UnitOfWorkFactory(
         // The rollback fault, the implicit dispose, or the rehearsal is the outcome; a drain fault must not replace it.
         await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
         rollbackFault?.Throw();
+    }
+
+    private void _ReleaseBeforeDrain(IUnitOfWorkResource? resource)
+    {
+        if (resource is not IUnitOfWorkPreDrainCleanup cleanup)
+        {
+            return;
+        }
+
+        try
+        {
+            cleanup.ReleaseBeforeDrain();
+        }
+        catch (Exception ex)
+        {
+            LogPreDrainCleanupFaulted(Logger, ex);
+        }
     }
 
     private async ValueTask _DrainFailedQuietlyAsync(
@@ -503,4 +526,12 @@ internal sealed partial class UnitOfWorkFactory(
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogCommitCleanupFaulted(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 18,
+        Level = LogLevel.Error,
+        Message = "Releasing a unit of work's shared context registrations before draining callbacks failed."
+    )]
+    // ReSharper disable once InconsistentNaming
+    private static partial void LogPreDrainCleanupFaulted(ILogger logger, Exception exception);
 }

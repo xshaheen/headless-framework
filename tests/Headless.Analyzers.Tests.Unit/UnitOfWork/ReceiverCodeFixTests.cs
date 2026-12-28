@@ -157,4 +157,107 @@ public sealed class ReceiverCodeFixTests : TestBase
             .Contain("await unit.Jobs.EnqueueAsync(await unit.Jobs.EnqueueAsync(new OrderPlaced(2), token), token);");
         fixedSource.Split("using Headless.UnitOfWork;").Should().HaveCount(2, "the import is added exactly once");
     }
+
+    [Fact]
+    public async Task should_preserve_verbatim_keyword_unit_identifier_when_rewriting()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.Messaging;
+            using Headless.UnitOfWork;
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async (@lock, token) =>
+                    {
+                        await jobs.EnqueueAsync(new OrderPlaced(1), token);
+                    }, cancellationToken: ct);
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+        diagnostics.Should().ContainSingle(d => d.Id == "HF2002").Which.GetMessage().Should().Contain("@lock.Jobs");
+
+        var fixedSource = await AnalyzerHarness.FixAsync(source, AbortToken);
+
+        fixedSource.Should().Contain("await @lock.Jobs.EnqueueAsync(new OrderPlaced(1), token);");
+        fixedSource.Split("using Headless.UnitOfWork;").Should().HaveCount(2, "the import already exists");
+    }
+
+    [Fact]
+    public async Task should_respect_nullable_flow_state_for_verbatim_keyword_unit_identifier()
+    {
+        const string source = """
+            #nullable enable
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs)
+            {
+                public async Task Handle(IUnitOfWork? @lock, CancellationToken ct)
+                {
+                    await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+
+                    if (@lock is not null)
+                    {
+                        await jobs.EnqueueAsync(new OrderPlaced(2), ct);
+                    }
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+
+        // Only the second call inside `if (@lock is not null)` is eligible; the nullable call must not report HF2002.
+        diagnostics.Should().ContainSingle(d => d.Id == "HF2002").Which.GetMessage().Should().Contain("@lock.Jobs");
+    }
+
+    [Fact]
+    public async Task should_preserve_verbatim_keyword_consumer_context_identifier_when_rewriting()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.Messaging;
+            using Headless.UnitOfWork;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
+            {
+                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> @event, CancellationToken ct)
+                {
+                    if (@event.UnitOfWork is null)
+                    {
+                        return;
+                    }
+
+                    await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+                }
+            }
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+        diagnostics
+            .Should()
+            .ContainSingle(d => d.Id == "HF2002")
+            .Which.GetMessage()
+            .Should()
+            .Contain("@event.UnitOfWork.Jobs");
+
+        var fixedSource = await AnalyzerHarness.FixAsync(source, AbortToken);
+
+        fixedSource.Should().Contain("await @event.UnitOfWork.Jobs.EnqueueAsync(new OrderPlaced(1), ct);");
+    }
 }

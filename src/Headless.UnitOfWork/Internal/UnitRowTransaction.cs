@@ -18,7 +18,8 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
     where TRow : class
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<TKey, KeyedAsyncLock.Releaser> _held = [];
+    private readonly Dictionary<TKey, (KeyedAsyncLock.Releaser Releaser, int Depth)> _held = [];
+    private readonly Dictionary<TKey, Task> _inFlight = [];
     private readonly Dictionary<TKey, TRow?> _staged = [];
     private DateTimeOffset _lastReading = DateTimeOffset.MinValue;
     private bool _ended;
@@ -38,27 +39,88 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
     /// <exception cref="InvalidOperationException">The unit ended while the call waited.</exception>
     public async ValueTask LockAsync(TKey key, CancellationToken cancellationToken)
     {
-        lock (_gate)
+        while (true)
         {
-            _ThrowIfEnded();
+            Task? existing;
+            TaskCompletionSource? ownedAcquisition = null;
 
-            if (_held.ContainsKey(key))
+            lock (_gate)
             {
+                _ThrowIfEnded();
+
+                if (_held.TryGetValue(key, out var held))
+                {
+                    _held[key] = (held.Releaser, held.Depth + 1);
+                    return;
+                }
+
+                if (_inFlight.TryGetValue(key, out existing))
+                {
+                    // Another call on this same unit is already acquiring this key; wait for it to settle so this
+                    // unit never queues a second time on the underlying lock and deadlocks against itself.
+                }
+                else
+                {
+                    ownedAcquisition = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _inFlight[key] = ownedAcquisition.Task;
+                }
+            }
+
+            if (existing is not null)
+            {
+                await existing.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                continue;
+            }
+
+            KeyedAsyncLock.Releaser? acquired = null;
+
+            try
+            {
+                var releaser = await Table.LockAsync(key, cancellationToken).ConfigureAwait(false);
+                acquired = releaser;
+
+                lock (_gate)
+                {
+                    _inFlight.Remove(key);
+
+                    if (_ended)
+                    {
+                        releaser.Dispose();
+                        acquired = null;
+                        _ThrowIfEnded();
+                    }
+
+                    if (_held.TryGetValue(key, out var existingHeld))
+                    {
+                        releaser.Dispose();
+                        _held[key] = (existingHeld.Releaser, existingHeld.Depth + 1);
+                    }
+                    else
+                    {
+                        _held.Add(key, (releaser, 1));
+                    }
+
+                    acquired = null;
+                }
+
                 return;
             }
-        }
-
-        var releaser = await Table.LockAsync(key, cancellationToken).ConfigureAwait(false);
-
-        lock (_gate)
-        {
-            if (_ended)
+            catch
             {
-                releaser.Dispose();
-                _ThrowIfEnded();
-            }
+                acquired?.Dispose();
 
-            _held[key] = releaser;
+                lock (_gate)
+                {
+                    _inFlight.Remove(key);
+                }
+
+                throw;
+            }
+            finally
+            {
+                ownedAcquisition!.TrySetResult();
+            }
         }
     }
 
@@ -72,9 +134,15 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
         {
             _ThrowIfEnded();
 
-            if (_held.ContainsKey(key))
+            if (_held.TryGetValue(key, out var held))
             {
+                _held[key] = (held.Releaser, held.Depth + 1);
                 return true;
+            }
+
+            if (_inFlight.ContainsKey(key))
+            {
+                return false;
             }
 
             if (Table.TryLock(key) is not { } releaser)
@@ -82,20 +150,35 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
                 return false;
             }
 
-            _held[key] = releaser;
+            _held.Add(key, (releaser, 1));
 
             return true;
         }
     }
 
-    /// <summary>Releases a key this unit locked but never wrote, so a skipped candidate is not held needlessly.</summary>
+    /// <summary>
+    /// Releases one acquisition of a key this unit locked without writing, so a skipped candidate is not held
+    /// needlessly while preserving any earlier acquisition on the same unit.
+    /// </summary>
     public void Unlock(TKey key)
     {
         lock (_gate)
         {
-            if (!_staged.ContainsKey(key) && _held.Remove(key, out var releaser))
+            if (!_held.TryGetValue(key, out var held))
             {
-                releaser.Dispose();
+                return;
+            }
+
+            if (held.Depth > 1)
+            {
+                _held[key] = (held.Releaser, held.Depth - 1);
+                return;
+            }
+
+            if (!_staged.ContainsKey(key))
+            {
+                _held.Remove(key);
+                held.Releaser.Dispose();
             }
         }
     }
@@ -182,7 +265,7 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable
 
     private void _ReleaseAll()
     {
-        foreach (var releaser in _held.Values)
+        foreach (var (releaser, _) in _held.Values)
         {
             releaser.Dispose();
         }

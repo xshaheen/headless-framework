@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using Microsoft.Extensions.Logging;
 using Polly.Retry;
 
 namespace Headless.UnitOfWork.Internal;
@@ -42,11 +43,13 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         CancellationToken cancellationToken
     )
     {
+        var logger = UnitOfWorkRunner.LoggerFor(factory);
+
         // Awaited, not fire-and-forget: a stale unit the binding abandons here closes the connection it opened, and
         // that close must land before the begin below reads the connection's state.
         await DbConnectionUnitOfWorkBinding.ThrowIfBoundAsync(connection).ConfigureAwait(false);
 
-        var resource = await _BeginOwnedAsync(connection, isolation, cancellationToken).ConfigureAwait(false);
+        var resource = await _BeginOwnedAsync(connection, isolation, logger, cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -145,9 +148,11 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         CancellationToken cancellationToken
     )
     {
+        var logger = UnitOfWorkRunner.LoggerFor(factory);
+
         return UnitOfWorkRunner.RunPerAttemptConnectionAsync(
             factory,
-            ct => _OpenAttemptConnectionAsync(connectionFactory, ct),
+            ct => _OpenAttemptConnectionAsync(connectionFactory, logger, ct),
             (connection, ct) => BeginAsync(factory, connection, isolation, ct),
             operation,
             retry,
@@ -157,6 +162,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
 
     private static async ValueTask<TConnection> _OpenAttemptConnectionAsync(
         Func<CancellationToken, ValueTask<TConnection>> connectionFactory,
+        ILogger logger,
         CancellationToken cancellationToken
     )
     {
@@ -176,7 +182,14 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         }
         catch
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception cleanupException)
+            {
+                UnitOfWorkRunner.LogAttemptConnectionDisposalFaulted(logger, cleanupException);
+            }
 
             throw;
         }
@@ -187,6 +200,7 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
     private async ValueTask<IUnitOfWorkResource> _BeginOwnedAsync(
         TConnection connection,
         IsolationLevel isolation,
+        ILogger logger,
         CancellationToken cancellationToken
     )
     {
@@ -220,7 +234,14 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         {
             if (shouldClose)
             {
-                await connection.CloseAsync().ConfigureAwait(false);
+                try
+                {
+                    await connection.CloseAsync().ConfigureAwait(false);
+                }
+                catch (Exception cleanupException)
+                {
+                    UnitOfWorkRunner.LogAttemptConnectionDisposalFaulted(logger, cleanupException);
+                }
             }
 
             throw;

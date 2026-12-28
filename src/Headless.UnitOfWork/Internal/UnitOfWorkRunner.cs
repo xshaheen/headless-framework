@@ -433,7 +433,19 @@ internal static partial class UnitOfWorkRunner
             {
                 // The one refusal a developer can remove: say so when the strategy would have replayed this fault,
                 // because otherwise a lost replay shows up only as a transient fault reaching the caller.
-                if (await strategy.WouldReplayAsync(ex, cancellationToken).ConfigureAwait(false))
+                var wouldReplay = false;
+
+                try
+                {
+                    wouldReplay = await strategy.WouldReplayAsync(ex, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception probeException)
+                {
+                    // A diagnostic probe fault must never mask the attempt's exception or re-enter replay.
+                    LogReplayProbeFaulted(logger, probeException);
+                }
+
+                if (wouldReplay)
                 {
                     LogReplayWithheld(
                         logger,
@@ -494,6 +506,25 @@ internal static partial class UnitOfWorkRunner
         {
             LogRollbackFaulted(logger, ex);
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="joined" /> can honor a joined call's requested <paramref name="isolation" /> and
+    /// <paramref name="hasReplayPolicy" /> without throwing from <see cref="_ThrowIfJoinCannotHonor" />.
+    /// </summary>
+    internal static bool CanHonorJoin(IUnitOfWork joined, IsolationLevel isolation, bool hasReplayPolicy)
+    {
+        if (hasReplayPolicy)
+        {
+            return false;
+        }
+
+        if (_IsAlwaysMet(isolation) || joined.Resource is not IRelationalUnitOfWorkResource relational)
+        {
+            return true;
+        }
+
+        return IsolationSatisfies(isolation, relational.Transaction.IsolationLevel);
     }
 
     /// <summary>
@@ -592,7 +623,7 @@ internal static partial class UnitOfWorkRunner
         Message = "Disposing a unit-of-work attempt's connection faulted. The attempt's original outcome is preserved."
     )]
     // ReSharper disable once InconsistentNaming
-    private static partial void LogAttemptConnectionDisposalFaulted(ILogger logger, Exception exception);
+    internal static partial void LogAttemptConnectionDisposalFaulted(ILogger logger, Exception exception);
 
     [LoggerMessage(
         EventId = 14,
@@ -601,4 +632,12 @@ internal static partial class UnitOfWorkRunner
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogReplayWithheld(ILogger logger, Exception exception, string reason);
+
+    [LoggerMessage(
+        EventId = 17,
+        Level = LogLevel.Warning,
+        Message = "Checking whether the retry strategy would have replayed a prevented unit-of-work fault failed; the original fault is preserved."
+    )]
+    // ReSharper disable once InconsistentNaming
+    private static partial void LogReplayProbeFaulted(ILogger logger, Exception exception);
 }

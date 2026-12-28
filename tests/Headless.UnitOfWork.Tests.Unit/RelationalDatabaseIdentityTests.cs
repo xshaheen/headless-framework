@@ -194,6 +194,19 @@ public sealed class RelationalDatabaseIdentityTests : TestBase
             .NotBe(SqliteFileIdentity.NormalizeDataSource(candidate, ignoreCase: false));
     }
 
+    [Fact]
+    public void should_refuse_named_mode_memory_sqlite_connections()
+    {
+        var fileName = $"uow-memory-{Guid.NewGuid():N}.db";
+        using var memoryA = new SqliteConnection($"Data Source={fileName};Mode=Memory;Cache=Shared");
+        using var memoryB = new SqliteConnection($"Data Source={fileName};Mode=Memory;Cache=Shared");
+        using var disk = new SqliteConnection($"Data Source={fileName};Pooling=False");
+
+        RelationalDatabaseIdentity.IsSameDatabase(memoryA, disk).Should().BeFalse();
+        RelationalDatabaseIdentity.IsSameDatabase(disk, memoryA).Should().BeFalse();
+        RelationalDatabaseIdentity.IsSameDatabase(memoryA, memoryB).Should().BeFalse();
+    }
+
     private static SqliteConnection _Sqlite(string path) => new($"Data Source={path};Pooling=False");
 
     private static void _CreateDirectorySymlink(string link, string target)

@@ -145,7 +145,7 @@ public sealed class EnlistedReceiverCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        unit = unitValue!;
+        unit = SyntaxFacts.GetKeywordKind(unitValue!) != SyntaxKind.None ? "@" + unitValue! : unitValue!;
         receiver = receiverValue!;
         return true;
     }
