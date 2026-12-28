@@ -53,7 +53,7 @@ public sealed record IdempotencyRecordState(
     /// Gets the last generation admitted on this record, even after it was released, so <see cref="ClassifyFor" /> can
     /// tell the generation that released the record from an earlier superseded generation.
     /// </summary>
-    internal long? LastGeneration { get; init; }
+    public long? LastGeneration { get; init; }
 
     /// <summary>
     /// Gets whether a live attempt holds the record: it is pending, names a generation, and that attempt's lease has

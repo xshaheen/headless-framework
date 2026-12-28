@@ -54,7 +54,8 @@ public interface IHttpIdempotencyLookup
     /// <param name="cancellationToken">Token used to cancel the store call and the response write.</param>
     /// <returns>
     /// <see langword="true" /> when the stored response was written; <see langword="false" /> when there is none to
-    /// write (absent, pending, or past retention), leaving the response untouched for the caller to answer.
+    /// write (absent, pending, past retention, or stored under a different contract), leaving the response untouched
+    /// for the caller to answer.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="target" /> has a blank or malformed key, or a blank method.</exception>
     /// <exception cref="InvalidOperationException">

@@ -464,15 +464,16 @@ internal sealed partial class IdempotencyMiddleware(
                 using var admissionScope = admissionAccessor.Change(admission);
                 await next(context).ConfigureAwait(false);
 
-                // Flush bytes buffered in Response.BodyWriter before restoring the original body feature, matching
-                // ASP.NET Core's end-of-request CompleteAsync flush without allocating a PipeWriter when unused.
+                // Flush and complete Response.BodyWriter before restoring the original body feature so buffered bytes
+                // reach CaptureStream and StreamPipeWriter returns rented pool segments and disposes its internal CTS.
                 if (captureBodyFeature is not null)
                 {
-                    await captureBodyFeature.FlushWriterAsync(context.RequestAborted).ConfigureAwait(false);
+                    await captureBodyFeature.CompleteWriterAsync(context.RequestAborted).ConfigureAwait(false);
                 }
             }
             catch (Exception handlerEx)
             {
+                captureBodyFeature?.AbortWriter(handlerEx);
                 _RestoreResponseBody(context, originalBodyFeature, originalBody);
                 LogHandlerThrew(request.Key, handlerEx);
                 await renewalStop.CancelAsync().ConfigureAwait(false);
@@ -577,6 +578,7 @@ internal sealed partial class IdempotencyMiddleware(
         }
         finally
         {
+            captureBodyFeature?.AbortWriter();
             captureStream.ReturnBuffer();
         }
     }
@@ -664,7 +666,7 @@ internal sealed partial class IdempotencyMiddleware(
                     // Cancel the abandoned call so it releases its connection, and observe its outcome so a late
                     // failure is not reported as an unobserved task exception.
                     await callCts.CancelAsync().ConfigureAwait(false);
-                    _ObserveFaults(renewTask);
+                    renewTask.Forget();
                     LogRenewalTimedOut(key, interval);
                     continue;
                 }
@@ -673,12 +675,16 @@ internal sealed partial class IdempotencyMiddleware(
                     // Handler finished while a renewal was in flight; cancel and observe any late fault on the
                     // abandoned task so it never surfaces as TaskScheduler.UnobservedTaskException.
                     await callCts.CancelAsync().ConfigureAwait(false);
-                    _ObserveFaults(renewTask);
+                    renewTask?.Forget();
                     return;
                 }
                 catch (Exception renewEx)
                     when (renewEx is not OperationCanceledException || !stopToken.IsCancellationRequested)
                 {
+                    // Observe renewTask in case WaitAsync timed out right as renewTask faulted before the TimeoutException
+                    // filter evaluated.
+                    renewTask?.Forget();
+
                     // The loop never decides the request's outcome: once the handler finished, a renewal that fails
                     // (even one that lost the race with the stop) is only logged, and the completion's fence settles
                     // a lease this attempt no longer holds.
@@ -843,30 +849,6 @@ internal sealed partial class IdempotencyMiddleware(
         }
     }
 
-    private static void _ObserveFaults(Task? task)
-    {
-        if (task is null)
-        {
-            return;
-        }
-
-        if (task.IsFaulted)
-        {
-            _ = task.Exception;
-            return;
-        }
-
-        if (!task.IsCompleted)
-        {
-            _ = task.ContinueWith(
-                static t => _ = t.Exception,
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default
-            );
-        }
-    }
-
     /// <summary>
     /// Tells a client refused because another attempt holds the key when that attempt's lease runs out, the earliest
     /// moment a retry can be admitted (as a takeover) instead of refused again. Omitted when the holder's lease is
@@ -922,6 +904,7 @@ internal sealed partial class IdempotencyMiddleware(
     private sealed class CaptureResponseBodyFeature(CaptureStream stream, IHttpResponseBodyFeature priorFeature)
         : IHttpResponseBodyFeature
     {
+        private static readonly InvalidOperationException _AbortedException = new("Response body capture aborted.");
         private readonly StreamResponseBodyFeature _inner = new(stream, priorFeature);
         private bool _writerAccessed;
 
@@ -949,12 +932,41 @@ internal sealed partial class IdempotencyMiddleware(
 
         public Task CompleteAsync() => _inner.CompleteAsync();
 
-        public async ValueTask FlushWriterAsync(CancellationToken cancellationToken)
+        public async ValueTask CompleteWriterAsync(CancellationToken cancellationToken)
+        {
+            if (!_writerAccessed)
+            {
+                _inner.Dispose();
+                return;
+            }
+
+            try
+            {
+                await _inner.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                await _inner.Writer.CompleteAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Discard any remaining buffered bytes while returning rented ArrayPool segments and disposing the CTS.
+                await _inner.Writer.CompleteAsync(ex).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                _inner.Dispose();
+            }
+        }
+
+        public void AbortWriter(Exception? exception = null)
         {
             if (_writerAccessed)
             {
-                await _inner.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                // Passing a non-null exception causes StreamPipeWriter to discard unflushed bytes without touching the
+                // underlying stream while returning rented ArrayPool segments and disposing its internal CTS.
+                _inner.Writer.Complete(exception ?? _AbortedException);
             }
+
+            _inner.Dispose();
         }
     }
 

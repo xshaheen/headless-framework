@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.MultiTenancy;
 using Headless.Sql;
 using Microsoft.Extensions.Options;
@@ -224,7 +225,11 @@ internal sealed class IdempotencyRequestResolver(
         var current = options.CurrentValue;
         var value = leaseDuration ?? current.DefaultLeaseDuration;
 
-        if (value < current.MinimumLeaseDuration || value > current.MaximumLeaseDuration)
+        if (
+            value < current.MinimumLeaseDuration
+            || value > current.MaximumLeaseDuration
+            || value > RetentionBatchOptions.MaxRetentionWindow
+        )
         {
             throw new ArgumentOutOfRangeException(
                 nameof(leaseDuration),
@@ -246,12 +251,26 @@ internal sealed class IdempotencyRequestResolver(
     /// Returns the retention to apply, the caller's or the configured default, truncated to whole microseconds like a
     /// lease duration.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention" /> is under one microsecond.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="retention" /> is under one microsecond or exceeds <see cref="RetentionBatchOptions.MaxRetentionWindow" />.
+    /// </exception>
     public TimeSpan Retention(TimeSpan? retention)
     {
-        // Read on every call so a default changed through options reload applies to the next admission. Checked after
-        // truncating, so a retention that would truncate to nothing is refused rather than stored already past.
-        var value = SqlPortable.Truncate(retention ?? options.CurrentValue.DefaultRetention);
+        // Read on every call so a default changed through options reload applies to the next admission. Checked before
+        // truncating so a value past the ceiling is refused rather than rounded into range, and checked after
+        // truncating so a retention that would truncate to nothing is refused rather than stored already past.
+        var raw = retention ?? options.CurrentValue.DefaultRetention;
+
+        if (raw > RetentionBatchOptions.MaxRetentionWindow)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(retention),
+                raw,
+                $"A retention must not exceed {RetentionBatchOptions.MaxRetentionWindow}."
+            );
+        }
+
+        var value = SqlPortable.Truncate(raw);
         Argument.IsPositive(value, paramName: nameof(retention));
 
         return value;

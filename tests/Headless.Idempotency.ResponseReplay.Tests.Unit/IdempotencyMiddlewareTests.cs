@@ -1633,6 +1633,96 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         IdempotencyMiddleware.HashScope(new string('x', 5000)).Should().HaveLength(64);
     }
 
+    [Fact]
+    public async Task should_discard_unflushed_body_writer_bytes_and_restore_body_when_handler_throws()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var originalBody = new MemoryStream();
+        var originalFeature = new StreamResponseBodyFeature(originalBody);
+        var context = CreateContext(idempotencyKey: "k-bodywriter-throw");
+        context.Features.Set<IHttpResponseBodyFeature>(originalFeature);
+
+        var act = () => middleware.InvokeAsync(context, ctx =>
+            {
+                var span = ctx.Response.BodyWriter.GetSpan(16);
+                "unflushed"u8.CopyTo(span);
+                ctx.Response.BodyWriter.Advance("unflushed"u8.Length);
+                throw new InvalidOperationException("handler boom");
+            });
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler boom");
+        context.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(originalFeature);
+        originalBody.Length.Should().Be(0);
+        await operations.Received(1).ReleaseAsync(Arg.Any<IdempotentAdmission>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_complete_body_writer_cleanly_after_zero_advance_and_explicit_complete_async()
+    {
+        byte[]? captured1 = null;
+        var operations1 = CreateAdmittingOperations();
+        operations1
+            .When(o =>
+                _ = o.CompleteAsync(
+                    Arg.Any<IdempotentAdmission>(),
+                    Arg.Any<ReadOnlyMemory<byte>>(),
+                    Arg.Any<string>(),
+                    Arg.Any<TimeSpan?>(),
+                    Arg.Any<CancellationToken>()
+                )
+            )
+            .Do(ci => captured1 = ci.ArgAt<ReadOnlyMemory<byte>>(1).ToArray());
+        var middleware1 = CreateMiddleware(operations: operations1);
+        var context1 = CreateContext(idempotencyKey: "k-bodywriter-zero-advance");
+        var original1 = new StreamResponseBodyFeature(new MemoryStream());
+        context1.Features.Set<IHttpResponseBodyFeature>(original1);
+
+        await middleware1.InvokeAsync(context1, ctx =>
+        {
+            _ = ctx.Response.BodyWriter.GetSpan(32);
+            ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+            return Task.CompletedTask;
+        });
+
+        captured1.Should().NotBeNull();
+        IdempotencyResponseSnapshot.Decode(captured1!).Body.IsEmpty.Should().BeTrue();
+        context1.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(original1);
+
+        byte[]? captured2 = null;
+        var operations2 = CreateAdmittingOperations();
+        operations2
+            .When(o =>
+                _ = o.CompleteAsync(
+                    Arg.Any<IdempotentAdmission>(),
+                    Arg.Any<ReadOnlyMemory<byte>>(),
+                    Arg.Any<string>(),
+                    Arg.Any<TimeSpan?>(),
+                    Arg.Any<CancellationToken>()
+                )
+            )
+            .Do(ci => captured2 = ci.ArgAt<ReadOnlyMemory<byte>>(1).ToArray());
+        var middleware2 = CreateMiddleware(operations: operations2);
+        var context2 = CreateContext(idempotencyKey: "k-bodywriter-complete");
+        var original2 = new StreamResponseBodyFeature(new MemoryStream());
+        context2.Features.Set<IHttpResponseBodyFeature>(original2);
+
+        await middleware2.InvokeAsync(context2, async ctx =>
+        {
+            var bytes = "explicit-complete"u8;
+            bytes.CopyTo(ctx.Response.BodyWriter.GetSpan(bytes.Length));
+            ctx.Response.BodyWriter.Advance(bytes.Length);
+            await ctx.Response.CompleteAsync();
+        });
+
+        captured2.Should().NotBeNull();
+        Encoding
+            .UTF8.GetString(IdempotencyResponseSnapshot.Decode(captured2!).Body.Span)
+            .Should()
+            .Be("explicit-complete");
+        context2.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(original2);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private static Task _Run(Action action)

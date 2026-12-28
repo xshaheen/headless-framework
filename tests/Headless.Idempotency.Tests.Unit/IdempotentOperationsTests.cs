@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Idempotency;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -379,6 +380,40 @@ public sealed class IdempotentOperationsTests : TestBase
 
         // then
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await context
+            .Store.DidNotReceiveWithAnyArgs()
+            .LockOrAdmitAsync(default!, default, default!, default, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_retention_exceeding_max_retention_window()
+    {
+        // given
+        var context = new IdempotencyTestContext();
+        var unit = _GivenOwnedUnit(context);
+        context
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>(), AbortToken)
+            .Returns(Inserted());
+
+        // when
+        var justOver = async () =>
+            await context.Operations.AdmitAsync(
+                Key,
+                Fingerprint,
+                retention: RetentionBatchOptions.MaxRetentionWindow + TimeSpan.FromTicks(1),
+                cancellationToken: AbortToken
+            );
+        var max = async () =>
+            await context.Operations.AdmitAsync(
+                Key,
+                Fingerprint,
+                retention: TimeSpan.MaxValue,
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await justOver.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await max.Should().ThrowAsync<ArgumentOutOfRangeException>();
         await context
             .Store.DidNotReceiveWithAnyArgs()
             .LockOrAdmitAsync(default!, default, default!, default, default, AbortToken);

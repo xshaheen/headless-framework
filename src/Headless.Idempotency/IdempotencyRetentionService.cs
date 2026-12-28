@@ -52,14 +52,15 @@ internal sealed partial class IdempotencyRetentionService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                // Read on every round, so an interval or runner delegation change through options reload applies next.
-                var current = options.CurrentValue;
-                var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
-
                 var waited = false;
 
                 try
                 {
+                    // Read inside try on every round so an invalid runtime config reload logs and backs off instead of
+                    // crashing the hosted service.
+                    var current = options.CurrentValue;
+                    var interval = current.UseRetentionRunner ? null : current.PurgeInterval;
+
                     if (interval is null || interval.Value <= TimeSpan.Zero)
                     {
                         duty?.Dispose();
@@ -75,6 +76,8 @@ internal sealed partial class IdempotencyRetentionService(
                     if (duty is null || dutyInterval != interval.Value)
                     {
                         duty?.Dispose();
+                        duty = null;
+                        dutyInterval = null;
                         duty = _dutyElection.Declare(RetentionDuty, interval.Value);
                         dutyInterval = interval.Value;
                     }

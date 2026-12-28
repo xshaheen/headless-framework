@@ -620,6 +620,27 @@ public sealed class CacheAttemptLimiterTests : TestBase
         afterEpoch.Count.Should().Be(1, "the post-epoch window is a distinct bucket from the pre-epoch window");
     }
 
+    [Fact]
+    public async Task should_surface_unavailable_when_rolling_attempt_cache_payload_is_corrupted()
+    {
+        // given - seed a rolling attempt key and overwrite its cache value with a corrupted payload
+        var rollingQuota = new AttemptQuota(3, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+        var limiter = _CreateLimiter();
+        var seeded = await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var cacheKey = seeded.RollingReset!.Value.Key;
+        await _cache.UpsertAsync(cacheKey, "corrupted-payload", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var acquireAct = async () => await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var peekAct = async () => await limiter.PeekAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+
+        // then
+        (
+            await acquireAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()
+        ).WithInnerException<FormatException>();
+        (await peekAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()).WithInnerException<FormatException>();
+    }
+
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.
     private class PrimitiveOnlyCacheProxy : System.Reflection.DispatchProxy
 #pragma warning restore CA1852
