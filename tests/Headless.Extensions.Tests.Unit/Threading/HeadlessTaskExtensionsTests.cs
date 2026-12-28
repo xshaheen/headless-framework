@@ -333,6 +333,73 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
         (await run).Should().Equal(0, 1, 2);
     }
 
+    [Fact]
+    public async Task should_return_null_for_completed_non_generic_async_tasks_when_get_result_or_default()
+    {
+        // given
+        static async Task yieldAsync() => await Task.Yield();
+        static async Task<int> yieldValueAsync()
+        {
+            await Task.Yield();
+            return 42;
+        }
+
+        Task voidAsyncTask = yieldAsync();
+        await voidAsyncTask;
+
+        Task whenAllTask = Task.WhenAll(yieldAsync(), yieldAsync());
+        await whenAllTask;
+
+        Task valueAsyncTask = yieldValueAsync();
+        await valueAsyncTask;
+
+        // when / then
+        voidAsyncTask.GetResultOrDefault().Should().BeNull();
+        whenAllTask.GetResultOrDefault().Should().BeNull();
+        Task.CompletedTask.GetResultOrDefault().Should().BeNull();
+        valueAsyncTask.GetResultOrDefault().Should().Be(42);
+    }
+
+    [Fact]
+    public async Task should_run_all_operations_and_await_started_tasks_when_fast_path_factory_throws_synchronously()
+    {
+        // given
+        var gate0 = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started2 = false;
+        var completed0 = false;
+
+        Func<Task<int>>[] operations =
+        [
+            async () =>
+            {
+                var value = await gate0.Task;
+                completed0 = true;
+                return value;
+            },
+            () => throw new InvalidOperationException("sync boom"),
+            () =>
+            {
+                started2 = true;
+                return Task.FromResult(2);
+            },
+        ];
+
+        // when - count (3) <= maxConcurrency (4) hits the unthrottled fast path
+        var run = Task.WhenAllBoundedAsync(operations, maxConcurrency: 4);
+
+        // then - operation 2 still started, and run waits for operation 0 before surfacing the synchronous failure
+        started2.Should().BeTrue();
+        run.IsCompleted.Should().BeFalse();
+
+        gate0.SetResult(0);
+        await FluentActions
+            .Awaiting(() => run)
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("sync boom");
+        completed0.Should().BeTrue();
+    }
+
     /// <summary>
     /// Runs <paramref name="abandonTask"/>, which must leave a task that failed with the given exception unreferenced,
     /// and asserts that the runtime does not report that exception as unobserved.

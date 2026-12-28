@@ -92,6 +92,48 @@ public sealed class SettingEncryptionServiceTests : TestBase
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task should_reject_empty_or_whitespace_tenant_provider_key_for_encryption_and_decryption(
+        string invalidTenantKey
+    )
+    {
+        // given
+        var sut = _CreateService(_encryptor);
+        var encrypted = await sut.EncryptAsync(
+            _Definition,
+            "s3cret",
+            SettingValueProviderNames.Tenant,
+            "tenant-1",
+            AbortToken
+        );
+        _encryptor.Contexts.Clear();
+
+        // when
+        var encrypt = async () =>
+            await sut.EncryptAsync(
+                _Definition,
+                "s3cret",
+                SettingValueProviderNames.Tenant,
+                invalidTenantKey,
+                AbortToken
+            );
+        var decrypt = async () =>
+            await sut.DecryptAsync(
+                _Definition,
+                encrypted,
+                SettingValueProviderNames.Tenant,
+                invalidTenantKey,
+                AbortToken
+            );
+
+        // then
+        await encrypt.Should().ThrowAsync<ArgumentException>().WithParameterName("providerKey");
+        await decrypt.Should().ThrowAsync<ArgumentException>().WithParameterName("providerKey");
+        _encryptor.Contexts.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     public async Task should_pass_empty_values_through_without_an_encryptor(string? value)

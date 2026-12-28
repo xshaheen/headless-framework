@@ -1639,6 +1639,11 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             CancellationToken cancellationToken = default
         ) => inner.MarkBlobsDeletedAsync(keys, cancellationToken);
 
+        public ValueTask RecordBlobDeleteFailuresAsync(
+            IReadOnlyCollection<TabularImportRunKey> keys,
+            CancellationToken cancellationToken = default
+        ) => inner.RecordBlobDeleteFailuresAsync(keys, cancellationToken);
+
         public ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
             TimeSpan retentionWindow,
             TabularRetentionCursor? afterCursor,
@@ -1651,6 +1656,204 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             TimeSpan retentionWindow,
             CancellationToken cancellationToken = default
         ) => inner.DeletePurgeableRunsAsync(keys, retentionWindow, cancellationToken);
+    }
+
+    [Fact]
+    public async Task should_clear_ambient_tenant_when_confirm_job_or_consumer_executes_host_scoped_import()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddSingleton(Substitute.For<IJobScheduler>());
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var currentTenant = sp.GetRequiredService<ICurrentTenant>();
+
+        // Stage two host-scoped imports (TenantId == "").
+        TabularImportRun jobStaged;
+        TabularImportRun outboxStaged;
+        using (currentTenant.Change(null))
+        {
+            await using var ms1 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nHOST-J,1\n"));
+            jobStaged = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "host-job.csv",
+                    Content = ms1,
+                },
+                AbortToken
+            );
+            await pipeline.PreviewAsync(jobStaged.ImportId, cancellationToken: AbortToken);
+            await pipeline.ConfirmAsync(
+                jobStaged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = jobStaged.ContentSha256,
+                    Mode = TabularConfirmMode.Job,
+                },
+                AbortToken
+            );
+
+            await using var ms2 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nHOST-O,2\n"));
+            outboxStaged = await pipeline.StageAsync(
+                new TabularImportStageRequest
+                {
+                    ImportType = "items",
+                    Format = TabularFormat.Csv,
+                    FileName = "host-outbox.csv",
+                    Content = ms2,
+                },
+                AbortToken
+            );
+            await pipeline.PreviewAsync(outboxStaged.ImportId, cancellationToken: AbortToken);
+            await pipeline.ConfirmAsync(
+                outboxStaged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = outboxStaged.ContentSha256,
+                    Mode = TabularConfirmMode.Outbox,
+                },
+                AbortToken
+            );
+        }
+
+        // Execute both adapters while an ambient tenant is active on the worker scope.
+        using (currentTenant.Change("ambient-tenant"))
+        {
+            var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
+            await job.ExecuteAsync(
+                new JobContext<TabularImportConfirmArgs>(
+                    new JobContext { FunctionName = "tabular.import-confirm" },
+                    new TabularImportConfirmArgs(string.Empty, jobStaged.ImportId)
+                ),
+                AbortToken
+            );
+            currentTenant.Id.Should().Be("ambient-tenant");
+
+            var consumer = ActivatorUtilities.CreateInstance<TabularImportConfirmConsumer>(sp);
+            await consumer.ConsumeAsync(
+                new ConsumeContext<TabularImportConfirmArgs>
+                {
+                    Message = new TabularImportConfirmArgs(string.Empty, outboxStaged.ImportId),
+                    MessageId = "msg-host-outbox",
+                    CorrelationId = null,
+                    Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
+                    Timestamp = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
+                    MessageName = TabularImportConfirmArgs.QueueName,
+                    Lane = MessageLane.Queue,
+                },
+                AbortToken
+            );
+            currentTenant.Id.Should().Be("ambient-tenant");
+        }
+
+        using (currentTenant.Change(null))
+        {
+            (await inspector.GetAsync(jobStaged.ImportId, AbortToken))!
+                .Status.Should()
+                .Be(TabularImportStatus.Completed);
+            (await inspector.GetAsync(outboxStaged.ImportId, AbortToken))!
+                .Status.Should()
+                .Be(TabularImportStatus.Completed);
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_file_name_and_culture_in_stage_before_uploading_blob()
+    {
+        var uploaded = false;
+        var blobs = Substitute.For<IBlobStorage>();
+        blobs
+            .UploadAsync(
+                Arg.Any<BlobLocation>(),
+                Arg.Any<Stream>(),
+                Arg.Any<string?>(),
+                Arg.Any<IReadOnlyDictionary<string, string>?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                uploaded = true;
+                return ValueTask.CompletedTask;
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        async Task assertStageFailsAsync<TException>(TabularImportStageRequest request)
+            where TException : Exception
+        {
+            var act = () => pipeline.StageAsync(request, AbortToken).AsTask();
+            await act.Should().ThrowAsync<TException>();
+            uploaded.Should().BeFalse();
+        }
+
+        await using var ms1 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        await assertStageFailsAsync<ArgumentOutOfRangeException>(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = new string('a', TabularImportFieldLimits.FileNameMaxLength + 1),
+                Content = ms1,
+            }
+        );
+
+        await using var ms2 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        await assertStageFailsAsync<ArgumentException>(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "bad\0name.csv",
+                Content = ms2,
+            }
+        );
+
+        await using var ms3 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        await assertStageFailsAsync<ArgumentException>(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "bad\uD800name.csv",
+                Content = ms3,
+            }
+        );
+
+        await using var ms4 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,1\n"));
+        await assertStageFailsAsync<ArgumentNullException>(
+            new TabularImportStageRequest
+            {
+                ImportType = "items",
+                Format = TabularFormat.Csv,
+                FileName = "ok.csv",
+                Culture = null!,
+                Content = ms4,
+            }
+        );
     }
 
     private sealed class MutableHostIdentityAccessor(string hostName) : IHostIdentityAccessor

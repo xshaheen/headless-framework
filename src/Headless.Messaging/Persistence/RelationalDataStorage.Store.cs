@@ -741,7 +741,7 @@ internal sealed partial class RelationalDataStorage
                                 )
                                 .ConfigureAwait(false);
                         },
-                        _timeProvider,
+                        TimeProvider.System,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -833,7 +833,7 @@ internal sealed partial class RelationalDataStorage
 
                         return (Found: true, Stored: transitioned ? transitionedRow : null, AlreadyFailed: false);
                     },
-                    _timeProvider,
+                    TimeProvider.System,
                     cancellationToken
                 )
                 .ConfigureAwait(false);

@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Storage;
 
@@ -24,6 +25,7 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
     >
 {
     private readonly ICache _cache = Substitute.For<ICache>();
+    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
 
     private IFeatureValueRecordRepository Repository => Services.GetRequiredService<IFeatureValueRecordRepository>();
 
@@ -40,6 +42,7 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
             )
             .Returns(call => call.ArgAt<IDictionary<string, FeatureValueCacheItem>>(0).Count);
 
+        services.AddSingleton<TimeProvider>(_clock);
         services.AddHeadlessFeatures(setup => setup.UseEntityFramework<FeaturesDbContext>());
         services.AddSingleton(_cache);
     }
@@ -628,6 +631,85 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
         observedUnit.IsRetryPrevented.Should().BeFalse();
         await transaction.CommitAsync(AbortToken);
         await observedUnit.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_stamp_created_at_and_updated_at_on_plain_db_context_and_preserve_created_at_on_detached_update()
+    {
+        // given
+        await using var _ = await CreateOwnerAsync();
+        var t0 = _clock.GetUtcNow();
+        var record = new FeatureValueRecord(Guid.NewGuid(), "Reports", "false", "Tenant", "t1");
+
+        // when inserting on a plain DbContext
+        await Repository.InsertAsync(record, AbortToken);
+        var inserted = await Repository.FindAsync("Reports", "Tenant", "t1", AbortToken);
+
+        // then CreatedAt is stamped and UpdatedAt is null
+        inserted.Should().NotBeNull();
+        inserted!.CreatedAt.Should().Be(t0);
+        inserted.UpdatedAt.Should().BeNull();
+
+        // when updating via a detached record whose CreatedAt is default
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        var t1 = _clock.GetUtcNow();
+        var detachedUpdate = new FeatureValueRecord(record.Id, "Reports", "true", "Tenant", "t1");
+        await Repository.UpdateAsync(detachedUpdate, AbortToken);
+        var updated = await Repository.FindAsync("Reports", "Tenant", "t1", AbortToken);
+
+        // then CreatedAt is preserved and UpdatedAt is stamped from TimeProvider
+        updated.Should().NotBeNull();
+        updated!.Value.Should().Be("true");
+        updated.CreatedAt.Should().Be(t0);
+        updated.UpdatedAt.Should().Be(t1);
+
+        // when updating through SaveIfVersionAsync with a detached record whose CreatedAt is default
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        var t2 = _clock.GetUtcNow();
+        var version = await _VersionAsync(["Reports"]);
+        var versionedDetached = new FeatureValueRecord(record.Id, "Reports", "false", "Tenant", "t1");
+        await Repository.SaveIfVersionAsync(
+            ["Reports"],
+            "Tenant",
+            "t1",
+            version,
+            [],
+            [versionedDetached],
+            [],
+            AbortToken
+        );
+        var versionedUpdated = await Repository.FindAsync("Reports", "Tenant", "t1", AbortToken);
+
+        // then SaveIfVersionAsync also preserves CreatedAt and stamps UpdatedAt
+        versionedUpdated.Should().NotBeNull();
+        versionedUpdated!.Value.Should().Be("false");
+        versionedUpdated.CreatedAt.Should().Be(t0);
+        versionedUpdated.UpdatedAt.Should().Be(t2);
+    }
+
+    [Theory]
+    [InlineData("Reports ")]
+    [InlineData("Reports\0x")]
+    public async Task should_reject_non_portable_feature_name_across_reads_and_writes(string invalidName)
+    {
+        // given
+        var badRecord = new FeatureValueRecord(Guid.NewGuid(), invalidName, "true", "Tenant", "t1");
+
+        Func<Task>[] calls =
+        [
+            async () => _ = await Repository.FindAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await Repository.FindAllAsync(invalidName, "Tenant", "t1", AbortToken),
+            async () => _ = await Repository.GetListAsync([invalidName], "Tenant", "t1", AbortToken),
+            () => Repository.InsertAsync(badRecord, AbortToken),
+            async () =>
+                _ = await Repository.SaveIfVersionAsync([invalidName], "Tenant", "t1", "v1", [], [], [], AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentException>();
+        }
     }
 
     private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, string? Value)[] values)

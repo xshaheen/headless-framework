@@ -25,6 +25,6 @@ public static class FluentValidatorPhoneNumberExtensions
         this IRuleBuilder<T, PhoneNumberRequest?> builder
     )
     {
-        return builder.SetValidator(new PhoneNumberRequestValidator()!).When(x => x is not null);
+        return builder.SetValidator(new PhoneNumberRequestValidator()!);
     }
 }

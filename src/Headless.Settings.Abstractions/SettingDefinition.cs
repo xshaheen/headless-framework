@@ -40,7 +40,7 @@ public sealed class SettingDefinition : IHasExtraProperties
         SettingScope scope = SettingScope.User
     )
     {
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DefaultValue = defaultValue;
         DisplayName = displayName ?? name;
         Description = description;
@@ -53,12 +53,12 @@ public sealed class SettingDefinition : IHasExtraProperties
     /// <summary>Unique name of the setting.</summary>
     public string Name { get; }
 
-    /// <summary>Display name of the setting. Never <see langword="null"/>.</summary>
+    /// <summary>Display name of the setting. Never <see langword="null"/>, empty, or white space.</summary>
     [field: AllowNull, MaybeNull]
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Setting description.</summary>

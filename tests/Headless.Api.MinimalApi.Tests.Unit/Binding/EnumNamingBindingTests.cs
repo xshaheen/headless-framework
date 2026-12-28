@@ -252,6 +252,76 @@ public sealed class EnumNamingBindingTests : TestBase
         (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("InActive,InActive,InActive");
     }
 
+    [Fact]
+    public async Task should_bind_compatible_flags_collection_and_scalar_sharing_a_header()
+    {
+        await using var app = await _StartAsync();
+        using var singleRequest = new HttpRequestMessage(HttpMethod.Get, "/flags-collection-and-scalar");
+        singleRequest.Headers.Add("X-Access", "can_read, can_write");
+
+        using var singleResponse = await app.GetTestClient().SendAsync(singleRequest, AbortToken);
+
+        singleResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await singleResponse.Content.ReadAsStringAsync(AbortToken)).Should().Be("CanRead|CanWrite;CanRead, CanWrite");
+
+        using var multiRequest = new HttpRequestMessage(HttpMethod.Get, "/flags-collection-and-scalar");
+        multiRequest.Headers.Add("X-Access", "can_read, can_write");
+        multiRequest.Headers.Add("X-Access", "none");
+
+        using var multiResponse = await app.GetTestClient().SendAsync(multiRequest, AbortToken);
+
+        multiResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await multiResponse.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Be("CanRead|CanWrite|None;CanRead, CanWrite");
+    }
+
+    [Fact]
+    public async Task should_throw_when_two_enums_rewrite_the_same_query_header_or_form_to_different_members()
+    {
+        await using var app = await _StartAsync();
+        var client = app.GetTestClient();
+
+        var queryConflict = () => client.GetAsync("/two-conflicting-query?value=in_active", AbortToken);
+        await queryConflict.Should().ThrowAsync<InvalidOperationException>();
+
+        var casingConflict = () => client.GetAsync("/two-casing-conflicting-route/in_active", AbortToken);
+        await casingConflict.Should().ThrowAsync<InvalidOperationException>();
+
+        var headerConflict = async () =>
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/two-conflicting-header");
+            req.Headers.Add("X-Status", "in_active");
+            return await client.SendAsync(req, AbortToken);
+        };
+        await headerConflict.Should().ThrowAsync<InvalidOperationException>();
+
+        var plainFormConflict = async () =>
+        {
+            using var form = new FormUrlEncodedContent([new("value", "in_active")]);
+            return await client.PostAsync("/two-conflicting-plain-form", form, AbortToken);
+        };
+        await plainFormConflict.Should().ThrowAsync<InvalidOperationException>();
+
+        var nestedFormConflict = async () =>
+        {
+            using var form = new FormUrlEncodedContent([new("Status", "in_active")]);
+            return await client.PostAsync("/two-conflicting-nested-form", form, AbortToken);
+        };
+        await nestedFormConflict.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_value_for_second_enum_in_nested_form()
+    {
+        await using var app = await _StartAsync();
+        using var form = new FormUrlEncodedContent([new("Status", "on-hold")]);
+
+        using var response = await app.GetTestClient().PostAsync("/two-conflicting-nested-form", form, AbortToken);
+
+        await _ShouldBeInvalidParameterAsync(response, "Status");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -517,6 +587,28 @@ public sealed class EnumNamingBindingTests : TestBase
         policyName.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Fact]
+    public async Task should_rewrite_root_level_repeated_enum_collection_in_form_binding()
+    {
+        await using var app = await _StartAsync();
+        using var form = new FormUrlEncodedContent([new("", "in_active"), new("", "active")]);
+
+        using var response = await app.GetTestClient().PostAsync("/root-enum-list-form", form, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("InActive|Active");
+    }
+
+    [Fact]
+    public async Task should_fail_when_two_enums_sharing_a_key_rewrite_the_same_token_to_different_member_names()
+    {
+        await using var app = await _StartAsync();
+
+        var act = () => app.GetTestClient().GetAsync("/two-conflicting-enums/in_active", AbortToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     private static async Task<HttpResponseMessage> _SendHeaderAsync(WebApplication app, string value)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/header");
@@ -706,6 +798,43 @@ public sealed class EnumNamingBindingTests : TestBase
             $"{value},{alias}"
         );
         app.MapGet(
+            "/two-conflicting-enums/{value}",
+            (NamedStatus value, [FromRoute(Name = "value")] NamedRenamedAlias alias) => $"{value},{alias}"
+        );
+        app.MapGet(
+            "/two-casing-conflicting-route/{value}",
+            (NamedStatus value, [FromRoute(Name = "value")] NamedLowercaseAlias alias) => $"{value},{alias}"
+        );
+        app.MapGet("/two-conflicting-query", (NamedStatus value, [FromQuery(Name = "value")] NamedRenamedAlias alias) =>
+            $"{value},{alias}"
+        );
+        app.MapGet(
+            "/two-conflicting-header",
+            (
+                [FromHeader(Name = "X-Status")] NamedStatus status,
+                [FromHeader(Name = "X-Status")] NamedRenamedAlias alias
+            ) => $"{status},{alias}"
+        );
+        app.MapPost(
+                "/two-conflicting-plain-form",
+                ([FromForm(Name = "value")] NamedStatus status, [FromForm(Name = "VALUE")] NamedRenamedAlias alias) =>
+                    $"{status},{alias}"
+            )
+            .DisableAntiforgery();
+        app.MapPost("/two-conflicting-nested-form", ([FromForm] NamedForm form, [FromForm] NamedRenamedForm other) =>
+                $"{form.Status},{other.Status}"
+            )
+            .DisableAntiforgery();
+        app.MapGet(
+            "/flags-collection-and-scalar",
+            (
+                [FromHeader(Name = "X-Access")] NamedAccess[] list,
+                [FromHeader(Name = "X-Access")] NamedAccessAlias all
+            ) => $"{string.Join('|', list)};{all}"
+        );
+        app.MapPost("/root-enum-list-form", ([FromForm] List<NamedStatus> statuses) => string.Join('|', statuses))
+            .DisableAntiforgery();
+        app.MapGet(
             "/two-enums-header",
             (
                 [FromHeader(Name = "X-Status")] NamedStatus status,
@@ -796,6 +925,20 @@ public enum NamedAlias
     Active = 1,
 }
 
+public enum NamedRenamedAlias
+{
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("in_active")]
+    Disabled = 0,
+    Active = 1,
+}
+
+public enum NamedLowercaseAlias
+{
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("in_active")]
+    Inactive = 0,
+    Active = 1,
+}
+
 public enum NamedPhase
 {
     InActive = 0,
@@ -808,6 +951,19 @@ public enum NamedAccess
     None = 0,
     CanRead = 1,
     CanWrite = 2,
+}
+
+[Flags]
+public enum NamedAccessAlias
+{
+    None = 0,
+    CanRead = 1,
+    CanWrite = 2,
+}
+
+public sealed class NamedRenamedForm
+{
+    public NamedRenamedAlias? Status { get; set; }
 }
 
 public sealed record NamedFilter(NamedStatus? Status, int Page = 1);

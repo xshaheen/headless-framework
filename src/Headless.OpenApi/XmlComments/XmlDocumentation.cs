@@ -210,17 +210,25 @@ internal static class XmlDocumentation
 
     private static string _MethodId(MethodInfo method)
     {
-        var id = new StringBuilder("M:")
-            .Append(_TypeName(_Definition(method.DeclaringType!)))
-            .Append('.')
-            .Append(method.Name);
+        var declaringDefinition = _Definition(method.DeclaringType!);
+        var openMethod =
+            method.DeclaringType!.IsGenericType && !method.DeclaringType.IsGenericTypeDefinition
+                ? (MethodInfo)declaringDefinition.GetMemberWithSameMetadataDefinitionAs(method)
+                : method;
 
-        if (method.IsGenericMethod)
+        if (openMethod.IsGenericMethod && !openMethod.IsGenericMethodDefinition)
         {
-            id.Append("``").Append(method.GetGenericArguments().Length.ToString(CultureInfo.InvariantCulture));
+            openMethod = openMethod.GetGenericMethodDefinition();
         }
 
-        var parameters = method.GetParameters();
+        var id = new StringBuilder("M:").Append(_TypeName(declaringDefinition)).Append('.').Append(openMethod.Name);
+
+        if (openMethod.IsGenericMethod)
+        {
+            id.Append("``").Append(openMethod.GetGenericArguments().Length.ToString(CultureInfo.InvariantCulture));
+        }
+
+        var parameters = openMethod.GetParameters();
 
         if (parameters.Length > 0)
         {
@@ -253,12 +261,65 @@ internal static class XmlDocumentation
             return _TypeName(type);
         }
 
-        var definition = _TypeName(type.GetGenericTypeDefinition());
-        var tick = definition.IndexOf('`', StringComparison.Ordinal);
+        // Format each nested type segment with its own generic arguments (e.g. Ns.Outer{System.Int32}.Inner{System.String}).
+        var chain = new Stack<Type>();
+        for (var current = type.GetGenericTypeDefinition(); current is not null; current = current.DeclaringType)
+        {
+            chain.Push(current);
+        }
 
-        return (tick < 0 ? definition : definition[..tick])
-            + "{"
-            + string.Join(',', type.GetGenericArguments().Select(_ParameterTypeName))
-            + "}";
+        var allArguments = type.GetGenericArguments();
+        var argIndex = 0;
+        var builder = new StringBuilder();
+        var isFirst = true;
+
+        while (chain.Count > 0)
+        {
+            var segment = chain.Pop();
+
+            if (isFirst)
+            {
+                if (!string.IsNullOrEmpty(segment.Namespace))
+                {
+                    builder.Append(segment.Namespace).Append('.');
+                }
+
+                isFirst = false;
+            }
+            else
+            {
+                builder.Append('.');
+            }
+
+            var tick = segment.Name.IndexOf('`', StringComparison.Ordinal);
+
+            if (tick < 0)
+            {
+                builder.Append(segment.Name);
+                continue;
+            }
+
+            builder.Append(segment.Name, 0, tick);
+
+            var arity = int.Parse(segment.Name.AsSpan(tick + 1), NumberStyles.None, CultureInfo.InvariantCulture);
+            if (arity > 0)
+            {
+                builder.Append('{');
+
+                for (var i = 0; i < arity; i++)
+                {
+                    if (i > 0)
+                    {
+                        builder.Append(',');
+                    }
+
+                    builder.Append(_ParameterTypeName(allArguments[argIndex++]));
+                }
+
+                builder.Append('}');
+            }
+        }
+
+        return builder.ToString();
     }
 }

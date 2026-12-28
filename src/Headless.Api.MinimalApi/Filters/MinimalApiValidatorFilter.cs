@@ -60,18 +60,20 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         // Manual scan instead of OfType().FirstOrDefault(predicate): avoids two iterator allocations
         // and a closure on every validated request. Exact-type match (not subtype) is intentional.
         TRequest? request = default;
+        var found = false;
 
         foreach (var argument in context.Arguments)
         {
             if (argument is TRequest candidate && candidate.GetType() == requestType)
             {
                 request = candidate;
+                found = true;
                 break;
             }
         }
 
         // Sending the request creates and runs its validators, so none is created for it here.
-        if (_IsSentRequest && request is not null)
+        if (_IsSentRequest && found)
         {
             return await next(context).ConfigureAwait(false);
         }
@@ -92,7 +94,7 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
             return await next(context).ConfigureAwait(false);
         }
 
-        if (request is null)
+        if (!found)
         {
             if (_IsLeftOut(context))
             {
@@ -110,7 +112,7 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         var failures = await ArgumentValidation
             .CollectFailuresAsync(
                 validatorList,
-                request,
+                request!,
                 context.HttpContext.RequestServices,
                 failures: null,
                 context.HttpContext.RequestAborted

@@ -73,10 +73,20 @@ internal static class PayloadEndpoints
 
         try
         {
-            call = source.GetPayloadAsync(new DashboardPayloadRequest { Target = target, User = user }, linked.Token);
+            // Dispatch onto the thread pool so synchronous blocking before the first await cannot bypass WaitAsync.
+            call = Task.Run(
+                () =>
+                    source.GetPayloadAsync(new DashboardPayloadRequest { Target = target, User = user }, linked.Token),
+                linked.Token
+            );
 
             // WaitAsync bounds a module that ignores its token, as the other aggregation calls do.
             raw = await call.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ModuleFanOut.ObserveLateFailure(call);
+            throw;
         }
         catch (OperationCanceledException)
             when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

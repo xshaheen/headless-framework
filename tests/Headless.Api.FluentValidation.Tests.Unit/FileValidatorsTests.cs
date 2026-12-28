@@ -515,6 +515,49 @@ public sealed class FileValidatorsTests : TestBase
         error.FormattedMessagePlaceholderValues.Should().ContainKey("ContentTypes");
     }
 
+    [Theory]
+    [InlineData("image/jpeg; charset=utf-8", true)]
+    [InlineData("IMAGE/PNG; boundary=abc", true)]
+    [InlineData("image/jpeg; invalid", false)]
+    [InlineData("text/plain; charset=utf-8", false)]
+    public void should_validate_media_type_when_content_type_header_has_parameters(string contentType, bool isValid)
+    {
+        // given
+        var validator = new FileContentUploadValidator();
+        var file = Substitute.For<IFormFile>();
+        file.ContentType.Returns(contentType);
+
+        var model = new FileUploadTestModel { UploadedFile = file };
+
+        // when
+        var result = validator.TestValidate(model);
+
+        // then
+        result.IsValid.Should().Be(isValid);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_fail_validation_when_file_content_type_is_missing(string? contentType)
+    {
+        // given
+        var validator = new FileContentUploadValidator();
+        var file = Substitute.For<IFormFile>();
+        file.ContentType.Returns(contentType!);
+
+        var model = new FileUploadTestModel { UploadedFile = file };
+
+        // when
+        var result = validator.TestValidate(model);
+
+        // then
+        var error = result.Errors.Should().ContainSingle().Subject;
+        error.ErrorCode.Should().Be("g:file_unexpected_content_type");
+        error.FormattedMessagePlaceholderValues.Should().ContainKey("ContentTypes");
+    }
+
     #endregion
 
     #region HaveSignatures Edge Cases

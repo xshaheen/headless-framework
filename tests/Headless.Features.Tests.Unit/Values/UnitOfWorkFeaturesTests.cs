@@ -241,6 +241,31 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         _feature.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_reject_null_feature_with_public_parameter_name()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkFeatures>().Returns(_feature);
+        var features = _unit.Features;
+
+        Func<Task>[] cases =
+        [
+            () => features.SetAsync<string>(null!, "true", "Tenant", "t1", AbortToken),
+            () => features.SetForTenantAsync<string>(null!, "true", "t1", AbortToken),
+            () => features.GrantToTenantAsync((Feature<bool>)null!, "t1", AbortToken),
+            () => features.RevokeFromTenantAsync((Feature<bool>)null!, "t1", AbortToken),
+            () => features.SetForEditionAsync<string>(null!, "true", "pro", AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in cases)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName("feature");
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
     private static IReadOnlyDictionary<string, string?> _One(string name, string value)
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>

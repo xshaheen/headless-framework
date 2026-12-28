@@ -2,10 +2,10 @@
 
 namespace Headless.Tabular;
 
-/// <summary>Lock-free read API over persisted tabular import runs and progress counts (for APIs and future dashboard views).</summary>
+/// <summary>Read-only inspection API over persisted tabular import runs and progress counts (for APIs and future dashboard views).</summary>
 public interface ITabularImportInspector
 {
-    /// <summary>Reads a single import run in the current tenant scope without taking a row lock.</summary>
+    /// <summary>Reads a single import run in the current tenant scope at read-committed visibility.</summary>
     ValueTask<TabularImportRun?> GetAsync(string importId, CancellationToken cancellationToken = default);
 
     /// <summary>Lists import runs in the current tenant scope, newest first.</summary>

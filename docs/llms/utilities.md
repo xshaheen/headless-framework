@@ -119,11 +119,11 @@ public sealed class UserValidator : AbstractValidator<User>
 | --- | --- |
 | National ID | `EgyptianNationalId` (with checksum) |
 | Collection | `MaximumElements`, `MinimumElements`, `UniqueElements` |
-| Geo | `Latitude`, `Longitude` |
+| Geo | `Latitude`, `Longitude` (string overloads parse decimal numbers with optional sign and dot only; no commas or whitespace) |
 | Pagination | `PageIndex`, `PageSize`, `SearchQuery` |
 | URL | `Url`, `HttpUrl`, `HttpsOnlyUrl`, `HttpsOrLoopbackHttpUrl`, `FileUrl`, `FtpUrl`, `MailtoUrl`, `CorsOrigin` |
-| Network | `Ipv4`, `Ipv6`, `IpAddress` |
-| String | `OnlyIntegers`, `OnlyDecimals`, `Slug`, `Username`, `ZipCode`, `HexColor`, `Base64`, `Trimmed`, `Culture` |
+| Network | `Ipv4` (canonical decimal dotted-quad only), `Ipv6` (bare address without brackets or port), `IpAddress` |
+| String | `OnlyIntegers`, `OnlyDecimals`, `Slug`, `Username`, `ZipCode`, `HexColor`, `Base64`, `Trimmed`, `Culture` (known non-invariant runtime cultures via `CultureHelper.IsValidCultureCode`) |
 | Localized text | `HasAnyTranslation`, `HasTranslation(culture)`, `HasRequiredCultures(cultures)`, `MinTranslationLength(min)`, `MaxTranslationLength(max)`, `AllowedCultures(cultures)`, `ValidCultures` (for `LocalizedText`; `null` passes each rule so pair with `NotNull()` when required) |
 | Date and time | `InThePast`, `InTheFuture`, `NotInThePast`, `NotInTheFuture`, `MinimumAge`, for `DateTime`, `DateTimeOffset`, `DateOnly`, and their nullable forms. "Now" comes from an injectable `TimeProvider`. |
 | Enum | `EnumName(typeof(TEnum))` |
@@ -132,7 +132,7 @@ public sealed class UserValidator : AbstractValidator<User>
 | ID | `Id` (non-empty `Guid`, positive `int` or `long`) |
 
 - The phone rules ship in [`Headless.PhoneNumbers`](#headlessphonenumbers). Their error codes (`g:invalid_phone_number`, `g:invalid_country_code`, `g:local_phone_number`, `g:invalid_mobile_number`) are in `FluentValidatorErrors`.
-- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrors.File*` and `FluentValidatorErrors.Codes.File*`). A content-type failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
+- The `IFormFile` rules (`FileNotEmpty`, `GreaterThanOrEqualTo`, `LessThanOrEqualTo`, `ContentTypes`, `HaveSignatures`) ship in `Headless.Api.FluentValidation`. Their codes and messages live here (`FluentValidatorErrors.File*` and `FluentValidatorErrors.Codes.File*`). A content-type check compares only the parsed media type case-insensitively (ignoring optional RFC 9110 parameters such as `charset=utf-8`), and a failure reports `g:file_unexpected_content_type` with the accepted types in `{ContentTypes}`. A signature failure reports `g:file_unexpected_signature`. A null file passes every file rule. The size and content-type rules implement `IFileSizeValidator` and `IFileContentTypeValidator`, which Headless.OpenApi reads to document the limits (see [api.md](api.md#headlessapifluentvalidation)).
 - Property paths in the results are camelCase.
 
 ### Report your own errors

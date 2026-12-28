@@ -2,6 +2,7 @@
 
 using System.Runtime.CompilerServices;
 using Headless;
+using Headless.Checks;
 
 namespace System;
 
@@ -53,7 +54,8 @@ public static class HeadlessDateTimeOffsetExtensions
     [SystemPure]
     public static DateTimeOffset GetEndOfDay(this DateTimeOffset dateTimeOffset, TimeSpan offset)
     {
-        return dateTimeOffset.GetStartOfDay(offset).AddDays(1).AddMilliseconds(-1);
+        // Add 23:59:59.999 directly instead of AddDays(1).AddMilliseconds(-1) so 9999-12-31 does not overflow past MaxValue.
+        return dateTimeOffset.GetStartOfDay(offset).AddTicks(TimeSpan.TicksPerDay - TimeSpan.TicksPerMillisecond);
     }
 
     /// <summary>Returns the first instant (midnight on day 1) of the month that contains <paramref name="dateTime"/> at the given UTC <paramref name="offset"/>.</summary>
@@ -180,14 +182,19 @@ public static class HeadlessDateTimeOffsetExtensions
     [SystemPure]
     public static DateTimeOffset SafeAdd(this DateTimeOffset date, TimeSpan value)
     {
-        // Compare against the bounds without computing date.Ticks + value.Ticks, which can overflow long
-        // (TimeSpan.Ticks spans the full long range) before the clamp would ever run.
-        if (value.Ticks > 0 && date.Ticks > DateTimeOffset.MaxValue.Ticks - value.Ticks)
+        // Guard TimeSpan.MinValue explicitly because -long.MinValue overflows in unchecked 64-bit arithmetic.
+        if (value == TimeSpan.MinValue)
+        {
+            return DateTimeOffset.MinValue;
+        }
+
+        // DateTimeOffset.Add requires both local Ticks and UtcTicks to remain within [MinValue.Ticks, MaxValue.Ticks].
+        if (value.Ticks > 0 && Math.Max(date.Ticks, date.UtcTicks) > DateTimeOffset.MaxValue.Ticks - value.Ticks)
         {
             return DateTimeOffset.MaxValue;
         }
 
-        if (value.Ticks < 0 && date.Ticks < DateTimeOffset.MinValue.Ticks - value.Ticks)
+        if (value.Ticks < 0 && Math.Min(date.Ticks, date.UtcTicks) < DateTimeOffset.MinValue.Ticks - value.Ticks)
         {
             return DateTimeOffset.MinValue;
         }
@@ -199,12 +206,14 @@ public static class HeadlessDateTimeOffsetExtensions
     /// Floors the given <see cref="DateTimeOffset"/> to the nearest interval of the specified <see cref="TimeSpan"/>.
     /// </summary>
     /// <param name="date">The <see cref="DateTimeOffset"/> to floor.</param>
-    /// <param name="interval">The <see cref="TimeSpan"/> interval to floor to.</param>
+    /// <param name="interval">The positive <see cref="TimeSpan"/> interval to floor to.</param>
     /// <returns>A new <see cref="DateTimeOffset"/> floored to the nearest interval of the specified <paramref name="interval"/>.</returns>
-    /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="interval"/> is zero or negative.</exception>
     [SystemPure]
     public static DateTimeOffset Floor(this DateTimeOffset date, TimeSpan interval)
     {
+        Argument.IsPositive(interval);
+
         return date.AddTicks(-(date.Ticks % interval.Ticks));
     }
 
@@ -212,12 +221,14 @@ public static class HeadlessDateTimeOffsetExtensions
     /// Ceils the given <see cref="DateTimeOffset"/> to the nearest interval of the specified <see cref="TimeSpan"/>.
     /// </summary>
     /// <param name="date">The <see cref="DateTimeOffset"/> to ceil.</param>
-    /// <param name="interval">The <see cref="TimeSpan"/> interval to ceil to.</param>
+    /// <param name="interval">The positive <see cref="TimeSpan"/> interval to ceil to.</param>
     /// <returns>A new <see cref="DateTimeOffset"/> ceiled to the nearest interval of the specified <paramref name="interval"/>.</returns>
-    /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="interval"/> is zero or negative.</exception>
     [SystemPure]
     public static DateTimeOffset Ceiling(this DateTimeOffset date, TimeSpan interval)
     {
+        Argument.IsPositive(interval);
+
         var remainder = date.Ticks % interval.Ticks;
 
         // A value already on the boundary is its own ceiling; adding a whole interval would skip a slot.

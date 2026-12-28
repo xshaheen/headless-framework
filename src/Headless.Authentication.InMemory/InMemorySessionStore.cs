@@ -70,6 +70,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     )
     {
         Argument.IsNotNull(request);
+        PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -233,7 +234,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     continue;
                 }
 
-                if (_IsSingleRowActiveLocked(s, now))
+                if (_IsChainActiveLocked(_committed, s.SessionId, now))
                 {
                     list.Add(s);
                 }
@@ -276,7 +277,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     continue;
                 }
 
-                if (!query.IncludeEnded && !_IsSingleRowActiveLocked(s, now))
+                if (!query.IncludeEnded && !_IsChainActiveLocked(_committed, s.SessionId, now))
                 {
                     continue;
                 }
@@ -380,6 +381,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     )
     {
         Argument.IsNotNull(request);
+        PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
 
         // Joined before the lock, so the unit's commit writes the rotation before it releases the session.
         var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
@@ -572,17 +574,13 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             && !_IsChainActiveLocked(rows, impersonation.ImpersonatorSessionId, now)
         )
         {
-            rows.Write(session.SessionId, current =>
-                current is { Session.IsRevoked: false }
-                    ? current with
-                    {
-                        Session = current.Session with
-                        {
-                            RevokedAt = now,
-                            RevocationReason = SessionRevocationReason.ParentSessionRevoked,
-                        },
-                    }
-                    : null
+            _RevokeWithDescendantsLocked(
+                rows,
+                session.SessionId,
+                SessionRevocationReason.ParentSessionRevoked,
+                revocationDetail: null,
+                revokedBySubjectId: null,
+                now
             );
 
             return new SessionStoreRotateResult
@@ -642,6 +640,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     current is { Session.IsRevoked: false }
                         ? current with
                         {
+                            KeyId = request.ActiveKeyId ?? current.KeyId,
                             Session = current.Session with
                             {
                                 Generation = session.Generation + 1,
@@ -788,7 +787,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     {
         if (
             rows.Find(sessionId) is not { } stored
-            || !_IsSingleRowActiveLocked(stored.Session, _timeProvider.GetUtcNow())
+            || !_IsChainActiveLocked(rows, stored.Session.SessionId, _timeProvider.GetUtcNow())
         )
         {
             return null;
@@ -818,7 +817,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     {
         var now = _timeProvider.GetUtcNow();
 
-        if (rows.Find(update.SessionId) is not { } stored || !_IsSingleRowActiveLocked(stored.Session, now))
+        if (rows.Find(update.SessionId) is not { } stored || !_IsChainActiveLocked(rows, stored.Session.SessionId, now))
         {
             return null;
         }

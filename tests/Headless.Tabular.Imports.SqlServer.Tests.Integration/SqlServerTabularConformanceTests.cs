@@ -221,4 +221,57 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
 
 [Collection<SqlServerRcsiTabularFixture>]
 public sealed class SqlServerRcsiTabularConformanceTests(SqlServerRcsiTabularFixture fixture)
-    : TabularImportConformanceTests<SqlServerRcsiTabularFixture>(fixture);
+    : TabularImportConformanceTests<SqlServerRcsiTabularFixture>(fixture)
+{
+    [Fact]
+    public async Task should_return_committed_run_from_get_async_while_another_transaction_holds_row_lock()
+    {
+        var (sp, _, _) = await CreateHostAsync();
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+        var unitOfWorkFactory = sp.GetRequiredService<Headless.UnitOfWork.IUnitOfWorkFactory>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nLOCK-1,10.00\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "locked.csv",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        var key = new TabularImportRunKey(staged.TenantId, staged.ImportId);
+
+        await using var conn = Fixture.CreateConnection();
+        await conn.OpenAsync(AbortToken);
+        await Fixture.RunOwnedAsync(
+            unitOfWorkFactory,
+            conn,
+            async unit =>
+            {
+                // Hold an exclusive row lock on the run inside an open transaction.
+                await store.TryBeginConfirmAsync(
+                    unit,
+                    key,
+                    staged.ContentSha256,
+                    TabularConfirmMode.Job,
+                    allowInvalidRows: false,
+                    AbortToken
+                );
+
+                // Single-row GetAsync must return the committed snapshot rather than skipping the locked row as NotFound.
+                var fetched = await inspector.GetAsync(staged.ImportId, AbortToken);
+                fetched.Should().NotBeNull();
+                fetched!.ImportId.Should().Be(staged.ImportId);
+                fetched.Status.Should().Be(TabularImportStatus.Previewed);
+            },
+            AbortToken
+        );
+    }
+}

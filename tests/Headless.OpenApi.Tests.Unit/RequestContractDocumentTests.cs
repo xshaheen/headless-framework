@@ -172,6 +172,62 @@ public sealed class RequestContractDocumentTests : TestBase
     }
 
     [Fact]
+    public async Task should_document_antiforgery_header_and_400_for_mvc_validate_and_auto_validate_attributes()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddHeadlessAntiforgery();
+                builder
+                    .Services.AddControllers()
+                    .ConfigureApplicationPartManager(manager =>
+                    {
+                        manager.FeatureProviders.Add(
+                            new SingleControllerFeatureProvider(typeof(AntiforgeryMvcController))
+                        );
+                        manager.FeatureProviders.Add(
+                            new SingleControllerFeatureProvider(typeof(AntiforgeryScopedMvcController))
+                        );
+                    });
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app => app.MapControllers().DisableAntiforgery(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("MVC antiforgery attributes");
+
+        // Even with DisableAntiforgery() middleware metadata, MVC [ValidateAntiForgeryToken] still runs at runtime.
+        var validated = document.Operation("/mvc/antiforgery/validated", "post");
+        validated.Parameter("X-XSRF-TOKEN")["in"]!.GetValue<string>().Should().Be("header");
+        ((string?)validated["responses"]!["400"]!["description"])
+            .Should()
+            .Contain("antiforgery token is missing or invalid");
+
+        var autoPost = document.Operation("/mvc/antiforgery/auto-post", "post");
+        autoPost.Parameter("X-XSRF-TOKEN")["in"]!.GetValue<string>().Should().Be("header");
+        ((string?)autoPost["responses"]!["400"]!["description"])
+            .Should()
+            .Contain("antiforgery token is missing or invalid");
+
+        var autoGet = document.Operation("/mvc/antiforgery/auto-get", "get");
+        autoGet["parameters"].Should().BeNull();
+        autoGet["responses"]!["400"].Should().BeNull();
+
+        var ignored = document.Operation("/mvc/antiforgery/ignored", "post");
+        ignored["parameters"].Should().BeNull();
+        ignored["responses"]!["400"].Should().BeNull();
+
+        // Action-level [ValidateAntiForgeryToken] overrides controller-level [IgnoreAntiforgeryToken].
+        var overridden = document.Operation("/mvc/antiforgery-scoped/validate-override", "post");
+        overridden.Parameter("X-XSRF-TOKEN")["in"]!.GetValue<string>().Should().Be("header");
+        ((string?)overridden["responses"]!["400"]!["description"])
+            .Should()
+            .Contain("antiforgery token is missing or invalid");
+    }
+
+    [Fact]
     public async Task should_document_the_cross_site_400_without_a_header_when_antiforgery_is_not_registered()
     {
         var document = await OpenApiTestHost.GetDocumentAsync(
@@ -294,6 +350,60 @@ public sealed class RequestContractDocumentTests : TestBase
     }
 
     [Fact]
+    public async Task should_describe_file_rules_when_a_form_endpoint_binds_multiple_from_form_parameters()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<IValidator<AvatarForm>, AvatarFormValidator>();
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app =>
+                app.MapPost("/multi-avatars", ([FromForm] AvatarForm form, [FromForm] string tag) =>
+                        TypedResults.Ok(tag)
+                    )
+                    .DisableAntiforgery()
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("multi-parameter form file rules");
+        var multipart = document.Operation("/multi-avatars", "post")["requestBody"]!["content"]![
+            "multipart/form-data"
+        ]!;
+        multipart["encoding"]!["image"]!["contentType"]!.GetValue<string>().Should().Be("image/png, image/jpeg");
+        ((string?)document.Schema("AvatarForm")["properties"]!["image"]!["description"]).Should().Contain("1048576");
+    }
+
+    [Fact]
+    public async Task should_apply_included_file_rules_to_minimal_api_from_form_models()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<IValidator<IncludedAvatarForm>, IncludedAvatarFormValidator>();
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app =>
+                app.MapPost("/included-avatars", ([FromForm] IncludedAvatarForm form) => TypedResults.Ok(form.Caption))
+                    .DisableAntiforgery()
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("included file rules on minimal api form");
+        var multipart = document.Operation("/included-avatars", "post")["requestBody"]!["content"]![
+            "multipart/form-data"
+        ]!;
+        multipart["encoding"]!["image"]!["contentType"]!.GetValue<string>().Should().Be("image/png, image/jpeg");
+        ((string?)document.Schema("IncludedAvatarForm")["properties"]!["image"]!["description"])
+            .Should()
+            .Be("Accepted content types: image/png, image/jpeg. Size: 1 to 1048576 bytes.");
+    }
+
+    [Fact]
     public async Task should_publish_an_mvc_form_as_multipart_when_a_nested_object_or_a_custom_collection_holds_the_file()
     {
         var document = await OpenApiTestHost.GetDocumentAsync(
@@ -370,6 +480,29 @@ public sealed class AvatarForm
     public string? Caption { get; set; }
 }
 
+public sealed class IncludedAvatarForm
+{
+    public IFormFile? Image { get; set; }
+
+    public string? Caption { get; set; }
+}
+
+public sealed class SharedImageFileRules : AbstractValidator<IncludedAvatarForm>
+{
+    public SharedImageFileRules()
+    {
+        RuleFor(x => x.Image).FileNotEmpty().LessThanOrEqualTo(1048576).ContentTypes(["image/png", "image/jpeg"]);
+    }
+}
+
+public sealed class IncludedAvatarFormValidator : AbstractValidator<IncludedAvatarForm>
+{
+    public IncludedAvatarFormValidator()
+    {
+        Include(new SharedImageFileRules());
+    }
+}
+
 public sealed class AvatarFormValidator : AbstractValidator<AvatarForm>
 {
     public AvatarFormValidator()
@@ -431,6 +564,40 @@ public sealed class ProfilesController : ControllerBase
 
     [HttpPost("collection")]
     public string PostCollection([FromForm] ProfileAttachmentsForm form) => form.Name ?? "";
+}
+
+[NonController]
+[ApiController]
+[Route("mvc/antiforgery")]
+public sealed class AntiforgeryMvcController : ControllerBase
+{
+    [HttpPost("validated")]
+    [ValidateAntiForgeryToken]
+    public IActionResult PostValidated() => NoContent();
+
+    [HttpPost("auto-post")]
+    [AutoValidateAntiforgeryToken]
+    public IActionResult PostAuto() => NoContent();
+
+    [HttpGet("auto-get")]
+    [AutoValidateAntiforgeryToken]
+    public IActionResult GetAuto() => Ok();
+
+    [HttpPost("ignored")]
+    [AutoValidateAntiforgeryToken]
+    [IgnoreAntiforgeryToken]
+    public IActionResult PostIgnored() => NoContent();
+}
+
+[NonController]
+[ApiController]
+[IgnoreAntiforgeryToken]
+[Route("mvc/antiforgery-scoped")]
+public sealed class AntiforgeryScopedMvcController : ControllerBase
+{
+    [HttpPost("validate-override")]
+    [ValidateAntiForgeryToken]
+    public IActionResult PostValidateOverride() => NoContent();
 }
 
 /// <summary>Adds one controller that the default provider skips, so it stays out of the other test documents.</summary>

@@ -8,18 +8,29 @@ public static class HeadlessDateTimeExtensions
 {
     /// <summary>
     /// Converts the specified <see cref="DateTime"/> to a <see cref="DateTimeOffset"/> in the given <see cref="TimeZoneInfo"/>,
-    /// considering the date and time as unspecified and applying the correct offset (including DST if applicable).
+    /// interpreting the wall-clock date and time as unspecified and applying the matching offset (including DST if applicable).
+    /// Ambiguous fall-back times use the zone's standard offset (matching <see cref="TimeZoneInfo.GetUtcOffset(DateTime)"/>).
     /// </summary>
     /// <param name="dateTime">The <see cref="DateTime"/> to convert.</param>
     /// <param name="timezone">The target <see cref="TimeZoneInfo"/>.</param>
-    /// <returns>A <see cref="DateTimeOffset"/> representing the same date and time in the specified timezone.</returns>
+    /// <returns>A <see cref="DateTimeOffset"/> representing the same wall-clock date and time in the specified timezone.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="timezone"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="dateTime"/> falls inside a daylight-saving spring-forward gap in <paramref name="timezone"/>.</exception>
     [SystemPure]
     public static DateTimeOffset AsTimezone(this DateTime dateTime, TimeZoneInfo timezone)
     {
         Argument.IsNotNull(timezone);
         var unspecifiedDateTime = DateTime.SpecifyKind(dateTime, DateTimeKind.Unspecified);
-        var offset = timezone.GetUtcOffset(unspecifiedDateTime); // Use GetUtcOffset to account for DST if applicable
+
+        if (timezone.IsInvalidTime(unspecifiedDateTime))
+        {
+            throw new ArgumentException(
+                $"The date and time '{unspecifiedDateTime:O}' does not exist in time zone '{timezone.Id}' because of a daylight-saving transition.",
+                nameof(dateTime)
+            );
+        }
+
+        var offset = timezone.GetUtcOffset(unspecifiedDateTime);
 
         return new DateTimeOffset(unspecifiedDateTime, offset);
     }
@@ -42,9 +53,8 @@ public static class HeadlessDateTimeExtensions
     /// An object that is equivalent to <paramref name="date" /> up to millisecond precision, and empty beyond milliseconds.
     /// </returns>
     /// <remarks>
-    /// Note that the end result might be in the future relative to the original <paramref name="date" />. <see cref="DateTimeOffset.Millisecond" /> represents
-    /// a rounded value for ticks—so 10 milliseconds might internally be 9.6 milliseconds. However, this information is lost after this method, and
-    /// the value would be replaced with 10 milliseconds.
+    /// Sub-millisecond ticks are floored (truncated toward the millisecond boundary), so the result is never later than
+    /// the original <paramref name="date" />.
     /// </remarks>
     [SystemPure]
     public static DateTime TruncateToMilliseconds(this DateTime date)
@@ -95,22 +105,28 @@ public static class HeadlessDateTimeExtensions
         return date.AddTicks(-(date.Ticks % TimeSpan.TicksPerHour));
     }
 
-    /// <summary>Converts the specified <see cref="DateTime"/> to Unix time in seconds. </summary>
+    /// <summary>
+    /// Converts the specified <see cref="DateTime"/> to Unix time in seconds.
+    /// <see cref="DateTimeKind.Unspecified"/> values are treated as UTC (matching <see cref="NormalizeToUtc"/>).
+    /// </summary>
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>The number of seconds that have elapsed since 1970-01-01T00:00:00Z.</returns>
     [SystemPure]
     public static long ToUnixTimeSeconds(this DateTime date)
     {
-        return new DateTimeOffset(date.ToUniversalTime()).ToUnixTimeSeconds();
+        return new DateTimeOffset(date.NormalizeToUtc()).ToUnixTimeSeconds();
     }
 
-    /// <summary>Converts the specified <see cref="DateTime"/> to Unix time in milliseconds.</summary>
+    /// <summary>
+    /// Converts the specified <see cref="DateTime"/> to Unix time in milliseconds.
+    /// <see cref="DateTimeKind.Unspecified"/> values are treated as UTC (matching <see cref="NormalizeToUtc"/>).
+    /// </summary>
     /// <param name="date">The <see cref="DateTime"/> to convert.</param>
     /// <returns>The number of milliseconds that have elapsed since 1970-01-01T00:00:00Z.</returns>
     [SystemPure]
     public static long ToUnixTimeMilliseconds(this DateTime date)
     {
-        return new DateTimeOffset(date.ToUniversalTime()).ToUnixTimeMilliseconds();
+        return new DateTimeOffset(date.NormalizeToUtc()).ToUnixTimeMilliseconds();
     }
 
     /// <summary>
@@ -126,6 +142,12 @@ public static class HeadlessDateTimeExtensions
     [SystemPure]
     public static DateTime SafeAdd(this DateTime date, TimeSpan value)
     {
+        // Guard TimeSpan.MinValue explicitly because -long.MinValue overflows in unchecked 64-bit arithmetic.
+        if (value == TimeSpan.MinValue)
+        {
+            return DateTime.MinValue;
+        }
+
         // Compare against the bounds without computing date.Ticks + value.Ticks, which can overflow long
         // (TimeSpan.Ticks spans the full long range) before the clamp would ever run.
         if (value.Ticks > 0 && date.Ticks > DateTime.MaxValue.Ticks - value.Ticks)
@@ -145,12 +167,14 @@ public static class HeadlessDateTimeExtensions
     /// Floors the given <see cref="DateTime"/> to the nearest interval of the specified <see cref="TimeSpan"/>.
     /// </summary>
     /// <param name="date">The <see cref="DateTime"/> to floor.</param>
-    /// <param name="interval">The <see cref="TimeSpan"/> interval to floor to.</param>
+    /// <param name="interval">The positive <see cref="TimeSpan"/> interval to floor to.</param>
     /// <returns>A new <see cref="DateTime"/> floored to the nearest interval of the specified <paramref name="interval"/>.</returns>
-    /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="interval"/> is zero or negative.</exception>
     [SystemPure]
     public static DateTime Floor(this DateTime date, TimeSpan interval)
     {
+        Argument.IsPositive(interval);
+
         return date.AddTicks(-(date.Ticks % interval.Ticks));
     }
 
@@ -158,12 +182,14 @@ public static class HeadlessDateTimeExtensions
     /// Ceils the given <see cref="DateTime"/> to the nearest interval of the specified <see cref="TimeSpan"/>.
     /// </summary>
     /// <param name="date">The <see cref="DateTime"/> to ceil.</param>
-    /// <param name="interval">The <see cref="TimeSpan"/> interval to ceil to.</param>
+    /// <param name="interval">The positive <see cref="TimeSpan"/> interval to ceil to.</param>
     /// <returns>A new <see cref="DateTime"/> ceiled to the nearest interval of the specified <paramref name="interval"/>.</returns>
-    /// <exception cref="DivideByZeroException">Thrown when <paramref name="interval"/> is <see cref="TimeSpan.Zero"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="interval"/> is zero or negative.</exception>
     [SystemPure]
     public static DateTime Ceiling(this DateTime date, TimeSpan interval)
     {
+        Argument.IsPositive(interval);
+
         var remainder = date.Ticks % interval.Ticks;
 
         // A value already on the boundary is its own ceiling; adding a whole interval would skip a slot.
@@ -179,13 +205,16 @@ public static class HeadlessDateTimeExtensions
         return DateOnly.FromDateTime(date);
     }
 
-    /// <summary>Converts <paramref name="date"/> to UTC and extracts the resulting date portion as a <see cref="DateOnly"/>.</summary>
-    /// <param name="date">The <see cref="DateTime"/> to convert to UTC before extracting the date.</param>
+    /// <summary>
+    /// Normalizes <paramref name="date"/> to UTC and extracts the resulting date portion as a <see cref="DateOnly"/>.
+    /// <see cref="DateTimeKind.Unspecified"/> values are treated as UTC (matching <see cref="NormalizeToUtc"/>).
+    /// </summary>
+    /// <param name="date">The <see cref="DateTime"/> to normalize to UTC before extracting the date.</param>
     /// <returns>A <see cref="DateOnly"/> for the UTC calendar date corresponding to <paramref name="date"/>.</returns>
     [SystemPure]
     public static DateOnly ToUtcDateOnly(this DateTime date)
     {
-        return DateOnly.FromDateTime(date.ToUniversalTime());
+        return DateOnly.FromDateTime(date.NormalizeToUtc());
     }
 
     /// <summary>Extracts the time-of-day portion of <paramref name="date"/> as a <see cref="TimeOnly"/>, ignoring the date.</summary>
@@ -197,13 +226,16 @@ public static class HeadlessDateTimeExtensions
         return TimeOnly.FromDateTime(date);
     }
 
-    /// <summary>Converts <paramref name="date"/> to UTC and extracts the resulting time-of-day as a <see cref="TimeOnly"/>.</summary>
-    /// <param name="date">The <see cref="DateTime"/> to convert to UTC before extracting the time-of-day.</param>
+    /// <summary>
+    /// Normalizes <paramref name="date"/> to UTC and extracts the resulting time-of-day as a <see cref="TimeOnly"/>.
+    /// <see cref="DateTimeKind.Unspecified"/> values are treated as UTC (matching <see cref="NormalizeToUtc"/>).
+    /// </summary>
+    /// <param name="date">The <see cref="DateTime"/> to normalize to UTC before extracting the time-of-day.</param>
     /// <returns>A <see cref="TimeOnly"/> for the UTC time-of-day corresponding to <paramref name="date"/>.</returns>
     [SystemPure]
     public static TimeOnly ToUtcTimeOnly(this DateTime date)
     {
-        return TimeOnly.FromDateTime(date.ToUniversalTime());
+        return TimeOnly.FromDateTime(date.NormalizeToUtc());
     }
 
     /// <summary>

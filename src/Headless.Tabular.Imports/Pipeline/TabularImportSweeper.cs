@@ -55,46 +55,72 @@ internal sealed class TabularImportSweeper(
         var expiredCount = 0;
         var deletedCount = 0;
         var failedCount = 0;
+        var failedKeys = new List<TabularImportRunKey>();
 
-        foreach (var candidate in candidates)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var candidate in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
 
-            if (candidate.NewlyExpired)
+                if (candidate.NewlyExpired)
+                {
+                    expiredCount++;
+                }
+
+                var deleted = false;
+                try
+                {
+                    using var tenantScope = currentTenant.Change(
+                        string.IsNullOrEmpty(candidate.Key.TenantId) ? null : candidate.Key.TenantId
+                    );
+
+                    await blobStorage.DeleteAsync(candidate.StagedBlob, cancellationToken).ConfigureAwait(false);
+                    deleted = true;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    failedCount++;
+                    failedKeys.Add(candidate.Key);
+                    TabularLog.FailedToDeleteStagedBlob(
+                        logger,
+                        candidate.StagedBlob.Container,
+                        candidate.StagedBlob.Path,
+                        ex
+                    );
+                }
+
+                if (deleted)
+                {
+                    await store.MarkBlobDeletedAsync(candidate.Key, cancellationToken).ConfigureAwait(false);
+                    deletedCount++;
+                }
+            }
+        }
+        catch
+        {
+            if (failedKeys.Count > 0)
             {
-                expiredCount++;
+                try
+                {
+                    await store.RecordBlobDeleteFailuresAsync(failedKeys, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    TabularLog.BackgroundSweepFailed(logger, ex);
+                }
             }
 
-            var deleted = false;
-            try
-            {
-                using var tenantScope = currentTenant.Change(
-                    string.IsNullOrEmpty(candidate.Key.TenantId) ? null : candidate.Key.TenantId
-                );
+            throw;
+        }
 
-                await blobStorage.DeleteAsync(candidate.StagedBlob, cancellationToken).ConfigureAwait(false);
-                deleted = true;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                failedCount++;
-                TabularLog.FailedToDeleteStagedBlob(
-                    logger,
-                    candidate.StagedBlob.Container,
-                    candidate.StagedBlob.Path,
-                    ex
-                );
-            }
-
-            if (deleted)
-            {
-                await store.MarkBlobDeletedAsync(candidate.Key, cancellationToken).ConfigureAwait(false);
-                deletedCount++;
-            }
+        if (failedKeys.Count > 0)
+        {
+            await store.RecordBlobDeleteFailuresAsync(failedKeys, cancellationToken).ConfigureAwait(false);
         }
 
         return new TabularImportSweepResult

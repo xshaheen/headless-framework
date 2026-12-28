@@ -271,7 +271,9 @@ internal static class CommandEndpoints
                 .ConfigureAwait(false);
         }
 
-        var answers = await _AskModuleAsync(context, module, kind, ids, commands.Length, cancellationToken)
+        // Skip querying the module when every command is already refused by permission.
+        var permittedCount = refusals.Values.Count(static refusal => refusal is null);
+        var answers = await _AskModuleAsync(context, module, kind, ids, permittedCount, cancellationToken)
             .ConfigureAwait(false);
 
         var objects = ids.Select(id => new ObjectAvailabilityResponse(

@@ -179,6 +179,8 @@ public sealed class RedisCacheReusedKeyTests(RedisCacheFixture fixture) : RedisC
             async () => await cache.SetAddAsync(valueKey, new[] { "new" }, _Expiration, AbortToken),
             async () => await cache.SetRemoveAsync(valueKey, new[] { "value" }, _Expiration, AbortToken),
             async () => await cache.IncrementAsync(valueKey, 1L, _Expiration, AbortToken),
+            async () => await cache.SetIfHigherAsync(valueKey, 1L, _Expiration, AbortToken),
+            async () => await cache.SetIfLowerAsync(valueKey, 1L, _Expiration, AbortToken),
         ];
 
         // then
@@ -190,6 +192,25 @@ public sealed class RedisCacheReusedKeyTests(RedisCacheFixture fixture) : RedisC
         (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("member");
         (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(5);
         (await cache.GetAsync<string>(valueKey, AbortToken)).Value.Should().Be("value");
+    }
+
+    [Fact]
+    public async Task should_fail_and_preserve_live_framed_number_on_set_if_higher_and_set_if_lower()
+    {
+        // given - a live framed numeric entry written via UpsertAsync
+        await FlushAsync();
+        using var cache = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(key, 10L, _Expiration, AbortToken);
+
+        // when
+        var higherAct = async () => await cache.SetIfHigherAsync(key, 5L, _Expiration, AbortToken);
+        var lowerAct = async () => await cache.SetIfLowerAsync(key, 20L, _Expiration, AbortToken);
+
+        // then - never silently overwrite the live framed entry with a smaller/larger number
+        await higherAct.Should().ThrowAsync<RedisServerException>();
+        await lowerAct.Should().ThrowAsync<RedisServerException>();
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(10L);
     }
 
     [Fact]

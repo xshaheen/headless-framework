@@ -69,7 +69,7 @@ internal sealed record CommandCallBody
         {
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object || !HasValidUtf16Strings(root))
             {
                 return (
                     null,
@@ -125,6 +125,51 @@ internal sealed record CommandCallBody
             return errors.Count == 0
                 ? (body, [])
                 : (null, [.. errors.DistinctBy(static error => error.Field, StringComparer.Ordinal)]);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that every JSON string value and property name inside <paramref name="element"/> decodes to valid
+    /// UTF-16 text, catching unpaired UTF-16 surrogates that <c>JsonDocument.Parse</c> defers until
+    /// <see cref="JsonElement.GetString"/> is called.
+    /// </summary>
+    internal static bool HasValidUtf16Strings(JsonElement element)
+    {
+        try
+        {
+            _ValidateStrings(element);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static void _ValidateStrings(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                _ = element.GetString();
+                break;
+
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    _ValidateStrings(property.Value);
+                }
+
+                break;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    _ValidateStrings(item);
+                }
+
+                break;
         }
     }
 

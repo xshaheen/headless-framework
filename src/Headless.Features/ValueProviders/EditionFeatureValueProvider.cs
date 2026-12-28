@@ -33,7 +33,7 @@ public sealed class EditionFeatureValueProvider(
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
-    private protected override bool RequiresProviderKey => true;
+    internal override bool RequiresProviderKey => true;
 
     private protected override string MissingProviderKeyMessage =>
         "No edition is active for the current scope. Pass the edition id as the provider key.";
@@ -107,15 +107,42 @@ public sealed class EditionFeatureValueProvider(
     private bool _TryResolveCurrentEdition(string? tenantId, out string? editionId)
     {
         var principal = principalAccessor?.Principal;
-        var principalDescribesTenant =
-            principal?.Identity is not null
-            && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))
-            && (
-                principal.GetTenantId() is not { } claimTenant
-                || string.Equals(claimTenant, tenantId, StringComparison.Ordinal)
-            );
+        editionId = null;
 
-        editionId = principalDescribesTenant ? principal!.GetEditionId() : null;
+        if (
+            principal is not null
+            && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))
+        )
+        {
+            string? matchedEdition = null;
+            string? unscopedEdition = null;
+            var hasConflictingTenant = false;
+
+            foreach (var identity in principal.Identities)
+            {
+                if (!identity.IsAuthenticated)
+                {
+                    continue;
+                }
+
+                var identityTenant = identity.GetTenantId();
+
+                if (identityTenant is null)
+                {
+                    unscopedEdition ??= identity.GetEditionId();
+                }
+                else if (string.Equals(identityTenant, tenantId, StringComparison.Ordinal))
+                {
+                    matchedEdition ??= identity.GetEditionId();
+                }
+                else
+                {
+                    hasConflictingTenant = true;
+                }
+            }
+
+            editionId = matchedEdition ?? (hasConflictingTenant ? null : unscopedEdition);
+        }
 
         return editionId is not null || tenantId is null || editionResolver is null;
     }

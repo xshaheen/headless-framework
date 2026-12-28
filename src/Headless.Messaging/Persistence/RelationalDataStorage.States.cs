@@ -800,7 +800,7 @@ internal sealed partial class RelationalDataStorage
                     )
                     .ConfigureAwait(false);
             },
-            _timeProvider,
+            TimeProvider.System,
             cancellationToken
         );
     }

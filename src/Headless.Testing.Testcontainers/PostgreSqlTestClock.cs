@@ -11,10 +11,10 @@ namespace Headless.Testing.Testcontainers;
 /// <see cref="ConnectionString"/> for the stores under test and register the same fake clock in the host.
 /// </summary>
 /// <remarks>
-/// Only connections using this search path resolve unqualified <c>now()</c> and <c>clock_timestamp()</c> to the
-/// test clock. Use a dedicated fixture database. The clock schema is first on the path, so qualify application
-/// tables. PostgreSQL's own timeouts, <c>CURRENT_TIMESTAMP</c> and catalog-qualified calls still use real time.
-/// Move both clocks through <see cref="AdvanceAsync"/> only.
+/// Only connections using this search path resolve unqualified <c>now()</c>, <c>clock_timestamp()</c>, and
+/// <c>statement_timestamp()</c> to the test clock. Use a dedicated fixture database. The clock schema is first on the
+/// path, so qualify application tables. PostgreSQL's own timeouts, <c>CURRENT_TIMESTAMP</c> and catalog-qualified
+/// calls still use real time. Move both clocks through <see cref="AdvanceAsync"/> only.
 /// </remarks>
 public sealed class PostgreSqlTestClock
 {
@@ -30,6 +30,8 @@ public sealed class PostgreSqlTestClock
             FROM headless_test_clock.instant
         $clock$;
         CREATE FUNCTION headless_test_clock.now() RETURNS timestamptz
+        LANGUAGE sql STABLE AS $clock$ SELECT headless_test_clock.clock_timestamp() $clock$;
+        CREATE FUNCTION headless_test_clock.statement_timestamp() RETURNS timestamptz
         LANGUAGE sql STABLE AS $clock$ SELECT headless_test_clock.clock_timestamp() $clock$;
         """;
 

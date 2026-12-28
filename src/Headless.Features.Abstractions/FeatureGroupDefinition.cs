@@ -23,7 +23,7 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     )
     {
         _storageJsonOptions = storageJsonOptions ?? JsonConstants.DefaultStorageJsonOptions;
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? Name;
         _features = [];
     }
@@ -36,7 +36,7 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>List of features in this group.</summary>

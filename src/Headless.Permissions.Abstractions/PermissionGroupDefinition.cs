@@ -16,7 +16,7 @@ public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtr
 
     internal PermissionGroupDefinition(string name, string? displayName = null)
     {
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? name;
         _permissions = [];
     }
@@ -29,7 +29,7 @@ public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtr
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>Bag of custom properties for this permission group.</summary>

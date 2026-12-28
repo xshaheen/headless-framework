@@ -55,7 +55,7 @@ public sealed class K8sDiscoveryOptionsExtensionsTests : TestBase
     [Fact]
     public void should_bind_k8s_discovery_options_from_configuration()
     {
-        // given
+        // given: do NOT pre-assign K8sClientConfig; binding must not trigger ambient kubeconfig loading
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(
                 new Dictionary<string, string?> { ["Scheme"] = "https", ["ShowOnlyExplicitVisibleNodes"] = "false" }
@@ -63,19 +63,18 @@ public sealed class K8sDiscoveryOptionsExtensionsTests : TestBase
             .Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        // The binder reads the nested client configuration, which would otherwise resolve the machine's kubeconfig.
-        services.Configure<K8sDiscoveryOptions>(options =>
-            options.K8sClientConfig = new KubernetesClientConfiguration { Host = "http://127.0.0.1:1" }
-        );
 
-        // when
+        // when: explicit K8sClientConfig is configured AFTER UseK8sDiscovery(config)
         services.AddHeadlessDashboard(dashboard => dashboard.WithHostAuthentication().UseK8sDiscovery(config));
+        var explicitConfig = new KubernetesClientConfiguration { Host = "http://127.0.0.1:1" };
+        services.Configure<K8sDiscoveryOptions>(options => options.K8sClientConfig = explicitConfig);
 
         // then
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<K8sDiscoveryOptions>();
         options.Scheme.Should().Be("https");
         options.ShowOnlyExplicitVisibleNodes.Should().BeFalse();
+        options.K8sClientConfig.Should().BeSameAs(explicitConfig);
     }
 
     [Fact]

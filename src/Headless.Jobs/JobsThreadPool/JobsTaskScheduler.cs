@@ -31,6 +31,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private static readonly TimeSpan _MaxWorkerFaultRestartDelay = TimeSpan.FromSeconds(30);
     private const int _MaxConsecutiveWorkerFaults = 5;
     private static readonly TimeSpan _ShutdownBound = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _MaxTimerInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     // Worker queues for work stealing
     private readonly WorkerQueue[] _workerQueues;
@@ -103,7 +104,15 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     )
     {
         _maxConcurrency = Argument.IsPositive(maxConcurrency);
-        _idleWorkerTimeout = idleWorkerTimeout ?? TimeSpan.FromSeconds(60);
+        var resolvedIdleWorkerTimeout = idleWorkerTimeout ?? TimeSpan.FromSeconds(60);
+        Argument.IsPositive(resolvedIdleWorkerTimeout, nameof(idleWorkerTimeout));
+        Argument.IsLessThanOrEqualTo(
+            resolvedIdleWorkerTimeout,
+            _MaxTimerInterval,
+            $"Idle worker timeout must be greater than zero and at most {_MaxTimerInterval}.",
+            nameof(idleWorkerTimeout)
+        );
+        _idleWorkerTimeout = resolvedIdleWorkerTimeout;
         _maxCapacityPerWorker = 1024; // Fixed optimal capacity
         _notifyDebounce = notifyDebounce ?? new SoftSchedulerNotifyDebounce(_ => { });
         _timeProvider = Argument.IsNotNull(timeProvider);
@@ -714,9 +723,16 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             }
 
             var remaining = _idleWorkerTimeout - _timeProvider.GetElapsedTime(lastWorkTimestamp);
-            var timeout = remaining + TimeSpan.FromMilliseconds(1);
-            timeout = timeout < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : timeout;
-            timeout = timeout > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : timeout;
+            var maxWait = TimeSpan.FromDays(1);
+            var minWait = TimeSpan.FromMilliseconds(1);
+            var timeout =
+                remaining <= TimeSpan.Zero ? minWait
+                : remaining >= maxWait ? maxWait
+                : remaining + minWait;
+            if (timeout > maxWait)
+            {
+                timeout = maxWait;
+            }
 
             using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, lifetimeToken);

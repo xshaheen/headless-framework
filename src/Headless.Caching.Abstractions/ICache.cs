@@ -197,7 +197,7 @@ public interface ICache
     /// </summary>
     /// <returns>The new value after the increment.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="amount"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// An expiration of <see cref="TimeSpan.Zero"/> evicts the key and returns <c>0</c> without incrementing. A
@@ -237,7 +237,7 @@ public interface ICache
     /// </summary>
     /// <returns>The difference <c>(new - old)</c> when updated, the stored value when the key was absent, or <c>0</c> when not updated.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="value"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// A <see cref="TimeSpan.Zero"/> expiration is treated as expire-immediately: the key is evicted and the method
@@ -287,7 +287,7 @@ public interface ICache
     /// </summary>
     /// <returns>The difference <c>(old - new)</c> when updated, the stored value when the key was absent, or <c>0</c> when not updated.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is empty or <paramref name="value"/> is not finite (<see cref="double.NaN"/> or infinity).</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiration"/> is negative.</exception>
     /// <remarks>
     /// A <see cref="TimeSpan.Zero"/> expiration is treated as expire-immediately: the key is evicted and the method
@@ -483,7 +483,7 @@ public interface ICache
     /// </summary>
     /// <param name="key">The cache key to logically expire.</param>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    /// <returns><see langword="true"/> when an entry was found and expired; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> when a live entry was found and expired; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
     ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default);

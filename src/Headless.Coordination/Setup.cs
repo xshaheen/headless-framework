@@ -24,7 +24,7 @@ public static class SetupCoordinationCore
     {
         /// <summary>
         /// Registers Headless coordination with the provider configured inside <paramref name="configure"/>.
-        /// Exactly one <c>Use*</c> call (for example <c>UsePostgreSql</c>, <c>UseRedis</c>,
+        /// Exactly one <c>Use*</c> call (for example <c>UsePostgreSql</c>, <c>UseRedis</c>, <c>UseSqlite</c>,
         /// <c>UseSqlServer</c>) must be made inside the delegate; zero or multiple providers throw
         /// <see cref="InvalidOperationException"/> at startup.
         /// </summary>
@@ -228,7 +228,7 @@ public static class SetupCoordinationCore
         {
             throw new InvalidOperationException(
                 setup.Extensions.Count == 0
-                    ? "Headless.Coordination requires exactly one provider. Call one of `UsePostgreSql`, `UseRedis`, or `UseSqlServer`."
+                    ? "Headless.Coordination requires exactly one provider. Call one of `UsePostgreSql`, `UseRedis`, `UseSqlite`, or `UseSqlServer`."
                     : "Headless.Coordination requires exactly one provider. Multiple providers were configured."
             );
         }

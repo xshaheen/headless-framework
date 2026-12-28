@@ -23,6 +23,9 @@ public sealed class CoordinationOptions
     /// </summary>
     public const int ClusterNameMaxLength = 128;
 
+    /// <summary>Gets the maximum node role length in characters, matching the relational descriptor column.</summary>
+    public const int RoleMaxLength = 200;
+
     /// <summary>Gets the default cluster name used when no explicit name is configured.</summary>
     public const string DefaultClusterName = "default";
 
@@ -47,7 +50,8 @@ public sealed class CoordinationOptions
 
     /// <summary>
     /// Gets or sets the optional role label for this node, written to the node descriptor during <see cref="INodeMembership.RegisterAsync"/>.
-    /// Roles are informational; the system does not enforce topology based on roles.
+    /// Roles are informational; the system does not enforce topology based on roles. Must not exceed
+    /// <see cref="RoleMaxLength"/> characters and must not contain NUL characters or unpaired UTF-16 surrogates.
     /// </summary>
     public string? Role { get; set; }
 

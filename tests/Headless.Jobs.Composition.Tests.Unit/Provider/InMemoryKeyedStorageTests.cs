@@ -256,6 +256,65 @@ public sealed class InMemoryKeyedStorageTests : TestBase
         (await nullCancelKey.Should().ThrowAsync<ArgumentNullException>()).Which.ParamName.Should().Be("key");
     }
 
+    [Fact]
+    public async Task cancel_keyed_time_job_stamps_cancel_requested_at_and_preserves_first_instant()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 5, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        await using var provider = services.BuildServiceProvider();
+        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
+
+        var pendingKey = new JobKey("pending-cancel");
+        var pendingJob = JobsKeyedSchedulingScenarios.Candidate();
+        var createdPending = await store.ScheduleKeyedTimeJobAsync(
+            pendingKey,
+            pendingJob,
+            cancellationToken: AbortToken
+        );
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var cancelledPending = await store.CancelKeyedTimeJobAsync(
+            new JobKeyScope(pendingJob.Function),
+            pendingKey,
+            1,
+            AbortToken
+        );
+        cancelledPending.Disposition.Should().Be(JobScheduleDisposition.Cancelled);
+        var storedPending = (await store.GetTimeJobByIdAsync(createdPending.RunId!.Value, AbortToken))!;
+        storedPending.CancelRequestedAt.Should().Be(clock.GetUtcNow());
+
+        var activeKey = new JobKey("active-cancel");
+        var activeJob = JobsKeyedSchedulingScenarios.Candidate();
+        activeJob.ScheduledAt = clock.GetUtcNow();
+        var createdActive = await store.ScheduleKeyedTimeJobAsync(activeKey, activeJob, cancellationToken: AbortToken);
+        (await store.AcquireImmediateTimeJobsAsync([createdActive.RunId!.Value], AbortToken)).Should().ContainSingle();
+
+        clock.Advance(TimeSpan.FromSeconds(15));
+        var firstCancelAt = clock.GetUtcNow();
+        var requested = await store.CancelKeyedTimeJobAsync(
+            new JobKeyScope(activeJob.Function),
+            activeKey,
+            1,
+            AbortToken
+        );
+        requested.Disposition.Should().Be(JobScheduleDisposition.CancellationRequested);
+        var storedActive = (await store.GetTimeJobByIdAsync(createdActive.RunId.Value, AbortToken))!;
+        storedActive.CancelRequestedAt.Should().Be(firstCancelAt);
+
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var repeated = await store.CancelKeyedTimeJobAsync(
+            new JobKeyScope(activeJob.Function),
+            activeKey,
+            1,
+            AbortToken
+        );
+        repeated.Disposition.Should().Be(JobScheduleDisposition.CancellationRequested);
+        (await store.GetTimeJobByIdAsync(createdActive.RunId.Value, AbortToken))!
+            .CancelRequestedAt.Should()
+            .Be(firstCancelAt, "repeating cancellation must preserve the first CancelRequestedAt instant");
+    }
+
     private static ServiceProvider _Services()
     {
         var services = new ServiceCollection();

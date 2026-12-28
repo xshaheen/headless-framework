@@ -413,12 +413,18 @@ public sealed class FeatureValueStoreTests : TestBase
         const string? providerKey = null;
         var cacheKey = FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey);
 
-        _repository.FindAsync(name, providerName, providerKey, AbortToken).Returns((FeatureValueRecord?)null);
         List<FeatureValueRecord> stored = [];
-        _repository.InsertAsync(Arg.Do<FeatureValueRecord>(stored.Add), AbortToken).Returns(Task.CompletedTask);
         _repository
             .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
-            .Returns(_ => stored);
+            .Returns(_ => [.. stored]);
+        _repository
+            .SaveAsync(
+                Arg.Do<IReadOnlyCollection<FeatureValueRecord>>(stored.AddRange),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                AbortToken
+            )
+            .Returns(Task.CompletedTask);
 
         // when
         await _sut.SetAsync(name, newValue, providerName, providerKey, AbortToken);
@@ -426,8 +432,14 @@ public sealed class FeatureValueStoreTests : TestBase
         // then
         await _repository
             .Received(1)
-            .InsertAsync(Arg.Is<FeatureValueRecord>(static r => r.Value == newValue), AbortToken);
-        await _repository.DidNotReceive().UpdateAsync(Arg.Any<FeatureValueRecord>(), Arg.Any<CancellationToken>());
+            .SaveAsync(
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(static r =>
+                    r.Count == 1 && r.Single().Value == newValue
+                ),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(static r => r.Count == 0),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(static r => r.Count == 0),
+                AbortToken
+            );
         _InsertedValues()
             .Should()
             .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { [cacheKey] = newValue });
@@ -444,7 +456,6 @@ public sealed class FeatureValueStoreTests : TestBase
         var cacheKey = FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey);
         var existing = new FeatureValueRecord(Guid.NewGuid(), name, "old-value", providerName, providerKey);
 
-        _repository.FindAsync(name, providerName, providerKey, AbortToken).Returns(existing);
         _repository
             .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
             .Returns(_ => [existing]);
@@ -453,8 +464,14 @@ public sealed class FeatureValueStoreTests : TestBase
         await _sut.SetAsync(name, newValue, providerName, providerKey, AbortToken);
 
         // then
-        await _repository.Received(1).UpdateAsync(existing, AbortToken);
-        await _repository.DidNotReceive().InsertAsync(Arg.Any<FeatureValueRecord>(), Arg.Any<CancellationToken>());
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(static r => r.Count == 0),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(r => r.Count == 1 && r.Single() == existing),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(static r => r.Count == 0),
+                AbortToken
+            );
         _InsertedValues()
             .Should()
             .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { [cacheKey] = newValue });
@@ -628,6 +645,47 @@ public sealed class FeatureValueStoreTests : TestBase
         await _sut.SetAllAsync(values, providerName, providerKey, AbortToken);
 
         // then the retry updates the row the other writer created, and the last writer's value wins
+        saves.Should().Equal((1, 0), (0, 1));
+        concurrent.Value.Should().Be("ours");
+    }
+
+    [Fact]
+    public async Task should_retry_set_async_on_concurrent_first_insert_unique_violation()
+    {
+        // given two first-time SetAsync writers race on an absent key and the competitor inserts first
+        const string providerName = "TestProvider";
+        const string providerKey = "tenant-1";
+        var concurrent = new FeatureValueRecord(Guid.NewGuid(), "A", "theirs", providerName, providerKey);
+        _repository.FindAsync("A", providerName, providerKey, AbortToken).Returns((FeatureValueRecord?)null);
+        _repository.InsertAsync(Arg.Any<FeatureValueRecord>(), AbortToken).ThrowsAsync(new FakeDbException("23505"));
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([], [concurrent], [concurrent]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        var saves = new List<(int Inserted, int Updated)>();
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                AbortToken
+            )
+            .Returns(call =>
+            {
+                saves.Add(
+                    (
+                        call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(0).Count,
+                        call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(1).Count
+                    )
+                );
+
+                return saves.Count == 1 ? Task.FromException(new FakeDbException("23505")) : Task.CompletedTask;
+            });
+
+        // when
+        await _sut.SetAsync("A", "ours", providerName, providerKey, AbortToken);
+
+        // then SetAsync retries through SaveAsync and updates the competitor's row
         saves.Should().Equal((1, 0), (0, 1));
         concurrent.Value.Should().Be("ours");
     }

@@ -11,9 +11,14 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 {
     public TimeZoneInfo TimeZoneInfo { get; } = Argument.IsNotNull(timeZoneInfo);
 
+    private const int _MaxScheduleCacheEntries = 4096;
+    private const int _MaxCadenceVerdictEntries = 4096;
+
     private readonly ConcurrentDictionary<string, CrontabSchedule> _cache = new(StringComparer.Ordinal);
+    private readonly Lock _cacheEvictionLock = new();
 
     private readonly ConcurrentDictionary<CadenceKey, bool> _cadenceVerdicts = new();
+    private readonly Lock _cadenceEvictionLock = new();
 
     // Dispatch stamps a fingerprint on every advance, so this keeps that to a lookup instead of a SHA-256 per advance.
     // Keyed by the resolved instance, which the resolver hands out once per identifier, and never invalidated: .NET
@@ -37,7 +42,27 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         // inside the factory, not on every evaluation — the scheduler's dispatch loop calls this per pending
         // instant at up to ~kHz cadence. Differently-spaced variants of one expression cache separately; they
         // parse to the same schedule, so only cache size is affected.
-        return _cache.GetOrAdd(expression, static exp => CrontabSchedule.TryParse(_Normalize(exp), _Opts)!);
+        if (_cache.TryGetValue(expression, out var cached))
+        {
+            return cached;
+        }
+
+        var parsed = CrontabSchedule.TryParse(_Normalize(expression), _Opts)!;
+
+        lock (_cacheEvictionLock)
+        {
+            if (_cache.TryGetValue(expression, out cached))
+            {
+                return cached;
+            }
+
+            if (_cache.Count >= _MaxScheduleCacheEntries)
+            {
+                _cache.Clear();
+            }
+
+            return _cache.GetOrAdd(expression, parsed);
+        }
     }
 
     public DateTimeOffset? GetNextOccurrenceOrDefault(string expression, DateTimeOffset after)
@@ -80,6 +105,17 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         }
 
         var timeZone = CronTimeZoneResolver.Resolve(timeZoneId, TimeZoneInfo);
+        return _GetNextOccurrenceOrDefault(parsed, expression, timeZone, after, cacheCadenceVerdict: true);
+    }
+
+    private DateTimeOffset? _GetNextOccurrenceOrDefault(
+        CrontabSchedule parsed,
+        string expression,
+        TimeZoneInfo timeZone,
+        DateTimeOffset after,
+        bool cacheCadenceVerdict
+    )
+    {
         var cursor = after.UtcDateTime;
         var offset = CronZoneTransition.OffsetAt(timeZone, cursor);
         var candidate = _NextAtOffset(parsed, cursor, offset);
@@ -95,7 +131,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             return _AsInstant(candidate);
         }
 
-        return _AsInstant(_NextAcrossTransitions(parsed, expression, timeZone, cursor));
+        return _AsInstant(_NextAcrossTransitions(parsed, expression, timeZone, cursor, cacheCadenceVerdict));
     }
 
     private static DateTimeOffset? _AsInstant(DateTime? utc)
@@ -110,8 +146,9 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// the expression never fires again.
     /// </summary>
     /// <remarks>
-    /// The fires come from <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/>, so a preview shows the
-    /// instants the scheduler will dispatch, across daylight-saving changes included.
+    /// Evaluates the locally parsed expression through the same transition rules as
+    /// <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/> without inserting transient draft
+    /// expressions into the schedule or cadence caches.
     /// </remarks>
     public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count)
     {
@@ -139,7 +176,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 
         var reading = CronExpressionReading.Describe(normalized);
 
-        if (!CronTimeZoneResolver.TryResolve(timeZoneId, TimeZoneInfo, out _))
+        if (!CronTimeZoneResolver.TryResolve(timeZoneId, TimeZoneInfo, out var timeZone))
         {
             return CronSchedulePreview.Invalid($"The time zone '{timeZoneId}' is not known on this host.", reading);
         }
@@ -147,7 +184,10 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         var fires = new List<DateTimeOffset>(count);
         var cursor = fromUtc;
 
-        while (fires.Count < count && GetNextOccurrenceOrDefault(normalized, cursor, timeZoneId) is { } next)
+        while (
+            fires.Count < count
+            && _GetNextOccurrenceOrDefault(parsed, normalized, timeZone, cursor, cacheCadenceVerdict: false) is { } next
+        )
         {
             fires.Add(next);
             cursor = next;
@@ -180,7 +220,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         CrontabSchedule schedule,
         string expression,
         TimeZoneInfo timeZone,
-        DateTime cursor
+        DateTime cursor,
+        bool cacheCadenceVerdict
     )
     {
         var lower = cursor;
@@ -190,7 +231,10 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 
         while (true)
         {
-            if (_NextInStretch(schedule, expression, timeZone, lower, offset, previous) is not { } next)
+            if (
+                _NextInStretch(schedule, expression, timeZone, lower, offset, previous, cacheCadenceVerdict)
+                is not { } next
+            )
             {
                 return null;
             }
@@ -218,7 +262,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         TimeZoneInfo timeZone,
         DateTime lower,
         TimeSpan offset,
-        CronZoneTransition? previous
+        CronZoneTransition? previous,
+        bool cacheCadenceVerdict
     )
     {
         var from = lower;
@@ -235,7 +280,10 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
                 shifted = removed;
             }
         }
-        else if (previous is { } overlap && !_ContinuesCadence(schedule, expression, timeZone, overlap))
+        else if (
+            previous is { } overlap
+            && !_ContinuesCadence(schedule, expression, timeZone, overlap, cacheCadenceVerdict)
+        )
         {
             // The second passes are the instants [T, T + D); a schedule whose cadence breaks there skips them.
             var secondPassEnd = overlap.InstantUtc + (overlap.OffsetBefore - overlap.OffsetAfter);
@@ -274,23 +322,48 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         CrontabSchedule schedule,
         string expression,
         TimeZoneInfo timeZone,
-        CronZoneTransition overlap
+        CronZoneTransition overlap,
+        bool cacheVerdict
     )
     {
-        return _cadenceVerdicts.GetOrAdd(
-            new CadenceKey(expression, timeZone.Id, overlap),
-            static (key, schedule) =>
-            {
-                // Measured on local wall-clock occurrences only: the neighbouring windows are never mapped to UTC, so
-                // one that crosses another transition needs no special case.
-                var repeatedStart = key.Transition.LocalAfter;
-                var length = key.Transition.OffsetBefore - key.Transition.OffsetAfter;
+        if (!cacheVerdict)
+        {
+            return _ComputeContinuesCadence(schedule, overlap);
+        }
 
-                return _SameOffsets(schedule, repeatedStart, repeatedStart - length, length)
-                    || _SameOffsets(schedule, repeatedStart, repeatedStart + length, length);
-            },
-            schedule
-        );
+        var key = new CadenceKey(expression, timeZone.Id, overlap);
+        if (_cadenceVerdicts.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var verdict = _ComputeContinuesCadence(schedule, overlap);
+
+        lock (_cadenceEvictionLock)
+        {
+            if (_cadenceVerdicts.TryGetValue(key, out cached))
+            {
+                return cached;
+            }
+
+            if (_cadenceVerdicts.Count >= _MaxCadenceVerdictEntries)
+            {
+                _cadenceVerdicts.Clear();
+            }
+
+            return _cadenceVerdicts.GetOrAdd(key, verdict);
+        }
+    }
+
+    private static bool _ComputeContinuesCadence(CrontabSchedule schedule, CronZoneTransition overlap)
+    {
+        // Measured on local wall-clock occurrences only: the neighbouring windows are never mapped to UTC, so
+        // one that crosses another transition needs no special case.
+        var repeatedStart = overlap.LocalAfter;
+        var length = overlap.OffsetBefore - overlap.OffsetAfter;
+
+        return _SameOffsets(schedule, repeatedStart, repeatedStart - length, length)
+            || _SameOffsets(schedule, repeatedStart, repeatedStart + length, length);
     }
 
     // Whether the occurrences in [first, first + length) sit at the same offsets from their window's start as those in

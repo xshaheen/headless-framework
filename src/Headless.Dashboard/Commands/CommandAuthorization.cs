@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -46,6 +47,34 @@ internal static class CommandAuthorization
     /// <exception cref="InvalidOperationException">A module or the shell names a policy the host does not register.</exception>
     public static async Task<string?> GetRefusalAsync(HttpContext context, string moduleId, DashboardCommand command)
     {
+        var services = context.RequestServices;
+        var mode = services
+            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(SetupDashboard.AuthenticationName)
+            .Mode;
+
+        AuthenticationProperties? session = null;
+        if (mode == DashboardAuthenticationMode.Host && !DashboardPeerAdmission.IsAdmitted(context, moduleId))
+        {
+            session = (
+                await DashboardHostSession
+                    .AuthenticateAsync(context, SetupDashboard.AuthenticationName)
+                    .ConfigureAwait(false)
+            ).Properties;
+        }
+
+        return await GetRefusalAsync(context, context.User, session, mode, moduleId, command).ConfigureAwait(false);
+    }
+
+    internal static async Task<string?> GetRefusalAsync(
+        HttpContext context,
+        ClaimsPrincipal user,
+        AuthenticationProperties? session,
+        DashboardAuthenticationMode? mode,
+        string moduleId,
+        DashboardCommand command
+    )
+    {
         // A peer call passed the module's peer policy instead; the node that forwarded it checked its own user.
         if (DashboardPeerAdmission.IsAdmitted(context, moduleId))
         {
@@ -54,11 +83,6 @@ internal static class CommandAuthorization
 
         var services = context.RequestServices;
         var permissions = services.GetRequiredService<DashboardPermissions>();
-        var mode = services
-            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
-            .Get(SetupDashboard.AuthenticationName)
-            .Mode;
-        var user = context.User;
         var operate = command.Permission == DashboardCommandPermission.Operate;
 
         if (mode != DashboardAuthenticationMode.Host)
@@ -72,12 +96,6 @@ internal static class CommandAuthorization
                 : NeedsView;
         }
 
-        var session = (
-            await DashboardHostSession
-                .AuthenticateAsync(context, SetupDashboard.AuthenticationName)
-                .ConfigureAwait(false)
-        ).Properties;
-
         if (!await permissions.CanAccessAsync(context, user, session, moduleId, operate: false).ConfigureAwait(false))
         {
             return NeedsView;
@@ -88,7 +106,7 @@ internal static class CommandAuthorization
             return null;
         }
 
-        if (await _MappedCapabilityAsync(services, command).ConfigureAwait(false) is { } capability)
+        if (_MappedCapability(services, command) is { } capability)
         {
             return await DashboardHostAuthorization
                 .PassesHostPolicyAsync(context, user, session, capability)
@@ -118,26 +136,79 @@ internal static class CommandAuthorization
         return _FirstValue(user, ClaimTypes.NameIdentifier) ?? _FirstValue(user, "sub") ?? "anonymous";
     }
 
+    /// <summary>
+    /// Returns a unique owner key for binding an Operation scope token to the principal that confirmed it: unique
+    /// subject claims (<see cref="ClaimTypes.NameIdentifier"/>, <c>sub</c>, or <c>oid</c>) with issuer first, else
+    /// authenticated <see cref="ClaimsIdentity.Name"/> with authentication type, else the host session's unique id,
+    /// else <c>"anonymous"</c> only when the request has no authenticated identity. Returns <see langword="null"/> for
+    /// an authenticated caller that carries neither a subject/name claim nor a dashboard session id.
+    /// </summary>
+    public static async Task<string?> GetOperationOwnerAsync(HttpContext context)
+    {
+        if (GetPrincipalOwner(context.User) is { } principalOwner)
+        {
+            return principalOwner;
+        }
+
+        var session = await DashboardHostSession
+            .AuthenticateAsync(context, SetupDashboard.AuthenticationName)
+            .ConfigureAwait(false);
+
+        return DashboardHostSession.GetSessionId(session.Properties) is { } sessionId ? $"session:{sessionId}" : null;
+    }
+
+    /// <summary>
+    /// Synchronously resolves the principal-derived Operation owner key, or <see langword="null"/> when an
+    /// authenticated principal carries no subject or name claims and must fall back to its session id.
+    /// </summary>
+    internal static string? GetPrincipalOwner(ClaimsPrincipal user)
+    {
+        if (!user.Identities.Any(static identity => identity.IsAuthenticated))
+        {
+            return "anonymous";
+        }
+
+        var subjectClaim = _FirstClaim(user, ClaimTypes.NameIdentifier)
+            ?? _FirstClaim(user, "sub")
+            ?? _FirstClaim(user, "http://schemas.microsoft.com/identity/claims/objectidentifier")
+            ?? _FirstClaim(user, "oid");
+
+        if (subjectClaim is not null)
+        {
+            return $"id:{subjectClaim.Issuer}:{subjectClaim.Type}:{subjectClaim.Value}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(user.Identity?.Name))
+        {
+            return $"name:{user.Identity.AuthenticationType}:{user.Identity.Name}";
+        }
+
+        return null;
+    }
+
     private static string? _FirstValue(ClaimsPrincipal user, string claimType)
+    {
+        return _FirstClaim(user, claimType)?.Value;
+    }
+
+    private static Claim? _FirstClaim(ClaimsPrincipal user, string claimType)
     {
         return user.FindFirst(claim =>
             string.Equals(claim.Type, claimType, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(claim.Value)
-        )?.Value;
+        );
     }
 
-    // A capability the host has not mapped to a policy falls back to the module's operate policy, so declaring one
-    // never opens a command wider than operate.
-    private static async Task<string?> _MappedCapabilityAsync(IServiceProvider services, DashboardCommand command)
+    // Check explicitly registered policies in AuthorizationOptions so a catch-all dynamic IAuthorizationPolicyProvider
+    // that synthesizes policies for arbitrary unknown names cannot hijack unmapped capabilities or bypass OperatePolicy.
+    private static string? _MappedCapability(IServiceProvider services, DashboardCommand command)
     {
         if (string.IsNullOrEmpty(command.Capability))
         {
             return null;
         }
 
-        var policies = services.GetRequiredService<IAuthorizationPolicyProvider>();
+        var options = services.GetService<IOptions<AuthorizationOptions>>()?.Value;
 
-        return await policies.GetPolicyAsync(command.Capability).ConfigureAwait(false) is null
-            ? null
-            : command.Capability;
+        return options?.GetPolicy(command.Capability) is null ? null : command.Capability;
     }
 }

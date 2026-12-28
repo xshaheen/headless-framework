@@ -4,6 +4,8 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.Domain;
+using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -24,7 +26,8 @@ namespace Headless.Features;
 internal sealed class EfFeatureValueRecordRepository<TContext>(
     IDbContextFactory<TContext> dbFactory,
     FeatureValueCache valueCache,
-    ILogger<EfFeatureValueRecordRepository<TContext>> logger
+    ILogger<EfFeatureValueRecordRepository<TContext>> logger,
+    TimeProvider? timeProvider = null
 ) : IFeatureValueRecordRepository, IFeatureValueRepositoryForStore
     where TContext : DbContext
 {
@@ -36,12 +39,16 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     private const string _Owner = "the EF Core features storage";
     private const string _Operation = "feature value";
 
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private bool WritesCache { get; init; } = true;
 
     IFeatureValueRecordRepository IFeatureValueRepositoryForStore.ForStore(ICache storeCache)
     {
         return ReferenceEquals(storeCache, valueCache.Cache)
-            ? new EfFeatureValueRecordRepository<TContext>(dbFactory, valueCache, logger) { WritesCache = false }
+            ? new EfFeatureValueRecordRepository<TContext>(dbFactory, valueCache, logger, _timeProvider)
+            {
+                WritesCache = false,
+            }
             : this;
     }
 
@@ -53,6 +60,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        FeatureValueScopeValidation.ValidateName(name);
         Argument.IsNotNull(providerName);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
@@ -79,6 +87,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        FeatureValueScopeValidation.ValidateName(name);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
         return await dbFactory
@@ -112,6 +121,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        FeatureValueScopeValidation.ValidateNames(names);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
         if (names.Count == 0)
@@ -213,6 +223,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        FeatureValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
         FeatureValueScopeValidation.ValidateInsertedScopes(inserted);
@@ -300,6 +311,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        FeatureValueScopeValidation.ValidateNames(names);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
 
         return EntityFrameworkEnlistment.RunAsync(
@@ -399,6 +411,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        FeatureValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         FeatureValueScopeValidation.ValidateScope(providerName, providerKey);
         FeatureValueScopeValidation.ValidateInsertedScopes(inserted);
@@ -446,7 +459,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     }
 
     /// <summary>Holds the scopes of the records, then writes them.</summary>
-    private static async Task<int> _WriteAsync(
+    private async Task<int> _WriteAsync(
         TContext db,
         IReadOnlyCollection<FeatureValueRecord> inserted,
         IReadOnlyCollection<FeatureValueRecord> updated,
@@ -479,7 +492,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
             )
             .ConfigureAwait(false);
         set.AddRange(inserted);
+        _StampCreatedAt(db, inserted);
         await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
+        _ApplyUpdateAudit(db, updated);
 
         return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -489,7 +504,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
     /// transaction, whatever its isolation level.
     /// </summary>
-    private static async Task<string> _SaveGroupAsync(
+    private async Task<string> _SaveGroupAsync(
         TContext db,
         HashSet<string> names,
         string providerName,
@@ -544,7 +559,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         }
 
         set.AddRange(inserted);
+        _StampCreatedAt(db, inserted);
         await db.UpdateFromStoredAsync(updated, cancellationToken).ConfigureAwait(false);
+        _ApplyUpdateAudit(db, updated);
         set.RemoveRange(deleted);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
@@ -555,6 +572,53 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
             names,
             await group.ToListAsync(cancellationToken).ConfigureAwait(false)
         );
+    }
+
+    private void _StampCreatedAt(TContext db, IReadOnlyCollection<FeatureValueRecord> inserted)
+    {
+        if (inserted.Count == 0 || db is IHeadlessDbContextRuntimeOwner)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var record in inserted)
+        {
+            if (record.CreatedAt == default)
+            {
+                db.Entry(record).Property(nameof(ICreateAudit.CreatedAt)).CurrentValue = now;
+            }
+        }
+    }
+
+    private void _ApplyUpdateAudit(TContext db, IReadOnlyCollection<FeatureValueRecord> updated)
+    {
+        if (updated.Count == 0)
+        {
+            return;
+        }
+
+        var stampUpdatedAt = db is not IHeadlessDbContextRuntimeOwner;
+        var now = stampUpdatedAt ? _timeProvider.GetUtcNow() : default;
+
+        foreach (var record in updated)
+        {
+            var entry = db.Entry(record);
+
+            // Preserve the stored CreatedAt so detached updates constructed with default CreatedAt never overwrite it.
+            var createdAt = entry.Property(nameof(ICreateAudit.CreatedAt));
+            createdAt.CurrentValue = createdAt.OriginalValue;
+            createdAt.IsModified = false;
+
+            // HeadlessDbContext stamps UpdatedAt in its audit save-entry processor; plain DbContext has none.
+            if (stampUpdatedAt)
+            {
+                var updatedAt = entry.Property(nameof(IUpdateAudit.UpdatedAt));
+                updatedAt.CurrentValue = now;
+                updatedAt.IsModified = true;
+            }
+        }
     }
 
     private void _SyncCacheAfterCommit(IUnitOfWork unitOfWork, IEnumerable<FeatureValueRecord> records)

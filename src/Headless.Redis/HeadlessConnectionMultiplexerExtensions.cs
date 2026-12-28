@@ -59,14 +59,25 @@ public static class HeadlessConnectionMultiplexerExtensions
     /// <exception cref="RedisConnectionException">No connection to the server is available.</exception>
     /// <exception cref="RedisTimeoutException">The server did not answer within the multiplexer's timeout.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was cancelled.</exception>
-    public static Task<TimeSpan> PingAsync(
+    public static async Task<TimeSpan> PingAsync(
         this IConnectionMultiplexer muxer,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(muxer);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return muxer.GetDatabase().PingAsync().WaitAsync(cancellationToken);
+        var pingTask = muxer.GetDatabase().PingAsync();
+
+        try
+        {
+            return await pingTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            pingTask.Forget();
+            throw;
+        }
     }
 
     /// <summary>
@@ -125,15 +136,33 @@ public static class HeadlessConnectionMultiplexerExtensions
 
             if (server.ServerType != ServerType.Cluster)
             {
-                await server.PingAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+                var pingTask = server.PingAsync();
+
+                try
+                {
+                    await pingTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    pingTask.Forget();
+                    throw;
+                }
 
                 continue;
             }
 
-            var clusterInfo = await server
-                .ExecuteAsync("CLUSTER", "INFO")
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            var clusterInfoTask = server.ExecuteAsync("CLUSTER", "INFO");
+            RedisResult clusterInfo;
+
+            try
+            {
+                clusterInfo = await clusterInfoTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                clusterInfoTask.Forget();
+                throw;
+            }
 
             // The endpoint stays out of the message: the failure text can reach a health report.
             if (

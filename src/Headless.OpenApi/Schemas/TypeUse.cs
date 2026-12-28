@@ -206,7 +206,12 @@ internal sealed class TypeUse
             return prefix + simple;
         }
 
-        if (!type.IsGenericType || type.IsArray)
+        if (type.IsArray)
+        {
+            return prefix + "ArrayOf" + _Name(use.Arguments[0], topLevel: false);
+        }
+
+        if (!type.IsGenericType)
         {
             return prefix + type.Name;
         }

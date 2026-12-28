@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Authentication.Internal;
 using Headless.Checks;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -35,9 +36,24 @@ internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvi
 
         var subjectId = credential.SubjectId.Trim();
 
-        if (subjectId.Length > TotpFieldLimits.SubjectIdMaxLength)
+        if (!PortableField.IsValid(subjectId, TotpFieldLimits.SubjectIdMaxLength))
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
+        }
+
+        // Enforce tenant isolation before consuming a single-use recovery code so a mismatched tenant never burns
+        // another tenant's code. Confirmed authenticator TenantId is immutable until re-enrollment replaces all codes.
+        if (context.TenantId is not null)
+        {
+            var authenticator = await _store.GetAsync(subjectId, cancellationToken).ConfigureAwait(false);
+
+            if (
+                authenticator is not { IsConfirmed: true }
+                || !string.Equals(authenticator.TenantId, context.TenantId, StringComparison.Ordinal)
+            )
+            {
+                return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
+            }
         }
 
         var hash = TotpAlgorithm.HashRecoveryCode(subjectId, credential.Code);
@@ -45,7 +61,13 @@ internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvi
             .TryConsumeRecoveryCodeAsync(subjectId, hash, cancellationToken)
             .ConfigureAwait(false);
 
-        if (consumed is null)
+        if (
+            consumed is null
+            || (
+                context.TenantId is not null
+                && !string.Equals(consumed.TenantId, context.TenantId, StringComparison.Ordinal)
+            )
+        )
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }

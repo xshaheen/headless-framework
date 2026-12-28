@@ -77,6 +77,30 @@ public sealed class PermissionDefinitionTests : TestBase
         action.Should().Throw<ArgumentNullException>();
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_empty_or_whitespace_name_and_display_name(string invalid)
+    {
+        // given
+        var group = new PermissionGroupDefinition("TestGroup");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
+
+        // when
+        var addChildBlankName = () => group.AddChild(Permission.FromRuntimeName(invalid));
+        var addChildBlankDisplayName = () => group.AddChild(Permission.FromRuntimeName("TestPermission2"), invalid);
+        var setDisplayName = () => permission.DisplayName = invalid;
+        var createBlankGroup = () => new PermissionGroupDefinition(invalid);
+        var setGroupDisplayName = () => group.DisplayName = invalid;
+
+        // then
+        addChildBlankName.Should().Throw<ArgumentException>();
+        addChildBlankDisplayName.Should().Throw<ArgumentException>();
+        setDisplayName.Should().Throw<ArgumentException>();
+        createBlankGroup.Should().Throw<ArgumentException>();
+        setGroupDisplayName.Should().Throw<ArgumentException>();
+    }
+
     [Fact]
     public void should_throw_when_display_name_setter_is_null()
     {

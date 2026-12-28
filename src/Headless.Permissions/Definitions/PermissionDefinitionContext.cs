@@ -16,7 +16,7 @@ internal sealed class PermissionDefinitionContext : IPermissionDefinitionContext
 
     public PermissionGroupDefinition AddGroup(string name, string? displayName = null)
     {
-        Argument.IsNotNull(name);
+        Argument.IsNotNullOrWhiteSpace(name);
 
         return _AddGroup(new PermissionGroupDefinition(name, displayName));
     }

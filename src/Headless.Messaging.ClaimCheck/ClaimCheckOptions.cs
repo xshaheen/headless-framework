@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using FluentValidation;
 using Headless.ConfigurationSchema;
+using Headless.Messaging.ClaimCheck.Internal;
 
 namespace Headless.Messaging.ClaimCheck;
 
@@ -53,11 +55,79 @@ public sealed class ClaimCheckOptions
 
 internal sealed class ClaimCheckOptionsValidator : AbstractValidator<ClaimCheckOptions>
 {
+    // ClusterDutyArguments caps duty names at 200 characters; the container is appended to DutyPrefix.
+    internal static readonly int MaxContainerLength = 200 - ClaimCheckCleanupService.DutyPrefix.Length;
+
+    private static readonly TimeSpan _MinCleanupInterval = TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan _MaxCleanupInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     public ClaimCheckOptionsValidator()
     {
-        RuleFor(x => x.Container).NotEmpty();
+        RuleFor(x => x.Container)
+            .NotEmpty()
+            .MaximumLength(MaxContainerLength)
+            .Must(_IsValidContainer)
+            .WithMessage(
+                "Container must be a single top-level container name without '/', '\\', surrounding white space, path traversal sequences, control characters, or unpaired surrogates."
+            );
         RuleFor(x => x.Retention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.StorageKey).Must(static key => key is null || !string.IsNullOrWhiteSpace(key));
-        RuleFor(x => x.Cleanup.Interval).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.Cleanup.Interval)
+            .InclusiveBetween(_MinCleanupInterval, _MaxCleanupInterval)
+            .WithMessage(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Cleanup interval must be between {_MinCleanupInterval.TotalMilliseconds:0} ms and {_MaxCleanupInterval.TotalMilliseconds:0} ms."
+                )
+            );
+    }
+
+    private static bool _IsValidContainer(string? container)
+    {
+        if (string.IsNullOrEmpty(container))
+        {
+            return true;
+        }
+
+        if (char.IsWhiteSpace(container[0]) || char.IsWhiteSpace(container[^1]))
+        {
+            return false;
+        }
+
+        if (
+            container.Contains('/', StringComparison.Ordinal)
+            || container.Contains('\\', StringComparison.Ordinal)
+            || string.Equals(container, ".", StringComparison.Ordinal)
+            || container.StartsWith("..", StringComparison.Ordinal)
+            || container.EndsWith("..", StringComparison.Ordinal)
+        )
+        {
+            return false;
+        }
+
+        for (var i = 0; i < container.Length; i++)
+        {
+            var c = container[i];
+            if (char.IsControl(c))
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= container.Length || !char.IsLowSurrogate(container[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

@@ -9,6 +9,7 @@ using Headless.Features.Resources;
 using Headless.MultiTenancy;
 using Headless.Security;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tests.Fakes;
 
@@ -295,6 +296,339 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             AbortToken
         );
         batch[_Feature].Value.Should().Be("25");
+    }
+
+    [Fact]
+    public async Task should_refuse_edition_writes_and_deletes_without_active_edition_and_store_nothing()
+    {
+        // given host scope with no edition claim and no resolver
+        _principalAccessor.Principal.Returns(_Principal());
+        var sut = _CreateManager(editionResolver: null);
+        var provider = new EditionFeatureValueProvider(_store, _currentTenant, _principalAccessor);
+        var unit = Substitute.For<IUnitOfWork>();
+
+        // when / then
+        var setOne = () =>
+            sut.SetAndCommitAsync(
+                _FeatureKey,
+                "99",
+                EditionFeatureValueProvider.ProviderName,
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
+        var setBatch = () =>
+            sut.SetAndCommitAsync(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [_Feature] = "99" },
+                EditionFeatureValueProvider.ProviderName,
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
+        var setDirect = () => provider.SetAsync(_definition, "99", providerKey: null, AbortToken);
+        var setAllDirect = () => provider.SetAllAsync([new(_definition, "99")], providerKey: null, AbortToken);
+        var deleteAllDirect = () => provider.DeleteAllAsync(providerKey: null, AbortToken);
+        var setEnlisted = () =>
+            provider.SetAllEnlistedAsync(unit, [new(_definition, "99")], providerKey: null, AbortToken);
+        var deleteEnlisted = () => provider.DeleteAllEnlistedAsync(unit, providerKey: null, AbortToken);
+        var setVersioned = () =>
+            provider.SetAllVersionedAsync([new(_definition, "99")], providerKey: null, "v1", AbortToken);
+        var setVersionedEnlisted = () =>
+            provider.SetAllVersionedEnlistedAsync(unit, [new(_definition, "99")], providerKey: null, "v1", AbortToken);
+
+        foreach (
+            var act in new Func<Task>[]
+            {
+                setOne,
+                setBatch,
+                setDirect,
+                setAllDirect,
+                deleteAllDirect,
+                setEnlisted,
+                deleteEnlisted,
+                setVersioned,
+                setVersionedEnlisted,
+            }
+        )
+        {
+            (await act.Should().ThrowAsync<InvalidOperationException>())
+                .Which.Message.Should()
+                .Contain("edition")
+                .And.Contain("provider key");
+        }
+
+        _store.Find(_Feature, EditionFeatureValueProvider.ProviderName, providerKey: null).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_refuse_edition_clear_without_active_edition_and_preserve_every_editions_rows()
+    {
+        // given two editions stored in a repository where FindAllAsync(name, "Edition", null) matches every edition
+        _principalAccessor.Principal.Returns(_Principal());
+        var rows = new List<FeatureValueRecord>
+        {
+            new(Guid.NewGuid(), _Feature, "50", EditionFeatureValueProvider.ProviderName, "pro"),
+            new(Guid.NewGuid(), _Feature, "10", EditionFeatureValueProvider.ProviderName, "basic"),
+        };
+        var repository = Substitute.For<IFeatureValueRecordRepository>();
+        repository
+            .FindAllAsync(_Feature, EditionFeatureValueProvider.ProviderName, Arg.Any<string?>(), AbortToken)
+            .Returns(call =>
+            {
+                var key = call.ArgAt<string?>(2);
+                return key is null
+                    ? [.. rows]
+                    : [.. rows.Where(r => string.Equals(r.ProviderKey, key, StringComparison.Ordinal))];
+            });
+        repository
+            .GetListAsync(
+                Arg.Any<HashSet<string>>(),
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                var names = call.ArgAt<HashSet<string>>(0);
+                var providerName = call.ArgAt<string>(1);
+                var key = call.ArgAt<string?>(2);
+                return
+                [
+                    .. rows.Where(r =>
+                        names.Contains(r.Name)
+                        && string.Equals(r.ProviderName, providerName, StringComparison.Ordinal)
+                        && string.Equals(r.ProviderKey, key, StringComparison.Ordinal)
+                    ),
+                ];
+            });
+        repository
+            .When(r => r.DeleteAsync(Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(), AbortToken))
+            .Do(call =>
+            {
+                var toRemove = call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(0).Select(r => r.Id).ToHashSet();
+                rows.RemoveAll(r => toRemove.Contains(r.Id));
+            });
+
+        using var cache = new InMemoryCache(TimeProvider.System, new InMemoryCacheOptions());
+        var definitions = Substitute.For<IFeatureDefinitionManager>();
+        definitions.GetFeaturesAsync(AbortToken).Returns([_definition]);
+        var store = new FeatureValueStore(
+            definitions,
+            repository,
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            NullLogger<FeatureValueStore>.Instance
+        );
+        var provider = new EditionFeatureValueProvider(store, _currentTenant, _principalAccessor);
+
+        // when
+        var act = () => provider.ClearAsync(_definition, providerKey: null, AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        rows.Should().HaveCount(2);
+        await repository.DidNotReceiveWithAnyArgs().DeleteAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_return_empty_edition_reads_without_calling_store_when_resolver_returns_null()
+    {
+        // given a tenant whose edition resolver returns null (editionless tenant)
+        _principalAccessor.Principal.Returns((ClaimsPrincipal?)null);
+        using var ambient = _currentTenant.Change("free-tenant");
+        var resolver = Substitute.For<ITenantEditionResolver>();
+        resolver.GetEditionIdAsync("free-tenant", AbortToken).Returns((string?)null);
+        var store = Substitute.For<IFeatureValueStore>();
+        var provider = new EditionFeatureValueProvider(store, _currentTenant, _principalAccessor, resolver);
+        var unit = Substitute.For<IUnitOfWork>();
+        var expectedVersion = FeatureValueVersion.Compute(
+            EditionFeatureValueProvider.ProviderName,
+            providerKey: null,
+            [_Feature],
+            []
+        );
+
+        // when
+        var single = await provider.GetOrDefaultAsync(_definition, providerKey: null, AbortToken);
+        var all = await provider.GetAllAsync([_definition], providerKey: null, AbortToken);
+        var singleEnlisted = await provider.GetOrDefaultEnlistedAsync(unit, _definition, providerKey: null, AbortToken);
+        var allEnlisted = await provider.GetAllEnlistedAsync(unit, [_definition], providerKey: null, AbortToken);
+        var versioned = await provider.GetAllVersionedAsync([_definition], providerKey: null, AbortToken);
+
+        // then
+        single.Should().BeNull();
+        all.Should().ContainSingle().Which.Should().BeEquivalentTo(new FeatureValue(_Feature, Value: null));
+        singleEnlisted.Should().BeNull();
+        allEnlisted.Should().ContainSingle().Which.Should().BeEquivalentTo(new FeatureValue(_Feature, Value: null));
+        versioned
+            .Values.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(new FeatureValue(_Feature, Value: null));
+        versioned.Version.Should().Be(expectedVersion);
+        store.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_null_edition_key_in_cached_chain_prefetch_when_no_edition_is_active()
+    {
+        // given a remote cache that somehow holds a stale (Edition, null) entry, and a tenant with no edition
+        _principalAccessor.Principal.Returns(_Principal());
+        using var ambient = _currentTenant.Change("free-tenant");
+        var cache = Substitute.For<ICache>();
+        cache.Events.Returns(CacheEvents.NoOp);
+        var tenantKey = FeatureValueCacheItem.CalculateCacheKey(
+            _Feature,
+            TenantFeatureValueProvider.ProviderName,
+            "free-tenant"
+        );
+        var nullEditionKey = FeatureValueCacheItem.CalculateCacheKey(
+            _Feature,
+            EditionFeatureValueProvider.ProviderName,
+            providerKey: null
+        );
+        cache
+            .GetAsync<FeatureValueCacheItem>(tenantKey, AbortToken)
+            .Returns(new CacheValue<FeatureValueCacheItem>(new FeatureValueCacheItem(null), hasValue: true));
+        cache
+            .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), AbortToken)
+            .Returns(
+                new Dictionary<string, CacheValue<FeatureValueCacheItem>>(StringComparer.Ordinal)
+                {
+                    [tenantKey] = new(new FeatureValueCacheItem(null), hasValue: true),
+                    [nullEditionKey] = new(new FeatureValueCacheItem("leaked"), hasValue: true),
+                }
+            );
+        var definitions = Substitute.For<IFeatureDefinitionManager>();
+        var store = new FeatureValueStore(
+            definitions,
+            Substitute.For<IFeatureValueRecordRepository>(),
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            NullLogger<FeatureValueStore>.Instance
+        );
+        var sut = _CreateManager(editionResolver: null, store, definitions);
+
+        // when
+        var single = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+        var batch = await sut.GetAllAsync([_FeatureKey], AbortToken);
+
+        // then both fall through to DefaultValue instead of serving the (Edition, null) entry
+        single.Value.Should().Be("10");
+        single.Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
+        batch[_Feature].Value.Should().Be("10");
+        batch[_Feature].Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
+    }
+
+    [Fact]
+    public async Task should_read_edition_claim_without_tenant_claim_when_no_ambient_tenant_is_active()
+    {
+        // given no ambient tenant, and a principal carrying an edition claim without a tenant claim
+        _principalAccessor.Principal.Returns(_Principal(tenantId: null, editionId: "pro"));
+        var sut = _CreateManager(editionResolver: null);
+
+        // when
+        var value = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then the edition claim applies (supports single-tenant or host-only apps with per-user editions)
+        value.Value.Should().Be("50");
+        value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+    }
+
+    [Fact]
+    public async Task should_ignore_edition_claims_on_unauthenticated_identities()
+    {
+        // given an unauthenticated identity carrying a forged edition claim and a resolver returning the tenant's real edition
+        var unauthenticated = new ClaimsPrincipal(
+            new ClaimsIdentity([
+                new Claim(UserClaimTypes.TenantId, _Tenant),
+                new Claim(UserClaimTypes.EditionId, "pro"),
+            ])
+        );
+        _principalAccessor.Principal.Returns(unauthenticated);
+        _resolver.GetEditionIdAsync(_Tenant, AbortToken).Returns("basic");
+        var sut = _CreateManager(_resolver);
+
+        // when
+        using var scope = _currentTenant.Change(_Tenant);
+        var value = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then the unauthenticated claim is ignored and the resolver supplies the real edition
+        value.Value.Should().Be("10");
+        value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+        await _resolver.Received(1).GetEditionIdAsync(_Tenant, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_ignore_unauthenticated_identity_when_principal_also_has_authenticated_identity()
+    {
+        // given a principal whose first identity is unauthenticated with "pro" and second identity is authenticated with "basic"
+        var principal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.EditionId, "pro")]),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, _Tenant), new Claim(UserClaimTypes.EditionId, "basic")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(principal);
+        var sut = _CreateManager(editionResolver: null);
+
+        // when
+        using var scope = _currentTenant.Change(_Tenant);
+        var value = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then only the authenticated identity's edition is used
+        value.Value.Should().Be("10");
+        value.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+    }
+
+    [Fact]
+    public async Task should_not_mix_tenant_and_edition_claims_across_different_authenticated_identities()
+    {
+        // given authenticated identity 1 matches current tenant (no edition) while authenticated identity 2 belongs to another tenant ("pro")
+        var crossTenantPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, _Tenant)], authenticationType: "test"),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, "tenant-other"), new Claim(UserClaimTypes.EditionId, "pro")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(crossTenantPrincipal);
+        _resolver.GetEditionIdAsync(_Tenant, AbortToken).Returns("basic");
+        var sut = _CreateManager(_resolver);
+
+        using var scope = _currentTenant.Change(_Tenant);
+        var crossTenantResult = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then tenant-other's "pro" edition is never leaked to _Tenant; the resolver supplies _Tenant's real edition
+        crossTenantResult.Value.Should().Be("10");
+        await _resolver.Received(1).GetEditionIdAsync(_Tenant, AbortToken);
+
+        // given identity 1 belongs to another tenant while identity 2 matches _Tenant with "pro"
+        var secondMatchesPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, "tenant-other")], authenticationType: "test"),
+            new ClaimsIdentity(
+                [new Claim(UserClaimTypes.TenantId, _Tenant), new Claim(UserClaimTypes.EditionId, "pro")],
+                authenticationType: "test"
+            ),
+        ]);
+        _principalAccessor.Principal.Returns(secondMatchesPrincipal);
+        var noResolverSut = _CreateManager(editionResolver: null);
+        var secondMatchResult = await noResolverSut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then identity 2's matching edition is used
+        secondMatchResult.Value.Should().Be("50");
+        secondMatchResult.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
+
+        // given identity 1 matches _Tenant (no edition) and identity 2 is an unscoped enrichment identity carrying "pro"
+        var enrichedPrincipal = new ClaimsPrincipal([
+            new ClaimsIdentity([new Claim(UserClaimTypes.TenantId, _Tenant)], authenticationType: "test"),
+            new ClaimsIdentity([new Claim(UserClaimTypes.EditionId, "pro")], authenticationType: "enrichment"),
+        ]);
+        _principalAccessor.Principal.Returns(enrichedPrincipal);
+        var enrichedResult = await noResolverSut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
+
+        // then the unscoped authenticated enrichment identity supplies the edition when no tenant conflicts
+        enrichedResult.Value.Should().Be("50");
+        enrichedResult.Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
     }
 
     private FeatureManager _CreateManager(

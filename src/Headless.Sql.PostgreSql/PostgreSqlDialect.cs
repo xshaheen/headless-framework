@@ -173,6 +173,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
         IReadOnlyCollection<T> values
     )
     {
+        Argument.IsNotNull(values);
         _EnsureListable(elementType);
         Array array = values is IReadOnlyCollection<DateTimeOffset> instants
             ? instants.Select(static i => i.ToUniversalTime()).ToArray()
@@ -252,6 +253,8 @@ public sealed class PostgreSqlDialect : ISqlDialect
 
         // SET expressions read the row as it was, and the UPDATE's WHERE is the fence: the check and the write are
         // one decision on one clock value.
+        var returning = statement.Returning.Count == 0 ? "1" : string.Join(", ", statement.Returning);
+
         return $"""
             {_Clock},
             changed AS (
@@ -259,7 +262,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
                 SET {_Clocked(statement.Set)}
                 FROM clock
                 WHERE {_Key(statement.Key, alias: null)} AND ({fence})
-                RETURNING {string.Join(", ", statement.Returning)}
+                RETURNING {returning}
             )
             SELECT EXISTS (SELECT 1 FROM changed){_Prefixed(statement.Returning, "changed")}
             FROM clock
@@ -271,6 +274,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
     {
         var columns = statement.Key.Select(static k => k.Column).Concat(statement.Columns);
         var values = statement.Key.Select(static k => "@" + k.Parameter).Concat(statement.Values.Select(_Clocked));
+        var returning = statement.Returning.Count == 0 ? "1" : string.Join(", ", statement.Returning);
 
         // No key-range lock exists for an absent row, so a concurrent insert of the same key waits for the other
         // transaction and then inserts nothing, instead of raising a duplicate-key error.
@@ -283,7 +287,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
                 ON CONFLICT ({string.Join(", ", statement.Key.Select(static k => k.Column))}){_Where(
                 statement.KeyPredicate
             )} DO NOTHING
-                RETURNING {string.Join(", ", statement.Returning)}
+                RETURNING {returning}
             )
             SELECT EXISTS (SELECT 1 FROM inserted){_Prefixed(statement.Returning, "inserted")}
             FROM clock
@@ -526,6 +530,14 @@ public sealed class PostgreSqlDialect : ISqlDialect
         Action<SqlColumnType> ensureListable
     )
     {
+        Argument.IsNotNull(elementTypes);
+        Argument.IsNotNull(rows);
+
+        if (elementTypes.Count < 2)
+        {
+            throw new ArgumentException("A tuple list needs at least two element types.", nameof(elementTypes));
+        }
+
         foreach (var type in elementTypes)
         {
             ensureListable(type);
@@ -533,7 +545,7 @@ public sealed class PostgreSqlDialect : ISqlDialect
 
         foreach (var row in rows)
         {
-            if (row.Count != elementTypes.Count || row.Any(static value => value is null))
+            if (row is null || row.Count != elementTypes.Count || row.Any(static value => value is null))
             {
                 throw new ArgumentException("Every tuple row needs one non-null value per element type.", nameof(rows));
             }

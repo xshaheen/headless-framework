@@ -52,22 +52,42 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectPermissions);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             var record = new PermissionDefinitionRecord(
                 reader.GetGuid(0),
                 reader.GetString(1),
                 reader.GetString(2),
-                await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(3, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(3),
                 reader.GetString(4),
                 reader.GetBoolean(5),
-                await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(6),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(6, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(6),
                 reader.GetBoolean(7),
-                await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(8)
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(8, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(8)
             );
 
             _CopyExtraProperties(reader.GetString(9), record.ExtraProperties);
@@ -83,11 +103,19 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         var result = new List<PermissionGroupDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _selectGroups);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             var record = new PermissionGroupDefinitionRecord(
                 reader.GetGuid(0),
@@ -112,8 +140,12 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         foreach (var record in newGroups)
         {
@@ -167,7 +199,9 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         _dialect.AddParameter(command, "Name", _Written, record.Name);
         _dialect.AddParameter(command, "DisplayName", _Written, record.DisplayName);
         _AddExtraProperties(command, record.ExtraProperties);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _WritePermissionAsync(
@@ -189,7 +223,9 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
         _dialect.AddParameter(command, "IsSecurityCritical", SqlColumnType.Boolean, record.IsSecurityCritical);
         _dialect.AddParameter(command, "DependsOn", _Written, record.DependsOn);
         _AddExtraProperties(command, record.ExtraProperties);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _DeleteAsync(
@@ -202,7 +238,9 @@ internal sealed class RelationalPermissionDefinitionRecordRepository(
     {
         await using var command = _CreateCommand(connection, transaction, sql);
         _dialect.AddParameter(command, "Id", SqlColumnType.Guid, id);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private void _AddExtraProperties(DbCommand command, ExtraProperties extraProperties)

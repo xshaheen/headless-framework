@@ -29,6 +29,6 @@ public static class FluentValidatorPageMetadataExtensions
         this IRuleBuilder<T, PageMetadataRequest?> builder
     )
     {
-        return builder.SetValidator(new PageMetadataRequestValidator()!).When(x => x is not null);
+        return builder.SetValidator(new PageMetadataRequestValidator()!);
     }
 }

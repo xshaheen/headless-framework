@@ -76,4 +76,37 @@ public sealed class OpenApiSchemaComponentsTests : TestBase
         alternatives![0].Type.Should().Be(JsonSchemaType.Null);
         _ReferenceId(alternatives[1]).Should().Be("Address");
     }
+
+    [Fact]
+    public void should_transfer_ref_metadata_onto_schema_reference_and_strip_property_metadata_from_component()
+    {
+        var document = new OpenApiDocument();
+        var error = _Named("ErrorDescriptor");
+        error.Metadata![OpenApiSchemaNullability.NullablePropertyKey] = true;
+        error.Metadata["x-ref-description"] = "The error detail for this response.";
+        error.Metadata["x-ref-example"] = System.Text.Json.Nodes.JsonValue.Create("example-value")!;
+        error.Metadata["x-ref-default"] = System.Text.Json.Nodes.JsonValue.Create("default-value")!;
+        error.Metadata["x-ref-deprecated"] = true;
+        var inline = new OpenApiSchema
+        {
+            Properties = new Dictionary<string, IOpenApiSchema>(StringComparer.Ordinal) { ["error"] = error },
+        };
+
+        OpenApiSchemaComponents.Resolve(document, inline);
+
+        var alternatives = inline.Properties["error"].OneOf;
+        alternatives.Should().HaveCount(2);
+        var reference = alternatives![1].Should().BeOfType<OpenApiSchemaReference>().Subject;
+        reference.Reference.Description.Should().Be("The error detail for this response.");
+        reference.Reference.Examples.Should().ContainSingle().Which.GetValue<string>().Should().Be("example-value");
+        reference.Reference.Default!.GetValue<string>().Should().Be("default-value");
+        reference.Reference.Deprecated.Should().BeTrue();
+
+        var component = document.Components!.Schemas!["ErrorDescriptor"].Should().BeOfType<OpenApiSchema>().Subject;
+        component.Metadata.Should().NotContainKey(OpenApiSchemaNullability.NullablePropertyKey);
+        component.Metadata.Should().NotContainKey("x-ref-description");
+        component.Metadata.Should().NotContainKey("x-ref-example");
+        component.Metadata.Should().NotContainKey("x-ref-default");
+        component.Metadata.Should().NotContainKey("x-ref-deprecated");
+    }
 }

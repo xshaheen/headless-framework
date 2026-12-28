@@ -9,6 +9,7 @@ using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests.Setup;
 
@@ -109,6 +110,49 @@ public sealed class FeatureRegistrationTests : TestBase
         {
             await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage(failure);
         }
+    }
+
+    [Fact]
+    public void should_register_features_core_when_a_custom_feature_manager_is_registered_first()
+    {
+        // given
+        var customManager = Substitute.For<IFeatureManager>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContextFactory<RegistrationTestDbContext>();
+        services.AddSingleton(Substitute.For<ICache>());
+        services.AddSingleton(Substitute.For<Headless.DistributedLocks.IDistributedLock>());
+        services.AddSingleton(Substitute.For<Headless.IGuidGenerator>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(customManager);
+
+        // when
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        using var provider = services.BuildServiceProvider();
+
+        // then
+        provider.GetRequiredService<IFeatureManager>().Should().BeSameAs(customManager);
+        provider.GetService<IFeatureDefinitionManager>().Should().NotBeNull();
+        provider.GetService<IFeatureValueStore>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_deduplicate_repeated_definition_provider_registrations()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddFeatureDefinitionProvider<ValidProvider>();
+        services.AddFeatureDefinitionProvider<ValidProvider>();
+        services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var store = provider.GetRequiredService<IStaticFeatureDefinitionStore>();
+        var groups = await store.GetGroupsAsync(AbortToken);
+
+        // then
+        groups.Should().ContainSingle(g => string.Equals(g.Name, "Reports", StringComparison.Ordinal));
+        provider.GetServices<IFeatureDefinitionProvider>().Should().ContainSingle(p => p is ValidProvider);
     }
 
 #pragma warning disable HA019 // Each test creates or registers the provider it needs, so the module must leave them out.

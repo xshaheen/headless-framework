@@ -2445,5 +2445,30 @@ public abstract class CacheConformanceTestsBase : TestBase
 
     #endregion
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public async Task should_reject_non_finite_double_values_on_numeric_mutations(double invalidValue)
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+
+        await FluentActions
+            .Awaiting(async () => await cache.IncrementAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await cache.SetIfHigherAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+        await FluentActions
+            .Awaiting(async () => await cache.SetIfLowerAsync(key, invalidValue, expiration, AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>();
+    }
+
     protected sealed record CacheConformanceObject(Guid Id, string Name);
 }

@@ -193,6 +193,9 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
         bool aliveMapped
     )
     {
+        var normalizedHealth = healthMapped ? _NormalizeOperationalPath(healthPath) : null;
+        var normalizedAlive = aliveMapped ? _NormalizeOperationalPath(alivePath) : null;
+
         return context =>
         {
             var path = context.Request.Path.Value;
@@ -202,18 +205,42 @@ public sealed class HeadlessServiceDefaultsOpenTelemetryOptions
                 return false;
             }
 
-            if (healthMapped && string.Equals(path, healthPath, StringComparison.Ordinal))
+            var span = path.Length > 1 ? path.AsSpan().TrimEnd('/') : path.AsSpan();
+
+            if (span.Length == 0)
+            {
+                span = "/";
+            }
+
+            if (normalizedHealth is not null && span.Equals(normalizedHealth, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
-            if (aliveMapped && string.Equals(path, alivePath, StringComparison.Ordinal))
+            if (normalizedAlive is not null && span.Equals(normalizedAlive, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
             return false;
         };
+    }
+
+    private static string _NormalizeOperationalPath(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = path.TrimEnd('/');
+
+        if (trimmed.Length == 0)
+        {
+            return "/";
+        }
+
+        return trimmed[0] == '/' ? trimmed : "/" + trimmed;
     }
 }
 

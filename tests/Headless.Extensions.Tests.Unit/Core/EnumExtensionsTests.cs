@@ -389,4 +389,98 @@ public sealed class EnumExtensionsTests
         // then
         locales.Should().BeEmpty();
     }
+
+    private enum MethodNameCollisionEnum
+    {
+        [Display(Name = "Is equal")]
+        [Description("Exact match")]
+        [Locale("ar", "يساوي")]
+        Equals = 1,
+
+        [Display(Name = "Has flag")]
+        HasFlag = 2,
+    }
+
+    private enum LocaleCasingAndBlankEnum
+    {
+        [Locale("ar-eg", "نقدا")]
+        [Locale("EN", "Cash")]
+        CaseMismatch = 1,
+
+        [Locale("ar-EG", " ")]
+        [Locale("ar", "نقدا")]
+        BlankPrimary = 2,
+    }
+
+    private enum CacheBoundEnum
+    {
+        Known = 1,
+    }
+
+    [Fact]
+    public void should_read_field_attributes_when_enum_member_matches_enum_method_name()
+    {
+        // when / then
+        MethodNameCollisionEnum.Equals.GetEnumMemberInfo().Should().BeAssignableTo<System.Reflection.FieldInfo>();
+        MethodNameCollisionEnum.Equals.GetDisplayName().Should().Be("Is equal");
+        MethodNameCollisionEnum.Equals.GetDescription().Should().Be("Exact match");
+        MethodNameCollisionEnum.Equals.GetLocale("ar").DisplayName.Should().Be("يساوي");
+        MethodNameCollisionEnum.HasFlag.GetDisplayName().Should().Be("Has flag");
+    }
+
+    [Fact]
+    public void should_not_cache_undefined_enum_values_in_static_caches()
+    {
+        // given - prime cache with the one defined member
+        _ = CacheBoundEnum.Known.GetDisplayName();
+        _ = CacheBoundEnum.Known.GetDescription();
+        _ = CacheBoundEnum.Known.GetAllLocales();
+
+        // when - call with many distinct undefined values
+        for (var i = 1000; i < 1050; i++)
+        {
+            var undefined = (CacheBoundEnum)i;
+            undefined.GetDisplayName().Should().Be(i.ToString(CultureInfo.InvariantCulture));
+            undefined.GetDescription().Should().BeNull();
+            undefined.GetAllLocales().Locales.Should().BeEmpty();
+        }
+
+        // then - static caches remain bounded to declared members only
+        var type = typeof(HeadlessEnumExtensions);
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+
+        var displayCache = (System.Runtime.CompilerServices.ConditionalWeakTable<
+            Type,
+            System.Collections.Concurrent.ConcurrentDictionary<Enum, string>
+        >)
+            type.GetField("_DisplayNameCache", flags)!.GetValue(null)!;
+        var descriptionCache = (System.Runtime.CompilerServices.ConditionalWeakTable<
+            Type,
+            System.Collections.Concurrent.ConcurrentDictionary<Enum, string?>
+        >)
+            type.GetField("_DescriptionCache", flags)!.GetValue(null)!;
+        var localeCache = (System.Runtime.CompilerServices.ConditionalWeakTable<
+            Type,
+            System.Collections.Concurrent.ConcurrentDictionary<ulong, object>
+        >)
+            type.GetField("_LocaleCache", flags)!.GetValue(null)!;
+
+        displayCache.TryGetValue(typeof(CacheBoundEnum), out var displayInner).Should().BeTrue();
+        displayInner!.Should().ContainSingle();
+        descriptionCache.TryGetValue(typeof(CacheBoundEnum), out var descInner).Should().BeTrue();
+        descInner!.Should().ContainSingle();
+        localeCache.TryGetValue(typeof(CacheBoundEnum), out var localeInner).Should().BeTrue();
+        localeInner!.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void should_match_locale_case_insensitively_and_fall_back_on_blank_primary_display_name()
+    {
+        // when / then
+        LocaleCasingAndBlankEnum.CaseMismatch.GetLocale("ar-EG", "en").DisplayName.Should().Be("نقدا");
+        LocaleCasingAndBlankEnum.CaseMismatch.GetLocale("fr-FR", "en").DisplayName.Should().Be("Cash");
+        LocaleCasingAndBlankEnum.BlankPrimary.GetLocale("ar-EG", "ar").DisplayName.Should().Be("نقدا");
+        LocaleCasingAndBlankEnum.BlankPrimary.GetLocale("ar-EG").DisplayName.Should().Be("Blank primary");
+    }
 }

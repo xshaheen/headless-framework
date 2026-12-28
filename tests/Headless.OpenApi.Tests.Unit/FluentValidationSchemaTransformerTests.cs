@@ -240,6 +240,98 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
 
         await act.Should().ThrowAsync<TargetInvocationException>();
     }
+
+    [Fact]
+    public async Task should_keep_tighter_length_bounds_when_not_empty_and_length_rules_are_chained_in_either_order()
+    {
+        var document = await _GetDocumentAsync();
+        var properties = document.Schema("ChainedLengthRequest")["properties"]!;
+
+        ((int?)properties["notEmptyFirst"]!["minLength"]).Should().Be(3);
+        ((int?)properties["notEmptyFirst"]!["maxLength"]).Should().Be(50);
+        ((int?)properties["lengthFirst"]!["minLength"]).Should().Be(3);
+        ((int?)properties["lengthFirst"]!["maxLength"]).Should().Be(50);
+        ((int?)properties["minimumFirst"]!["minLength"]).Should().Be(8);
+        properties["minimumFirst"]!["maxLength"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_apply_not_empty_only_to_matching_json_schema_types()
+    {
+        var document = await _GetDocumentAsync();
+        var properties = document.Schema("TypedNotEmptyRequest")["properties"]!;
+
+        properties["orderId"]!["minLength"].Should().BeNull();
+        properties["orderId"]!["minItems"].Should().BeNull();
+        properties["orderId"]!["minProperties"].Should().BeNull();
+        properties["amount"]!["minLength"].Should().BeNull();
+        properties["active"]!["minLength"].Should().BeNull();
+        properties["metadata"]!["minLength"].Should().BeNull();
+        ((int?)properties["metadata"]!["minProperties"]).Should().Be(1);
+        properties["tags"]!["minLength"].Should().BeNull();
+        ((int?)properties["tags"]!["minItems"]).Should().Be(1);
+        ((int?)properties["title"]!["minLength"]).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_match_as_parameters_rules_by_location_as_well_as_name()
+    {
+        var document = await _GetDocumentAsync();
+        var operation = document.Operation("/items/{id}", "get");
+        var parameters = operation["parameters"]!.AsArray();
+
+        var pathParam = parameters.Single(p =>
+            string.Equals((string?)p!["in"], "path", StringComparison.Ordinal)
+            && string.Equals((string?)p["name"], "id", StringComparison.OrdinalIgnoreCase)
+        )!;
+        var queryParam = parameters.Single(p =>
+            string.Equals((string?)p!["in"], "query", StringComparison.Ordinal)
+            && string.Equals((string?)p["name"], "id", StringComparison.OrdinalIgnoreCase)
+        )!;
+
+        pathParam["schema"]!["maxLength"].Should().BeNull();
+        ((int?)queryParam["schema"]!["maxLength"]).Should().Be(10);
+    }
+
+    [Fact]
+    public async Task should_skip_top_level_rule_for_each_on_dictionary_without_altering_dictionary_schema()
+    {
+        var document = await _GetDocumentAsync();
+        var labels = document.Schema("DictionaryRuleForEachRequest")["properties"]!["labels"]!;
+
+        labels.Types().Should().BeEquivalentTo(["null", "object"]);
+        labels["minLength"].Should().BeNull();
+        labels["minProperties"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_publish_bounds_for_all_integer_types_and_extreme_or_non_finite_floating_point_bounds()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<IValidator<NumericBoundsRequest>, NumericBoundsRequestValidator>();
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessOpenApi(options => options.ThrowOnSchemaProcessingError = true);
+            },
+            app => app.MapPost("/numeric-bounds", (NumericBoundsRequest request) => TypedResults.Ok(request.Port)),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("numeric bounds across all CLR numeric types");
+        var properties = document.Schema("NumericBoundsRequest")["properties"]!;
+
+        ((int?)properties["port"]!["minimum"]).Should().Be(1);
+        ((int?)properties["port"]!["maximum"]).Should().Be(65535);
+        ((int?)properties["level"]!["minimum"]).Should().Be(1);
+        ((int?)properties["level"]!["maximum"]).Should().Be(10);
+        ((int?)properties["count"]!["exclusiveMinimum"]).Should().Be(0);
+        ((int?)properties["extreme"]!["minimum"]).Should().Be(0);
+        properties["extreme"]!["maximum"].Should().NotBeNull();
+        properties["extremeFloat"]!["maximum"].Should().NotBeNull();
+        properties["nonFinite"]!["exclusiveMaximum"].Should().BeNull();
+    }
 }
 
 /// <summary>Endpoints whose validators reach the FluentValidation transformer's less common paths.</summary>
@@ -256,6 +348,10 @@ internal static class ValidatedApi
         builder.Services.AddScoped<IValidator<IncludedPagedQuery>, IncludedPagedQueryValidator>();
         builder.Services.AddScoped<IValidator<EmptyRequest>, EmptyRequestValidator>();
         builder.Services.AddScoped<IValidator<IncludeFailureRequest>, IncludeFailureRequestValidator>();
+        builder.Services.AddScoped<IValidator<ChainedLengthRequest>, ChainedLengthRequestValidator>();
+        builder.Services.AddScoped<IValidator<TypedNotEmptyRequest>, TypedNotEmptyRequestValidator>();
+        builder.Services.AddScoped<IValidator<ConflictingIdFilter>, ConflictingIdFilterValidator>();
+        builder.Services.AddScoped<IValidator<DictionaryRuleForEachRequest>, DictionaryRuleForEachRequestValidator>();
         builder.Services.AddScoped<IValidator<FaultyRequest>>(_ =>
             throw new InvalidOperationException("The validator cannot be built.")
         );
@@ -272,6 +368,10 @@ internal static class ValidatedApi
         app.MapPost("/empty", (EmptyRequest request) => TypedResults.Ok(request.GetHashCode()));
         app.MapPost("/faulty", (FaultyRequest request) => TypedResults.Ok(request.Name));
         app.MapPost("/include-failure", (IncludeFailureRequest request) => TypedResults.Ok(request.Name));
+        app.MapPost("/chained-length", (ChainedLengthRequest request) => TypedResults.Ok(request.NotEmptyFirst));
+        app.MapPost("/typed-not-empty", (TypedNotEmptyRequest request) => TypedResults.Ok(request.OrderId));
+        app.MapGet("/items/{id}", (string id, [AsParameters] ConflictingIdFilter filter) => TypedResults.Ok(id));
+        app.MapPost("/dictionary-each", (DictionaryRuleForEachRequest request) => TypedResults.Ok(request.Labels));
     }
 }
 
@@ -413,5 +513,107 @@ public sealed class IncludeFailurePartValidator : AbstractValidator<IncludeFailu
     public IncludeFailurePartValidator(int maximumLength)
     {
         RuleFor(x => x.Name).MaximumLength(maximumLength);
+    }
+}
+
+public sealed class ChainedLengthRequest
+{
+    public string NotEmptyFirst { get; init; } = "";
+
+    public string LengthFirst { get; init; } = "";
+
+    public string MinimumFirst { get; init; } = "";
+}
+
+public sealed class ChainedLengthRequestValidator : AbstractValidator<ChainedLengthRequest>
+{
+    public ChainedLengthRequestValidator()
+    {
+        RuleFor(x => x.NotEmptyFirst).NotEmpty().Length(3, 50);
+        RuleFor(x => x.LengthFirst).Length(3, 50).NotEmpty();
+        RuleFor(x => x.MinimumFirst).MinimumLength(8).NotEmpty();
+    }
+}
+
+public sealed class TypedNotEmptyRequest
+{
+    public int OrderId { get; init; }
+
+    public decimal Amount { get; init; }
+
+    public bool Active { get; init; }
+
+    public Dictionary<string, string> Metadata { get; init; } = [];
+
+    public List<string> Tags { get; init; } = [];
+
+    public string Title { get; init; } = "";
+}
+
+public sealed class TypedNotEmptyRequestValidator : AbstractValidator<TypedNotEmptyRequest>
+{
+    public TypedNotEmptyRequestValidator()
+    {
+        RuleFor(x => x.OrderId).NotEmpty();
+        RuleFor(x => x.Amount).NotEmpty();
+        RuleFor(x => x.Active).NotEmpty();
+        RuleFor(x => x.Metadata).NotEmpty();
+        RuleFor(x => x.Tags).NotEmpty();
+        RuleFor(x => x.Title).NotEmpty();
+    }
+}
+
+public sealed class ConflictingIdFilter
+{
+    [Microsoft.AspNetCore.Mvc.FromQuery]
+    public string? Id { get; init; }
+}
+
+public sealed class ConflictingIdFilterValidator : AbstractValidator<ConflictingIdFilter>
+{
+    public ConflictingIdFilterValidator()
+    {
+        RuleFor(x => x.Id).MaximumLength(10);
+    }
+}
+
+public sealed class DictionaryRuleForEachRequest
+{
+    public Dictionary<string, string>? Labels { get; init; }
+}
+
+public sealed class DictionaryRuleForEachRequestValidator : AbstractValidator<DictionaryRuleForEachRequest>
+{
+    public DictionaryRuleForEachRequestValidator()
+    {
+        RuleForEach(x => x.Labels).NotNull().NotEmpty();
+    }
+}
+
+public sealed class NumericBoundsRequest
+{
+    public ushort Port { get; init; }
+
+    public byte Level { get; init; }
+
+    public uint Count { get; init; }
+
+    public double Extreme { get; init; }
+
+    public float ExtremeFloat { get; init; }
+
+    public double NonFinite { get; init; }
+}
+
+public sealed class NumericBoundsRequestValidator : AbstractValidator<NumericBoundsRequest>
+{
+    public NumericBoundsRequestValidator()
+    {
+        RuleFor(x => x.Port).InclusiveBetween((ushort)1, (ushort)65535);
+        RuleFor(x => x.Level).GreaterThanOrEqualTo((byte)1).LessThanOrEqualTo((byte)10);
+        RuleFor(x => x.Count).GreaterThan(0u);
+        RuleFor(x => x.Extreme).InclusiveBetween(0.0, double.MaxValue);
+        RuleFor(x => x.ExtremeFloat).LessThanOrEqualTo(float.MaxValue);
+        RuleFor(x => x.NonFinite).LessThan(double.PositiveInfinity);
     }
 }

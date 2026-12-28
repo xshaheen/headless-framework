@@ -24,6 +24,7 @@ internal sealed class ClusterHealthCommands(
     private readonly string _moduleId = Argument.IsNotNullOrWhiteSpace(moduleId);
     private readonly ClusterServices _services = Argument.IsNotNull(services);
     private readonly IDashboardEventPublisher _publisher = Argument.IsNotNull(publisher);
+    private long _lastVersion;
 
     public IReadOnlyList<DashboardCommand> Commands { get; } =
     [
@@ -195,7 +196,7 @@ internal sealed class ClusterHealthCommands(
                 new DashboardChange
                 {
                     Target = ClusterObjects.Ref(_moduleId, ClusterObjects.CheckKind, check.Descriptor.Name),
-                    Version = ClusterObjects.Version(latest.CompletedAt),
+                    Version = ClusterObjects.NextVersion(latest.CompletedAt, ref _lastVersion),
                     AffectsAttention = true,
                 }
             );

@@ -101,6 +101,10 @@ internal sealed class PostgreSqlMessagingOptionsValidator : AbstractValidator<Po
                     + "Configure via UsePostgreSql(connectionString) or UsePostgreSql(options => options.ConnectionString = ...)"
             );
 
-        RuleFor(x => x.LeaseHolderMaxLength).GreaterThanOrEqualTo(DataStorageConstants.MinimumLeaseHolderMaxLength);
+        RuleFor(x => x.LeaseHolderMaxLength)
+            .InclusiveBetween(
+                DataStorageConstants.MinimumLeaseHolderMaxLength,
+                DataStorageConstants.MaximumLeaseHolderMaxLength
+            );
     }
 }

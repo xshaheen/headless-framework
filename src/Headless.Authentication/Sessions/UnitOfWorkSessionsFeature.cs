@@ -30,12 +30,16 @@ internal sealed class UnitOfWorkSessionsFeature(
         Argument.IsNotNull(unitOfWork);
         Argument.IsNotNull(request);
         var (create, keyRing) = SessionRequests.PrepareIssue(request, optionsMonitor.CurrentValue, guidGenerator);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var stored = await _Enlist(unitOfWork)
             .CreateEnlistedAsync(unitOfWork, create, cancellationToken)
             .ConfigureAwait(false);
 
-        _NotifyAfterCommit(unitOfWork, hook => hook.OnIssuedAsync(stored.Session, CancellationToken.None));
+        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        _NotifyAfterCommit(unitOfWork, nameof(ISessionLifecycleHook.OnIssuedAsync), stored.Session.SessionId, hook =>
+            hook.OnIssuedAsync(stored.Session, CancellationToken.None)
+        );
 
         return new UnitOfWorkSessionIssued
         {
@@ -53,6 +57,7 @@ internal sealed class UnitOfWorkSessionsFeature(
     {
         Argument.IsNotNull(unitOfWork);
         Argument.IsNotNull(request);
+        var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
 
         if (unitOfWork.Resource is { IsOwned: false })
         {
@@ -84,7 +89,7 @@ internal sealed class UnitOfWorkSessionsFeature(
         var options = optionsMonitor.CurrentValue;
         var keyRing = SessionRequests.CreateKeyRing(options);
 
-        if (SessionRequests.CheckRefresh(request, keyRing, existing, in parsed) is { } refusal)
+        if (SessionRequests.CheckRefresh(requestedRealm, keyRing, existing, in parsed) is { } refusal)
         {
             // An unverified caller learns nothing about the session it named.
             return _Refuse(refusal, refusal == SessionRefreshFailureReason.RefreshNotAllowed ? existing.Session : null);
@@ -139,7 +144,12 @@ internal sealed class UnitOfWorkSessionsFeature(
             if (rotated.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
             {
                 logger.LogRefreshTokenReuseDetected(session.SessionId);
-                _NotifyAfterCommit(unitOfWork, hook => hook.OnReuseDetectedAsync(session, CancellationToken.None));
+                _NotifyAfterCommit(
+                    unitOfWork,
+                    nameof(ISessionLifecycleHook.OnReuseDetectedAsync),
+                    session.SessionId,
+                    hook => hook.OnReuseDetectedAsync(session, CancellationToken.None)
+                );
                 unitOfWork.OnFailed(failure => _ReapplyReuseRevocationAsync(session, rotate, failure.Reason));
             }
 
@@ -147,7 +157,7 @@ internal sealed class UnitOfWorkSessionsFeature(
         }
 
         var refreshed = rotated.Record.Session;
-        _NotifyAfterCommit(unitOfWork, hook =>
+        _NotifyAfterCommit(unitOfWork, nameof(ISessionLifecycleHook.OnRotatedAsync), refreshed.SessionId, hook =>
             hook.OnRotatedAsync(refreshed, rotated.ReusedWithinGrace, CancellationToken.None)
         );
 
@@ -171,8 +181,9 @@ internal sealed class UnitOfWorkSessionsFeature(
         Argument.IsNotEmpty(request.SessionId);
         Argument.IsNotNullOrEmpty(request.Proofs);
         var realm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var updated = await _Enlist(unitOfWork)
             .RecordFactorProofsEnlistedAsync(
                 unitOfWork,
                 request.SessionId,
@@ -183,6 +194,13 @@ internal sealed class UnitOfWorkSessionsFeature(
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        if (updated is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return updated;
     }
 
     public async Task<SessionRecord?> ReplaceFactorProofsAsync(
@@ -195,10 +213,18 @@ internal sealed class UnitOfWorkSessionsFeature(
         Argument.IsNotNull(unitOfWork);
         Argument.IsNotEmpty(sessionId);
         Argument.IsNotNull(proofs);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var updated = await _Enlist(unitOfWork)
             .ReplaceFactorProofsEnlistedAsync(unitOfWork, sessionId, [.. proofs], cancellationToken)
             .ConfigureAwait(false);
+
+        if (updated is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return updated;
     }
 
     public async Task<SessionRecord?> UpdateScopeAsync(
@@ -209,10 +235,18 @@ internal sealed class UnitOfWorkSessionsFeature(
     {
         Argument.IsNotNull(unitOfWork);
         var (update, realm) = SessionRequests.PrepareScopeUpdate(request);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var updated = await _Enlist(unitOfWork)
             .UpdateScopeEnlistedAsync(unitOfWork, update, realm, cancellationToken)
             .ConfigureAwait(false);
+
+        if (updated is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return updated;
     }
 
     public async Task<bool> RevokeAsync(
@@ -226,6 +260,7 @@ internal sealed class UnitOfWorkSessionsFeature(
     {
         Argument.IsNotNull(unitOfWork);
         SessionRequests.ValidateRevoke(sessionId, revocationDetail, revokedBySubjectId);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var revoked = await _Enlist(unitOfWork)
             .RevokeEnlistedAsync(unitOfWork, sessionId, reason, revocationDetail, revokedBySubjectId, cancellationToken)
@@ -233,7 +268,8 @@ internal sealed class UnitOfWorkSessionsFeature(
 
         if (revoked)
         {
-            _NotifyAfterCommit(unitOfWork, hook =>
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+            _NotifyAfterCommit(unitOfWork, nameof(ISessionLifecycleHook.OnRevokedAsync), sessionId, hook =>
                 hook.OnRevokedAsync(sessionId, reason, revocationDetail, CancellationToken.None)
             );
         }
@@ -255,8 +291,9 @@ internal sealed class UnitOfWorkSessionsFeature(
     {
         Argument.IsNotNull(unitOfWork);
         SessionRequests.ValidateRevokeAll(subjectId, tenantId, accountId, revocationDetail, revokedBySubjectId);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var revokedCount = await _Enlist(unitOfWork)
             .RevokeAllForSubjectEnlistedAsync(
                 unitOfWork,
                 subjectId,
@@ -269,6 +306,13 @@ internal sealed class UnitOfWorkSessionsFeature(
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        if (revokedCount > 0)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return revokedCount;
     }
 
     private static UnitOfWorkSessionRefreshResult _Refuse(
@@ -369,7 +413,9 @@ internal sealed class UnitOfWorkSessionsFeature(
 
         if (landed || replayed.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
         {
-            await _NotifyAsync(hook => hook.OnReuseDetectedAsync(session, CancellationToken.None))
+            await _NotifyAsync(nameof(ISessionLifecycleHook.OnReuseDetectedAsync), session.SessionId, hook =>
+                    hook.OnReuseDetectedAsync(session, CancellationToken.None)
+                )
                 .ConfigureAwait(false);
         }
     }
@@ -409,7 +455,7 @@ internal sealed class UnitOfWorkSessionsFeature(
 
         if (revoked)
         {
-            await _NotifyAsync(hook =>
+            await _NotifyAsync(nameof(ISessionLifecycleHook.OnRevokedAsync), sessionId, hook =>
                     hook.OnRevokedAsync(sessionId, decision.RevocationReason, decision.Detail, CancellationToken.None)
                 )
                 .ConfigureAwait(false);
@@ -418,19 +464,28 @@ internal sealed class UnitOfWorkSessionsFeature(
 
     // The hooks are scoped services and this feature is a singleton, and the scope that made the call may be gone by
     // the time the unit commits, so they resolve from a scope of their own.
-    private void _NotifyAfterCommit(IUnitOfWork unitOfWork, Func<ISessionLifecycleHook, Task> notify)
+    private void _NotifyAfterCommit(
+        IUnitOfWork unitOfWork,
+        string eventName,
+        Guid sessionId,
+        Func<ISessionLifecycleHook, Task> notify
+    )
     {
-        unitOfWork.OnCompleted(() => _NotifyAsync(notify));
+        unitOfWork.OnCompleted(() => _NotifyAsync(eventName, sessionId, notify));
     }
 
-    private async ValueTask _NotifyAsync(Func<ISessionLifecycleHook, Task> notify)
+    private async ValueTask _NotifyAsync(string eventName, Guid sessionId, Func<ISessionLifecycleHook, Task> notify)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
-
-        foreach (var hook in scope.ServiceProvider.GetServices<ISessionLifecycleHook>())
-        {
-            await notify(hook).ConfigureAwait(false);
-        }
+        await SessionRequests
+            .NotifyLifecycleHooksAsync(
+                scope.ServiceProvider.GetServices<ISessionLifecycleHook>(),
+                logger,
+                eventName,
+                sessionId,
+                notify
+            )
+            .ConfigureAwait(false);
     }
 
     private IEnlistableSessionStore _Enlist(IUnitOfWork unitOfWork)
@@ -442,7 +497,6 @@ internal sealed class UnitOfWorkSessionsFeature(
             ?? throw UnitOfWorkEnlistment.StoreCannotEnlist(store, nameof(IEnlistableSessionStore));
 
         enlistable.ValidateEnlistment(unitOfWork);
-        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
 
         return enlistable;
     }

@@ -91,7 +91,8 @@ public sealed class HeadlessTestServer<TProgram>(
     private readonly Action<IWebHostBuilder>? _configureWebHost = configureWebHost;
     private readonly Action<IHostBuilder>? _configureHost = configureHost;
     private readonly TimeSpan _warmupTimeout = warmupTimeout ?? TimeSpan.FromSeconds(60);
-    private readonly List<(Func<IServiceProvider, Task> Check, TimeSpan Timeout)> _readinessChecks = [];
+    private readonly List<(Func<IServiceProvider, CancellationToken, Task> Check, TimeSpan Timeout)> _readinessChecks =
+    [];
     private Action<DatabaseResetOptions>? _configureDatabaseReset;
     private readonly SemaphoreSlim _initGate = new(1, 1);
     private readonly SemaphoreSlim _resetGate = new(1, 1);
@@ -244,6 +245,8 @@ public sealed class HeadlessTestServer<TProgram>(
     /// Maximum time to wait for the check to complete. Defaults to 30 seconds.
     /// </param>
     /// <returns>This instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="check"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is less than or equal to zero.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown when called after <see cref="InitializeAsync"/> has started.
     /// </exception>
@@ -253,12 +256,53 @@ public sealed class HeadlessTestServer<TProgram>(
     /// </exception>
     public HeadlessTestServer<TProgram> AddReadinessCheck(Func<IServiceProvider, Task> check, TimeSpan? timeout = null)
     {
+        Argument.IsNotNull(check);
+
+        return AddReadinessCheck((services, _) => check(services), timeout);
+    }
+
+    /// <summary>
+    /// Registers a cancellable readiness check that runs after host startup during <see cref="InitializeAsync"/>.
+    /// Must be called before <see cref="InitializeAsync"/>.
+    /// </summary>
+    /// <param name="check">
+    /// An async check receiving the root <see cref="IServiceProvider"/> and a <see cref="CancellationToken"/> that is
+    /// cancelled when <paramref name="timeout"/> elapses.
+    /// </param>
+    /// <param name="timeout">
+    /// Maximum time to wait for the check to complete. Defaults to 30 seconds.
+    /// </param>
+    /// <returns>This instance for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="check"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is less than or equal to zero and not <see cref="Timeout.InfiniteTimeSpan"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when called after <see cref="InitializeAsync"/> has started.
+    /// </exception>
+    /// <exception cref="TimeoutException">
+    /// Thrown during <see cref="InitializeAsync"/> when the check does not complete within
+    /// <paramref name="timeout"/>.
+    /// </exception>
+    public HeadlessTestServer<TProgram> AddReadinessCheck(
+        Func<IServiceProvider, CancellationToken, Task> check,
+        TimeSpan? timeout = null
+    )
+    {
+        Argument.IsNotNull(check);
+
+        var resolvedTimeout = timeout ?? TimeSpan.FromSeconds(30);
+        if (resolvedTimeout != Timeout.InfiniteTimeSpan)
+        {
+            Argument.IsPositive(resolvedTimeout, nameof(timeout));
+        }
+
         if (_factory is not null || _initStarted)
         {
             throw new InvalidOperationException("Cannot configure after initialization.");
         }
 
-        _readinessChecks.Add((check, timeout ?? TimeSpan.FromSeconds(30)));
+        _readinessChecks.Add((check, resolvedTimeout));
         return this;
     }
 
@@ -473,7 +517,7 @@ public sealed class HeadlessTestServer<TProgram>(
 
                 try
                 {
-                    await _resetConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await _OpenResetConnectionAsync(_resetConnection, cancellationToken).ConfigureAwait(false);
 
                     _databaseReset = await DatabaseReset
                         .CreateAsync(_resetConnection, Services, options, cancellationToken)
@@ -506,14 +550,14 @@ public sealed class HeadlessTestServer<TProgram>(
                         async token =>
                         {
                             // A failed reset can leave a connection unusable even when it still reports Open.
-                            if (++attempt > 1 || _resetConnection!.State != System.Data.ConnectionState.Open)
+                            if (++attempt > 1 || _resetConnection?.State != System.Data.ConnectionState.Open)
                             {
                                 await _ReplaceResetConnectionAsync(token).ConfigureAwait(false);
                             }
 
                             await ResetAction(_databaseReset, _resetConnection!, token).ConfigureAwait(false);
                         },
-                        _IsTransientResetException,
+                        ex => _IsTransientResetException(ex, cancellationToken),
                         _resetMaxAttempts,
                         failedAttempt =>
                             Argument.IsPositiveOrZero(
@@ -525,7 +569,8 @@ public sealed class HeadlessTestServer<TProgram>(
                     )
                     .ConfigureAwait(false);
             }
-            catch (Exception ex) when (attempt == _resetMaxAttempts && _IsTransientResetException(ex))
+            catch (Exception ex)
+                when (attempt == _resetMaxAttempts && _IsTransientResetException(ex, cancellationToken))
             {
                 var message =
                     attempt == 1
@@ -543,23 +588,83 @@ public sealed class HeadlessTestServer<TProgram>(
         }
     }
 
-    private bool _IsTransientResetException(Exception exception)
+    private bool _IsTransientResetException(Exception exception, CancellationToken cancellationToken)
     {
-        if (exception is OperationCanceledException)
+        if (cancellationToken.IsCancellationRequested || _ContainsCancellation(exception))
         {
             return false;
         }
 
+        return _IsTransientResetFailure(exception);
+    }
+
+    private static bool _ContainsCancellation(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is OperationCanceledException)
+            {
+                return true;
+            }
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (_ContainsCancellation(inner))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private bool _IsTransientResetFailure(Exception exception)
+    {
         return exception is DbException or IOException or SocketException
-            || (exception.InnerException is not null && _IsTransientResetException(exception.InnerException))
+            || (exception.InnerException is not null && _IsTransientResetFailure(exception.InnerException))
             || _additionalTransientExceptionFilter?.Invoke(exception) == true;
     }
 
     private async Task _ReplaceResetConnectionAsync(CancellationToken cancellationToken)
     {
-        await _resetConnection!.DisposeAsync().ConfigureAwait(false);
-        _resetConnection = _resetConnectionProvider!(Services);
-        await _resetConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        var previous = _resetConnection;
+        _resetConnection = null;
+
+        if (previous is not null)
+        {
+            try
+            {
+                await previous.DisposeAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031, ERP022 // The discarded connection is being replaced; disposal failures must not block opening a fresh one.
+            catch (Exception)
+            {
+                // Intentionally ignored so a broken connection's DisposeAsync does not prevent opening a fresh one.
+            }
+#pragma warning restore CA1031, ERP022
+        }
+
+        var next = _resetConnectionProvider!(Services);
+        _resetConnection = next;
+        await _OpenResetConnectionAsync(next, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task _OpenResetConnectionAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            throw new OperationCanceledException("Database reset was cancelled.", ex, cancellationToken);
+        }
     }
 
     /// <summary>Creates a DI scope, invokes <paramref name="action"/>, and disposes the scope.</summary>
@@ -703,7 +808,7 @@ public sealed class HeadlessTestServer<TProgram>(
             }
 
 #pragma warning disable CA2000 // Ownership transferred to _factory on success; finally disposes on failure
-            factory = new ServerFactory(
+            var serverFactory = new ServerFactory(
                 _configureTestServices,
                 _configureWebHost,
                 _configureHost,
@@ -713,56 +818,73 @@ public sealed class HeadlessTestServer<TProgram>(
                 seed,
                 verifyResources
             );
+            factory = serverFactory;
 #pragma warning restore CA2000
 
-            // Force host startup — triggers ConfigureTestServices
-            _ = factory.Services;
+            TimeProvider timeProvider;
 
-            TimeProvider = factory.Services.GetRequiredService<TimeProvider>();
-
-            // Wait for the warm-ups that gate readiness (definition caches, the topology check, Jobs activation), so a
-            // test starts on the same host an orchestrator would send traffic to.
-            if (waitForWarmup)
+            try
             {
-                using var cts = new CancellationTokenSource(_warmupTimeout);
+                // Force host startup — triggers ConfigureTestServices
+                _ = serverFactory.Services;
 
-                try
+                timeProvider = serverFactory.Services.GetRequiredService<TimeProvider>();
+
+                // Wait for the warm-ups that gate readiness (definition caches, the topology check, Jobs activation), so a
+                // test starts on the same host an orchestrator would send traffic to.
+                if (waitForWarmup)
                 {
-                    await factory.Services.WaitForWarmupAsync(cts.Token).ConfigureAwait(false);
+                    using var cts = new CancellationTokenSource(_warmupTimeout);
+
+                    try
+                    {
+                        await serverFactory.Services.WaitForWarmupAsync(cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+                    {
+                        throw new TimeoutException(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"The host did not finish warming up within {_warmupTimeout.TotalSeconds:F0}s: {ex.Message}"
+                            ),
+                            ex
+                        );
+                    }
                 }
-                catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+
+                // Execute readiness checks sequentially
+                foreach (var (check, timeout) in _readinessChecks)
                 {
-                    throw new TimeoutException(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"The host did not finish warming up within {_warmupTimeout.TotalSeconds:F0}s: {ex.Message}"
-                        ),
-                        ex
-                    );
+                    using var cts = new CancellationTokenSource(timeout);
+                    var checkTask = check(serverFactory.Services, cts.Token);
+
+                    try
+                    {
+                        await checkTask.WaitAsync(cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
+                    {
+                        // Observe any later fault from the abandoned check (for example ObjectDisposedException once
+                        // the failed host disposes below) so it never raises TaskScheduler.UnobservedTaskException.
+                        checkTask.Forget();
+
+                        throw new TimeoutException(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Readiness check timed out after {timeout.TotalSeconds:F0}s."
+                            ),
+                            ex
+                        );
+                    }
                 }
             }
-
-            // Execute readiness checks sequentially
-            foreach (var (check, timeout) in _readinessChecks)
+            catch (Exception ex) when (serverFactory.StartupFault.TryGetFaultFor(ex) is { } fault)
             {
-                using var cts = new CancellationTokenSource(timeout);
-
-                try
-                {
-                    await check(factory.Services).WaitAsync(cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException ex) when (cts.IsCancellationRequested)
-                {
-                    throw new TimeoutException(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Readiness check timed out after {timeout.TotalSeconds:F0}s."
-                        ),
-                        ex
-                    );
-                }
+                ExceptionDispatchInfo.Throw(fault);
+                throw;
             }
 
+            TimeProvider = timeProvider;
             _factory = factory;
             factory = null; // ownership transferred; suppress CA2000
         }
@@ -925,7 +1047,7 @@ public sealed class HeadlessTestServer<TProgram>(
         bool verifyResources
     ) : WebApplicationFactory<TProgram>
     {
-        private readonly HostStartupFaultRecorder _startupFault = new();
+        internal HostStartupFaultRecorder StartupFault { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -978,12 +1100,12 @@ public sealed class HeadlessTestServer<TProgram>(
 
             // Last, after every test and host callback, so a test that clears or replaces the logging providers keeps
             // the recorder.
-            builder.ConfigureServices(_startupFault.AddTo);
+            builder.ConfigureServices(StartupFault.AddTo);
 
             // Last for the same reason: it goes ahead of every startup filter registered so far.
             builder.ConfigureServices(services => services.AddRateLimiterRelease());
 
-            return _startupFault.CreateHost(() => base.CreateHost(builder));
+            return StartupFault.CreateHost(() => base.CreateHost(builder));
         }
 
         private void _ApplyVariantOverrides(IServiceCollection services)

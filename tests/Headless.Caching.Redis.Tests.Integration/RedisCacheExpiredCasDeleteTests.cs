@@ -50,6 +50,51 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         deleted.Should().BeFalse();
         (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("concurrent");
     }
+
+    [Fact]
+    public async Task should_enforce_cas_when_expected_concurrency_stamp_is_empty_legacy_raw_value()
+    {
+        // given - a 0-byte legacy unframed string in Redis whose concurrency stamp is "b64:"
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
+        var store = (IFactoryCacheStore)cache;
+        var key = Faker.Random.AlphaNumeric(10);
+        var db = Fixture.ConnectionMultiplexer.GetDatabase();
+        await db.StringSetAsync(key, RedisValue.EmptyString);
+
+        var snapshot = await store.TryGetEntryAsync<string>(key, cancellationToken: AbortToken);
+        snapshot.Found.Should().BeTrue();
+        snapshot.ConcurrencyStamp.Should().Be("b64:");
+
+        // A concurrent writer replaces the 0-byte key before our CAS write and CAS delete run.
+        await cache.UpsertAsync(key, "newer", TimeSpan.FromMinutes(5), AbortToken);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var guardedUpdate = new CacheStoreEntryWrite<string>
+        {
+            Value = "stale-update",
+            IsNull = false,
+            LogicalExpiresAt = now.AddMinutes(5),
+            PhysicalExpiresAt = now.AddMinutes(5),
+            CreatedAt = now,
+            ExpectedConcurrencyStamp = snapshot.ConcurrencyStamp,
+        };
+        var guardedDelete = guardedUpdate with
+        {
+            LogicalExpiresAt = now.AddMinutes(-1),
+            PhysicalExpiresAt = now.AddMinutes(-1),
+        };
+
+        // when
+        var updated = await store.SetEntryAsync(key, in guardedUpdate, AbortToken);
+        var deleted = await store.SetEntryAsync(key, in guardedDelete, AbortToken);
+
+        // then - neither the CAS write nor the CAS delete may overwrite or remove the newer entry
+        updated.Should().BeFalse();
+        deleted.Should().BeFalse();
+        (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("newer");
+    }
 }
 
 /// <summary>Forwards every call to a real multiplexer, but hands out the given database.</summary>

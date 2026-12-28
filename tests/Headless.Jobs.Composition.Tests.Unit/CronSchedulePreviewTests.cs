@@ -83,6 +83,43 @@ public sealed class CronSchedulePreviewTests : TestBase
         CronExpressionReading.Describe(expression).Should().Be(reading);
     }
 
+    [Fact]
+    public void should_not_populate_schedule_or_cadence_caches_when_previewing_draft_expressions()
+    {
+        var cache = new CronScheduleCache(CronTestZones.Cairo());
+        const string draftExpression = "0 30 23 * * *";
+
+        // Preview across Cairo's fall-back overlap (29 October 2026) so cadence evaluation runs.
+        var preview = cache.Preview(draftExpression, timeZoneId: null, _Utc(2026, 10, 29, 18, 0), count: 3);
+
+        preview.IsValid.Should().BeTrue();
+        preview.NextFires.Should().HaveCount(3);
+        cache.Invalidate(draftExpression).Should().BeFalse("draft previews must not insert into the schedule cache");
+        cache.CadenceVerdictCount.Should().Be(0, "draft previews must not insert into the cadence verdict cache");
+    }
+
+    [Fact]
+    public void should_bound_schedule_and_cadence_caches_under_high_cardinality()
+    {
+        var cache = new CronScheduleCache(CronTestZones.Cairo());
+        var overlapStart = _Utc(2026, 10, 29, 20, 50);
+
+        const string firstExpression = "0 0 0 * * *";
+        cache.GetNextOccurrenceOrDefault(firstExpression, overlapStart).Should().NotBeNull();
+
+        for (var i = 1; i <= 4200; i++)
+        {
+            var second = i % 60;
+            var minute = i / 60 % 60;
+            var hour = i / 3600 % 24;
+            var expression = $"{second} {minute} {hour} * * *";
+            cache.GetNextOccurrenceOrDefault(expression, overlapStart).Should().NotBeNull();
+        }
+
+        cache.Invalidate(firstExpression).Should().BeFalse("eviction bounds the schedule cache");
+        cache.CadenceVerdictCount.Should().BePositive().And.BeLessThan(4096);
+    }
+
     private static DateTimeOffset _Utc(int year, int month, int day, int hour, int minute)
     {
         return new DateTimeOffset(year, month, day, hour, minute, 0, TimeSpan.Zero);

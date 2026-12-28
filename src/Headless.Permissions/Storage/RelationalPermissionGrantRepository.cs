@@ -83,6 +83,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateName(name);
         var tenantId = _ValidateReadScope(providerName, providerKey);
 
         // The unique indexes allow one row per scope; the order picks the same one if a schema lacks them.
@@ -207,6 +208,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = _ValidateReadScope(providerName, providerKey);
 
         if (names.Count == 0)
@@ -227,6 +229,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var (connection, transaction) = _Enlist(unitOfWork);
 
@@ -247,6 +250,7 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
             providerName,
             providerKeys,
@@ -336,7 +340,9 @@ internal sealed class RelationalPermissionGrantRepository(
                 _AddInsertParameters(command, records[offset + rowIndex], rowIndex);
             }
 
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -398,6 +404,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
@@ -409,12 +416,17 @@ internal sealed class RelationalPermissionGrantRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
-                    await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+                    await RelationalSqlCancellation
+                        .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
                     // save then reads what the other one committed instead of failing.
-                    await using var transaction = await connection
-                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                    await using var transaction = await RelationalSqlCancellation
+                        .ObserveAsync(
+                            connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken),
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     // An unchanged save writes nothing, so it does not hold the scope either.
@@ -463,6 +475,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
@@ -563,8 +576,12 @@ internal sealed class RelationalPermissionGrantRepository(
         }
 
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await _HoldAsync(connection, transaction, _Scopes(inserted.Concat(deleted)), cancellationToken)
             .ConfigureAwait(false);
 
@@ -587,15 +604,18 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken
     )
     {
-        return SqlScopeHold.TakeAsync(
-            _dialect,
-            connection,
-            transaction,
-            tables.Scopes,
-            _scopeKey,
-            tables.Column("Revision"),
-            scopes,
-            options.CommandTimeoutSeconds,
+        return RelationalSqlCancellation.ObserveAsync(
+            SqlScopeHold.TakeAsync(
+                _dialect,
+                connection,
+                transaction,
+                tables.Scopes,
+                _scopeKey,
+                tables.Column("Revision"),
+                scopes,
+                options.CommandTimeoutSeconds,
+                cancellationToken
+            ),
             cancellationToken
         );
     }
@@ -664,7 +684,9 @@ internal sealed class RelationalPermissionGrantRepository(
         await using var command = _CreateCommand(connection, transaction, sql);
         _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, records.ConvertAll(x => x.Id));
         _AddTenant(command, records[0].TenantId);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _Enlist(IUnitOfWork unitOfWork)
@@ -841,7 +863,9 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);
     }
@@ -857,9 +881,15 @@ internal sealed class RelationalPermissionGrantRepository(
         var result = new List<PermissionGrantRecord>();
         await using var command = _CreateCommand(connection, transaction, sql);
         bind(command);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             result.Add(
                 PermissionGrantRecord.FromStorage(
@@ -868,11 +898,27 @@ internal sealed class RelationalPermissionGrantRepository(
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetBoolean(5),
-                    await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
-                    await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(4, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
                         ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false)
+                        : reader.GetString(4),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(
+                            reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(7, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
+                        ? null
+                        : await RelationalSqlCancellation
+                            .ObserveAsync(
+                                reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
                 )
             );
         }

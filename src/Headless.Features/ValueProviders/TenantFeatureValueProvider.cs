@@ -20,6 +20,13 @@ public sealed class TenantFeatureValueProvider(IFeatureValueStore store, ICurren
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    internal override bool RequiresProviderKey => true;
+
+    private protected override Exception CreateMissingProviderKeyException() =>
+        new MissingTenantContextException(
+            "No tenant is active for the current scope. Pass the tenant id as the provider key."
+        );
+
     /// <summary>
     /// Switches the active tenant to <paramref name="providerKey"/> for the duration of the returned
     /// <see cref="IAsyncDisposable"/> when <paramref name="providerName"/> matches this provider and

@@ -123,6 +123,37 @@ public sealed class HeadlessRedisScriptsLoaderRecoveryTests : TestBase
         await db.DidNotReceive().ScriptEvaluateAsync(Arg.Any<LuaScript>(), Arg.Any<object>(), Arg.Any<CommandFlags>());
     }
 
+    [Fact]
+    public async Task should_not_run_eval_fallback_when_token_is_canceled_before_noscript_recovery()
+    {
+        // given
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        var db = Substitute.For<IDatabase>();
+        var server = Substitute.For<IServer>();
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 6379);
+
+        multiplexer.GetEndPoints().Returns([endpoint]);
+        multiplexer.GetServer(endpoint).Returns(server);
+        server.IsConnected.Returns(true);
+
+        using var sut = new HeadlessRedisScriptsLoader(multiplexer);
+        using var cts = new CancellationTokenSource();
+
+        db.ScriptEvaluateAsync(Arg.Any<LoadedLuaScript>(), Arg.Any<object>())
+            .Returns<Task<RedisResult>>(_ =>
+            {
+                cts.Cancel();
+                throw _RedisServerException("NOSCRIPT No matching script.");
+            });
+
+        // when
+        var act = () => sut.EvaluateAsync(db, SampleScriptDefinition.Instance, SampleParameters, cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await db.DidNotReceive().ScriptEvaluateAsync(Arg.Any<LuaScript>(), Arg.Any<object>(), Arg.Any<CommandFlags>());
+    }
+
     private static RedisServerException _RedisServerException(string message)
     {
 #pragma warning disable CS0618 // The replacement constructor needs the experimental RedisErrorKind; keep this one until it exits preview.

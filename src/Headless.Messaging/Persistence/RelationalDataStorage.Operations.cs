@@ -360,7 +360,7 @@ internal sealed partial class RelationalDataStorage
 
                     return (applied, row);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);

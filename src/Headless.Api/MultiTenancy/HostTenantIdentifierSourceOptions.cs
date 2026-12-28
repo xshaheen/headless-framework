@@ -36,11 +36,11 @@ internal sealed class HostTenantIdentifierSourceOptionsValidator : AbstractValid
 {
     public HostTenantIdentifierSourceOptionsValidator()
     {
-        RuleFor(x => x.Templates).NotEmpty();
-
         // The parser's message names the offending template and the broken rule; surfacing it
         // verbatim gives the operator the exact fix.
         RuleFor(x => x.Templates)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
             .Must(_AllTemplatesParse)
             .WithMessage(x =>
                 string.Join(

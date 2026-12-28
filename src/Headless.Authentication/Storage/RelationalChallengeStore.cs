@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -30,6 +31,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly ChallengeColumns _c;
     private readonly string _insertSql;
     private readonly string _acquireReplayMarkerSql;
+    private readonly string _createTargetLockSql;
     private readonly string _invalidateExactWithTenantSql;
     private readonly string _invalidateExactNullTenantSql;
     private readonly string _revokeByTargetWithTenantSql;
@@ -155,6 +157,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         var activePredicate = $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL";
 
         // Exact tenant match used when CreateAsync invalidates earlier challenges for the same (purpose, target, tenant).
+        _createTargetLockSql = dialect.Render(new SqlTransactionLock(["TargetLockKey"]));
         _invalidateExactWithTenantSql = dialect.Render(
             new SqlClockedStatement(
                 $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} = @TenantId AND {activePredicate};"
@@ -297,6 +300,17 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     {
         if (request.InvalidateExistingForTarget)
         {
+            await using (var lockCommand = _Command(connection, transaction, _createTargetLockSql))
+            {
+                _dialect.AddParameter(
+                    lockCommand,
+                    "TargetLockKey",
+                    SqlColumnType.KeyText(128),
+                    _BuildTargetLockKey(request.Purpose, request.Target, request.TenantId)
+                );
+                await lockCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             var sql = request.TenantId is not null ? _invalidateExactWithTenantSql : _invalidateExactNullTenantSql;
             await using var inv = _Command(connection, transaction, sql);
             _dialect.AddParameter(
@@ -944,6 +958,20 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.AlreadyConsumed);
         }
 
+        // Check expiry strictly on the database clock while holding the row lock so precedence matches PeekAsync
+        // and InMemoryChallengeStore.
+        await using var expiredCommand = _Command(connection, transaction, _isExpiredSql);
+        _dialect.AddParameter(expiredCommand, "ChallengeId", SqlColumnType.Guid, challengeId);
+        var isExpired = Convert.ToInt32(
+            await expiredCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture
+        );
+
+        if (isExpired == 1)
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
+        }
+
         if (before.Attempts >= before.MaxAttempts)
         {
             return ChallengeVerifyResult.Failure(
@@ -952,17 +980,17 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             );
         }
 
-        // Check expiry strictly on the database clock while holding the row lock.
-        await using var expiredCommand = _Command(connection, transaction, _isExpiredSql);
-        _dialect.AddParameter(expiredCommand, "ChallengeId", SqlColumnType.Guid, challengeId);
-        var isExpired = Convert.ToInt32(
-            await expiredCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
-            CultureInfo.InvariantCulture
-        );
+        return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
+    }
 
-        return isExpired == 1
-            ? ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired)
-            : ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.MaxAttemptsExceeded, remainingAttempts: 0);
+    private string _BuildTargetLockKey(string purpose, string target, string? tenantId)
+    {
+        var input = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_table}|{purpose.Length}:{purpose}|{target.Length}:{target}|{tenantId?.Length ?? -1}:{tenantId}"
+        );
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return "auth:ch:" + Convert.ToHexStringLower(digest);
     }
 
     private static async ValueTask<ChallengeRecord> _ReadChallengeAsync(

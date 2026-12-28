@@ -21,10 +21,25 @@ internal static class PostgreSqlArabicSearchSchemaContribution
             schema: options.Schema,
             steps:
             [
+                // Shipped step 1 stays frozen so upgraded databases verify its recorded checksum; step 2 ensures
+                // ar_norm_v1(text) is created even when an overload with different argument types already exists.
                 new SchemaStep(
                     "1",
                     "Create ar_norm_v1.",
-                    PostgreSqlArabicSearchFunction.CreateSql(options.Schema, ArabicSearchVersion.V1)
+                    PostgreSqlArabicSearchFunction.CreateSql(
+                        options.Schema,
+                        ArabicSearchVersion.V1,
+                        checkArgTypes: false
+                    )
+                ),
+                new SchemaStep(
+                    "2",
+                    "Ensure ar_norm_v1(text) exists regardless of same-named overloads.",
+                    PostgreSqlArabicSearchFunction.CreateSql(
+                        options.Schema,
+                        ArabicSearchVersion.V1,
+                        checkArgTypes: true
+                    )
                 ),
             ]
         );

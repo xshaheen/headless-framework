@@ -115,7 +115,7 @@ public sealed class TenantResolutionDocumentTests : TestBase
         _Examples(notFound)!
             ["tenantResolutionFailed"]
             .ShouldBeJson(
-                """{"summary":"Tenant not resolved","value":{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"entity-not-found","status":404,"detail":"The requested resource was not found.","instance":"/public/some-endpoint","traceId":"<trace-id>","buildNumber":"<version>","commitNumber":"<commit>","timestamp":"2024-01-01T12:00:00+00:00","error":{"code":"g:tenant_resolution_failed","message":"The requested tenant could not be resolved."}}}"""
+                """{"summary":"Tenant not resolved","value":{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.5","title":"entity-not-found","status":404,"detail":"The requested tenant could not be resolved.","instance":"/public/some-endpoint","traceId":"<trace-id>","buildNumber":"<version>","commitNumber":"<commit>","timestamp":"2024-01-01T12:00:00+00:00","error":{"code":"g:tenant_resolution_failed","message":"The requested tenant could not be resolved."}}}"""
             );
     }
 
@@ -139,6 +139,15 @@ public sealed class TenantResolutionDocumentTests : TestBase
             );
         ((string?)responses["403"]!["description"]).Should().NotContain("tenant");
         responses["403"]!["headers"]!.ShouldBeJson(_CacheControl);
+        ((string?)_Examples(responses["404"]!)["tenantUnknown"]!["value"]!["detail"])
+            .Should()
+            .Be("No tenant matches the requested identifier.");
+        ((string?)_Examples(responses["403"]!)["tenantDisabled"]!["value"]!["detail"])
+            .Should()
+            .Be("This tenant is disabled.");
+        ((string?)_Examples(responses["403"]!)["tenantIdentifierMismatch"]!["value"]!["detail"])
+            .Should()
+            .Be("The resolved tenant identifier does not match the authenticated tenant.");
     }
 
     [Fact]

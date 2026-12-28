@@ -139,27 +139,17 @@ public static class HeadlessFluentValidationExtensions
                     var paramsDictionary = _ToResponseParams(failure.FormattedMessagePlaceholderValues);
                     // A failure built by hand can lack a message.
                     var message = failure.ErrorMessage ?? CommonErrorCodes.ValidationFailed;
-                    string errorCode;
+                    var errorCode = string.IsNullOrWhiteSpace(failure.ErrorCode)
+                        ? message
+                        : HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(failure.ErrorCode);
 
-                    if (string.IsNullOrWhiteSpace(failure.ErrorCode))
+                    if (
+                        paramsDictionary is { Count: > 0 }
+                        && paramsDictionary.TryGetValue("PropertyPath", out var value)
+                        && value is string propertyPath
+                    )
                     {
-                        errorCode = message;
-                    }
-                    else
-                    {
-                        errorCode = HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode(failure.ErrorCode);
-
-                        // Normalize the fluent validation property path
-                        if (
-                            // Is fluent validation error code
-                            !string.Equals(errorCode, failure.ErrorCode, StringComparison.Ordinal)
-                            && paramsDictionary is { Count: > 0 }
-                            && paramsDictionary.TryGetValue("PropertyPath", out var value)
-                            && value is string propertyPath
-                        )
-                        {
-                            paramsDictionary["PropertyPath"] = propertyPath.CamelizePropertyPath();
-                        }
+                        paramsDictionary["PropertyPath"] = propertyPath.CamelizePropertyPath();
                     }
 
                     // Params is null when the failure was constructed manually (no message formatting ran) or every

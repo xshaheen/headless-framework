@@ -2,9 +2,13 @@
 
 using Headless.Api;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -124,11 +128,68 @@ internal sealed class RequestReadingResponseTransformer : IOpenApiOperationTrans
     }
 
     // The innermost metadata wins, as it does for the antiforgery middleware: DisableAntiforgery() after a form
-    // parameter turns validation off.
+    // parameter turns validation off. MVC [ValidateAntiForgeryToken] and [AutoValidateAntiforgeryToken] register as
+    // filter factories rather than IAntiforgeryMetadata, with the most effective IAntiforgeryPolicy filter winning.
     private static bool _RequiresAntiforgery(ApiDescription description)
     {
-        return description.GetEndpointMetadata().OfType<IAntiforgeryMetadata>().LastOrDefault()
-            is { RequiresValidation: true };
+        var metadata = description.GetEndpointMetadata().OfType<IAntiforgeryMetadata>().LastOrDefault();
+
+        // MVC antiforgery filters evaluate IAntiforgeryPolicy independently of AntiforgeryMiddleware's
+        // IAntiforgeryMetadata, so only a positive metadata match short-circuits; a false metadata still checks filters.
+        if (metadata is { RequiresValidation: true })
+        {
+            return true;
+        }
+
+        var filters = description.ActionDescriptor.FilterDescriptors;
+
+        if (filters is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        FilterDescriptor? effective = null;
+
+        foreach (var descriptor in filters)
+        {
+            if (
+                descriptor.Filter
+                is not (
+                    ValidateAntiForgeryTokenAttribute
+                    or AutoValidateAntiforgeryTokenAttribute
+                    or IgnoreAntiforgeryTokenAttribute
+                    or IAntiforgeryPolicy
+                )
+            )
+            {
+                continue;
+            }
+
+            if (
+                effective is null
+                || descriptor.Order > effective.Order
+                || (descriptor.Order == effective.Order && descriptor.Scope >= effective.Scope)
+            )
+            {
+                effective = descriptor;
+            }
+        }
+
+        return effective?.Filter switch
+        {
+            IgnoreAntiforgeryTokenAttribute => false,
+            ValidateAntiForgeryTokenAttribute => true,
+            AutoValidateAntiforgeryTokenAttribute => !_IsSafeHttpMethod(description.HttpMethod),
+            _ => false,
+        };
+    }
+
+    private static bool _IsSafeHttpMethod(string? method)
+    {
+        return string.Equals(method, HttpMethods.Get, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(method, HttpMethods.Head, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(method, HttpMethods.Options, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(method, HttpMethods.Trace, StringComparison.OrdinalIgnoreCase);
     }
 
     private static AntiforgeryOptions? _GetAntiforgeryOptions(IServiceProvider services)

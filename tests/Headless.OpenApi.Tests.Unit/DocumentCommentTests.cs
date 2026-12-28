@@ -28,8 +28,12 @@ public sealed class DocumentCommentTests : TestBase
                 builder
                     .Services.AddControllers()
                     .ConfigureApplicationPartManager(manager =>
-                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(MembersController)))
-                    );
+                    {
+                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(MembersController)));
+                        manager.FeatureProviders.Add(
+                            new SingleControllerFeatureProvider(typeof(GenericMembersController))
+                        );
+                    });
                 builder.Services.AddHeadlessOpenApi();
             },
             app => app.MapControllers(),
@@ -72,6 +76,60 @@ public sealed class DocumentCommentTests : TestBase
         ((string?)operation["summary"]).Should().Be("Lists the members of a charity.");
         ((string?)operation["description"]).Should().Be("Pending invitations are left out.\n\nOrdered by name.");
         ((string?)operation.Parameter("search")["description"]).Should().Be("Matches the start of a name.");
+    }
+
+    [Fact]
+    public async Task should_describe_parameters_renamed_with_from_query_and_from_header()
+    {
+        var document = await _GetDocumentAsync();
+
+        var operation = document.Operation("/members/paged", "get");
+        ((string?)operation.Parameter("page_size")["description"]).Should().Be("Maximum items per page.");
+        ((string?)operation.Parameter("X-Trace-Id")["description"]).Should().Be("Caller trace identifier.");
+    }
+
+    [Fact]
+    public async Task should_not_stamp_container_or_route_param_comments_onto_expanded_query_properties()
+    {
+        var document = await _GetDocumentAsync();
+
+        var mvcOperation = document.Operation("/members/filtered", "get");
+        mvcOperation.Parameter("page")["description"].Should().BeNull();
+        mvcOperation.Parameter("search")["description"].Should().BeNull();
+
+        var minimalDoc = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app => app.MapGet("/minimal/items/{id}", _HandleFilteredItem).AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        var minimalParams = minimalDoc.Operation("/minimal/items/{id}", "get")["parameters"]!.AsArray();
+        var pathParam = minimalParams.Single(p => string.Equals((string?)p!["in"], "path", StringComparison.Ordinal))!;
+        var queryParam = minimalParams.Single(p =>
+            string.Equals((string?)p!["in"], "query", StringComparison.Ordinal)
+        )!;
+
+        ((string?)pathParam["description"]).Should().Be("Route item identifier.");
+        queryParam["description"].Should().BeNull();
+    }
+
+    /// <summary>Reads one item.</summary>
+    /// <param name="id">Route item identifier.</param>
+    /// <param name="filter">Query filter wrapper.</param>
+    private static IResult _HandleFilteredItem(string id, [AsParameters] MinimalItemFilter filter) =>
+        TypedResults.Ok(filter.Id ?? id);
+
+    [Fact]
+    public async Task should_describe_actions_inherited_from_generic_controllers_and_nested_generic_parameters()
+    {
+        var document = await _GetDocumentAsync();
+
+        var create = document.Operation("/generic-members", "post");
+        ((string?)create["summary"]).Should().Be("Creates a resource item.");
+
+        var nested = document.Operation("/generic-members/nested", "post");
+        ((string?)nested["summary"]).Should().Be("Reads a nested generic filter.");
     }
 
     [Fact]
@@ -305,6 +363,60 @@ public sealed class MembersController : ControllerBase
     public ActionResult<MemberView[]> List([FromQuery] string? search) =>
         Ok(new[] { new MemberView { CharityId = search } });
 
+    /// <summary>Lists members in pages.</summary>
+    /// <param name="pageSize">Maximum items per page.</param>
+    /// <param name="traceId">Caller trace identifier.</param>
+    [HttpGet("paged")]
+    public ActionResult<MemberView[]> ListPaged(
+        [FromQuery(Name = "page_size")] int pageSize,
+        [FromHeader(Name = "X-Trace-Id")] string? traceId
+    ) => Ok(new[] { new MemberView { CharityId = $"{pageSize}:{traceId}" } });
+
+    /// <summary>Searches members with a query model.</summary>
+    /// <param name="filter">Container filter description that must not copy to properties.</param>
+    [HttpGet("filtered")]
+    public ActionResult<MemberView[]> ListFiltered([FromQuery] MemberFilterQuery filter) =>
+        Ok(new[] { new MemberView { CharityId = filter.Search } });
+
     [HttpPost]
     public ActionResult<MemberView> Invite(InviteMember request) => Ok(new MemberView { CharityId = request.Email });
 }
+
+public sealed class MemberFilterQuery
+{
+    public int? Page { get; init; }
+
+    public string? Search { get; init; }
+}
+
+public sealed record MinimalItemFilter([FromQuery] string? Id);
+
+public sealed class OuterGenericBox<TOuter>
+{
+    public sealed class InnerGenericBox<TInner>
+    {
+        public TOuter? Outer { get; init; }
+
+        public TInner? Inner { get; init; }
+    }
+}
+
+public abstract class CrudMembersControllerBase<TEntity, TDto> : ControllerBase
+{
+    /// <summary>Creates a resource item.</summary>
+    /// <param name="dto">The payload to create.</param>
+    [HttpPost]
+    public ActionResult<TEntity> Create([FromBody] TDto dto) => throw new NotSupportedException();
+
+    /// <summary>Reads a nested generic filter.</summary>
+    /// <param name="filter">The nested filter value.</param>
+    [HttpPost("nested")]
+    public ActionResult<TEntity> Filter([FromBody] OuterGenericBox<int>.InnerGenericBox<string> filter) =>
+        throw new NotSupportedException();
+}
+
+[NonController]
+[ApiController]
+[AllowAnonymous]
+[Route("generic-members")]
+public sealed class GenericMembersController : CrudMembersControllerBase<MemberView, InviteMember>;

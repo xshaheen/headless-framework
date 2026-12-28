@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -8,6 +9,7 @@ using Headless.Dashboard;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -36,7 +38,7 @@ public sealed class AggregationEndpointTests : TestBase
         RequiresReason = true,
     };
 
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 5, 9, 0, 0, TimeSpan.Zero));
+    private readonly TrackingFakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 5, 9, 0, 0, TimeSpan.Zero));
     private readonly DiagAModule _diagA = new();
     private readonly DiagBModule _diagB = new();
 
@@ -44,7 +46,12 @@ public sealed class AggregationEndpointTests : TestBase
     public async Task should_answer_with_the_fast_module_and_mark_the_slow_one_stale_when_the_timeout_passes()
     {
         var slowCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _diagA.Attention = _ => _Items(_Item("a-1", count: 3));
+        var fastCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Attention = _ =>
+        {
+            fastCalled.TrySetResult();
+            return _Items(_Item("a-1", count: 3));
+        };
         _diagB.Attention = async cancellationToken =>
         {
             slowCalled.SetResult();
@@ -56,7 +63,9 @@ public sealed class AggregationEndpointTests : TestBase
         using var client = app.GetTestClient();
 
         var pending = client.GetAsync("/dash/api/needs-you", AbortToken);
-        await slowCalled.Task.WaitAsync(AbortToken);
+        await Task.WhenAll(fastCalled.Task, slowCalled.Task).WaitAsync(AbortToken);
+        // Wait until diag-a finishes and disposes its timeout timer so only diag-b's timer remains active.
+        await _time.WaitForActiveTimersAsync(1, AbortToken);
         _time.Advance(TimeSpan.FromSeconds(2));
         using var response = await pending;
 
@@ -927,7 +936,12 @@ public sealed class AggregationEndpointTests : TestBase
     public async Task should_answer_a_trace_with_the_fast_modules_items_and_the_slow_module_stale_when_the_timeout_passes()
     {
         var slowCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _diagA.Trace = (_, _) => _TraceAnswer(_TraceRun("run-1", at: 0));
+        var fastCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Trace = (_, _) =>
+        {
+            fastCalled.TrySetResult();
+            return _TraceAnswer(_TraceRun("run-1", at: 0));
+        };
         _diagB.Trace = async (_, cancellationToken) =>
         {
             slowCalled.SetResult();
@@ -941,7 +955,8 @@ public sealed class AggregationEndpointTests : TestBase
 #pragma warning disable CA2025 // False positive: the test awaits the response below, before the client is disposed.
         var pending = _PostAsync(client, "/dash/api/trace", new { correlationId = "ord-7" });
 #pragma warning restore CA2025
-        await slowCalled.Task.WaitAsync(AbortToken);
+        await Task.WhenAll(fastCalled.Task, slowCalled.Task).WaitAsync(AbortToken);
+        await _time.WaitForActiveTimersAsync(1, AbortToken);
         _time.Advance(TimeSpan.FromSeconds(2));
         using var response = await pending;
 
@@ -1397,6 +1412,508 @@ public sealed class AggregationEndpointTests : TestBase
 
         var act = () => answer;
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("schedule threw synchronously");
+    }
+
+    [Fact]
+    public async Task should_answer_not_found_for_counts_when_every_module_of_the_product_was_refused()
+    {
+        _diagB.Product = "jobs";
+        _diagB.SdkVersion = "2.0.0";
+
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync("/dash/api/counts?product=jobs", AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task should_mark_only_the_broken_module_stale_when_an_overview_figure_has_a_non_finite_value()
+    {
+        _diagA.Overview = _ =>
+            Task.FromResult<IReadOnlyList<DashboardFigure>>([
+                new DashboardFigure
+                {
+                    Id = "bad",
+                    Label = "NaN rate",
+                    Value = double.NaN,
+                },
+            ]);
+        _diagB.Overview = _ =>
+            Task.FromResult<IReadOnlyList<DashboardFigure>>([
+                new DashboardFigure
+                {
+                    Id = "good",
+                    Label = "Healthy",
+                    Value = 42,
+                },
+            ]);
+
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync("/dash/api/overview", AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await _ReadAsync(response);
+        _ModuleSection(body, "diag-a").GetProperty("stale").GetBoolean().Should().BeTrue();
+        var healthy = _ModuleSection(body, "diag-b");
+        healthy.GetProperty("stale").GetBoolean().Should().BeFalse();
+        healthy.GetProperty("items")[0].GetProperty("id").GetString().Should().Be("good");
+    }
+
+    [Fact]
+    public async Task should_mark_only_the_broken_module_stale_when_a_recommended_command_authorization_fails()
+    {
+        const string failingPolicy = "diag-a.throwing-capability";
+        _diagA.Commands = [_Requeue with { Capability = failingPolicy }];
+        _diagA.Attention = _ =>
+            _Items(
+                _Item("a-1", count: 4) with
+                {
+                    RecommendedCommandId = _Requeue.Id,
+                    GroupFilter = JsonSerializer.SerializeToElement(new { error = "boom" }),
+                }
+            );
+        _diagB.Attention = _ => _Items(_Item("b-1", count: 2));
+
+        await using var app = await _StartAsync(
+            services: services =>
+            {
+                services
+                    .AddAuthorizationBuilder()
+                    .AddPolicy(failingPolicy, policy => policy.AddRequirements(new ThrowingRequirement()));
+                services.AddSingleton<IAuthorizationHandler, ThrowingAuthorizationHandler>();
+            },
+            hostAuthentication: true
+        );
+        using var client = _HttpsClient(app);
+
+        using var response = await _GetSignedInAsync(client, "/dash/api/needs-you", roles: "");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await _ReadAsync(response);
+        _ModuleSection(body, "diag-a").GetProperty("stale").GetBoolean().Should().BeTrue();
+        var healthy = _ModuleSection(body, "diag-b");
+        healthy.GetProperty("stale").GetBoolean().Should().BeFalse();
+        healthy.GetProperty("items")[0].GetProperty("id").GetString().Should().Be("b-1");
+    }
+
+    [Fact]
+    public async Task should_evaluate_recommended_command_authorization_sequentially_for_non_thread_safe_scoped_handlers()
+    {
+        const string scopedPolicy = "diag.non-concurrent-capability";
+        _diagA.Commands = [_Requeue with { Capability = scopedPolicy }];
+        _diagB.Commands = [_Requeue with { Capability = scopedPolicy }];
+        _diagA.Attention = _ =>
+            _Items(
+                _Item("a-1", count: 4) with
+                {
+                    RecommendedCommandId = _Requeue.Id,
+                    GroupFilter = JsonSerializer.SerializeToElement(new { error = "boom-a" }),
+                }
+            );
+        _diagB.Attention = _ =>
+            _Items(
+                _Item("b-1", count: 2) with
+                {
+                    RecommendedCommandId = _Requeue.Id,
+                    GroupFilter = JsonSerializer.SerializeToElement(new { error = "boom-b" }),
+                }
+            );
+
+        await using var app = await _StartAsync(
+            services: services =>
+            {
+                services
+                    .AddAuthorizationBuilder()
+                    .AddPolicy(scopedPolicy, policy => policy.AddRequirements(new SingleThreadedRequirement()));
+                services.AddScoped<IAuthorizationHandler, NonConcurrentAuthorizationHandler>();
+            },
+            hostAuthentication: true
+        );
+        using var client = _HttpsClient(app);
+
+        using var response = await _GetSignedInAsync(client, "/dash/api/needs-you", roles: "");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await _ReadAsync(response);
+        var sectionA = _ModuleSection(body, "diag-a");
+        var sectionB = _ModuleSection(body, "diag-b");
+        sectionA.GetProperty("stale").GetBoolean().Should().BeFalse();
+        sectionB.GetProperty("stale").GetBoolean().Should().BeFalse();
+        sectionA.GetProperty("items")[0].GetProperty("recommended").ValueKind.Should().Be(JsonValueKind.Object);
+        sectionB.GetProperty("items")[0].GetProperty("recommended").ValueKind.Should().Be(JsonValueKind.Object);
+    }
+
+    [Fact]
+    public async Task should_mark_only_the_broken_module_stale_when_trace_or_related_returns_a_null_element()
+    {
+        _diagA.Trace = (_, _) => _TraceAnswer([null!]);
+        _diagB.Trace = (_, _) => _TraceAnswer(_TracePublished("msg-1", at: 1, causedByRun: null));
+        _diagA.GroupIds = ["diag-a.published"];
+        _diagB.GroupIds = ["diag-b.published"];
+        _diagA.Related = _ =>
+            Task.FromResult<IReadOnlyList<DashboardRelatedGroup>>([
+                new DashboardRelatedGroup
+                {
+                    Id = "diag-a.published",
+                    Label = "Published runs",
+                    Items = [null!],
+                },
+            ]);
+        _diagB.Related = _ =>
+            Task.FromResult<IReadOnlyList<DashboardRelatedGroup>>([
+                new DashboardRelatedGroup
+                {
+                    Id = "diag-b.published",
+                    Label = "Published runs",
+                    Items = [_Run("diag-b", "msg-1")],
+                },
+            ]);
+
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        using var traceResponse = await _PostAsync(client, "/dash/api/trace", new { correlationId = "ord-7" });
+        traceResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var traceBody = await _ReadAsync(traceResponse);
+        _ModuleSection(traceBody, "diag-a").GetProperty("stale").GetBoolean().Should().BeTrue();
+        _ModuleSection(traceBody, "diag-b").GetProperty("stale").GetBoolean().Should().BeFalse();
+
+        using var relatedResponse = await client.GetAsync(
+            "/dash/api/related?module=diag-b&kind=published&id=msg-1",
+            AbortToken
+        );
+        relatedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var relatedBody = await _ReadAsync(relatedResponse);
+        relatedBody
+            .GetProperty("stale")
+            .EnumerateArray()
+            .Select(static s => s.GetProperty("id").GetString())
+            .Should()
+            .Equal("diag-a");
+        relatedBody.GetProperty("groups").GetArrayLength().Should().Be(1);
+    }
+
+    private sealed class SingleThreadedRequirement : IAuthorizationRequirement;
+
+    private sealed class NonConcurrentAuthorizationHandler : AuthorizationHandler<SingleThreadedRequirement>
+    {
+        private int _inUse;
+
+        protected override async Task HandleRequirementAsync(
+            AuthorizationHandlerContext context,
+            SingleThreadedRequirement requirement
+        )
+        {
+            if (Interlocked.Exchange(ref _inUse, 1) != 0)
+            {
+                throw new InvalidOperationException("Scoped authorization handler was entered concurrently.");
+            }
+
+            try
+            {
+                await Task.Yield();
+                context.Succeed(requirement);
+            }
+            finally
+            {
+                Volatile.Write(ref _inUse, 0);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_timeout_a_synchronously_blocking_module_without_stalling_sibling_modules()
+    {
+        using var release = new ManualResetEventSlim(initialState: false);
+        var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fastCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Attention = _ =>
+        {
+            slowStarted.TrySetResult();
+            try
+            {
+                release.Wait(AbortToken);
+            }
+            finally
+            {
+                slowExited.TrySetResult();
+            }
+
+            return _Items(_Item("a-1", count: 1));
+        };
+        _diagB.Attention = _ =>
+        {
+            fastCalled.TrySetResult();
+            return _Items(_Item("b-1", count: 2));
+        };
+
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        try
+        {
+            var pending = client.GetAsync("/dash/api/needs-you", AbortToken);
+            await Task.WhenAll(slowStarted.Task, fastCalled.Task).WaitAsync(AbortToken);
+            // Wait until diag-b finishes and disposes its timeout timer so only diag-a's timer remains active.
+            await _time.WaitForActiveTimersAsync(1, AbortToken);
+            _time.Advance(TimeSpan.FromSeconds(2));
+            using var response = await pending;
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = await _ReadAsync(response);
+            _ModuleSection(body, "diag-a").GetProperty("stale").GetBoolean().Should().BeTrue();
+            var healthy = _ModuleSection(body, "diag-b");
+            healthy.GetProperty("stale").GetBoolean().Should().BeFalse();
+            healthy.GetProperty("items")[0].GetProperty("id").GetString().Should().Be("b-1");
+        }
+        finally
+        {
+            release.Set();
+            if (slowStarted.Task.IsCompleted)
+            {
+                await slowExited.Task.WaitAsync(AbortToken);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_timeout_a_synchronously_blocking_payload_source()
+    {
+        using var release = new ManualResetEventSlim(initialState: false);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _diagA.Payload = (_, _) =>
+        {
+            started.TrySetResult();
+            try
+            {
+                release.Wait(AbortToken);
+            }
+            finally
+            {
+                exited.TrySetResult();
+            }
+
+            return Task.FromResult<DashboardPayload?>(
+                new DashboardPayload { Content = "late", ContentType = "text/plain" }
+            );
+        };
+
+        await using var app = await _StartAsync();
+        using var client = app.GetTestClient();
+
+        try
+        {
+            var pending = client.GetAsync("/dash/api/payload?module=diag-a&kind=run&id=run-42", AbortToken);
+            await started.Task.WaitAsync(AbortToken);
+            _time.Advance(TimeSpan.FromSeconds(2));
+            using var response = await pending;
+
+            response.StatusCode.Should().Be(HttpStatusCode.GatewayTimeout);
+        }
+        finally
+        {
+            release.Set();
+            if (started.Task.IsCompleted)
+            {
+                await exited.Task.WaitAsync(AbortToken);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_observe_late_module_and_payload_faults_when_caller_cancels_early()
+    {
+        var fanOutFault = new InvalidOperationException("late fan-out fault");
+        var payloadFault = new InvalidOperationException("late payload fault");
+        var control = new InvalidOperationException("control");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        void collect(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var exception in e.Exception.InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += collect;
+
+        try
+        {
+            await Task.Run(() => _CancelDuringLateFaultsAsync(fanOutFault, payloadFault), AbortToken);
+
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= collect;
+        }
+
+        unobserved.Should().Contain(control).And.NotContain(fanOutFault).And.NotContain(payloadFault);
+    }
+
+    private async Task _CancelDuringLateFaultsAsync(Exception fanOutFault, Exception payloadFault)
+    {
+        var fanOutStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fanOutGate = new TaskCompletionSource<IReadOnlyList<DashboardAttentionItem>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var payloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var payloadGate = new TaskCompletionSource<DashboardPayload?>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        _diagA.Attention = _ =>
+        {
+            fanOutStarted.TrySetResult();
+            return fanOutGate.Task;
+        };
+        _diagA.Payload = (_, _) =>
+        {
+            payloadStarted.TrySetResult();
+            return payloadGate.Task;
+        };
+
+        await using var app = await _StartAsync(withDiagB: false);
+        using var client = app.GetTestClient();
+
+        using (var cts = new CancellationTokenSource())
+        {
+            var pending = client.GetAsync("/dash/api/needs-you", cts.Token);
+            await fanOutStarted.Task.WaitAsync(AbortToken);
+            await cts.CancelAsync();
+            var act = () => pending;
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        using (var cts = new CancellationTokenSource())
+        {
+            var pending = client.GetAsync("/dash/api/payload?module=diag-a&kind=run&id=run-42", cts.Token);
+            await payloadStarted.Task.WaitAsync(AbortToken);
+            await cts.CancelAsync();
+            var act = () => pending;
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        // Fault both abandoned tasks after the caller has already cancelled and dropped them.
+        fanOutGate.SetException(fanOutFault);
+        payloadGate.SetException(payloadFault);
+    }
+
+    private sealed class ThrowingRequirement : IAuthorizationRequirement;
+
+    // create-timer: tracks ITimer disposal so tests wait for fast fan-out timers to exit before advancing the clock.
+    private sealed class TrackingFakeTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private readonly Lock _gate = new();
+        private readonly List<(int Target, TaskCompletionSource Waiter)> _waiters = [];
+        private int _activeTimers;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var inner = base.CreateTimer(callback, state, dueTime, period);
+            lock (_gate)
+            {
+                _activeTimers++;
+            }
+
+            return new TrackedTimer(inner, _OnDisposed);
+        }
+
+        public Task WaitForActiveTimersAsync(int expectedCount, CancellationToken cancellationToken)
+        {
+            TaskCompletionSource waiter;
+            lock (_gate)
+            {
+                if (_activeTimers <= expectedCount)
+                {
+                    return Task.CompletedTask;
+                }
+
+                waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((expectedCount, waiter));
+            }
+
+            return waiter.Task.WaitAsync(cancellationToken);
+        }
+
+        private void _OnDisposed()
+        {
+            List<TaskCompletionSource>? ready = null;
+            lock (_gate)
+            {
+                _activeTimers--;
+                for (var i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (_activeTimers <= _waiters[i].Target)
+                    {
+                        ready ??= [];
+                        ready.Add(_waiters[i].Waiter);
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+
+            if (ready is not null)
+            {
+                foreach (var waiter in ready)
+                {
+                    waiter.TrySetResult();
+                }
+            }
+        }
+
+        private sealed class TrackedTimer(ITimer inner, Action onDisposed) : ITimer
+        {
+            private int _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                inner.Dispose();
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    onDisposed();
+                }
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                await inner.DisposeAsync().ConfigureAwait(false);
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    onDisposed();
+                }
+            }
+        }
+    }
+
+    private sealed class ThrowingAuthorizationHandler : AuthorizationHandler<ThrowingRequirement>
+    {
+        protected override Task HandleRequirementAsync(
+            AuthorizationHandlerContext context,
+            ThrowingRequirement requirement
+        )
+        {
+            throw new InvalidOperationException("authorization handler exploded");
+        }
     }
 
     private static async Task<JsonElement> _ReadAsync(HttpResponseMessage response)

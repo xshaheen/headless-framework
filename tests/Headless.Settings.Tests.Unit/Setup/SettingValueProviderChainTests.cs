@@ -149,6 +149,76 @@ public sealed class SettingValueProviderChainTests : TestBase
     }
 
     [Fact]
+    public void should_resolve_chained_below_providers_registered_before_their_anchor()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
+        services.AddSettingValueProviderBelow<AccountSettingValueProvider, UserSettingValueProvider>();
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // then - lowest priority first: Workspace below Account, Account below User
+        _ValueProviders(serviceProvider)
+            .Should()
+            .Equal(
+                typeof(DefaultValueSettingValueProvider),
+                typeof(ConfigurationSettingValueProvider),
+                typeof(GlobalSettingValueProvider),
+                typeof(TenantSettingValueProvider),
+                typeof(WorkspaceSettingValueProvider),
+                typeof(AccountSettingValueProvider),
+                typeof(UserSettingValueProvider)
+            );
+    }
+
+    [Fact]
+    public void should_throw_on_cyclic_below_provider_registrations()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
+        services.AddSettingValueProviderBelow<AccountSettingValueProvider, WorkspaceSettingValueProvider>();
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _ValueProviders(serviceProvider);
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*cycle*");
+    }
+
+    [Fact]
+    public void should_preserve_sibling_registration_order_when_siblings_span_before_and_after_their_anchor()
+    {
+        // given two siblings targeting the same pending anchor, registered before and after that anchor
+        var services = new ServiceCollection();
+        services.AddSettingValueProviderBelow<WorkspaceSettingValueProvider, AccountSettingValueProvider>();
+        services.AddSettingValueProviderBelow<AccountSettingValueProvider, GlobalSettingValueProvider>();
+        services.AddSettingValueProviderBelow<UnregisteredSettingValueProvider, AccountSettingValueProvider>();
+        services.AddHeadlessSettings(setup => setup.UseEntityFramework<ChainTestDbContext>());
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        // then the later sibling (Unregistered) lands directly below Account, above the earlier sibling (Workspace)
+        _ValueProviders(serviceProvider)
+            .Should()
+            .Equal(
+                typeof(DefaultValueSettingValueProvider),
+                typeof(ConfigurationSettingValueProvider),
+                typeof(WorkspaceSettingValueProvider),
+                typeof(UnregisteredSettingValueProvider),
+                typeof(AccountSettingValueProvider),
+                typeof(GlobalSettingValueProvider),
+                typeof(TenantSettingValueProvider),
+                typeof(UserSettingValueProvider)
+            );
+    }
+
+    [Fact]
     public async Task should_fall_back_through_the_inserted_provider_to_lower_providers()
     {
         // given an Account provider below User, a stored global value, and an account value for one account only
@@ -280,6 +350,31 @@ public sealed class SettingValueProviderChainTests : TestBase
         )
         {
             return Task.FromResult<List<SettingValue>>([]);
+        }
+    }
+
+    private sealed class WorkspaceSettingValueProvider : ISettingValueReadProvider
+    {
+        public string Name => "Workspace";
+
+        public SettingScope Scope => SettingScope.Tenant;
+
+        public Task<string?> GetOrDefaultAsync(
+            SettingDefinition setting,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        public Task<List<SettingValue>> GetAllAsync(
+            SettingDefinition[] settings,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return Task.FromResult(settings.Select(setting => new SettingValue(setting.Name, null)).ToList());
         }
     }
 

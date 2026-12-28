@@ -64,6 +64,32 @@ public sealed class ClusterHealthCommandsTests : TestBase
         _publisher.Changes.Should().ContainSingle().Which.Target.Id.Should().Be("first");
     }
 
+    [Fact]
+    public async Task should_emit_strictly_increasing_versions_across_same_tick_and_backward_clock_probes()
+    {
+        // given: probes whose recorded CompletedAt repeats or steps backward
+        var timestamps = new Queue<DateTimeOffset>([_Completed, _Completed, _Completed.AddSeconds(-5)]);
+        _monitor.Probe = (name, _) =>
+        {
+            _monitor.Record(name, timestamps.Dequeue());
+            return _Report(name);
+        };
+        var commands = _Commands();
+
+        // when
+        await commands.ExecuteAsync(_Request(ClusterHealthCommands.ProbeId, "db"), AbortToken);
+        await commands.ExecuteAsync(_Request(ClusterHealthCommands.ProbeId, "db"), AbortToken);
+        await commands.ExecuteAsync(_Request(ClusterHealthCommands.ProbeId, "db"), AbortToken);
+
+        // then: every probe publishes a strictly higher version so the shell never drops it
+        var versions = _publisher
+            .Changes.Select(static change => long.Parse(change.Version, CultureInfo.InvariantCulture))
+            .ToList();
+        versions.Should().HaveCount(3);
+        versions[1].Should().BeGreaterThan(versions[0]);
+        versions[2].Should().BeGreaterThan(versions[1]);
+    }
+
     private ClusterHealthCommands _Commands()
     {
         var provider = new ServiceCollection().AddSingleton<IHealthCheckMonitor>(_monitor).BuildServiceProvider();
@@ -101,7 +127,7 @@ public sealed class ClusterHealthCommandsTests : TestBase
         public Func<string, CancellationToken, HealthReport?> Probe { get; set; } =
             static (_, _) => throw new NotSupportedException();
 
-        public void Record(string name)
+        public void Record(string name, DateTimeOffset? completedAt = null)
         {
             lock (_lock)
             {
@@ -110,7 +136,7 @@ public sealed class ClusterHealthCommandsTests : TestBase
                     Status = HealthStatus.Healthy,
                     Duration = TimeSpan.Zero,
                     Description = null,
-                    CompletedAt = _Completed,
+                    CompletedAt = completedAt ?? _Completed,
                 };
             }
         }

@@ -21,7 +21,7 @@ internal sealed class FeatureDefinitionContext(JsonSerializerOptions storageJson
     /// <exception cref="InvalidOperationException">A feature group with the same <paramref name="name"/> already exists.</exception>
     public FeatureGroupDefinition AddGroup(string name, string? displayName = null)
     {
-        Argument.IsNotNull(name);
+        Argument.IsNotNullOrWhiteSpace(name);
 
         return _AddGroup(new FeatureGroupDefinition(name, displayName, storageJsonOptions));
     }

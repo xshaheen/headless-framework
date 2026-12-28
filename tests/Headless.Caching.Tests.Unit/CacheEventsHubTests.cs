@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Caching;
 using Headless.Primitives;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -400,6 +402,199 @@ public sealed class CacheEventsHubTests : TestBase
 
         // then
         act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_reject_finite_shutdown_drain_timeout_above_int_max_milliseconds()
+    {
+        var maxSupported = TimeSpan.FromMilliseconds(int.MaxValue);
+        var overCeiling = TimeSpan.FromMilliseconds((double)int.MaxValue + 1);
+
+        // At ceiling and InfiniteTimeSpan are valid
+        using var atMax = new CacheEventsHub(
+            "test-cache",
+            CacheTier.L1,
+            new CacheEventsConfig { ShutdownDrainTimeout = maxSupported }
+        );
+        using var infinite = new CacheEventsHub(
+            "test-cache",
+            CacheTier.L1,
+            new CacheEventsConfig { ShutdownDrainTimeout = Timeout.InfiniteTimeSpan }
+        );
+
+        // Above int.MaxValue ms is rejected upfront instead of throwing during Dispose
+        FluentActions
+            .Invoking(() =>
+                new CacheEventsHub(
+                    "test-cache",
+                    CacheTier.L1,
+                    new CacheEventsConfig { ShutdownDrainTimeout = overCeiling }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+
+        FluentActions
+            .Invoking(() =>
+                new CacheEventsHub(
+                    "test-cache",
+                    CacheTier.L1,
+                    new CacheEventsConfig { ShutdownDrainTimeout = TimeSpan.MaxValue }
+                )
+            )
+            .Should()
+            .Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public async Task should_not_log_error_or_invoke_remaining_handlers_on_shutdown_cancellation()
+    {
+        // given
+        var loggedErrors = new ConcurrentQueue<(LogLevel Level, Exception? Exception, string Message)>();
+        var logger = new RecordingLogger(loggedErrors);
+        await using var hub = new CacheEventsHub(
+            "test-cache",
+            CacheTier.L1,
+            new CacheEventsConfig { ShutdownDrainTimeout = TimeSpan.Zero, HandlerErrorLogLevel = LogLevel.Error },
+            logger: logger
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondHandlerRan = false;
+
+        using var _1 = hub.Set.AddHandler(
+            async (_, ct) =>
+            {
+                entered.TrySetResult();
+
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    canceled.TrySetResult();
+                    throw;
+                }
+            }
+        );
+        using var _2 = hub.Set.AddHandler(_ => secondHandlerRan = true);
+
+        hub.OnSet("active");
+        await entered.Task.Bounded();
+
+        // when
+        await hub.DisposeAsync();
+        await canceled.Task.Bounded();
+        await hub.DrainAsync(AbortToken);
+
+        // then
+        secondHandlerRan.Should().BeFalse();
+        loggedErrors.Should().NotContain(entry => entry.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task should_not_emit_unobserved_task_exception_when_cancellation_callback_throws_on_drain_timeout()
+    {
+        // given
+        var loggedErrors = new ConcurrentQueue<(LogLevel Level, Exception? Exception, string Message)>();
+        var logger = new RecordingLogger(loggedErrors);
+        var callbackFault = new InvalidOperationException("cancel callback boom");
+        var control = new InvalidOperationException("control");
+        var unobserved = new ConcurrentQueue<Exception>();
+
+        void collect(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var exception in e.Exception.Flatten().InnerExceptions)
+            {
+                unobserved.Enqueue(exception);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += collect;
+
+        try
+        {
+            await Task.Run(
+                async () =>
+                {
+                    var hub = new CacheEventsHub(
+                        "test-cache",
+                        CacheTier.L1,
+                        new CacheEventsConfig
+                        {
+                            ShutdownDrainTimeout = TimeSpan.Zero,
+                            HandlerErrorLogLevel = LogLevel.Error,
+                        },
+                        logger: logger
+                    );
+                    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var callbackInvoked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                    using var _ = hub.Set.AddHandler(
+                        async (_, ct) =>
+                        {
+                            using var reg = ct.Register(() =>
+                            {
+                                callbackInvoked.TrySetResult();
+                                throw callbackFault;
+                            });
+                            entered.TrySetResult();
+                            await release.Task.Bounded();
+                        }
+                    );
+
+                    hub.OnSet("active");
+                    await entered.Task.Bounded();
+
+                    await hub.DisposeAsync();
+                    await callbackInvoked.Task.Bounded();
+                    release.TrySetResult();
+                    await hub.DrainAsync(AbortToken);
+                },
+                AbortToken
+            );
+
+            await Task.Run(
+                () =>
+                {
+                    _ = Task.FromException(control);
+                },
+                AbortToken
+            );
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= collect;
+        }
+
+        unobserved.Should().Contain(control).And.NotContain(callbackFault);
+    }
+
+    private sealed class RecordingLogger(
+        ConcurrentQueue<(LogLevel Level, Exception? Exception, string Message)> entries
+    ) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            entries.Enqueue((logLevel, exception, formatter(state, exception)));
+        }
     }
 
     [Fact]

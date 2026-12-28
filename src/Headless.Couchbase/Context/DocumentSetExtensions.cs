@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Couchbase.Core.Exceptions.KeyValue;
 using Couchbase.KeyValue;
 using Couchbase.KeyValue.RangeScan;
 using Couchbase.Linq;
+using Headless.Checks;
 using Headless.Domain;
 
 namespace Headless.Couchbase.Context;
@@ -11,7 +13,8 @@ namespace Headless.Couchbase.Context;
 /// <summary>
 /// Extension methods for <c>IDocumentSet&lt;T&gt;</c> that expose Couchbase key-value operations
 /// (get, exists, upsert, insert, replace, remove, lock, touch, sub-document, scan) using the entity's
-/// string-keyed document ID derived from <c>IEntity.GetKey()</c>. Document identifiers must be non-null.
+/// string-keyed document ID derived from <c>IEntity.GetKey()</c>. Document identifiers must be non-null
+/// and are formatted with <see cref="CultureInfo.InvariantCulture"/>.
 /// </summary>
 public static class DocumentSetExtensions
 {
@@ -39,9 +42,12 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
+        Argument.IsNotNull(set);
+        var documentId = _FormatId(id);
+
         try
         {
-            var getResult = await set.Collection.GetAsync(id?.ToString()!, options).ConfigureAwait(false);
+            var getResult = await set.Collection.GetAsync(documentId, options).ConfigureAwait(false);
             var content = getResult.ContentAs<T>();
 
             return content;
@@ -61,7 +67,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.ExistsAsync(id?.ToString()!, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.ExistsAsync(_FormatId(id), options);
     }
 
     /// <summary>Inserts or replaces the document, keyed by <c>content.GetKey()</c>.</summary>
@@ -72,6 +80,9 @@ public static class DocumentSetExtensions
     )
         where T : class, IEntity
     {
+        Argument.IsNotNull(set);
+        Argument.IsNotNull(content);
+
         return set.Collection.UpsertAsync(content.GetKey(), content, options);
     }
 
@@ -83,6 +94,9 @@ public static class DocumentSetExtensions
     )
         where T : class, IEntity
     {
+        Argument.IsNotNull(set);
+        Argument.IsNotNull(content);
+
         return set.Collection.InsertAsync(content.GetKey(), content, options);
     }
 
@@ -94,6 +108,9 @@ public static class DocumentSetExtensions
     )
         where T : class, IEntity
     {
+        Argument.IsNotNull(set);
+        Argument.IsNotNull(content);
+
         return set.Collection.ReplaceAsync(content.GetKey(), content, options);
     }
 
@@ -102,7 +119,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.RemoveAsync(id?.ToString()!, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.RemoveAsync(_FormatId(id), options);
     }
 
     /// <summary>Unlocks a previously locked document identified by <paramref name="id"/> and <paramref name="cas"/>.</summary>
@@ -110,7 +129,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.UnlockAsync(id?.ToString()!, cas, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.UnlockAsync(_FormatId(id), cas, options);
     }
 
     /// <summary>Resets the expiry of the document identified by <paramref name="id"/> to <paramref name="expiry"/>.</summary>
@@ -123,7 +144,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.TouchAsync(id?.ToString()!, expiry, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.TouchAsync(_FormatId(id), expiry, options);
     }
 
     /// <summary>
@@ -139,7 +162,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.TouchWithCasAsync(id?.ToString()!, expiry, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.TouchWithCasAsync(_FormatId(id), expiry, options);
     }
 
     /// <summary>Retrieves the document identified by <paramref name="id"/> and simultaneously resets its expiry to <paramref name="expiry"/>.</summary>
@@ -152,7 +177,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.GetAndTouchAsync(id?.ToString()!, expiry, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.GetAndTouchAsync(_FormatId(id), expiry, options);
     }
 
     /// <summary>Retrieves and pessimistically locks the document identified by <paramref name="id"/> for up to <paramref name="expiry"/>.</summary>
@@ -165,7 +192,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.GetAndLockAsync(id?.ToString()!, expiry, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.GetAndLockAsync(_FormatId(id), expiry, options);
     }
 
     /// <summary>Retrieves the document from any available replica, falling back to the active node.</summary>
@@ -177,7 +206,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.GetAnyReplicaAsync(id?.ToString()!, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.GetAnyReplicaAsync(_FormatId(id), options);
     }
 
     /// <summary>Streams the document content from every replica node, the active node included, as each one answers.</summary>
@@ -189,7 +220,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.GetAllReplicasStreamAsync(id?.ToString()!, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.GetAllReplicasStreamAsync(_FormatId(id), options);
     }
 
     /// <summary>Performs a sub-document read on the document identified by <paramref name="id"/> using the supplied <paramref name="specs"/>.</summary>
@@ -202,7 +235,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.LookupInAsync(id?.ToString()!, specs, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.LookupInAsync(_FormatId(id), specs, options);
     }
 
     /// <summary>Performs a sub-document read against any available replica for the document identified by <paramref name="id"/>.</summary>
@@ -215,7 +250,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.LookupInAnyReplicaAsync(id?.ToString()!, specs, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.LookupInAnyReplicaAsync(_FormatId(id), specs, options);
     }
 
     /// <summary>Streams sub-document read results from all replica nodes for the document identified by <paramref name="id"/>.</summary>
@@ -228,7 +265,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.LookupInAllReplicasAsync(id?.ToString()!, specs, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.LookupInAllReplicasAsync(_FormatId(id), specs, options);
     }
 
     /// <summary>Performs a sub-document mutation on the document identified by <paramref name="id"/> using the supplied <paramref name="specs"/>.</summary>
@@ -241,7 +280,9 @@ public static class DocumentSetExtensions
         where T : class, IEntity
         where TId : notnull
     {
-        return set.Collection.MutateInAsync(id?.ToString()!, specs, options);
+        Argument.IsNotNull(set);
+
+        return set.Collection.MutateInAsync(_FormatId(id), specs, options);
     }
 
     /// <summary>Performs a range scan of the collection using the given <paramref name="scanType"/> and streams matching results.</summary>
@@ -252,7 +293,22 @@ public static class DocumentSetExtensions
     )
         where T : class, IEntity
     {
+        Argument.IsNotNull(set);
+
         return set.Collection.ScanAsync(scanType, options);
+    }
+
+    private static string _FormatId<TId>(TId id)
+        where TId : notnull
+    {
+        Argument.IsNotNull(id);
+
+        return id switch
+        {
+            string text => text,
+            IFormattable formattable => formattable.ToString(format: null, CultureInfo.InvariantCulture),
+            _ => id.ToString()!,
+        };
     }
 
     #endregion

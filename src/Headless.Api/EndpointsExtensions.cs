@@ -3,6 +3,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
 
@@ -43,12 +44,13 @@ public static class EndpointsExtensions
 #pragma warning disable ASP0018 // The handler reads the full path and query from HttpContext; the catch-all only matches every path.
                 pattern: "{*path}",
 #pragma warning restore ASP0018
-                handler: (HttpContext context, IProblemDetailsCreator problemDetailsCreator) =>
+                handler: (HttpContext context) =>
                     BuildRedirectResultOrBadRequest(
+                        context.Request.PathBase,
                         context.Request.Path,
                         context.Request.QueryString,
                         mainHostBaseUri,
-                        problemDetailsCreator
+                        context.RequestServices
                     )
             )
             .RequireHost(redirectHosts)
@@ -58,19 +60,22 @@ public static class EndpointsExtensions
 
     /// <summary>
     /// Builds a permanent redirect to <paramref name="mainHostBaseUri"/> preserving the original
-    /// path and query, or returns a normalized 400 <c>ProblemDetails</c> when the resulting URI
+    /// path base, path, and query, or returns a normalized 400 <c>ProblemDetails</c> when the resulting URI
     /// does not match <paramref name="mainHostBaseUri"/> on scheme + host + port. The mismatch
     /// branch guards against open-redirect attempts that smuggle a different host in the path.
     /// </summary>
     internal static IResult BuildRedirectResultOrBadRequest(
+        PathString requestPathBase,
         PathString requestPath,
         QueryString queryString,
         Uri mainHostBaseUri,
-        IProblemDetailsCreator problemDetailsCreator
+        IServiceProvider requestServices
     )
     {
-        var redirectUri = BuildRedirectUri(mainHostBaseUri, requestPath, queryString);
-        return BuildRedirectResultOrBadRequest(redirectUri, mainHostBaseUri, problemDetailsCreator);
+        var redirectUri = BuildRedirectUri(mainHostBaseUri, requestPathBase, requestPath, queryString);
+        return _IsHostMatch(redirectUri, mainHostBaseUri)
+            ? Results.Redirect(redirectUri.AbsoluteUri, permanent: true)
+            : _BadRequest(requestServices);
     }
 
     /// <summary>
@@ -78,7 +83,7 @@ public static class EndpointsExtensions
     /// <paramref name="mainHostBaseUri"/> on scheme + host + port, otherwise returns a 400
     /// <c>ProblemDetails</c> built by <paramref name="problemDetailsCreator"/>. Kept separate so
     /// the mismatch branch is reachable from unit tests without depending on
-    /// <see cref="BuildRedirectUri"/> producing a structurally-different host.
+    /// <see cref="BuildRedirectUri(Uri, PathString, QueryString)"/> producing a structurally-different host.
     /// </summary>
     internal static IResult BuildRedirectResultOrBadRequest(
         Uri redirectUri,
@@ -98,16 +103,37 @@ public static class EndpointsExtensions
         return Results.Redirect(redirectUri.AbsoluteUri, permanent: true);
     }
 
-    internal static Uri BuildRedirectUri(Uri mainHostBaseUri, PathString requestPath, QueryString requestQuery)
+    internal static Uri BuildRedirectUri(Uri mainHostBaseUri, PathString requestPath, QueryString requestQuery) =>
+        BuildRedirectUri(mainHostBaseUri, PathString.Empty, requestPath, requestQuery);
+
+    internal static Uri BuildRedirectUri(
+        Uri mainHostBaseUri,
+        PathString requestPathBase,
+        PathString requestPath,
+        QueryString requestQuery
+    )
     {
         var host = mainHostBaseUri.IsDefaultPort
             ? new HostString(mainHostBaseUri.Host)
             : new HostString(mainHostBaseUri.Host, mainHostBaseUri.Port);
 
         return new Uri(
-            UriHelper.BuildAbsolute(mainHostBaseUri.Scheme, host, path: requestPath, query: requestQuery),
+            UriHelper.BuildAbsolute(
+                mainHostBaseUri.Scheme,
+                host,
+                pathBase: requestPathBase,
+                path: requestPath,
+                query: requestQuery
+            ),
             UriKind.Absolute
         );
+    }
+
+    private static IResult _BadRequest(IServiceProvider requestServices)
+    {
+        return requestServices.GetService<IProblemDetailsCreator>() is { } creator
+            ? Results.Problem(creator.BadRequest())
+            : Results.Problem(statusCode: StatusCodes.Status400BadRequest);
     }
 
     private static bool _IsHostMatch(Uri redirectUri, Uri mainHostBaseUri)

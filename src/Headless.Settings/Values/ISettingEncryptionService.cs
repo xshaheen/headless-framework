@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Encryption;
 using Headless.Primitives;
 using Headless.Settings.Resources;
@@ -151,10 +152,19 @@ internal sealed class SettingEncryptionService(
     {
         var purpose = "settings:" + settingDefinition.Name;
 
+        if (!string.Equals(providerName, SettingValueProviderNames.Tenant, StringComparison.Ordinal))
+        {
+            return FieldContext.Host(purpose);
+        }
+
+        // FieldContext.HostScope is "", so an empty or white-space tenant key would silently fall back to the host key.
         // A null tenant key means the current tenant, which a null FieldContext.Scope also resolves to.
-        return string.Equals(providerName, SettingValueProviderNames.Tenant, StringComparison.Ordinal)
-            ? new FieldContext(purpose) { Scope = providerKey }
-            : FieldContext.Host(purpose);
+        if (providerKey is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(providerKey);
+        }
+
+        return new FieldContext(purpose) { Scope = providerKey };
     }
 }
 

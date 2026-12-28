@@ -58,7 +58,7 @@ public static class PostgreSqlSearchHealthChecksExtensions
             new HealthCheckRegistration(
                 name,
                 provider => new PostgreSqlSearchHealthCheck(
-                    provider.GetRequiredService<IOptions<PostgreSqlSearchOptions>>(),
+                    provider.GetRequiredService<IOptionsMonitor<PostgreSqlSearchOptions>>(),
                     plan
                 ),
                 failureStatus,

@@ -114,8 +114,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             FailureFingerprint = failureFingerprint,
         };
 
-    // A graceful-stop release (a policy override) hands back a run whose handler never started, so it closes an open
-    // attempt but never inserts one. A settle ends a started run by its policy and inserts a closed attempt if needed.
+    // A graceful-stop release hands back a run whose handler never started, so it closes an open attempt but never
+    // inserts one. A settle or deferred retry ends a started run and inserts a closed attempt if the open was lost.
     private void _CloseInterruptedAttempt<TAttempt>(
         Dictionary<Guid, List<TAttempt>> store,
         Guid runId,
@@ -123,7 +123,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         string? reason,
         NodeDeathPolicy? policyOverride,
         NodeDeathPolicy policy,
-        DateTimeOffset now
+        DateTimeOffset now,
+        bool insertWhenMissing
     )
         where TAttempt : JobAttemptEntity, new()
     {
@@ -139,7 +140,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _ => _StoreAttemptEnd(JobAttemptOutcome.Released, now, reason),
         };
 
-        _CloseAttempt(store, runId, claimOwner, end, insertWhenMissing: policyOverride is null);
+        _CloseAttempt(store, runId, claimOwner, end, insertWhenMissing);
     }
 
     private void _CloseExecutorAttempt<TAttempt>(Dictionary<Guid, List<TAttempt>> store, JobExecutionState state)

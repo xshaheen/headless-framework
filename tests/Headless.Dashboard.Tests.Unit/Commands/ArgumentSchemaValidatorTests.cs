@@ -82,7 +82,12 @@ public sealed class ArgumentSchemaValidatorTests : TestBase
 
     [Theory]
     [InlineData("""{"count":1.5}""", "arguments.count", "type")]
+    [InlineData("""{"count":5.0}""", "arguments.count", "type")]
+    [InlineData("""{"count":1e1}""", "arguments.count", "type")]
+    [InlineData("""{"count":10000000000000000000}""", "arguments.count", "type")]
     [InlineData("""{"count":"1"}""", "arguments.count", "type")]
+    [InlineData("""{"count":1,"ratio":1e400}""", "arguments.ratio", "type")]
+    [InlineData("""{"count":1,"ratio":-1e400}""", "arguments.ratio", "type")]
     [InlineData("""{"count":1,"force":"yes"}""", "arguments.force", "type")]
     [InlineData("""{"ratio":1}""", "arguments.count", "required")]
     [InlineData("""{"count":null}""", "arguments.count", "required")]
@@ -91,6 +96,9 @@ public sealed class ArgumentSchemaValidatorTests : TestBase
     [InlineData("""{"count":1,"ratio":0.25}""", "arguments.ratio", "enum")]
     [InlineData("""{"count":1,"note":"abcd"}""", "arguments.note", "maxLength")]
     [InlineData("""{"count":1,"extra":true}""", "arguments.extra", "additionalProperties")]
+    [InlineData("""{"count":1,"extra":null}""", "arguments.extra", "additionalProperties")]
+    [InlineData("""{"count":1,"count":null}""", "arguments.count", "json")]
+    [InlineData("""{"count":1,"note":"\ud800"}""", "arguments", "json")]
     [InlineData("[1]", "arguments", "type")]
     public void should_name_the_field_and_rule_when_an_argument_breaks_the_schema(
         string arguments,
@@ -105,6 +113,52 @@ public sealed class ArgumentSchemaValidatorTests : TestBase
         var error = result.Errors.Should().ContainSingle().Which;
         error.Field.Should().Be(field);
         error.Rule.Should().Be(rule);
+    }
+
+    [Fact]
+    public void should_enforce_whole_number_bounds_without_double_rounding_above_2_to_the_53()
+    {
+        DashboardCommandArgument[] schema =
+        [
+            new()
+            {
+                Name = "revision",
+                Label = "Revision",
+                Kind = DashboardArgumentKind.WholeNumber,
+                Required = true,
+                Maximum = 9_007_199_254_740_992d,
+            },
+        ];
+
+        using var aboveDoc = JsonDocument.Parse("""{"revision":9007199254740993}""");
+        using var equalDoc = JsonDocument.Parse("""{"revision":9007199254740992}""");
+
+        var above = ArgumentSchemaValidator.Validate(schema, aboveDoc.RootElement, _Now);
+        var equal = ArgumentSchemaValidator.Validate(schema, equalDoc.RootElement, _Now);
+
+        above.IsValid.Should().BeFalse();
+        above.Errors.Should().ContainSingle().Which.Rule.Should().Be("maximum");
+        equal.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_refuse_overflowing_number_even_without_a_maximum_bound()
+    {
+        DashboardCommandArgument[] schema =
+        [
+            new()
+            {
+                Name = "ratio",
+                Label = "Ratio",
+                Kind = DashboardArgumentKind.Number,
+            },
+        ];
+
+        using var doc = JsonDocument.Parse("""{"ratio":1e400}""");
+        var result = ArgumentSchemaValidator.Validate(schema, doc.RootElement, _Now);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.Rule.Should().Be("type");
     }
 
     [Fact]
@@ -186,6 +240,7 @@ public sealed class ArgumentSchemaValidatorTests : TestBase
     [Theory]
     [InlineData("""{"request":"{\"id\":"}""", "format")]
     [InlineData("""{"request":"not json"}""", "format")]
+    [InlineData("""{"request":"{\"x\":\"\\ud800\"}"}""", "format")]
     [InlineData("""{"request":"[1,2,3,4,5,6,7,8,9,10,11]"}""", "maxLength")]
     [InlineData("""{"request":{"id":1}}""", "type")]
     public void should_refuse_json_text_that_does_not_parse_or_is_too_long(string arguments, string rule)
@@ -195,6 +250,27 @@ public sealed class ArgumentSchemaValidatorTests : TestBase
         var error = result.Errors.Should().ContainSingle().Which;
         error.Field.Should().Be("arguments.request");
         error.Rule.Should().Be(rule);
+    }
+
+    [Fact]
+    public void should_not_match_high_precision_decimal_against_different_allowed_number_via_double_rounding()
+    {
+        var schema = new[]
+        {
+            new DashboardCommandArgument
+            {
+                Name = "ratio",
+                Label = "Ratio",
+                Kind = DashboardArgumentKind.Number,
+                AllowedValues = ["1.0"],
+            },
+        };
+        using var document = JsonDocument.Parse("""{"ratio":1.00000000000000000001}""");
+
+        var result = ArgumentSchemaValidator.Validate(schema, document.RootElement, _Now);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.Rule.Should().Be("enum");
     }
 
     [Fact]

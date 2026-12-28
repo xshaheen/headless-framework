@@ -30,4 +30,17 @@ internal static partial class AuthenticationLoggerExtensions
         Message = "Impersonation session {ImpersonationSessionId} stopped."
     )]
     internal static partial void LogImpersonationStopped(this ILogger logger, Guid impersonationSessionId);
+
+    [LoggerMessage(
+        EventId = 1004,
+        Level = LogLevel.Error,
+        Message = "Session lifecycle hook {HookType} failed during {EventName} for session {SessionId}."
+    )]
+    internal static partial void LogSessionLifecycleHookFailed(
+        this ILogger logger,
+        string hookType,
+        string eventName,
+        Guid sessionId,
+        Exception exception
+    );
 }

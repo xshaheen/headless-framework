@@ -60,6 +60,68 @@ public sealed class SqlServerDatabaseOwnershipTests(SqlServerOwnershipFixture fi
         await act.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
+    public async Task should_continue_sweeping_and_creating_database_when_one_dead_owner_cannot_be_dropped()
+    {
+        var stuckOrphan = TestDatabaseOwner.NewId();
+        var droppableOrphan = TestDatabaseOwner.NewId();
+
+        await _ExecuteAsync($"CREATE DATABASE [{stuckOrphan}]; CREATE DATABASE [{droppableOrphan}];");
+
+        // Hold the sole connection on a SINGLE_USER database so ALTER DATABASE ... SET SINGLE_USER fails (error 5064)
+        // while master stays healthy for sweeping droppableOrphan and creating the new owner's database.
+        await using var holder = new SqlConnection(
+            new SqlConnectionStringBuilder(fixture.ConnectionStringFor(stuckOrphan)) { Pooling = false }.ToString()
+        );
+        await holder.OpenAsync(AbortToken);
+        await using (
+            var setSingleUser = new SqlCommand(
+                $"ALTER DATABASE [{stuckOrphan}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;",
+                holder
+            )
+        )
+        {
+            await setSingleUser.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        try
+        {
+            var next = await SqlServerDatabaseOwnership.CreateAsync(() => fixture.AdminConnectionString, AbortToken);
+            var created = next.OwnerId;
+
+            try
+            {
+                var databases = await _DatabasesAsync();
+                databases.Should().Contain(created);
+                databases.Should().NotContain(droppableOrphan);
+                databases.Should().Contain(stuckOrphan);
+            }
+            finally
+            {
+                await next.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+            await _ExecuteAsync(
+                $"""
+                IF DB_ID(N'{stuckOrphan}') IS NOT NULL
+                BEGIN
+                    ALTER DATABASE [{stuckOrphan}] SET MULTI_USER WITH ROLLBACK IMMEDIATE;
+                    ALTER DATABASE [{stuckOrphan}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [{stuckOrphan}];
+                END
+                IF DB_ID(N'{droppableOrphan}') IS NOT NULL
+                BEGIN
+                    ALTER DATABASE [{droppableOrphan}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+                    DROP DATABASE [{droppableOrphan}];
+                END
+                """
+            );
+        }
+    }
+
     private async Task<List<string>> _DatabasesAsync()
     {
         await using var connection = new SqlConnection(fixture.AdminConnectionString);

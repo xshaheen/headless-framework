@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using Headless.Sql;
 using Headless.Testing.Tests;
 
@@ -147,5 +150,82 @@ public sealed class SqlCancellationTests : TestBase
             .Invoking(() => SqlCancellation.ToOperationCanceled(null!, AbortToken))
             .Should()
             .Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_translate_a_cancelled_database_fault_in_ping_async_into_operation_canceled()
+    {
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        var fault = new FakeDbException(isTransient: false);
+        await using var connection = new ThrowingDbConnection(fault);
+
+        var thrown = await FluentActions
+            .Awaiting(() => connection.PingAsync(cancellation.Token))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+
+        thrown.Which.InnerException.Should().BeSameAs(fault);
+        thrown.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    private sealed class ThrowingDbConnection(DbException fault) : DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+
+        public override string Database => "fake";
+
+        public override string DataSource => "fake";
+
+        public override string ServerVersion => "1.0";
+
+        public override ConnectionState State => ConnectionState.Open;
+
+        public override void ChangeDatabase(string databaseName) { }
+
+        public override void Close() { }
+
+        public override void Open() { }
+
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
+            throw new NotSupportedException();
+
+        protected override DbCommand CreateDbCommand() => new ThrowingDbCommand(this, fault);
+
+        private sealed class ThrowingDbCommand(DbConnection connection, DbException fault) : DbCommand
+        {
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+
+            public override int CommandTimeout { get; set; }
+
+            public override CommandType CommandType { get; set; } = CommandType.Text;
+
+            public override bool DesignTimeVisible { get; set; }
+
+            public override UpdateRowSource UpdatedRowSource { get; set; }
+
+            protected override DbConnection? DbConnection { get; set; } = connection;
+
+            protected override DbParameterCollection DbParameterCollection => throw new NotSupportedException();
+
+            protected override DbTransaction? DbTransaction { get; set; }
+
+            public override void Cancel() { }
+
+            public override int ExecuteNonQuery() => throw fault;
+
+            public override object? ExecuteScalar() => throw fault;
+
+            public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) =>
+                Task.FromException<object?>(fault);
+
+            public override void Prepare() { }
+
+            protected override DbParameter CreateDbParameter() => throw new NotSupportedException();
+
+            protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => throw fault;
+        }
     }
 }

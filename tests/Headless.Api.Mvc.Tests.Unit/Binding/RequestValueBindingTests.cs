@@ -55,6 +55,37 @@ public sealed class RequestValueBindingTests : TestBase
     }
 
     [Fact]
+    public async Task should_answer_400_when_a_non_flags_enum_combines_names_into_an_undefined_value()
+    {
+        await using var app = await _StartAsync();
+
+        using var response = await app.GetTestClient().GetAsync("/bindings/state?state=Pending,Cancelled", AbortToken);
+
+        await _ShouldBeInvalidParameterAsync(response, "state");
+    }
+
+    [Fact]
+    public async Task should_localize_problem_detail_for_invalid_parameter_when_custom_localizer_is_registered()
+    {
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        localizer
+            .Localize(Arg.Is<Headless.Primitives.Error>(e => e.Code == "g:invalid_parameter_value"))
+            .Returns("Localized invalid parameter.");
+        await using var app = await _StartAsync(configureServices: services => services.AddSingleton(localizer));
+
+        using var response = await app.GetTestClient().GetAsync("/bindings/query?status=1", AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
+        body.RootElement.GetProperty("detail").GetString().Should().Be("Localized invalid parameter.");
+        body.RootElement.GetProperty("error")
+            .GetProperty("message")
+            .GetString()
+            .Should()
+            .Be("Localized invalid parameter.");
+    }
+
+    [Fact]
     public async Task should_leave_an_omitted_enum_query_value_null()
     {
         await using var app = await _StartAsync();
@@ -244,7 +275,10 @@ public sealed class RequestValueBindingTests : TestBase
         error.GetProperty("params").GetProperty("parameter").GetString().Should().Be(parameter);
     }
 
-    private static async Task<WebApplication> _StartAsync(JsonNamingPolicy? enumNaming = null)
+    private static async Task<WebApplication> _StartAsync(
+        JsonNamingPolicy? enumNaming = null,
+        Action<IServiceCollection>? configureServices = null
+    )
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -269,6 +303,8 @@ public sealed class RequestValueBindingTests : TestBase
         {
             builder.Services.AddHeadlessEnumNaming(enumNaming, EnumStorageNaming.MemberName);
         }
+
+        configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
         app.MapControllers();
@@ -295,6 +331,15 @@ public enum MemberStatus
 }
 #pragma warning restore CA1008
 
+#pragma warning disable CA1008 // Deliberate: non-flags enum with power-of-two values so bitwise OR produces an undefined value.
+public enum OrderState
+{
+    Pending = 1,
+    Paid = 2,
+    Cancelled = 4,
+}
+#pragma warning restore CA1008
+
 [Flags]
 public enum Access
 {
@@ -317,6 +362,9 @@ public sealed class BindingsController : ControllerBase
 {
     [HttpGet("query")]
     public string Query([FromQuery] MemberStatus? status) => status?.ToString() ?? "none";
+
+    [HttpGet("state")]
+    public string State([FromQuery] OrderState? state) => state?.ToString() ?? "none";
 
     [HttpGet("access")]
     public string Flags([FromQuery] Access access) => access.ToString();

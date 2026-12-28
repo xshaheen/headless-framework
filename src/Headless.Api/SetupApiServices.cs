@@ -124,44 +124,49 @@ public static class SetupApiServices
 
             // Resolve IProblemDetailsCreator from request services so consumer replacements are
             // honored at write time instead of capturing the default singleton at options-build time.
-            services.Configure<Microsoft.AspNetCore.Http.ProblemDetailsOptions>(options =>
+            // Guarded against duplicate registration so AddHeadless() + AddHeadlessProblemDetails(cfg) appends once.
+            if (!services.IsAdded<ProblemDetailsCustomizationRegistrationMarker>())
             {
-                options.CustomizeProblemDetails += context =>
+                services.AddSingleton(new ProblemDetailsCustomizationRegistrationMarker());
+                services.Configure<Microsoft.AspNetCore.Http.ProblemDetailsOptions>(options =>
                 {
-                    // Status-code pages and the exception handler's fallback write here after request
-                    // localization has unwound, so the default detail needs the request culture re-applied.
-                    using var cultureScope = RequestCultureScope.Enter(context.HttpContext);
-                    var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
-
-                    // Since ASP.NET Core 11 (dotnet/aspnetcore#66519) a Minimal API body that fails to parse is answered
-                    // here with a validation problem carrying the JsonException message under errors["$"]. It is the
-                    // same unbindable body that ThrowOnBadRequest answers with bad-request, and the parser message
-                    // names types and properties, so it gets the bad-request problem instead.
-                    if (
-                        context.Exception is JsonException
-                        && context.ProblemDetails.Status == StatusCodes.Status400BadRequest
-                    )
+                    options.CustomizeProblemDetails += context =>
                     {
-                        context.ProblemDetails = creator.BadRequest();
-                    }
+                        // Status-code pages and the exception handler's fallback write here after request
+                        // localization has unwound, so the default detail needs the request culture re-applied.
+                        using var cultureScope = RequestCultureScope.Enter(context.HttpContext);
+                        var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
 
-                    creator.Normalize(context.ProblemDetails);
+                        // Since ASP.NET Core 11 (dotnet/aspnetcore#66519) a Minimal API body that fails to parse is answered
+                        // here with a validation problem carrying the JsonException message under errors["$"]. It is the
+                        // same unbindable body that ThrowOnBadRequest answers with bad-request, and the parser message
+                        // names types and properties, so it gets the bad-request problem instead.
+                        if (
+                            context.Exception is JsonException
+                            && context.ProblemDetails.Status == StatusCodes.Status400BadRequest
+                        )
+                        {
+                            context.ProblemDetails = creator.BadRequest();
+                        }
 
-                    // The body is in the request culture, so a shared cache must key it by the language asked for.
-                    // MVC problem results invoke this hook directly rather than through the service, so it stamps too.
-                    ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
+                        creator.Normalize(context.ProblemDetails);
 
-                    // A body written for an exception can carry its text (the developer exception page writes the
-                    // message and the full ToString()), so it is masked like the exception's log entry.
-                    if (
-                        context.Exception is not null
-                        && context.HttpContext.RequestServices.GetService<ILogTextMasker>() is { } masker
-                    )
-                    {
-                        ProblemDetailsExceptionText.Mask(context.ProblemDetails, masker);
-                    }
-                };
-            });
+                        // The body is in the request culture, so a shared cache must key it by the language asked for.
+                        // MVC problem results invoke this hook directly rather than through the service, so it stamps too.
+                        ResponseVary.Append(context.HttpContext.Response, HeaderNames.AcceptLanguage);
+
+                        // A body written for an exception can carry its text (the developer exception page writes the
+                        // message and the full ToString()), so it is masked like the exception's log entry.
+                        if (
+                            context.Exception is not null
+                            && context.HttpContext.RequestServices.GetService<ILogTextMasker>() is { } masker
+                        )
+                        {
+                            ProblemDetailsExceptionText.Mask(context.ProblemDetails, masker);
+                        }
+                    };
+                });
+            }
 
             // Single IExceptionHandler covers framework-known exceptions (tenancy, conflict, If-Match, validation,
             // not-found, EF concurrency, timeout, not-implemented, unreadable request, cancellation) for MVC actions,
@@ -307,4 +312,6 @@ public static class SetupApiServices
             return services;
         }
     }
+
+    private sealed class ProblemDetailsCustomizationRegistrationMarker;
 }

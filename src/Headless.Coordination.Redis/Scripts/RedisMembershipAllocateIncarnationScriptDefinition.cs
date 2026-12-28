@@ -26,8 +26,8 @@ internal sealed class RedisMembershipAllocateIncarnationScriptDefinition : Redis
             -- Lua 5.1 tostring() renders 16-digit numbers in exponent form, so format the integer explicitly.
             local text = string.format('%.0f', incarnation)
             redis.call('set', @genKey, text)
-            -- Mirror value is a bare decimal (not JSON); read/cleanup classification depends on it not starting with '{'.
-            redis.call('hset', @knownKey, @generationField, text)
+            -- Stored in a dedicated same-slot hash so generation mirrors and member payloads never collide.
+            redis.call('hset', @genMirrorKey, @nodeId, text)
             return text
             """
         ) { }
@@ -36,5 +36,5 @@ internal sealed class RedisMembershipAllocateIncarnationScriptDefinition : Redis
 #pragma warning disable IDE1006 // camelCase mirrors the Lua @param token names
 /// <summary>Parameters for <see cref="RedisMembershipAllocateIncarnationScriptDefinition"/>.</summary>
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct AllocateIncarnationParams(RedisKey genKey, RedisKey knownKey, string generationField);
+internal readonly record struct AllocateIncarnationParams(RedisKey genKey, RedisKey genMirrorKey, string nodeId);
 #pragma warning restore IDE1006

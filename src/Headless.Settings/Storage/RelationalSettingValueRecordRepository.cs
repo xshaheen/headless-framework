@@ -77,6 +77,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateName(name);
         _ValidateScope(providerName, providerKey);
 
         // The unique indexes allow one row per scope; the order picks the same one if a schema lacks them.
@@ -104,6 +105,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateName(name);
         _ValidateScope(providerName, providerKey);
 
         var filters = new List<string>(3) { $"{_name} = @Name" };
@@ -148,6 +150,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken = default
     )
     {
+        SettingValueScopeValidation.ValidateNames(names);
         _ValidateScope(providerName, providerKey);
 
         if (names.Count == 0)
@@ -169,6 +172,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken
     )
     {
+        SettingValueScopeValidation.ValidateNames(names);
         _ValidateScope(providerName, providerKey);
 
         var (connection, transaction) = _Enlist(unitOfWork);
@@ -229,7 +233,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     /// <inheritdoc/>
     public Task UpdateAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
-        return _SaveAsync([], [setting], [], cancellationToken, requireUpdatedRows: false);
+        return _SaveAsync([], [setting], [], cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -265,6 +269,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        SettingValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         _ValidateScope(providerName, providerKey);
         _ValidateInsertedScopes(inserted);
@@ -274,12 +279,17 @@ internal sealed class RelationalSettingValueRecordRepository(
                 async (attempt, _) =>
                 {
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
-                    await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+                    await RelationalSqlCancellation
+                        .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
 
                     // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
                     // save then reads what the other one committed instead of failing.
-                    await using var transaction = await connection
-                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                    await using var transaction = await RelationalSqlCancellation
+                        .ObserveAsync(
+                            connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken),
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     // An unchanged save writes nothing, so it does not hold the scope either.
@@ -346,16 +356,7 @@ internal sealed class RelationalSettingValueRecordRepository(
 
         await _HoldAsync(connection, transaction, _Scopes(inserted, updated, deleted), cancellationToken)
             .ConfigureAwait(false);
-        await _WriteAsync(
-                connection,
-                transaction,
-                inserted,
-                updated,
-                deleted,
-                requireUpdatedRows: true,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        await _WriteAsync(connection, transaction, inserted, updated, deleted, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -372,6 +373,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        SettingValueScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         _ValidateScope(providerName, providerKey);
         _ValidateInsertedScopes(inserted);
@@ -450,16 +452,7 @@ internal sealed class RelationalSettingValueRecordRepository(
             return expectedVersion;
         }
 
-        await _WriteAsync(
-                connection,
-                transaction,
-                inserted,
-                updated,
-                deleted,
-                requireUpdatedRows: true,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        await _WriteAsync(connection, transaction, inserted, updated, deleted, cancellationToken).ConfigureAwait(false);
 
         return SettingValueVersion.Compute(
             providerName,
@@ -473,8 +466,7 @@ internal sealed class RelationalSettingValueRecordRepository(
         IReadOnlyCollection<SettingValueRecord> inserted,
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
-        CancellationToken cancellationToken,
-        bool requireUpdatedRows = true
+        CancellationToken cancellationToken
     )
     {
         _ValidateInsertedScopes(inserted);
@@ -485,12 +477,15 @@ internal sealed class RelationalSettingValueRecordRepository(
         }
 
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await _HoldAsync(connection, transaction, _Scopes(inserted, updated, deleted), cancellationToken)
             .ConfigureAwait(false);
-        await _WriteAsync(connection, transaction, inserted, updated, deleted, requireUpdatedRows, cancellationToken)
-            .ConfigureAwait(false);
+        await _WriteAsync(connection, transaction, inserted, updated, deleted, cancellationToken).ConfigureAwait(false);
 
         // Disposing an uncommitted transaction rolls it back, so a statement that throws above undoes every earlier
         // one in the batch.
@@ -508,18 +503,21 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken
     )
     {
-        return SqlScopeHold.TakeAsync(
-            _dialect,
-            connection,
-            transaction,
-            tables.Scopes,
-            [
-                (_providerName, _lengths.SettingValuesProviderNameMaxLength),
-                (_providerKey, _lengths.SettingValuesProviderKeyMaxLength),
-            ],
-            tables.Column("Revision"),
-            scopes,
-            options.CommandTimeoutSeconds,
+        return RelationalSqlCancellation.ObserveAsync(
+            SqlScopeHold.TakeAsync(
+                _dialect,
+                connection,
+                transaction,
+                tables.Scopes,
+                [
+                    (_providerName, _lengths.SettingValuesProviderNameMaxLength),
+                    (_providerKey, _lengths.SettingValuesProviderKeyMaxLength),
+                ],
+                tables.Column("Revision"),
+                scopes,
+                options.CommandTimeoutSeconds,
+                cancellationToken
+            ),
             cancellationToken
         );
     }
@@ -569,7 +567,6 @@ internal sealed class RelationalSettingValueRecordRepository(
         IReadOnlyCollection<SettingValueRecord> inserted,
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
-        bool requireUpdatedRows,
         CancellationToken cancellationToken
     )
     {
@@ -580,15 +577,16 @@ internal sealed class RelationalSettingValueRecordRepository(
 
         if (updated.Count != 0)
         {
-            await _UpdateAsync(connection, transaction, updated, requireUpdatedRows, cancellationToken)
-                .ConfigureAwait(false);
+            await _UpdateAsync(connection, transaction, updated, cancellationToken).ConfigureAwait(false);
         }
 
         if (deleted.Count != 0)
         {
             await using var command = _CreateCommand(connection, transaction, _delete);
             _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, deleted.Select(x => x.Id).ToList());
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -613,7 +611,9 @@ internal sealed class RelationalSettingValueRecordRepository(
                 _AddInsertParameters(command, chunk[rowIndex], rowIndex);
             }
 
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
@@ -621,7 +621,6 @@ internal sealed class RelationalSettingValueRecordRepository(
         DbConnection connection,
         DbTransaction transaction,
         IReadOnlyCollection<SettingValueRecord> updated,
-        bool requireUpdatedRows,
         CancellationToken cancellationToken
     )
     {
@@ -631,11 +630,13 @@ internal sealed class RelationalSettingValueRecordRepository(
             {
                 await using var command = _CreateCommand(connection, transaction, _update);
                 _AddUpdateParameters(command, setting);
-                var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                var affected = await RelationalSqlCancellation
+                    .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                    .ConfigureAwait(false);
 
                 // An update that matched no row means another writer deleted it after the caller read it. Failing rolls
                 // the batch back so the caller can re-read and retry, instead of silently dropping that value.
-                if (affected == 0 && requireUpdatedRows)
+                if (affected == 0)
                 {
                     throw new DBConcurrencyException("A value record in the batch was deleted by another writer.");
                 }
@@ -673,11 +674,13 @@ internal sealed class RelationalSettingValueRecordRepository(
                 binder.Parameters.Clear();
             }
 
-            var affected = await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            var affected = await RelationalSqlCancellation
+                .ObserveAsync(batch.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
 
             // Each UPDATE targets a primary key (0 or 1 row), so fewer affected rows than statements means another
             // writer deleted at least one row after the caller read it.
-            if (requireUpdatedRows && affected != chunk.Length)
+            if (affected != chunk.Length)
             {
                 throw new DBConcurrencyException("A value record in the batch was deleted by another writer.");
             }
@@ -771,7 +774,9 @@ internal sealed class RelationalSettingValueRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         return await _ReadAsync(connection, transaction: null, sql, bind, cancellationToken).ConfigureAwait(false);
     }
@@ -787,9 +792,15 @@ internal sealed class RelationalSettingValueRecordRepository(
         var result = new List<SettingValueRecord>();
         await using var command = _CreateCommand(connection, transaction, sql);
         bind(command);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             result.Add(
                 SettingValueRecord.FromStorage(
@@ -797,11 +808,27 @@ internal sealed class RelationalSettingValueRecordRepository(
                     reader.GetString(1),
                     reader.GetString(2),
                     reader.GetString(3),
-                    await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false),
-                    await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false)
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(4, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
                         ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false)
+                        : reader.GetString(4),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(
+                            reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken),
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
+                    await RelationalSqlCancellation
+                        .ObserveAsync(reader.IsDBNullAsync(6, cancellationToken), cancellationToken)
+                        .ConfigureAwait(false)
+                        ? null
+                        : await RelationalSqlCancellation
+                            .ObserveAsync(
+                                reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
                 )
             );
         }

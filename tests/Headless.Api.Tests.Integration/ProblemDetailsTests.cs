@@ -751,12 +751,30 @@ public sealed class ProblemDetailsTests : TestBase
                 (ctx, services) =>
                 {
                     services.AddSingleton<TimeProvider>(new FakeTimeProvider(_ServerNow));
+                    services.AddSingleton<Headless.Context.IBuildInformationAccessor>(
+                        new TestBuildInformationAccessor()
+                    );
                     _configureServices?.Invoke(ctx, services);
                 }
             );
 
             _configureHost?.Invoke(builder);
         }
+    }
+
+    private sealed class TestBuildInformationAccessor : Headless.Context.IBuildInformationAccessor
+    {
+        public string? GetTitle() => "Headless.Api.Tests.Integration";
+
+        public string? GetProduct() => "Headless";
+
+        public string? GetDescription() => null;
+
+        public string? GetCompany() => null;
+
+        public string? GetVersion() => "1.0.0";
+
+        public string? GetCommitNumber() => "abc1234";
     }
 
     #endregion

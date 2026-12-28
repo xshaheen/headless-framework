@@ -1430,6 +1430,92 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         });
     }
 
+    [Fact]
+    public async Task should_isolate_throwing_session_lifecycle_hooks_after_unit_commit()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureExtra: auth =>
+            {
+                auth.AddLifecycleHook<ThrowingLifecycleHook>();
+                auth.AddLifecycleHook<LoggingLifecycleHook>();
+            },
+            configureServices: services => services.AddSingleton(log)
+        );
+
+        Guid sessionId;
+        await using (var scope = await _BeginAsync(host))
+        {
+            var issued = await scope.Unit.Sessions.IssueAsync(_MakeSession(host, "uow-hook-user"), AbortToken);
+            sessionId = issued.Session.SessionId;
+            await scope.Unit.Sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        log.Entries.Should().Equal($"issued {sessionId}", $"revoked {sessionId}");
+    }
+
+    [Fact]
+    public async Task should_keep_an_observed_unit_replayable_when_enlisted_call_is_refused_or_cancelled()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "observed-refused-user";
+        await _EnrollAsync(host, services.ServiceProvider, subjectId);
+
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        await using var observed = await Fixture.EnlistObservedUnitAsync(factory, AbortToken);
+
+        // Expired AbsoluteExpiresAtCap throws without writing, so the observed unit must stay replayable.
+        var expiredCap = () =>
+            observed.Unit.Sessions.IssueAsync(
+                _MakeSession(host, "observed-cap") with
+                {
+                    CustomAbsoluteExpiresAt = host.TimeProvider.GetUtcNow().AddMinutes(-1),
+                },
+                AbortToken
+            );
+        await expiredCap.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        observed.Unit.IsRetryPrevented.Should().BeFalse();
+
+        // Already-cancelled calls must throw OperationCanceledException without marking the unit non-retryable.
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var cancelledSession = () => observed.Unit.Sessions.IssueAsync(_MakeSession(host, "c1"), cts.Token);
+        var cancelledRevokeSession = () =>
+            observed.Unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: cts.Token);
+        var cancelledChallenge = () => observed.Unit.Challenges.IssueAsync(_MakeOtp("c@example.com"), cts.Token);
+        var cancelledRevokeChallenge = () =>
+            observed.Unit.Challenges.RevokeByTargetAsync(
+                ChallengePurpose.SignInOtp,
+                "c@example.com",
+                cancellationToken: cts.Token
+            );
+        var cancelledTotp = () => observed.Unit.Totp.DisableAsync(subjectId, cts.Token);
+
+        await cancelledSession.Should().ThrowAsync<OperationCanceledException>();
+        await cancelledRevokeSession.Should().ThrowAsync<OperationCanceledException>();
+        await cancelledChallenge.Should().ThrowAsync<OperationCanceledException>();
+        await cancelledRevokeChallenge.Should().ThrowAsync<OperationCanceledException>();
+        await cancelledTotp.Should().ThrowAsync<OperationCanceledException>();
+        observed.Unit.IsRetryPrevented.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_validate_enlisted_refresh_realm_before_store_lookup_on_invalid_token()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = await _BeginAsync(host);
+
+        var act = () =>
+            scope.Unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = "garbage", Realm = " admin " },
+                cancellationToken: AbortToken
+            );
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
     private Task<TestHostScope> _CreateRefreshHostAsync(HookLog log) =>
         CreateHostAsync(
             configureSessions: s => s.GraceWindow = TimeSpan.FromSeconds(10),

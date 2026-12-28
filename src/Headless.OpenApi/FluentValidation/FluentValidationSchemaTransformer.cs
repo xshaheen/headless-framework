@@ -89,7 +89,7 @@ internal sealed class FluentValidationSchemaTransformer : IOpenApiSchemaTransfor
             }
 
             var openApiParameter = operation.Parameters.FirstOrDefault(p =>
-                string.Equals(p.Name, parameterDescription.Name, StringComparison.OrdinalIgnoreCase)
+                ApiParameterMatcher.Matches(parameterDescription, p)
             );
 
             if (openApiParameter?.Schema is not OpenApiSchema schema)

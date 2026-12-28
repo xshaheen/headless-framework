@@ -36,14 +36,22 @@ public sealed class SqlServerConnectionStringChecker(ILogger<SqlServerConnection
 
             await using var conn = new SqlConnection(connString.ConnectionString);
 
-            await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(conn.OpenAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
             connected = true;
 
-            await conn.ChangeDatabaseAsync(oldDatabaseName, cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(conn.ChangeDatabaseAsync(oldDatabaseName, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
 
             await conn.CloseAsync().ConfigureAwait(false);
 
             return new ConnectionCheckResult(Connected: true, DatabaseExists: true);
+        }
+        catch (Exception e) when (SqlCancellation.IsCancellation(e, cancellationToken))
+        {
+            throw SqlCancellation.ToOperationCanceled(e, cancellationToken);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

@@ -75,9 +75,10 @@ internal sealed class EnumNumberRefusingModelBinderProvider : IModelBinderProvid
             return null;
         }
 
-        // The binder SimpleTypeModelBinderProvider would have chosen for an enum; this provider runs ahead of it.
-        var inner = new SimpleTypeModelBinder(
-            context.Metadata.ModelType,
+        // The binder EnumTypeModelBinderProvider would have chosen for an enum; this provider runs ahead of it.
+        var inner = new EnumTypeModelBinder(
+            suppressBindingUndefinedValueToEnumType: true,
+            context.Metadata.UnderlyingOrModelType,
             context.Services.GetRequiredService<ILoggerFactory>()
         );
 

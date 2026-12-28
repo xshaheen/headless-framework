@@ -24,7 +24,34 @@ public static class AntiforgeryServiceCollectionExtensions
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
     public static IServiceCollection AddHeadlessAntiforgery(this IServiceCollection services)
     {
-        services.AddTransient<IConfigureOptions<AntiforgeryOptions>, AntiforgeryOptionsConfiguration>();
+        Argument.IsNotNull(services);
+
+        // Insert ahead of ASP.NET Core's AntiforgeryOptionsSetup so the Headless cookie name wins even when
+        // AddAntiforgery/AddControllersWithViews/AddRazorPages was registered first, while still letting any explicit
+        // user Configure<AntiforgeryOptions> override it afterwards.
+        var alreadyRegistered = false;
+
+        for (var i = 0; i < services.Count; i++)
+        {
+            var descriptor = services[i];
+
+            if (
+                descriptor.ServiceType == typeof(IConfigureOptions<AntiforgeryOptions>)
+                && descriptor.ImplementationType == typeof(AntiforgeryOptionsConfiguration)
+            )
+            {
+                alreadyRegistered = true;
+                break;
+            }
+        }
+
+        if (!alreadyRegistered)
+        {
+            services.Insert(
+                0,
+                ServiceDescriptor.Transient<IConfigureOptions<AntiforgeryOptions>, AntiforgeryOptionsConfiguration>()
+            );
+        }
 
         services.AddAntiforgery(options =>
         {

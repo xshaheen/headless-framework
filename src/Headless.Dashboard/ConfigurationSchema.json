@@ -50,7 +50,7 @@
                 "string",
                 "null"
               ],
-              "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, reduced to lower-case letters, digits, and -, and any other dashboard's is __Host- followed by its authentication name in lower case. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
+              "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, and any other dashboard's is __Host- followed by its authentication name, lower-cased with every character outside ASCII letters, digits, and - replaced by - and a short deterministic hash suffix appended whenever any character was replaced. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
             },
             "SessionIdleTimeout": {
               "type": "string",
@@ -156,7 +156,7 @@
                         "string",
                         "null"
                       ],
-                      "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, reduced to lower-case letters, digits, and -, and any other dashboard's is __Host- followed by its authentication name in lower case. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
+                      "description": "Gets or sets the name of the dashboard's session cookie. When null or empty, the dashboard shell's cookie is __Host-headless-dashboard- followed by the host's application name, and any other dashboard's is __Host- followed by its authentication name, lower-cased with every character outside ASCII letters, digits, and - replaced by - and a short deterministic hash suffix appended whenever any character was replaced. Set it when two applications on one host name share an application name, so their sessions do not overwrite each other."
                     },
                     "SessionIdleTimeout": {
                       "type": "string",

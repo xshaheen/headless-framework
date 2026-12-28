@@ -437,6 +437,24 @@ public sealed class ClusterDutyElectionTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(0x0000)]
+    [InlineData(0xD800)]
+    [InlineData(0xDC00)]
+    public async Task should_reject_a_duty_name_with_unportable_characters(int invalidCodeUnit)
+    {
+        var name = "jobs.cleanup" + (char)invalidCodeUnit;
+        using var cluster = new DutyElectionCluster();
+        var host = await cluster.AddHostAsync("node-a", cancellationToken: AbortToken);
+        IClusterDutyElection[] elections = [host.Election, new LocalClusterDutyElection()];
+
+        foreach (var election in elections)
+        {
+            var declare = () => election.Declare(name, _Interval);
+            declare.Should().Throw<ArgumentException>();
+        }
+    }
+
     [Fact]
     public async Task should_reject_a_long_duty_name_or_a_negative_interval_and_accept_a_zero_one()
     {

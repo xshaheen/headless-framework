@@ -25,4 +25,26 @@ public sealed class FeatureDefinitionTests : TestBase
         removeAgain.Should().ThrowExactly<InvalidOperationException>();
         parent.Children.Should().ContainSingle().Which.Should().BeSameAs(retained);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_empty_or_whitespace_display_name_and_group_name(string invalid)
+    {
+        // given
+        var feature = new FeatureDefinition("Reports");
+        var group = new FeatureGroupDefinition("ReportsGroup");
+
+        // when
+        var setFeatureDisplayName = () => feature.DisplayName = invalid;
+        var createFeatureWithBlankDisplayName = () => new FeatureDefinition("Reports", displayName: invalid);
+        var createGroupWithBlankName = () => new FeatureGroupDefinition(invalid);
+        var setGroupDisplayName = () => group.DisplayName = invalid;
+
+        // then
+        setFeatureDisplayName.Should().Throw<ArgumentException>();
+        createFeatureWithBlankDisplayName.Should().Throw<ArgumentException>();
+        createGroupWithBlankName.Should().Throw<ArgumentException>();
+        setGroupDisplayName.Should().Throw<ArgumentException>();
+    }
 }

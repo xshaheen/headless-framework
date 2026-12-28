@@ -35,6 +35,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="providerKey">The provider-specific key, such as a tenant or user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> is <see langword="null" />.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined or does not allow a value at the provider's level, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
@@ -65,6 +66,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> is <see langword="null" />.</exception>
     public Task UnsetAsync(
         Setting setting,
         string providerName,

@@ -12,7 +12,7 @@ packages:
 | Call | Scope | Fail-safe reserve | Cost and shape |
 | --- | --- | --- | --- |
 | `RemoveAsync(key)` | One key | Deleted | Physical delete. Returns `true` when the key existed. |
-| `ExpireAsync(key)` | One key | Kept | Logical expiry: normal reads miss at once. Returns `true` when the key existed. |
+| `ExpireAsync(key)` | One key | Kept | Logical expiry: normal reads miss at once. Returns `true` when a live entry was found and expired; `false` when absent or already logically expired or invalidated. |
 | `RemoveByTagAsync(tag)` | Every entry carrying the tag | Kept | O(1) logical: writes one per-tag marker. Returns `ValueTask` with no count. |
 | `ClearAsync()` | Whole cache | Kept | O(1) logical: raises one clear marker, and on Redis a second one for counters and sets. |
 | `FlushAsync()` | Whole cache | Deleted | In process: physical wipe. On a distributed tier (Redis): one logical remove marker, cluster-safe, with no `FLUSHDB`; each entry's TTL reclaims the memory. |

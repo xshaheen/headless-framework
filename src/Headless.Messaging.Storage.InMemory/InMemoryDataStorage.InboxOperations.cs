@@ -323,56 +323,66 @@ internal sealed partial class InMemoryDataStorage
                 message.InboxGeneration?.IncarnationId == request.ExpectedIncarnationId
             );
             var now = timeProvider.GetUtcNow();
-            InboxOperationState? state = row is null
-                ? null
-                : new InboxOperationState(
-                    row.StatusName,
-                    row.NextRetryAt is not null,
-                    row.IsHeld,
-                    row.IsCurrentGeneration,
-                    row.InboxKey!.Generation,
-                    row.IsInboxOrphaned,
-                    _HasLiveLease(row, now)
-                );
-            var outcome = MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedStatus, state);
+            InboxOperationOutcome outcome;
             Guid? childStorageId = null;
             long? childGeneration = null;
             Guid? childIncarnationId = null;
 
-            if (outcome is InboxOperationOutcome.Applied && row is not null)
+            if (row is null)
             {
-                switch (operationType)
+                outcome = MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedStatus, state: null);
+            }
+            else
+            {
+                lock (row)
                 {
-                    case MessagingOperationType.Hold:
-                        row.IsHeld = true;
-                        row.HeldAt = now;
-                        row.HeldBy = request.Actor;
-                        row.HoldReason = request.StoredReason;
-                        row.HoldOperationId = request.OperationId;
-                        _StampChange(row);
-                        break;
-                    case MessagingOperationType.ReleaseHold:
-                        row.IsHeld = false;
-                        row.HeldAt = null;
-                        row.HeldBy = null;
-                        row.HoldReason = null;
-                        row.HoldOperationId = request.OperationId;
-                        _StampChange(row);
-                        break;
-                    case MessagingOperationType.ForceReprocess:
-                        var child = _CreateForcedChild(row, request.OperationId, now);
-                        row.IsCurrentGeneration = false;
-                        _StampChange(row);
-                        _StampChange(child);
-                        ReceivedMessages[child.StorageId] = child;
-                        childStorageId = child.StorageId;
-                        childGeneration = child.InboxGeneration!.Number;
-                        childIncarnationId = child.InboxGeneration.IncarnationId;
-                        break;
-                    case MessagingOperationType.Purge:
-                        ReceivedMessages.TryRemove(row.StorageId, out _);
-                        _RemoveFromIdentityIndex(row);
-                        break;
+                    var state = new InboxOperationState(
+                        row.StatusName,
+                        row.NextRetryAt is not null,
+                        row.IsHeld,
+                        row.IsCurrentGeneration,
+                        row.InboxKey!.Generation,
+                        row.IsInboxOrphaned,
+                        _HasLiveLease(row, now)
+                    );
+                    outcome = MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedStatus, state);
+
+                    if (outcome is InboxOperationOutcome.Applied)
+                    {
+                        switch (operationType)
+                        {
+                            case MessagingOperationType.Hold:
+                                row.IsHeld = true;
+                                row.HeldAt = now;
+                                row.HeldBy = request.Actor;
+                                row.HoldReason = request.StoredReason;
+                                row.HoldOperationId = request.OperationId;
+                                _StampChange(row);
+                                break;
+                            case MessagingOperationType.ReleaseHold:
+                                row.IsHeld = false;
+                                row.HeldAt = null;
+                                row.HeldBy = null;
+                                row.HoldReason = null;
+                                row.HoldOperationId = request.OperationId;
+                                _StampChange(row);
+                                break;
+                            case MessagingOperationType.ForceReprocess:
+                                var child = _CreateForcedChild(row, request.OperationId, now);
+                                row.IsCurrentGeneration = false;
+                                _StampChange(row);
+                                _StampChange(child);
+                                ReceivedMessages[child.StorageId] = child;
+                                childStorageId = child.StorageId;
+                                childGeneration = child.InboxGeneration!.Number;
+                                childIncarnationId = child.InboxGeneration.IncarnationId;
+                                break;
+                            case MessagingOperationType.Purge:
+                                ReceivedMessages.TryRemove(row.StorageId, out _);
+                                _RemoveFromIdentityIndex(row);
+                                break;
+                        }
+                    }
                 }
             }
 

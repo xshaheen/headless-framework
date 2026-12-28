@@ -1913,6 +1913,14 @@ public sealed class XlsxWorkbookTests : TestBase
         }
     }
 
+    [Fact]
+    public void should_throw_argument_null_when_row_definition_from_values_receives_null()
+    {
+        var act = () => XlsxRowDefinition.FromValues(null!);
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("values");
+    }
+
     private sealed class OneBytePerReadSeekableStream(Stream inner) : Stream
     {
         public override bool CanRead => true;

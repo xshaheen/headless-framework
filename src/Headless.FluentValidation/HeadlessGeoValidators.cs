@@ -8,6 +8,8 @@ namespace FluentValidation;
 /// <summary>FluentValidation extension rules for geographic coordinate values.</summary>
 public static class HeadlessGeoValidators
 {
+    private const NumberStyles _CoordinateNumberStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+
     /// <summary>Validates that the value is a valid latitude in the range [-90, 90].</summary>
     /// <returns>The rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, double> Latitude<T>(this IRuleBuilder<T, double> builder)
@@ -57,7 +59,7 @@ public static class HeadlessGeoValidators
             .Must(latitude =>
                 latitude is null
                 || (
-                    double.TryParse(latitude, CultureInfo.InvariantCulture, out var lat)
+                    double.TryParse(latitude, _CoordinateNumberStyles, CultureInfo.InvariantCulture, out var lat)
                     && GeoCoordinateValidator.IsValidLatitude(lat)
                 )
             )
@@ -77,7 +79,7 @@ public static class HeadlessGeoValidators
             .Must(longitude =>
                 longitude is null
                 || (
-                    double.TryParse(longitude, CultureInfo.InvariantCulture, out var lon)
+                    double.TryParse(longitude, _CoordinateNumberStyles, CultureInfo.InvariantCulture, out var lon)
                     && GeoCoordinateValidator.IsValidLongitude(lon)
                 )
             )

@@ -242,6 +242,60 @@ public sealed class SettingManagerTests : TestBase
         narrowed.Value.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_not_encrypt_values_written_to_a_writable_provider_with_stores_encrypted_values_false()
+    {
+        // given a writable provider that manages its own secret storage (StoresEncryptedValues = false)
+        var definition = new SettingDefinition("Vault.Secret", isEncrypted: true);
+        var vault = new PlaintextWritableSettingValueProvider("Vault");
+        _SetupSingle(definition, vault);
+
+        // when
+        await _sut.SetAndCommitAsync(
+            _Key("Vault.Secret"),
+            "plain-secret",
+            "Vault",
+            "k1",
+            cancellationToken: AbortToken
+        );
+        var read = await _sut.GetValueAsync(_Key("Vault.Secret"), "Vault", "k1", cancellationToken: AbortToken);
+
+        // then the manager stores plaintext without calling encryptionService and reads plaintext back
+        vault.StoredValue.Should().Be("plain-secret");
+        read.Value.Should().Be("plain-secret");
+        await _encryptionService
+            .DidNotReceiveWithAnyArgs()
+            .EncryptAsync(default!, default, default!, default, AbortToken);
+        await _encryptionService
+            .DidNotReceiveWithAnyArgs()
+            .DecryptAsync(default!, default, default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_query_subsequent_providers_with_the_same_name_for_non_inherited_settings_in_get_all()
+    {
+        // given two providers sharing the same providerName; only the second holds the non-inherited setting
+        var setting = new SettingDefinition("Local.Key", isInherited: false);
+        var first = _Provider("Custom");
+        var second = _ProviderWithKey("Custom", "Local.Key", "from-second", "k1");
+        var lower = _Provider("Global", ("Local.Key", "from-global"));
+        _SetupAll([setting], first, second, lower);
+
+        // when
+        var all = await _sut.GetAllAsync("Custom", "k1", fallback: true, cancellationToken: AbortToken);
+        var subset = await _sut.GetAllAsync(
+            [_Key("Local.Key")],
+            "Custom",
+            "k1",
+            fallback: true,
+            cancellationToken: AbortToken
+        );
+
+        // then both batch reads find the value in the second provider of the same name
+        all.Should().ContainSingle().Which.Value.Should().Be("from-second");
+        subset.Should().ContainSingle().Which.Value.Should().Be("from-second");
+    }
+
     #endregion
 
     #region GetAsync
@@ -1655,6 +1709,66 @@ public sealed class SettingManagerTests : TestBase
             .Provider.Should()
             .Be(new SettingValueProvider(TenantSettingValueProvider.ProviderName, null));
         _AssertDecryptedOnce(secret, "cipher-tenant");
+    }
+
+    private sealed class PlaintextWritableSettingValueProvider(string name) : ISettingValueProvider
+    {
+        public string Name => name;
+
+        public SettingScope Scope => SettingScope.User;
+
+        public bool StoresEncryptedValues => false;
+
+        public string? StoredValue { get; private set; }
+
+        public Task<string?> GetOrDefaultAsync(
+            SettingDefinition setting,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(StoredValue);
+
+        public Task<List<SettingValue>> GetAllAsync(
+            SettingDefinition[] settings,
+            string? providerKey = null,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(settings.Select(s => new SettingValue(s.Name, StoredValue)).ToList());
+
+        public Task SetAsync(
+            SettingDefinition setting,
+            string value,
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            StoredValue = value;
+            return Task.CompletedTask;
+        }
+
+        public Task ClearAsync(
+            SettingDefinition setting,
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            StoredValue = null;
+            return Task.CompletedTask;
+        }
+
+        public Task SetAllAsync(
+            IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            StoredValue = values[^1].Value;
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken)
+        {
+            StoredValue = null;
+            return Task.FromResult<IReadOnlyList<string>>([]);
+        }
     }
 
     #endregion

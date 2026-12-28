@@ -492,6 +492,47 @@ public sealed class SettingValueStoreTests : TestBase
     }
 
     [Fact]
+    public async Task should_retry_set_async_on_concurrent_first_insert_unique_violation()
+    {
+        // given two first-time SetAsync writers race on an absent key and the competitor inserts first
+        const string providerName = "TestProvider";
+        const string providerKey = "tenant-1";
+        var concurrent = new SettingValueRecord(Guid.NewGuid(), "A", "theirs", providerName, providerKey);
+        _repository.FindAsync("A", providerName, providerKey, AbortToken).Returns((SettingValueRecord?)null);
+        _repository.InsertAsync(Arg.Any<SettingValueRecord>(), AbortToken).ThrowsAsync(new FakeDbException("23505"));
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([], [concurrent], [concurrent]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        var saves = new List<(int Inserted, int Updated)>();
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                AbortToken
+            )
+            .Returns(call =>
+            {
+                saves.Add(
+                    (
+                        call.ArgAt<IReadOnlyCollection<SettingValueRecord>>(0).Count,
+                        call.ArgAt<IReadOnlyCollection<SettingValueRecord>>(1).Count
+                    )
+                );
+
+                return saves.Count == 1 ? Task.FromException(new FakeDbException("23505")) : Task.CompletedTask;
+            });
+
+        // when
+        await _sut.SetAsync("A", "ours", providerName, providerKey, AbortToken);
+
+        // then SetAsync retries through SaveAsync and updates the competitor's row
+        saves.Should().Equal((1, 0), (0, 1));
+        concurrent.Value.Should().Be("ours");
+    }
+
+    [Fact]
     public async Task should_plan_again_after_a_deadlock_whose_winner_has_not_committed_yet()
     {
         // given the first save is the deadlock victim, and every read still shows the rows it planned over

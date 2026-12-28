@@ -463,6 +463,37 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_fail_as_a_host_fault_when_value_type_request_is_absent_from_arguments()
+    {
+        // given
+        var creator = _CreateProblemDetailsCreator();
+        var filter = _CreateFilter<ValidatorFilterStructRequest>();
+        var validator = new ValidatorFilterStructRequestValidator();
+        var context = _CreateContextWithMismatchedRequest(validator, creator);
+        var next = _CreateNext();
+
+        // when
+        var act = async () => await filter.InvokeAsync(context, next);
+
+        // then
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).WithMessage(
+            $"*{nameof(ValidatorFilterStructRequest)}*"
+        );
+        creator.DidNotReceiveWithAnyArgs().BadRequest();
+        creator.DidNotReceiveWithAnyArgs().UnprocessableEntity(default!);
+    }
+
+    public readonly record struct ValidatorFilterStructRequest(string Name);
+
+    public sealed class ValidatorFilterStructRequestValidator : AbstractValidator<ValidatorFilterStructRequest>
+    {
+        public ValidatorFilterStructRequestValidator()
+        {
+            RuleFor(x => x.Name).NotEmpty();
+        }
+    }
+
     #endregion
 
     #region Performance

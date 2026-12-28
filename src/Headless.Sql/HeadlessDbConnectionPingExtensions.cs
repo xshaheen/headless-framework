@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Sql;
 
 namespace System.Data.Common;
 
@@ -55,7 +56,9 @@ public static class HeadlessDbConnectionPingExtensions
 #pragma warning disable CA2100 // False positive: the probe runs the application's own configured query, never request input.
             command.CommandText = commandText;
 #pragma warning restore CA2100
-            await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(command.ExecuteScalarAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 }

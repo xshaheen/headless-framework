@@ -93,7 +93,7 @@ internal sealed class RecordingConsumeMiddlewarePipeline(
 
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -112,14 +112,10 @@ internal sealed class RecordingConsumeMiddlewarePipeline(
         Exception? exception
     )
     {
-        if (store.Generation != generation)
-        {
-            return;
-        }
-
         store.Record(
             _CreateRecordedMessage(context, messageInstance, exception),
-            exception is null ? MessageObservationType.Consumed : MessageObservationType.Faulted
+            exception is null ? MessageObservationType.Consumed : MessageObservationType.Faulted,
+            expectedGeneration: generation
         );
     }
 
