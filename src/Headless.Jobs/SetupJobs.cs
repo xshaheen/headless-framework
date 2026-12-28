@@ -144,6 +144,11 @@ public static class SetupJobs
             $"SchedulerOptionsBuilder.ProgressReportInterval must be greater than TimeSpan.Zero and at most {maxTimerInterval}."
         );
         Ensure.True(
+            schedulerOptionsBuilder.IdleWorkerTimeOut > TimeSpan.Zero
+                && schedulerOptionsBuilder.IdleWorkerTimeOut <= maxTimerInterval,
+            $"SchedulerOptionsBuilder.IdleWorkerTimeOut must be greater than TimeSpan.Zero and at most {maxTimerInterval}."
+        );
+        Ensure.True(
             optionInstance.RegisterStartupInitializer || !optionInstance.RegisterBackgroundServices,
             "DisableStartupInitialization() requires DisableBackgroundServices(): the scheduler dispatches only after the "
                 + "startup fingerprint drain, and a durable claim stamps the node identity registered at startup."
@@ -268,12 +273,21 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxJobValueBytes >= 1,
             "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
         );
-        var retryOptions = optionInstance.RetryOptions;
-        services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
+        if (optionInstance.RetryOptionConfigurators.Count > 0)
         {
-            configured.OnExhausted = retryOptions.OnExhausted;
-            configured.OnExhaustedTimeout = retryOptions.OnExhaustedTimeout;
-        });
+            var retryConfigurators = optionInstance.RetryOptionConfigurators.ToArray();
+            services.Configure<JobsRetryOptions, JobsRetryOptionsValidator>(configured =>
+            {
+                foreach (var configure in retryConfigurators)
+                {
+                    configure(configured);
+                }
+            });
+        }
+        else
+        {
+            services.AddOptions<JobsRetryOptions, JobsRetryOptionsValidator>();
+        }
 
         // The builder's ConfigureRetention calls registered their callbacks already; this adds the validation.
         services.AddOptions<JobsRetentionOptions, JobsRetentionOptionsValidator>();
@@ -504,7 +518,7 @@ public static class SetupJobs
         services.AddSingleton(_ => optionInstance);
         services.AddSingleton(_ => tickerExecutionContext);
         services.AddSingleton(_ => schedulerOptionsBuilder);
-        services.AddSingleton(_ => retryOptions);
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<JobsRetryOptions>>().Value);
         return services;
     }
 

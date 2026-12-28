@@ -19,6 +19,25 @@ namespace Tests.Provider;
 public sealed class JobsEfCoreQueryAndLockTests : TestBase
 {
     [Fact]
+    public async Task should_peek_time_job_scheduled_in_final_second_of_max_value()
+    {
+        await using var harness = await _SqliteStoreHarness.CreateAsync(AbortToken);
+        var maxInstant = new DateTimeOffset(9999, 12, 31, 23, 59, 59, 999, 999, TimeSpan.Zero);
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "ef.edge.max",
+            Status = JobStatus.Idle,
+            ScheduledAt = maxInstant,
+        };
+        await harness.Store.AddTimeJobsAsync([job], AbortToken);
+
+        var earliest = await harness.Store.GetEarliestTimeJobsAsync(AbortToken);
+
+        earliest.Jobs.Should().ContainSingle(x => x.Id == job.Id);
+    }
+
+    [Fact]
     public async Task should_peek_due_cron_occurrence_when_node_clock_leads_database_clock()
     {
         var skewedNodeClock = new FakeTimeProvider();

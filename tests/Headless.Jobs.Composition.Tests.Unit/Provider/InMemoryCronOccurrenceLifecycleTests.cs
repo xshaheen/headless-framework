@@ -309,6 +309,293 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         stored[otherOwner.Id].Lease.Holder.Should().Be(_NodeB);
     }
 
+    [Fact]
+    public async Task get_earliest_available_cron_occurrence_skips_saturated_cluster_concurrency_functions()
+    {
+        var clusterConcurrency = JobsClusterConcurrency.Create(
+            new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+            {
+                ["cron.limited"] = new()
+                {
+                    CronExpression = "0 * * * * *",
+                    Priority = JobPriority.Normal,
+                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    MaxConcurrency = 0,
+                    ClusterMaxConcurrency = 1,
+                },
+            }
+        );
+
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
+        services.AddSingleton(clusterConcurrency);
+        await using var sp = services.BuildServiceProvider();
+        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+
+        var limitedCron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.limited",
+            Expression = "0 * * * * *",
+        };
+        var unlimitedCron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.unlimited",
+            Expression = "0 * * * * *",
+        };
+        await provider.InsertCronJobsAsync([limitedCron, unlimitedCron], AbortToken);
+
+        var runningLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = limitedCron.Id,
+            CronJob = limitedCron,
+            Function = limitedCron.Function,
+            ScheduledAt = _Now.AddSeconds(-30),
+            Status = JobStatus.InProgress,
+            Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(5)),
+        };
+        var dueLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = limitedCron.Id,
+            CronJob = limitedCron,
+            Function = limitedCron.Function,
+            ScheduledAt = _Now,
+            Status = JobStatus.Idle,
+        };
+        var dueUnlimited = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = unlimitedCron.Id,
+            CronJob = unlimitedCron,
+            Function = unlimitedCron.Function,
+            ScheduledAt = _Now.AddSeconds(5),
+            Status = JobStatus.Idle,
+        };
+        await provider.InsertCronJobOccurrencesAsync([runningLimited, dueLimited, dueUnlimited], AbortToken);
+
+        var peek = await provider.GetEarliestAvailableCronOccurrenceAsync([], AbortToken);
+
+        peek.Should().NotBeNull();
+        peek.Id.Should()
+            .Be(dueUnlimited.Id, "saturated cluster-concurrency functions must be skipped during cron peek");
+    }
+
+    [Fact]
+    public async Task queue_timed_out_cron_occurrences_skips_occurrence_whose_definition_was_paused_during_sweep()
+    {
+        var clock = new HookedTimeProvider(_Now);
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
+        await using var sp = services.BuildServiceProvider();
+        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+
+        var cronA = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.active",
+            Expression = "0 * * * * *",
+            ScheduleRevision = 1,
+        };
+        var cronB = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.paused.race",
+            Expression = "0 * * * * *",
+            ScheduleRevision = 1,
+        };
+        await provider.InsertCronJobsAsync([cronA, cronB], AbortToken);
+        var overdueFirst = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cronA.Id,
+            CronJob = cronA,
+            Function = cronA.Function,
+            ScheduledAt = _Now.AddSeconds(-20),
+            Status = JobStatus.Idle,
+        };
+        var overdueSecond = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cronB.Id,
+            CronJob = cronB,
+            Function = cronB.Function,
+            ScheduledAt = _Now.AddSeconds(-10),
+            Status = JobStatus.Idle,
+        };
+        await provider.InsertCronJobOccurrencesAsync([overdueFirst, overdueSecond], AbortToken);
+
+        // Read 1 is `var now = _timeProvider.GetUtcNow();` at sweep start. Read 2 is inside _NextChangeMarker() while
+        // claiming overdueFirst. Pausing cronB via UpdateCronJobsAsync there leaves overdueSecond Idle in the map, so
+        // only re-checking the definition under _GetCronDefinitionLock skips overdueSecond.
+        clock.ArmOnRead(2, () =>
+        {
+            var pausedB = provider.GetCronJobByIdAsync(cronB.Id, AbortToken).Result!;
+            pausedB.IsPaused = true;
+            var updateTask = provider.UpdateCronJobsAsync([pausedB], AbortToken);
+            updateTask.IsCompletedSuccessfully.Should().BeTrue();
+            updateTask.Result.Should().Be(1);
+        });
+
+        var claimed = await provider.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToArrayAsync(AbortToken);
+
+        claimed
+            .Select(x => x.Id)
+            .Should()
+            .Equal(
+                [overdueFirst.Id],
+                "once cronB is paused, its overdue occurrence already in the sweep snapshot must not be claimed"
+            );
+    }
+
+    [Fact]
+    public async Task update_cron_occurrences_with_unified_context_retries_cas_on_concurrent_renewal()
+    {
+        var clock = new HookedTimeProvider(_Now);
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
+        await using var sp = services.BuildServiceProvider();
+        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.cas.retry",
+            Expression = "0 * * * * *",
+        };
+        await provider.InsertCronJobsAsync([cron], AbortToken);
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            CronJob = cron,
+            Function = cron.Function,
+            ScheduledAt = _Now,
+            Status = JobStatus.InProgress,
+            Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(5)),
+        };
+        await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var row = JobsLeaseTables.CronOccurrence(occurrence.Id, 1);
+        var finishState = new JobExecutionState
+        {
+            JobId = occurrence.Id,
+            FunctionName = cron.Function,
+            Status = JobStatus.Succeeded,
+            ClaimOwner = _NodeA,
+            ClaimGeneration = 1,
+        };
+        finishState.SetProperty(x => x.Status, JobStatus.Succeeded);
+
+        // Read 1 is `var now = _timeProvider.GetUtcNow();` at entry; Read 2 is inside _NextChangeMarker() right before
+        // _TryUpdateCronOccurrence. Renew the lease on Read 2 so the first CAS loses to a concurrent non-fencing write.
+        clock.ArmOnRead(2, () =>
+        {
+            var renewTask = provider.RenewCronJobOccurrenceLeaseAsync(row, _NodeA, cancellationToken: AbortToken);
+            renewTask.IsCompletedSuccessfully.Should().BeTrue();
+            renewTask.Result.Should().Be(JobLeaseRenewalResult.Active);
+        });
+
+        var updated = await provider.UpdateCronJobOccurrencesWithUnifiedContextAsync([row], finishState, AbortToken);
+
+        updated.Should().Equal(occurrence.Id);
+        var stored = (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken)).Single();
+        stored.Status.Should().Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task release_acquired_cron_occurrences_retries_cas_on_concurrent_renewal()
+    {
+        var clock = new HookedTimeProvider(_Now);
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
+        await using var sp = services.BuildServiceProvider();
+        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.release.retry",
+            Expression = "0 * * * * *",
+        };
+        await provider.InsertCronJobsAsync([cron], AbortToken);
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            CronJob = cron,
+            Function = cron.Function,
+            ScheduledAt = _Now,
+            Status = JobStatus.Queued,
+            Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(5)),
+        };
+        await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var row = JobsLeaseTables.CronOccurrence(occurrence.Id, 1);
+
+        // Read 1 is `var now = _timeProvider.GetUtcNow();` at entry; Read 2 is inside _NextChangeMarker() right before
+        // _TryUpdateCronOccurrence. A concurrent non-fencing write replaces the reference while keeping it Queued.
+        clock.ArmOnRead(2, () =>
+        {
+            var concurrentUpdate = new JobExecutionState
+            {
+                JobId = occurrence.Id,
+                FunctionName = cron.Function,
+                ClaimOwner = _NodeA,
+                ClaimGeneration = 1,
+                RetryCount = 1,
+            };
+            concurrentUpdate.SetProperty(x => x.RetryCount, 1);
+            var updateTask = provider.UpdateCronJobOccurrenceAsync(concurrentUpdate, AbortToken);
+            updateTask.IsCompletedSuccessfully.Should().BeTrue();
+            updateTask.Result.Should().Be(1);
+        });
+
+        await provider.ReleaseAcquiredCronJobOccurrencesAsync([row], _NodeA, AbortToken);
+
+        var stored = (await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken)).Single();
+        stored
+            .Status.Should()
+            .Be(JobStatus.Idle, "a cron release that loses a CAS race must retry and release the row");
+        stored.Lease.State.Should().NotBe(RowLeaseState.Active);
+    }
+
+    private sealed class HookedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private int _reads;
+        private int _triggerRead;
+        private Action? _onTrigger;
+
+        public void ArmOnRead(int readNumber, Action onTrigger)
+        {
+            _reads = 0;
+            _triggerRead = readNumber;
+            _onTrigger = onTrigger;
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var read = Interlocked.Increment(ref _reads);
+            if (_triggerRead > 0 && read == _triggerRead)
+            {
+                var action = Interlocked.Exchange(ref _onTrigger, null);
+                action?.Invoke();
+            }
+
+            return now;
+        }
+    }
+
     private static CronSeedDefinition _CronSeed(string function, string expression, string contractVersion) =>
         CronSeedDefinition.ForCronFunction(
             JobsSeedId.DefaultOwner,

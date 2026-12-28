@@ -501,6 +501,8 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     internal JobsRetryOptions RetryOptions { get; } = new();
 
+    internal List<Action<JobsRetryOptions>> RetryOptionConfigurators { get; } = [];
+
     /// <summary>
     /// Configures the notification raised when a job run fails terminally. Retries are declared per job through its
     /// failure policy, not here.
@@ -511,6 +513,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     {
         Argument.IsNotNull(configure);
         configure(RetryOptions);
+        RetryOptionConfigurators.Add(configure);
         return this;
     }
 

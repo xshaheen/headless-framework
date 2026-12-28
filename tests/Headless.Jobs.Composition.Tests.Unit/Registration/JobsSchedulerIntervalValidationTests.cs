@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Jobs.JobsThreadPool;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests.Registration;
 
@@ -77,6 +79,110 @@ public sealed class JobsSchedulerIntervalValidationTests : TestBase
             .Should()
             .Throw<InvalidOperationException>()
             .WithMessage("*ProgressReportInterval*");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-30_000)]
+    public void should_reject_an_idle_worker_timeout_that_is_not_positive(int milliseconds)
+    {
+        var timeout = TimeSpan.FromMilliseconds(milliseconds);
+
+        _Add(scheduler => scheduler.IdleWorkerTimeOut = timeout)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*IdleWorkerTimeOut*");
+
+        var direct = () => new JobsTaskScheduler(1, TimeProvider.System, idleWorkerTimeout: timeout);
+        direct.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_reject_idle_worker_timeout_exceeding_timer_limit()
+    {
+        var tooLarge = TimeSpan.FromMilliseconds(uint.MaxValue);
+
+        _Add(scheduler => scheduler.IdleWorkerTimeOut = tooLarge)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*IdleWorkerTimeOut*");
+        _Add(scheduler => scheduler.IdleWorkerTimeOut = TimeSpan.MaxValue)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*IdleWorkerTimeOut*");
+
+        var directMax = () => new JobsTaskScheduler(1, TimeProvider.System, idleWorkerTimeout: TimeSpan.MaxValue);
+        directMax.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_resolve_jobs_retry_options_through_options_pipeline_with_validation()
+    {
+        // given — Configure/PostConfigure overrides on JobsRetryOptions must reach DI consumers of JobsRetryOptions.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(options =>
+        {
+            options.DisableBackgroundServices();
+            options.ConfigureRetries(retry => retry.OnExhaustedTimeout = TimeSpan.FromSeconds(10));
+        });
+        Func<JobExhaustedContext, CancellationToken, Task> overrideCallback = static (_, _) => Task.CompletedTask;
+        services.PostConfigure<JobsRetryOptions>(retry =>
+        {
+            retry.OnExhausted = overrideCallback;
+            retry.OnExhaustedTimeout = TimeSpan.FromSeconds(45);
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var resolved = provider.GetRequiredService<JobsRetryOptions>();
+
+        // then
+        resolved.OnExhausted.Should().BeSameAs(overrideCallback);
+        resolved.OnExhaustedTimeout.Should().Be(TimeSpan.FromSeconds(45));
+    }
+
+    [Fact]
+    public void should_validate_jobs_retry_options_when_resolved_without_host_startup()
+    {
+        // given — invalid timeout configured without IHost ValidateOnStart must still fail through IOptions validation.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(options =>
+        {
+            options.DisableBackgroundServices();
+            options.ConfigureRetries(retry => retry.OnExhaustedTimeout = TimeSpan.Zero);
+        });
+
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<JobsRetryOptions>();
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public void should_preserve_prior_configure_jobs_retry_options_when_configure_retries_is_not_called()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        Func<JobExhaustedContext, CancellationToken, Task> priorCallback = static (_, _) => Task.CompletedTask;
+        services.Configure<JobsRetryOptions>(retry =>
+        {
+            retry.OnExhausted = priorCallback;
+            retry.OnExhaustedTimeout = TimeSpan.FromSeconds(12);
+        });
+        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
+
+        using var provider = services.BuildServiceProvider();
+        var resolved = provider.GetRequiredService<JobsRetryOptions>();
+
+        resolved.OnExhausted.Should().BeSameAs(priorCallback);
+        resolved.OnExhaustedTimeout.Should().Be(TimeSpan.FromSeconds(12));
     }
 
     private static Action _Add(Action<SchedulerOptionsBuilder> configure)
