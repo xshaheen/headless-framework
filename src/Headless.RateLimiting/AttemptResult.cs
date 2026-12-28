@@ -21,7 +21,7 @@ public sealed class AttemptResult
         IsFailOpen = true;
     }
 
-    internal (string Key, RollingAttempt State)? RollingReset { get; init; }
+    internal (string Key, string State)? RollingReset { get; init; }
 
     /// <summary>Whether a store failure admitted this attempt with an unknown charge and no reset token.</summary>
     public bool IsFailOpen { get; }

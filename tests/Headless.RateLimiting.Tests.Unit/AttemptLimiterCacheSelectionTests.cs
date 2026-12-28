@@ -282,6 +282,61 @@ public sealed class AttemptLimiterCacheSelectionTests : TestBase
         await act.Should().ThrowAsync<Microsoft.Extensions.Options.OptionsValidationException>();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_start_without_icache_when_a_custom_attempt_limiter_is_registered(bool registerBefore)
+    {
+        // given - custom IAttemptLimiter with no ICache registered at all (e.g., SQL-backed limiter + dashboard)
+        var customLimiter = Substitute.For<IAttemptLimiter>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+
+        if (registerBefore)
+        {
+            services.AddSingleton(customLimiter);
+        }
+
+        services.AddAttemptLimiter(options => options.SubjectKey = _SubjectKey);
+
+        if (!registerBefore)
+        {
+            services.AddSingleton(customLimiter);
+        }
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should().NotThrowAsync();
+        provider.GetRequiredService<IAttemptLimiter>().Should().BeSameAs(customLimiter);
+    }
+
+    [Fact]
+    public async Task should_start_without_icache_when_a_custom_keyed_attempt_limiter_is_registered()
+    {
+        // given
+        var customLimiter = Substitute.For<IAttemptLimiter>();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddKeyedSingleton("custom", customLimiter);
+        services.AddKeyedAttemptLimiter("custom", options =>
+        {
+            options.SubjectKey = _SubjectKey;
+            options.CacheName = "unused-cache";
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should().NotThrowAsync();
+        provider.GetRequiredKeyedService<IAttemptLimiter>("custom").Should().BeSameAs(customLimiter);
+    }
+
     private static ServiceProvider _Build(string? cacheName, bool addNamedCache)
     {
         var services = new ServiceCollection();

@@ -61,9 +61,10 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
         {
             if (quota.Lockout.HasValue)
             {
-                var entry = await _cache.GetAsync<RollingAttempt>(counter.Key, cancellationToken).ConfigureAwait(false);
+                var entry = await _cache.GetAsync<string>(counter.Key, cancellationToken).ConfigureAwait(false);
                 var now = timeProvider.GetUtcNow();
-                var active = entry.Value is { } state && state.EndsAt > now ? state : null;
+                var decoded = entry.Value is { } raw ? RollingAttempt.Decode(raw) : null;
+                var active = decoded is { } state && state.EndsAt > now ? state : null;
                 var end = active?.EndsAt ?? now.SafeAdd(quota.Window);
 
                 return new AttemptSnapshot(
@@ -134,7 +135,7 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
     private async ValueTask<bool> _RemoveAsync(
         string purpose,
         string cacheKey,
-        RollingAttempt? expected,
+        string? expected,
         CancellationToken cancellationToken
     )
     {
@@ -165,9 +166,10 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
         for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var stored = await _cache.GetAsync<RollingAttempt>(key, cancellationToken).ConfigureAwait(false);
+            var stored = await _cache.GetAsync<string>(key, cancellationToken).ConfigureAwait(false);
             var now = timeProvider.GetUtcNow();
-            var previous = stored.Value;
+            var previousRaw = stored.Value;
+            var previous = previousRaw is not null ? RollingAttempt.Decode(previousRaw) : null;
             var active = previous is not null && previous.EndsAt > now ? previous : null;
             var count = checked((active?.Count ?? 0) + 1);
             var lockedLimit = active?.LockedLimit;
@@ -186,11 +188,12 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
                 endsAt,
                 lockedLimit
             );
+            var nextRaw = next.Encode();
             var remaining = endsAt - now;
-            var written = previous is null
-                ? await _cache.TryInsertAsync(key, next, remaining, cancellationToken).ConfigureAwait(false)
+            var written = previousRaw is null
+                ? await _cache.TryInsertAsync(key, nextRaw, remaining, cancellationToken).ConfigureAwait(false)
                 : await _cache
-                    .TryReplaceIfEqualAsync(key, previous, next, remaining, cancellationToken)
+                    .TryReplaceIfEqualAsync(key, previousRaw, nextRaw, remaining, cancellationToken)
                     .ConfigureAwait(false);
 
             if (written)
@@ -199,7 +202,7 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
                 var token = string.Create(CultureInfo.InvariantCulture, $"{next.Generation:N}:{count}");
                 return new AttemptResult(purpose, count, lockedLimit ?? quota.Limit, remaining, token)
                 {
-                    RollingReset = (key, next),
+                    RollingReset = (key, nextRaw),
                 };
             }
         }
@@ -230,9 +233,28 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
         }
 
         var now = timeProvider.GetUtcNow().ToUnixTimeSeconds();
-        var windowId = now / windowSeconds;
-        var windowStart = windowId * windowSeconds;
-        var windowEnd = windowStart + windowSeconds;
+        // Floor division so pre-epoch timestamps (now < 0) align to [windowId*w, (windowId+1)*w) instead of collapsing
+        // (-windowSeconds, +windowSeconds) into window 0.
+        var (quotient, remainder) = Math.DivRem(now, windowSeconds);
+        var windowId = remainder < 0 ? quotient - 1 : quotient;
+
+        var windowStartSec = (Int128)windowId * windowSeconds;
+        var windowEndSec = windowStartSec + windowSeconds;
+        var minSec = (Int128)DateTimeOffset.MinValue.ToUnixTimeSeconds();
+        var maxSec = (Int128)DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+        var clampedStartSec = windowStartSec < minSec ? minSec : windowStartSec;
+        var clampedEndSec = windowEndSec > maxSec ? maxSec : windowEndSec;
+        var windowStartsAt = DateTimeOffset.FromUnixTimeSeconds((long)clampedStartSec);
+        var windowEndsAt =
+            windowEndSec > maxSec ? DateTimeOffset.MaxValue : DateTimeOffset.FromUnixTimeSeconds((long)clampedEndSec);
+
+        var remainingSeconds = clampedEndSec - now;
+        var maxTimeSpanSeconds = (Int128)(TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerSecond);
+        var retryAfter =
+            remainingSeconds <= 1 ? TimeSpan.FromSeconds(1)
+            : remainingSeconds > maxTimeSpanSeconds ? TimeSpan.MaxValue
+            : TimeSpan.FromSeconds((long)remainingSeconds);
 
         // The window length is in the key so a changed window starts fresh rather than reinterpreting a bucket
         // numbered for another length.
@@ -241,13 +263,7 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
             $"{store.KeyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:{windowId}:{fingerprint}"
         );
 
-        return new CounterLocation(
-            cacheKey,
-            fingerprint,
-            DateTimeOffset.FromUnixTimeSeconds(windowStart),
-            DateTimeOffset.FromUnixTimeSeconds(windowEnd),
-            TimeSpan.FromSeconds(Math.Max(1, windowEnd - now))
-        );
+        return new CounterLocation(cacheKey, fingerprint, windowStartsAt, windowEndsAt, retryAfter);
     }
 
     /// <summary>
@@ -269,10 +285,77 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
 }
 
 // Count fences later attempts in the same window. Generation also fences a reset and reinsert at the same instant.
+// Stored in ICache as a compact primitive string so RedisCache uses its native string fast path without invoking
+// ISerializer (which fails for internal types under MessagePack ContractlessStandardResolver or AOT JSON contexts).
 internal sealed record RollingAttempt(
     Guid Generation,
     long Count,
     DateTimeOffset StartedAt,
     DateTimeOffset EndsAt,
     int? LockedLimit
-);
+)
+{
+    private const string _Prefix = "v1|";
+
+    public string Encode() =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_Prefix}{Generation:N}|{Count}|{StartedAt.UtcTicks}|{EndsAt.UtcTicks}|{LockedLimit}"
+        );
+
+    public static RollingAttempt Decode(string raw)
+    {
+        var span = raw.AsSpan();
+        if (!span.StartsWith(_Prefix, StringComparison.Ordinal))
+        {
+            throw new FormatException("Invalid rolling attempt payload.");
+        }
+
+        span = span[_Prefix.Length..];
+
+        var i1 = span.IndexOf('|');
+        if (i1 < 0)
+        {
+            throw new FormatException("Invalid rolling attempt payload.");
+        }
+
+        var generation = Guid.ParseExact(span[..i1], "N");
+        span = span[(i1 + 1)..];
+
+        var i2 = span.IndexOf('|');
+        if (i2 < 0)
+        {
+            throw new FormatException("Invalid rolling attempt payload.");
+        }
+
+        var count = long.Parse(span[..i2], CultureInfo.InvariantCulture);
+        span = span[(i2 + 1)..];
+
+        var i3 = span.IndexOf('|');
+        if (i3 < 0)
+        {
+            throw new FormatException("Invalid rolling attempt payload.");
+        }
+
+        var startedTicks = long.Parse(span[..i3], CultureInfo.InvariantCulture);
+        span = span[(i3 + 1)..];
+
+        var i4 = span.IndexOf('|');
+        if (i4 < 0)
+        {
+            throw new FormatException("Invalid rolling attempt payload.");
+        }
+
+        var endsTicks = long.Parse(span[..i4], CultureInfo.InvariantCulture);
+        var lockedSpan = span[(i4 + 1)..];
+        int? lockedLimit = lockedSpan.IsEmpty ? null : int.Parse(lockedSpan, CultureInfo.InvariantCulture);
+
+        return new RollingAttempt(
+            generation,
+            count,
+            new DateTimeOffset(startedTicks, TimeSpan.Zero),
+            new DateTimeOffset(endsTicks, TimeSpan.Zero),
+            lockedLimit
+        );
+    }
+}

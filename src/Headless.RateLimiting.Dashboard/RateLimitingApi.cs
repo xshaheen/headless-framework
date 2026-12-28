@@ -102,6 +102,7 @@ internal sealed class RateLimitingApi(
 
         // Derived here rather than read from the snapshot, so a lookup and a reset name the subject the same way even
         // under a custom limiter.
+        var closesInSeconds = Math.Max(1L, (long)Math.Ceiling(snapshot.RetryAfter.TotalSeconds));
         var view = new RateLimitingLookupView(
             purpose,
             _fingerprinter.Compute(purpose, subject),
@@ -111,7 +112,7 @@ internal sealed class RateLimitingApi(
             snapshot.IsLockedOut,
             snapshot.WindowStartsAt,
             snapshot.WindowEndsAt,
-            (long)snapshot.RetryAfter.TotalSeconds,
+            closesInSeconds,
             new RateLimitingQuotaView(quota.Limit, (long)quota.Window.TotalSeconds),
             resolution.Declared
         );

@@ -109,20 +109,23 @@ export default function RateLimitsView() {
   const selected = purpose || purposes[0]?.name || customPurpose
   const isCustom = selected === customPurpose
 
-  const windowEndsAt = lookup.state === 'found' ? lookup.view.windowEndsAt : undefined
+  const readAt = lookup.state === 'found' ? lookup.readAt : undefined
+  const closesInSeconds = lookup.state === 'found' ? lookup.view.closesInSeconds : undefined
 
   // The countdown is the one the server read at lookup time; once the window has closed it no longer says anything
   // true, so a note replaces it rather than a countdown past zero.
   // A closed window also closes the reset confirmation: a reset now would remove the next window's counter, which the
   // operator never saw.
+  // Arm from local receipt time + server closesInSeconds so browser/server clock skew never marks a live window stale
+  // early or keeps a closed window open late.
   useEffect(() => {
     setIsStale(false)
 
-    if (!windowEndsAt) {
+    if (readAt === undefined || closesInSeconds === undefined) {
       return undefined
     }
 
-    const endsAt = Date.parse(windowEndsAt)
+    const deadline = readAt + closesInSeconds * 1000
     let timer: ReturnType<typeof setTimeout> | undefined
 
     function close() {
@@ -135,14 +138,14 @@ export default function RateLimitsView() {
     }
 
     function arm() {
-      const delay = endsAt - Date.now()
+      const delay = deadline - Date.now()
       timer = delay > maxTimerDelay ? setTimeout(arm, maxTimerDelay) : setTimeout(close, Math.max(0, delay))
     }
 
     arm()
 
     return () => clearTimeout(timer)
-  }, [windowEndsAt])
+  }, [readAt, closesInSeconds])
 
   // Refresh, Retry, and Reset unmount the control that started them while the lookup is pending, so focus returns to
   // the answer once it settles instead of falling to the page.

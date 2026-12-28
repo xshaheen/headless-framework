@@ -159,14 +159,15 @@ public sealed class AttemptLimiterConfigurationTests : TestBase
     }
 
     [Theory]
+    [InlineData(null)]
     [InlineData("")]
     [InlineData("not base64!")]
     [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")] // 31 bytes
-    public void should_refuse_a_missing_malformed_or_short_subject_key(string subjectKey)
+    public void should_refuse_a_missing_malformed_or_short_subject_key(string? subjectKey)
     {
         // given
         var services = new ServiceCollection();
-        services.AddAttemptLimiter(options => options.SubjectKey = subjectKey);
+        services.AddAttemptLimiter(options => options.SubjectKey = subjectKey!);
         using var provider = services.BuildServiceProvider();
 
         // when
