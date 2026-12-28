@@ -26,7 +26,11 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, long> _shreddedAt = [with(StringComparer.Ordinal)];
     private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _activeInvalidatedAt = [];
+    private readonly Dictionary<Guid, long> _keyInvalidatedAt = [];
     private long _clearedAt;
+    private long _shredFloor;
+    private long _activeInvalidatedFloor;
+    private long _keyInvalidatedFloor;
     private long _generation;
 
     public int Count => _keys.Count;
@@ -54,21 +58,21 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
 
     /// <summary>
     /// Caches <paramref name="key" />, which the cache now owns and clears on eviction, and returns a lease on it; or
-    /// clears it and returns <see langword="null" /> when its scope was shredded or the cache cleared after
-    /// <paramref name="generation" /> was read.
+    /// clears it and returns <see langword="null" /> when its scope was shredded, the key retired, or the cache cleared
+    /// after <paramref name="generation" /> was read.
     /// </summary>
     public DataKeyLease? Add(StoredDataKey stored, byte[] key, long generation)
     {
         lock (_gate)
         {
-            if (_InvalidatedSince(stored.Scope, generation))
+            if (_InvalidatedSince(stored.Scope, stored.KeyId, generation))
             {
                 CryptographicOperations.ZeroMemory(key);
 
                 return null;
             }
 
-            Forget(stored.KeyId);
+            _EvictById(stored.KeyId);
             if (_keys.Count >= options.KeyCacheSize)
             {
                 _Trim();
@@ -94,7 +98,8 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
             var now = timeProvider.GetUtcNow();
 
             if (
-                !_InvalidatedSince(scope, generation)
+                !_InvalidatedSince(scope, keyId, generation)
+                && generation >= _activeInvalidatedFloor
                 && (
                     !_activeInvalidatedAt.TryGetValue((scope, kind), out var invalidatedAt)
                     || generation >= invalidatedAt
@@ -106,6 +111,11 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
                 )
             )
             {
+                if (_active.Count >= options.KeyCacheSize && !_active.ContainsKey((scope, kind)))
+                {
+                    _TrimActive(now);
+                }
+
                 _active[(scope, kind)] = new ActiveKey(keyId, version, now + options.KeyCacheDuration);
             }
         }
@@ -116,16 +126,19 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         lock (_gate)
         {
             _activeInvalidatedAt[(scope, kind)] = Interlocked.Increment(ref _generation);
+            _PruneWatermarks(_activeInvalidatedAt, ref _activeInvalidatedFloor, options.KeyCacheSize);
             _active.TryRemove((scope, kind), out _);
         }
     }
 
-    /// <summary>Evicts one key, such as a retired version.</summary>
+    /// <summary>Evicts one key, such as a retired version, and prevents stale in-flight loads from caching it again.</summary>
     public void Forget(Guid keyId)
     {
-        if (_keys.TryGetValue(keyId, out var entry))
+        lock (_gate)
         {
-            _Evict(keyId, entry);
+            _keyInvalidatedAt[keyId] = Interlocked.Increment(ref _generation);
+            _PruneWatermarks(_keyInvalidatedAt, ref _keyInvalidatedFloor, options.KeyCacheSize);
+            _EvictById(keyId);
         }
     }
 
@@ -135,6 +148,7 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         lock (_gate)
         {
             _shreddedAt[scope] = Interlocked.Increment(ref _generation);
+            _PruneWatermarks(_shreddedAt, ref _shredFloor, options.KeyCacheSize);
 
             foreach (var (keyId, entry) in _keys)
             {
@@ -156,8 +170,12 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         lock (_gate)
         {
             _clearedAt = Interlocked.Increment(ref _generation);
+            _shredFloor = 0;
+            _activeInvalidatedFloor = 0;
+            _keyInvalidatedFloor = 0;
             _shreddedAt.Clear();
             _activeInvalidatedAt.Clear();
+            _keyInvalidatedAt.Clear();
             _active.Clear();
 
             foreach (var (keyId, entry) in _keys)
@@ -169,8 +187,20 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
 
     public void Dispose() => Clear();
 
-    private bool _InvalidatedSince(string scope, long generation) =>
-        generation < _clearedAt || (_shreddedAt.TryGetValue(scope, out var shreddedAt) && generation < shreddedAt);
+    private bool _InvalidatedSince(string scope, Guid keyId, long generation) =>
+        generation < _clearedAt
+        || generation < _shredFloor
+        || generation < _keyInvalidatedFloor
+        || (_shreddedAt.TryGetValue(scope, out var shreddedAt) && generation < shreddedAt)
+        || (_keyInvalidatedAt.TryGetValue(keyId, out var keyInvalidatedAt) && generation < keyInvalidatedAt);
+
+    private void _EvictById(Guid keyId)
+    {
+        if (_keys.TryGetValue(keyId, out var entry))
+        {
+            _Evict(keyId, entry);
+        }
+    }
 
     private void _Evict(Guid keyId, DataKeyEntry entry)
     {
@@ -178,6 +208,34 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         if (_keys.TryRemove(KeyValuePair.Create(keyId, entry)))
         {
             entry.Release();
+        }
+    }
+
+    private static void _PruneWatermarks<TKey>(Dictionary<TKey, long> map, ref long floor, int limit)
+        where TKey : notnull
+    {
+        if (map.Count <= limit)
+        {
+            return;
+        }
+
+        // Fold the oldest watermarks into a monotonic floor so the dictionary stays bounded without ever accepting a
+        // load whose generation predates an evicted invalidation.
+        var keep = Math.Max(1, limit / 2);
+        var dropCount = Math.Max(1, map.Count - keep);
+        var maxDropped = map.Values.Order().Take(dropCount).Last();
+
+        if (maxDropped > floor)
+        {
+            floor = maxDropped;
+        }
+
+        foreach (var (key, value) in map.ToArray())
+        {
+            if (value <= floor)
+            {
+                map.Remove(key);
+            }
         }
     }
 
@@ -202,6 +260,28 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
         foreach (var (keyId, entry) in entries.OrderBy(e => e.Value.ExpiresAt).Take(excess))
         {
             _Evict(keyId, entry);
+        }
+    }
+
+    private void _TrimActive(DateTimeOffset now)
+    {
+        var entries = _active.ToArray();
+
+        foreach (var (key, entry) in entries.Where(e => e.Value.ExpiresAt <= now))
+        {
+            _active.TryRemove(KeyValuePair.Create(key, entry));
+        }
+
+        var excess = _active.Count - options.KeyCacheSize + 1;
+
+        if (excess <= 0)
+        {
+            return;
+        }
+
+        foreach (var (key, entry) in entries.OrderBy(e => e.Value.ExpiresAt).Take(excess))
+        {
+            _active.TryRemove(KeyValuePair.Create(key, entry));
         }
     }
 

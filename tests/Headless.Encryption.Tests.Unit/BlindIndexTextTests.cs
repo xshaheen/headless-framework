@@ -63,6 +63,20 @@ public sealed class BlindIndexTextTests : TestBase
         act.Should().Throw<FormatException>();
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(int.MinValue)]
+    public void should_refuse_a_non_positive_key_version(int keyVersion)
+    {
+        var text = new BlindIndex(keyVersion, _Hash(BlindIndexContext.MinLength)).ToBase64Url();
+
+        BlindIndex.TryParse(text, out var parsed).Should().BeFalse();
+        parsed.Should().Be(default(BlindIndex));
+        var act = () => BlindIndex.Parse(text);
+        act.Should().Throw<FormatException>();
+    }
+
     [Fact]
     public void should_reject_null_text_on_parse()
     {

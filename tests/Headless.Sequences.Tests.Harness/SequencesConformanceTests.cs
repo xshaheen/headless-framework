@@ -837,31 +837,37 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
             AbortToken
         );
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await unit.Unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
-            (await unit.Unit.Sequences.AdvanceToAsync(name, 0, "terminal-0", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+                (await unit.Sequences.AdvanceToAsync(name, 0, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken))
             .Should()
             .BeNull("a rejected first report must leave the database unchanged");
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await unit.Unit.Sequences.AdvanceToAsync(name, 100, "terminal-0", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
-            (await unit.Unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
-                .Should()
-                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 100));
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 100, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 100));
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken)).Should().Be(100);
     }

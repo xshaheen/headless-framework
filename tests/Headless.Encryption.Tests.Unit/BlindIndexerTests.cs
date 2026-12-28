@@ -465,6 +465,68 @@ public sealed class BlindIndexerTests : TestBase
         // then
         await high.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("value");
         await low.Should().ThrowExactlyAsync<ArgumentException>().WithParameterName("value");
+        _store.Snapshot().Should().BeEmpty("invalid input must not create keys");
+    }
+
+    [Fact]
+    public async Task should_refuse_lone_surrogate_before_store_access_on_all_single_value_methods()
+    {
+        // given
+        using var host = new EncryptionTestHost(_store);
+        var uninitialized = _Tenant("charity-new");
+        var current = _Tenant("charity-current");
+        var shredded = _Tenant("charity-shredded");
+        await host.Manager.EnsureAsync("charity-current", AbortToken);
+        await host.Manager.EnsureAsync("charity-shredded", AbortToken);
+        await host.Manager.ShredAsync("charity-shredded", AbortToken);
+        var bad = "a\uD800";
+
+        // when / then: uninitialized scope
+        await host
+            .BlindIndexer.Invoking(x => x.ComputeCandidatesAsync(uninitialized, bad, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        await host
+            .BlindIndexer.Invoking(x => x.ComputeForVersionAsync(uninitialized, bad, 1, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        await host
+            .BlindIndexer.Invoking(x => x.RehashAsync(uninitialized, bad, 0, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        _store.Snapshot().Should().NotContain(k => k.Scope == "charity-new");
+
+        // when / then: current version already matches storedKeyVersion
+        await host
+            .BlindIndexer.Invoking(x => x.RehashAsync(current, bad, 1, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+
+        // when / then: shredded scope must report ArgumentException rather than DataKeyScopeShreddedException or empty
+        await host
+            .BlindIndexer.Invoking(x => x.ComputeAsync(shredded, bad, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        await host
+            .BlindIndexer.Invoking(x => x.RehashAsync(shredded, bad, 0, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        await host
+            .BlindIndexer.Invoking(x => x.ComputeCandidatesAsync(shredded, bad, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
+        await host
+            .BlindIndexer.Invoking(x => x.ComputeForVersionAsync(shredded, bad, 1, AbortToken).AsTask())
+            .Should()
+            .ThrowExactlyAsync<ArgumentException>()
+            .WithParameterName("value");
     }
 
     [Fact]
