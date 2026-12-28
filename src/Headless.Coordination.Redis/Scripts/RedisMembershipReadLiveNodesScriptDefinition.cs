@@ -36,7 +36,7 @@ internal sealed class RedisMembershipReadLiveNodesScriptDefinition : RedisScript
                 local current = currentByNode[nodeId]
                 if current == nil then
                   -- Resolve the node's current generation mirror-first (matching the read script), gen: fallback.
-                  current = redis.call('hget', @knownKey, @generationFieldPrefix .. nodeId)
+                  current = redis.call('hget', @genMirrorKey, nodeId)
                   if current == false then
                     current = redis.call('get', @genKeyPrefix .. nodeId)
                   end
@@ -62,9 +62,8 @@ internal sealed class RedisMembershipReadLiveNodesScriptDefinition : RedisScript
 [StructLayout(LayoutKind.Auto)]
 internal readonly record struct ReadLiveNodesParams(
     RedisKey liveKey,
-    RedisKey knownKey,
+    RedisKey genMirrorKey,
     string genKeyPrefix,
-    string generationFieldPrefix,
     long softMs,
     long hardMs
 );
