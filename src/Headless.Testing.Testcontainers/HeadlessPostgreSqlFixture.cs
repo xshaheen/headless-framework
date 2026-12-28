@@ -157,8 +157,9 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     /// <summary>
     /// Gets the key of the template database this fixture's database is cloned from, or <see langword="null"/> (the
     /// default) for an empty database. Change the key whenever what <see cref="ProvisionTemplateAsync"/> builds
-    /// changes, for example by deriving it from the migrations assembly's
-    /// <see cref="System.Reflection.Module.ModuleVersionId"/>; fixtures that return the same key share one template.
+    /// changes — for example by deriving it from the generated EF Core migration script and a seed version constant —
+    /// rather than <see cref="System.Reflection.Module.ModuleVersionId"/>, which changes on every edit under
+    /// deterministic builds and evicts other checkouts' templates. Fixtures that return the same key share one template.
     /// </summary>
     /// <remarks>
     /// The framework version is part of the template's identity, so a framework upgrade builds a new template without

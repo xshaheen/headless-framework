@@ -14,6 +14,22 @@ internal static class TableGraph
         StringComparer comparer
     )
     {
+        var typed = new TableForeignKey[foreignKeys.Count];
+
+        for (var i = 0; i < foreignKeys.Count; i++)
+        {
+            typed[i] = new TableForeignKey(foreignKeys[i].Child, foreignKeys[i].Parent);
+        }
+
+        return Build(tables, typed, comparer);
+    }
+
+    public static TableGraphResult Build(
+        IReadOnlyList<DatabaseTable> tables,
+        IReadOnlyList<TableForeignKey> foreignKeys,
+        StringComparer comparer
+    )
+    {
         if (tables.Count == 0)
         {
             return new TableGraphResult([], [], []);
@@ -42,25 +58,103 @@ internal static class TableGraph
             adjacency[i] = [];
         }
 
-        foreach (var (child, parent) in foreignKeys)
+        Dictionary<DatabaseTable, List<DatabaseTable>>? cascadeChildrenByParent = null;
+        Dictionary<DatabaseTable, List<int>>? resettableChildrenByNonResettableParent = null;
+
+        foreach (var fk in foreignKeys)
         {
-            if (
-                !indexByTable.TryGetValue(child, out var childIdx)
-                || !indexByTable.TryGetValue(parent, out var parentIdx)
-            )
+            var hasChild = indexByTable.TryGetValue(fk.Child, out var childIdx);
+            var hasParent = indexByTable.TryGetValue(fk.Parent, out var parentIdx);
+
+            if (hasChild && hasParent)
             {
+                // Self-references are deleted safely by a single DELETE statement and do not form a multi-table cycle.
+                if (childIdx != parentIdx && !adjacency[parentIdx].Contains(childIdx))
+                {
+                    adjacency[parentIdx].Add(childIdx);
+                }
+
                 continue;
             }
 
-            // Self-references are deleted safely by a single DELETE statement and do not form a multi-table cycle.
-            if (childIdx == parentIdx)
+            // Track cascading deletes into non-resettable (preserved/filtered-out) tables so any resettable table
+            // referencing them is deleted before the upstream resettable parent (or joins its cycle).
+            if (!hasChild && fk.IsCascadeDelete)
             {
-                continue;
-            }
+                cascadeChildrenByParent ??= [with(tableComparer)];
 
-            if (!adjacency[parentIdx].Contains(childIdx))
+                if (!cascadeChildrenByParent.TryGetValue(fk.Parent, out var children))
+                {
+                    cascadeChildrenByParent[fk.Parent] = children = [];
+                }
+
+                children.Add(fk.Child);
+            }
+            else if (hasChild && !hasParent)
             {
-                adjacency[parentIdx].Add(childIdx);
+                resettableChildrenByNonResettableParent ??= [with(tableComparer)];
+
+                if (!resettableChildrenByNonResettableParent.TryGetValue(fk.Parent, out var childIndices))
+                {
+                    resettableChildrenByNonResettableParent[fk.Parent] = childIndices = [];
+                }
+
+                if (!childIndices.Contains(childIdx))
+                {
+                    childIndices.Add(childIdx);
+                }
+            }
+        }
+
+        if (cascadeChildrenByParent is not null && resettableChildrenByNonResettableParent is not null)
+        {
+            var visited = new HashSet<DatabaseTable>(tableComparer);
+            var queue = new Queue<DatabaseTable>();
+
+            for (var parentIdx = 0; parentIdx < sortedTables.Length; parentIdx++)
+            {
+                if (!cascadeChildrenByParent.TryGetValue(sortedTables[parentIdx], out var firstHop))
+                {
+                    continue;
+                }
+
+                visited.Clear();
+                queue.Clear();
+
+                foreach (var nonResettable in firstHop)
+                {
+                    if (visited.Add(nonResettable))
+                    {
+                        queue.Enqueue(nonResettable);
+                    }
+                }
+
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+
+                    if (resettableChildrenByNonResettableParent.TryGetValue(current, out var dependentChildren))
+                    {
+                        foreach (var childIdx in dependentChildren)
+                        {
+                            if (childIdx != parentIdx && !adjacency[parentIdx].Contains(childIdx))
+                            {
+                                adjacency[parentIdx].Add(childIdx);
+                            }
+                        }
+                    }
+
+                    if (cascadeChildrenByParent.TryGetValue(current, out var nextHop))
+                    {
+                        foreach (var next in nextHop)
+                        {
+                            if (visited.Add(next))
+                            {
+                                queue.Enqueue(next);
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -195,6 +289,88 @@ internal static class TableGraph
         }
     }
 
+    /// <summary>
+    /// Returns every non-resettable table reachable from <paramref name="roots"/> via <c>ON DELETE CASCADE</c> foreign
+    /// keys, so cycle constraint handling can include foreign keys bridging through preserved or filtered-out tables.
+    /// </summary>
+    public static HashSet<DatabaseTable> FindCascadeAffectedNonResettableTables(
+        IReadOnlyCollection<DatabaseTable> roots,
+        IReadOnlyList<TableForeignKey> foreignKeys,
+        IReadOnlySet<DatabaseTable> resettableTables,
+        StringComparer comparer
+    )
+    {
+        var tableComparer = new DatabaseTableComparer(comparer);
+        var affected = new HashSet<DatabaseTable>(tableComparer);
+
+        if (roots.Count == 0 || foreignKeys.Count == 0)
+        {
+            return affected;
+        }
+
+        Dictionary<DatabaseTable, List<DatabaseTable>>? cascadeChildrenByParent = null;
+
+        foreach (var fk in foreignKeys)
+        {
+            if (!fk.IsCascadeDelete || resettableTables.Contains(fk.Child))
+            {
+                continue;
+            }
+
+            cascadeChildrenByParent ??= [with(tableComparer)];
+
+            if (!cascadeChildrenByParent.TryGetValue(fk.Parent, out var children))
+            {
+                cascadeChildrenByParent[fk.Parent] = children = [];
+            }
+
+            children.Add(fk.Child);
+        }
+
+        if (cascadeChildrenByParent is null)
+        {
+            return affected;
+        }
+
+        var queue = new Queue<DatabaseTable>();
+
+        foreach (var root in roots)
+        {
+            if (!cascadeChildrenByParent.TryGetValue(root, out var firstHop))
+            {
+                continue;
+            }
+
+            foreach (var child in firstHop)
+            {
+                if (affected.Add(child))
+                {
+                    queue.Enqueue(child);
+                }
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+
+            if (!cascadeChildrenByParent.TryGetValue(current, out var nextHop))
+            {
+                continue;
+            }
+
+            foreach (var next in nextHop)
+            {
+                if (affected.Add(next))
+                {
+                    queue.Enqueue(next);
+                }
+            }
+        }
+
+        return affected;
+    }
+
     internal sealed class DatabaseTableComparer(StringComparer comparer) : IEqualityComparer<DatabaseTable>
     {
         public bool Equals(DatabaseTable x, DatabaseTable y)
@@ -213,6 +389,12 @@ internal static class TableGraph
         }
     }
 }
+
+internal readonly record struct TableForeignKey(
+    DatabaseTable Child,
+    DatabaseTable Parent,
+    bool IsCascadeDelete = false
+);
 
 internal sealed record TableDeleteGroup(IReadOnlyList<DatabaseTable> Tables, bool IsCycle);
 

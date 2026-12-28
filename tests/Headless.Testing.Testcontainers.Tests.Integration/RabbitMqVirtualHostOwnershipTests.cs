@@ -125,6 +125,51 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
         await _RabbitMqCtlAsync("delete_vhost", fresh);
     }
 
+    [Fact]
+    public async Task should_continue_sweeping_and_creating_virtual_host_when_one_dead_vhost_delete_stalls()
+    {
+        var stuckOrphan = TestDatabaseOwner.NewId();
+        var droppableOrphan = TestDatabaseOwner.NewId();
+        await _RabbitMqCtlAsync("add_vhost", stuckOrphan, "--description", "0");
+        await _RabbitMqCtlAsync("add_vhost", droppableOrphan, "--description", "0");
+
+        var stalled = StalledExecContainer.Create(fixture.Container, stuckOrphan);
+
+        try
+        {
+            var next = await RabbitMqVirtualHostOwnership.CreateAsync(
+                stalled,
+                (ushort)fixture.Port,
+                fixture.UserName,
+                fixture.Password,
+                AbortToken,
+                commandTimeout: TimeSpan.FromSeconds(4)
+            );
+            var created = next.VirtualHost;
+
+            try
+            {
+                var virtualHosts = await _VirtualHostsAsync();
+                virtualHosts.Should().Contain(created);
+                virtualHosts.Should().NotContain(droppableOrphan);
+                virtualHosts.Should().Contain(stuckOrphan);
+            }
+            finally
+            {
+                await next.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _RabbitMqCtlAsync("delete_vhost", stuckOrphan);
+            var remaining = await _VirtualHostsAsync();
+            if (remaining.Contains(droppableOrphan))
+            {
+                await _RabbitMqCtlAsync("delete_vhost", droppableOrphan);
+            }
+        }
+    }
+
     private Task<RabbitMqVirtualHostOwnership> _CreateOwnershipAsync()
     {
         return RabbitMqVirtualHostOwnership.CreateAsync(

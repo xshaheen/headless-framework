@@ -187,7 +187,16 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 
         foreach (var owner in owners)
         {
-            await _SweepIfDeadAsync(owner, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _SweepIfDeadAsync(owner, cancellationToken).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Best-effort housekeeping: one stuck dead owner must not block remaining sweeps or new fixtures.
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                // Left for a later sweep so one un-droppable database cannot poison the shared server.
+            }
         }
     }
 
@@ -201,7 +210,7 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
         // dropping keeps a second sweeper from racing this one over the same databases.
         if (await _TryLockAsync(probe, owner, cancellationToken).ConfigureAwait(false))
         {
-            await _DropOwnedDatabasesAsync(owner, cancellationToken).ConfigureAwait(false);
+            await _DropOwnedDatabasesAsync(owner, cancellationToken, continueOnError: true).ConfigureAwait(false);
         }
     }
 
@@ -231,7 +240,11 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
         return names;
     }
 
-    private async Task _DropOwnedDatabasesAsync(string owner, CancellationToken cancellationToken)
+    private async Task _DropOwnedDatabasesAsync(
+        string owner,
+        CancellationToken cancellationToken,
+        bool continueOnError = false
+    )
     {
         var databases = (await _ListOwnedDatabasesAsync(cancellationToken).ConfigureAwait(false))
             .Where(name => string.Equals(TestDatabaseOwner.OwnerOf(name), owner, StringComparison.Ordinal))
@@ -248,12 +261,21 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
 
         foreach (var database in databases)
         {
-            // FORCE ends any session still in the database, which DROP DATABASE otherwise refuses.
-            var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", connection);
-            await using (drop.ConfigureAwait(false))
+            try
             {
-                drop.CommandTimeout = 120;
-                await drop.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                // FORCE ends any session still in the database, which DROP DATABASE otherwise refuses.
+                var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);", connection);
+                await using (drop.ConfigureAwait(false))
+                {
+                    drop.CommandTimeout = 120;
+                    await drop.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+#pragma warning disable CA1031 // Best-effort sweep continues dropping remaining databases when one cannot be dropped.
+            catch (Exception) when (continueOnError && !cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+            {
+                // Left for a later sweep.
             }
         }
     }

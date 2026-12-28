@@ -491,6 +491,236 @@ public sealed class HeadlessTestServerDatabaseResetTests : TestBase
         capturedToken.Should().Be(AbortToken);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_replace_connection_even_when_discarded_connection_dispose_throws(
+        bool transientDisposeError
+    )
+    {
+        var connectionString = _CreateSharedDatabaseConnectionString();
+        await using var keeper = await _CreateSharedDatabaseAsync(connectionString);
+        await _InsertDummyAsync(keeper, 1);
+
+        var firstConnection = new FaultyDisposeSqliteConnection(
+            connectionString,
+            transientDisposeError ? Substitute.For<DbException>() : new InvalidOperationException("Broken dispose.")
+        );
+        var providerCalls = 0;
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ =>
+                ++providerCalls == 1 ? firstConnection : new SqliteConnection(connectionString);
+            options.RetryDelay = _ => TimeSpan.Zero;
+        });
+        var resetCalls = 0;
+        _server.ResetAction = (reset, connection, cancellationToken) =>
+        {
+            resetCalls++;
+            return resetCalls == 1
+                ? Task.FromException(new IOException("Connection dropped."))
+                : reset.ResetAsync(connection, cancellationToken);
+        };
+
+        await _server.InitializeAsync();
+        await _server.ResetDatabaseAsync(AbortToken);
+
+        providerCalls.Should().Be(2);
+        resetCalls.Should().Be(2);
+        firstConnection.DisposeAsyncCount.Should().Be(1);
+        (await _CountDummyAsync(keeper)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_retain_disposed_connection_when_provider_throws_during_replacement()
+    {
+        var connectionString = _CreateSharedDatabaseConnectionString();
+        await using var keeper = await _CreateSharedDatabaseAsync(connectionString);
+        await _InsertDummyAsync(keeper, 1);
+
+        var firstConnection = new FaultyDisposeSqliteConnection(connectionString, disposeFailure: null);
+        var providerCalls = 0;
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ =>
+                ++providerCalls switch
+                {
+                    1 => firstConnection,
+                    2 => throw new InvalidOperationException("Connection provider failed."),
+                    _ => new SqliteConnection(connectionString),
+                };
+            options.RetryDelay = _ => TimeSpan.Zero;
+        });
+        var resetCalls = 0;
+        _server.ResetAction = (reset, connection, cancellationToken) =>
+        {
+            resetCalls++;
+            return resetCalls == 1
+                ? Task.FromException(new IOException("Connection dropped."))
+                : reset.ResetAsync(connection, cancellationToken);
+        };
+
+        await _server.InitializeAsync();
+        var failedReset = async () => await _server.ResetDatabaseAsync(AbortToken);
+        await failedReset
+            .Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage("Connection provider failed.");
+
+        await _server.ResetDatabaseAsync(AbortToken);
+
+        firstConnection.DisposeAsyncCount.Should().Be(1);
+        providerCalls.Should().Be(3);
+        (await _CountDummyAsync(keeper)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_translate_cancelled_initial_open_driver_exception_to_operation_canceled()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var driverError = Substitute.For<DbException>();
+        var connection = Substitute.For<DbConnection>();
+        connection
+            .OpenAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromException(driverError);
+            });
+
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options => options.ConnectionProvider = _ => connection);
+        await _server.InitializeAsync();
+
+        var act = async () => await _server.ResetDatabaseAsync(cancellation.Token);
+
+        var thrown = await act.Should().ThrowExactlyAsync<OperationCanceledException>();
+        thrown.Which.InnerException.Should().BeSameAs(driverError);
+        thrown.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Fact]
+    public async Task should_translate_cancelled_replacement_open_driver_exception_to_operation_canceled()
+    {
+        var connectionString = _CreateSharedDatabaseConnectionString();
+        await using var keeper = await _CreateSharedDatabaseAsync(connectionString);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var driverError = Substitute.For<DbException>();
+        var cancelledReplacement = Substitute.For<DbConnection>();
+        cancelledReplacement
+            .OpenAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                return Task.FromException(driverError);
+            });
+
+        var providerCalls = 0;
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ =>
+                ++providerCalls == 1 ? new SqliteConnection(connectionString) : cancelledReplacement;
+            options.MaxAttempts = 2;
+            options.RetryDelay = _ => TimeSpan.Zero;
+        });
+        _server.ResetAction = (_, _, _) => Task.FromException(new IOException("Transient failure."));
+        await _server.InitializeAsync();
+
+        var act = async () => await _server.ResetDatabaseAsync(cancellation.Token);
+
+        var thrown = await act.Should().ThrowExactlyAsync<OperationCanceledException>();
+        thrown.Which.InnerException.Should().BeSameAs(driverError);
+        thrown.Which.CancellationToken.Should().Be(cancellation.Token);
+    }
+
+    [Fact]
+    public async Task should_not_retry_or_wrap_db_exception_wrapping_operation_canceled()
+    {
+        await using var connection = await TestSqliteConnection.CreateAsync(AbortToken);
+        var wrappedCancel = new WrappedCancelDbException(new OperationCanceledException("Inner cancel."));
+        _server = new HeadlessTestServer<Program>();
+        _server.ConfigureDatabaseReset(options =>
+        {
+            options.ConnectionProvider = _ => connection;
+            options.MaxAttempts = 2;
+            options.RetryDelay = _ => TimeSpan.Zero;
+        });
+        var calls = 0;
+        _server.ResetAction = (_, _, _) =>
+        {
+            calls++;
+            return Task.FromException(wrappedCancel);
+        };
+        await _server.InitializeAsync();
+
+        var act = async () => await _server.ResetDatabaseAsync(AbortToken);
+
+        var thrown = await act.Should().ThrowExactlyAsync<WrappedCancelDbException>();
+        thrown.Which.Should().BeSameAs(wrappedCancel);
+        calls.Should().Be(1);
+    }
+
+    private sealed class WrappedCancelDbException(Exception inner) : DbException("Cancelled by driver.", inner);
+
+    private sealed class FaultyDisposeSqliteConnection(string connectionString, Exception? disposeFailure)
+        : DbConnection
+    {
+        private readonly SqliteConnection _inner = new(connectionString);
+
+        public int DisposeAsyncCount { get; private set; }
+
+        [System.Diagnostics.CodeAnalysis.AllowNull]
+        public override string ConnectionString
+        {
+            get => _inner.ConnectionString;
+            set => _inner.ConnectionString = value;
+        }
+
+        public override string Database => _inner.Database;
+
+        public override string DataSource => _inner.DataSource;
+
+        public override string ServerVersion => _inner.ServerVersion;
+
+        public override System.Data.ConnectionState State => _inner.State;
+
+        internal DbConnection InnerConnection => _inner;
+
+        public override void ChangeDatabase(string databaseName) => _inner.ChangeDatabase(databaseName);
+
+        public override void Close() => _inner.Close();
+
+        public override void Open() => _inner.Open();
+
+        public override Task OpenAsync(CancellationToken cancellationToken) => _inner.OpenAsync(cancellationToken);
+
+        protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) =>
+            _inner.BeginTransaction(isolationLevel);
+
+        protected override DbCommand CreateDbCommand() => _inner.CreateCommand();
+
+        public override async ValueTask DisposeAsync()
+        {
+            DisposeAsyncCount++;
+            try
+            {
+                await _inner.DisposeAsync();
+            }
+            finally
+            {
+                await base.DisposeAsync();
+            }
+
+            if (disposeFailure is not null)
+            {
+                throw disposeFailure;
+            }
+        }
+    }
+
     private static string _CreateSharedDatabaseConnectionString()
     {
         return new SqliteConnectionStringBuilder

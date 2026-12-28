@@ -27,6 +27,12 @@ internal sealed class HostStartupFaultRecorder
     /// <summary>The event name the generic host logs a failed start under.</summary>
     internal const string StartupFaultedEventName = "HostedServiceStartupFaulted";
 
+    /// <summary>
+    /// The event name the generic host logs when a <see cref="BackgroundService"/> fails under
+    /// <see cref="BackgroundServiceExceptionBehavior.StopHost"/> and stops the host.
+    /// </summary>
+    internal const string BackgroundServiceStoppingHostEventName = "BackgroundServiceStoppingHost";
+
     private Exception? _fault;
 
     /// <summary>The first start failure the host logged, or <see langword="null" /> when none was logged.</summary>
@@ -46,7 +52,7 @@ internal sealed class HostStartupFaultRecorder
 
     /// <summary>
     /// Runs <paramref name="createHost" />, and throws the recorded start failure in place of an
-    /// <see cref="ObjectDisposedException" /> it throws.
+    /// <see cref="ObjectDisposedException" /> it throws (directly or wrapped).
     /// </summary>
     /// <param name="createHost">Builds and starts the host.</param>
     /// <returns>The started host.</returns>
@@ -59,11 +65,46 @@ internal sealed class HostStartupFaultRecorder
         {
             return createHost();
         }
-        catch (ObjectDisposedException) when (Fault is { } fault)
+        catch (Exception ex) when (TryGetFaultFor(ex) is { } fault)
         {
             ExceptionDispatchInfo.Throw(fault);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Returns the recorded host fault when <paramref name="exception"/> is or wraps an
+    /// <see cref="ObjectDisposedException"/>; otherwise <see langword="null"/>.
+    /// </summary>
+    public Exception? TryGetFaultFor(Exception exception)
+    {
+        return Fault is { } fault && _ContainsObjectDisposedException(exception) ? fault : null;
+    }
+
+    private static bool _ContainsObjectDisposedException(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is ObjectDisposedException)
+            {
+                return true;
+            }
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (_ContainsObjectDisposedException(inner))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return false;
     }
 
     // Keep the first failure: it is the one the entry point rethrows.
@@ -84,7 +125,13 @@ internal sealed class HostStartupFaultRecorder
             Func<TState, Exception?, string> formatter
         )
         {
-            if (exception is not null && string.Equals(eventId.Name, StartupFaultedEventName, StringComparison.Ordinal))
+            if (
+                exception is not null
+                && (
+                    string.Equals(eventId.Name, StartupFaultedEventName, StringComparison.Ordinal)
+                    || string.Equals(eventId.Name, BackgroundServiceStoppingHostEventName, StringComparison.Ordinal)
+                )
+            )
             {
                 recorder._Record(exception);
             }
