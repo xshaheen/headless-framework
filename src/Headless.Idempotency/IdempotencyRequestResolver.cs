@@ -234,8 +234,12 @@ internal sealed class IdempotencyRequestResolver(
             );
         }
 
-        // Checked before truncating, so a duration a tick past the maximum is refused rather than rounded into range.
-        return SqlPortable.Truncate(value);
+        // Checked before truncating, so a duration a tick past the maximum is refused rather than rounded into range,
+        // and checked after truncating so a sub-microsecond value cannot become a zero-duration expired lease.
+        var truncated = SqlPortable.Truncate(value);
+        Argument.IsPositive(truncated, paramName: nameof(leaseDuration));
+
+        return truncated;
     }
 
     /// <summary>

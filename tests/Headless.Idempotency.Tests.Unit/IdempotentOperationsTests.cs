@@ -257,6 +257,133 @@ public sealed class IdempotentOperationsTests : TestBase
         await context.Store.DidNotReceiveWithAnyArgs().GetResultAsync(default, AbortToken);
     }
 
+    [Theory]
+    [InlineData("Admit")]
+    [InlineData("Complete")]
+    [InlineData("SetRecoveryPoint")]
+    [InlineData("Release")]
+    [InlineData("AddTags")]
+    [InlineData("ReplaceResult")]
+    [InlineData("ReplaceResultsByTag")]
+    public async Task should_preserve_the_primary_exception_when_rollback_throws(string operation)
+    {
+        // given - primary failure occurs and rolling back the broken connection also throws
+        var context = new IdempotencyTestContext();
+        var unit = _GivenOwnedUnit(context);
+        var primary = new InvalidOperationException("primary store failure");
+        unit.RollbackAsync().Returns(ValueTask.FromException(new IOException("broken connection")));
+
+        context
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, context.LeaseDuration, context.Retention, AbortToken)
+            .Returns(_ => ValueTask.FromException<IdempotencyRecordState>(primary));
+        context
+            .Store.CompleteAsync(
+                unit,
+                RecordKey,
+                Generation,
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                "c/v1",
+                TimeSpan.FromDays(7),
+                AbortToken
+            )
+            .Returns(ValueTask.FromException(primary));
+        context
+            .Store.SetRecoveryPointAsync(
+                unit,
+                RecordKey,
+                Generation,
+                "step-1",
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                "c/v1",
+                AbortToken
+            )
+            .Returns(ValueTask.FromException(primary));
+        context
+            .Store.ReleaseAsync(unit, RecordKey, Generation, TimeSpan.FromDays(7), AbortToken)
+            .Returns(_ => ValueTask.FromException<IdempotentLeaseStatus>(primary));
+        context
+            .Store.AddTagsAsync(unit, RecordKey, Generation, Arg.Any<IReadOnlyList<string>>(), AbortToken)
+            .Returns(ValueTask.FromException(primary));
+        context
+            .Store.ReplaceResultAsync(unit, RecordKey, Arg.Any<ReadOnlyMemory<byte>>(), "c/v1", null, AbortToken)
+            .Returns(_ => ValueTask.FromException<bool>(primary));
+        context
+            .Store.ReplaceResultsByTagAsync(
+                unit,
+                "t1",
+                "subject:1",
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                "c/v1",
+                null,
+                AbortToken
+            )
+            .Returns(_ => ValueTask.FromException<int>(primary));
+
+        // when
+        Func<Task> act = operation switch
+        {
+            "Admit" => async () => await context.Operations.AdmitAsync(Key, Fingerprint, cancellationToken: AbortToken),
+            "Complete" => async () =>
+                await context.Operations.CompleteAsync(
+                    Admitted(),
+                    new byte[] { 1 },
+                    "c/v1",
+                    cancellationToken: AbortToken
+                ),
+            "SetRecoveryPoint" => async () =>
+                await context.Operations.SetRecoveryPointAsync(
+                    Admitted(),
+                    "step-1",
+                    new byte[] { 1 },
+                    "c/v1",
+                    AbortToken
+                ),
+            "Release" => async () => await context.Operations.ReleaseAsync(Admitted(), AbortToken),
+#pragma warning disable HF2005 // False positive: unit is the mocked owned unit stub returned by BeginOwnedUnitAsync, not an active caller unit.
+            "AddTags" => async () => await context.Operations.AddTagAsync(Admitted(), "subject:1", AbortToken),
+#pragma warning restore HF2005
+            "ReplaceResult" => async () =>
+                await context.Operations.ReplaceResultAsync(
+                    Key,
+                    new byte[] { 1 },
+                    "c/v1",
+                    cancellationToken: AbortToken
+                ),
+            _ => async () =>
+                await context.Operations.ReplaceResultsByTagAsync(
+                    "subject:1",
+                    new byte[] { 1 },
+                    "c/v1",
+                    cancellationToken: AbortToken
+                ),
+        };
+
+        // then
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(primary);
+    }
+
+    [Fact]
+    public async Task should_reject_sub_microsecond_lease_duration_after_truncation()
+    {
+        // given - options bypassing startup validation (for example via runtime reload)
+        var context = new IdempotencyTestContext();
+        var unit = _GivenOwnedUnit(context);
+        context
+            .Store.LockOrAdmitAsync(unit, RecordKey, Fingerprint, Arg.Any<TimeSpan>(), context.Retention, AbortToken)
+            .Returns(Inserted());
+        context.Options.MinimumLeaseDuration = TimeSpan.FromTicks(5);
+        context.Options.DefaultLeaseDuration = TimeSpan.FromTicks(5);
+
+        // when
+        var act = async () => await context.Operations.AdmitAsync(Key, Fingerprint, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await context
+            .Store.DidNotReceiveWithAnyArgs()
+            .LockOrAdmitAsync(default!, default, default!, default, default, AbortToken);
+    }
+
     private IUnitOfWork _GivenOwnedUnit(IdempotencyTestContext context)
     {
         var (unit, _) = ActiveUnit(isOwned: true);

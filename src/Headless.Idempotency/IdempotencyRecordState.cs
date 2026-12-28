@@ -50,6 +50,12 @@ public sealed record IdempotencyRecordState(
 )
 {
     /// <summary>
+    /// Gets the last generation admitted on this record, even after it was released, so <see cref="ClassifyFor" /> can
+    /// tell the generation that released the record from an earlier superseded generation.
+    /// </summary>
+    internal long? LastGeneration { get; init; }
+
+    /// <summary>
     /// Gets whether a live attempt holds the record: it is pending, names a generation, and that attempt's lease has
     /// not expired.
     /// </summary>
@@ -60,6 +66,11 @@ public sealed record IdempotencyRecordState(
     /// <returns>What the attempt finds; <see cref="IdempotentLeaseStatus.Current" /> only when it still owns the key.</returns>
     public IdempotentLeaseStatus ClassifyFor(long generation)
     {
+        if (Status == IdempotencyRecordStatus.Pending && Generation is null && LastGeneration is { } lastGeneration)
+        {
+            return lastGeneration == generation ? IdempotentLeaseStatus.Released : IdempotentLeaseStatus.Stale;
+        }
+
         return IdempotencyLeaseClassifier.Classify(Status, Generation, IsLeaseLive, generation);
     }
 }

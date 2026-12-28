@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation.TestHelper;
+using Headless.Hosting;
 using Headless.Idempotency;
 
 namespace Tests;
@@ -37,6 +38,32 @@ public sealed class HttpIdempotencyOptionsValidatorTests
         var result = _sut.TestValidate(options);
 
         result.ShouldHaveValidationErrorFor(x => x.Retention);
+    }
+
+    [Fact]
+    public void should_fail_when_retention_is_below_one_microsecond()
+    {
+        var below = _CreateValidOptions();
+        below.Retention = TimeSpan.FromTicks(5);
+
+        var exact = _CreateValidOptions();
+        exact.Retention = TimeSpan.FromMicroseconds(1);
+
+        _sut.TestValidate(below).ShouldHaveValidationErrorFor(x => x.Retention);
+        _sut.TestValidate(exact).ShouldNotHaveValidationErrorFor(x => x.Retention);
+    }
+
+    [Fact]
+    public void should_fail_when_retention_exceeds_max_retention_window()
+    {
+        var above = _CreateValidOptions();
+        above.Retention = TimeSpan.MaxValue;
+
+        var atLimit = _CreateValidOptions();
+        atLimit.Retention = RetentionBatchOptions.MaxRetentionWindow;
+
+        _sut.TestValidate(above).ShouldHaveValidationErrorFor(x => x.Retention);
+        _sut.TestValidate(atLimit).ShouldNotHaveValidationErrorFor(x => x.Retention);
     }
 
     [Fact]

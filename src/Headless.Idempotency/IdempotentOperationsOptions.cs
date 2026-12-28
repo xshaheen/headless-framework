@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Hosting;
+using Headless.Sql;
 
 namespace Headless.Idempotency;
 
@@ -40,6 +41,12 @@ public sealed class IdempotentOperationsOptions
     /// blocks its key. Default: 1 day.
     /// </summary>
     public TimeSpan MaximumLeaseDuration { get; set; } = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// The longest supported <see cref="PurgeInterval" /> (<c>uint.MaxValue - 1</c> ms, ~49.71 days), matching the
+    /// .NET <see cref="TimeProvider" /> timer ceiling.
+    /// </summary>
+    internal static readonly TimeSpan MaxPurgeInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     /// <summary>
     /// Gets or sets how often the built-in retention background service deletes records past their retention whose
@@ -115,13 +122,20 @@ internal sealed class IdempotentOperationsOptionsValidator : AbstractValidator<I
 {
     public IdempotentOperationsOptionsValidator()
     {
-        RuleFor(x => x.DefaultRetention).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.MinimumLeaseDuration).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.MaximumLeaseDuration).GreaterThanOrEqualTo(x => x.MinimumLeaseDuration);
+        RuleFor(x => x.DefaultRetention)
+            .GreaterThanOrEqualTo(SqlPortable.TimestampPrecision)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
+        RuleFor(x => x.MinimumLeaseDuration).GreaterThanOrEqualTo(SqlPortable.TimestampPrecision);
+        RuleFor(x => x.MaximumLeaseDuration)
+            .GreaterThanOrEqualTo(x => x.MinimumLeaseDuration)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
         RuleFor(x => x.DefaultLeaseDuration)
             .GreaterThanOrEqualTo(x => x.MinimumLeaseDuration)
             .LessThanOrEqualTo(x => x.MaximumLeaseDuration);
-        RuleFor(x => x.PurgeInterval).GreaterThan(TimeSpan.Zero).When(x => x.PurgeInterval is not null);
+        RuleFor(x => x.PurgeInterval)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(IdempotentOperationsOptions.MaxPurgeInterval)
+            .When(x => x.PurgeInterval is not null);
         RuleFor(x => x.PurgeBatchSize).InclusiveBetween(1, RetentionBatchOptions.MaxBatchSize);
         RuleFor(x => x.Retention).NotNull().SetValidator(new IdempotencyRetentionOptionsValidator());
     }

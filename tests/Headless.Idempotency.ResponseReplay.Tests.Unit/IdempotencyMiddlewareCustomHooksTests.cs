@@ -308,8 +308,8 @@ public sealed class IdempotencyMiddlewareCustomHooksTests : IdempotencyMiddlewar
         });
 
         // The admitted key carries the app-level header value (app-key), not the override (ignored-override-key).
-        var expectedKey = IdempotencyMiddleware.HashScope("idem:u1:POST:/v1/x:app-key");
-        var ignoredKey = IdempotencyMiddleware.HashScope("idem:u1:POST:/v1/x:ignored-override-key");
+        var expectedKey = IdempotencyMiddleware.HashScope("idem:v2:2:u1:4:POST:5:/v1/x:0::7:app-key");
+        var ignoredKey = IdempotencyMiddleware.HashScope("idem:v2:2:u1:4:POST:5:/v1/x:0::20:ignored-override-key");
         var admittedKeys = AdmittedKeys(operations);
         admittedKeys.Should().ContainSingle().Which.Should().Be(expectedKey);
         admittedKeys.Should().NotContain(ignoredKey);

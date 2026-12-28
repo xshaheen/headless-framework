@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Context;
+using Headless.Hosting;
 using Headless.Http;
 using Microsoft.AspNetCore.Http;
 
@@ -328,7 +329,9 @@ internal sealed class HttpIdempotencyOptionsValidator : AbstractValidator<HttpId
 
     public HttpIdempotencyOptionsValidator()
     {
-        RuleFor(x => x.Retention).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.Retention)
+            .GreaterThanOrEqualTo(TimeSpan.FromMicroseconds(1))
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
         RuleFor(x => x.MaxBodySizeForHashing)
             .GreaterThan(0)
             .LessThanOrEqualTo(_MaxBodySizeForHashingCap)

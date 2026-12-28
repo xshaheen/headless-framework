@@ -709,6 +709,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
     /// Only the generation that ended a record can learn how it ended: an older attempt renewing after a newer one
     /// released the key is told it is stale, not that its own attempt was released.
     /// </summary>
+    [Fact]
     public virtual async Task should_answer_stale_to_an_older_attempt_renewing_after_a_newer_one_released()
     {
         var key = CreateKey();
@@ -726,6 +727,16 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         (await host.Operations.RenewAsync(newer, LongLease, AbortToken))
             .Status.Should()
             .Be(IdempotentLeaseStatus.Released, "the generation that released the key still sees its own release");
+
+        var tagOlder = async () => await host.Operations.AddTagAsync(older, "subject:older", AbortToken);
+        (await tagOlder.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+
+        var tagNewer = async () => await host.Operations.AddTagAsync(newer, "subject:newer", AbortToken);
+        (await tagNewer.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Released);
     }
 
     /// <summary>
@@ -1026,6 +1037,26 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                 .Should()
                 .Be(IdempotencyPeekStatus.Absent, "a peek is scoped to the current tenant");
         }
+    }
+
+    [Fact]
+    public virtual async Task should_peek_pending_when_a_live_lease_outlives_retention()
+    {
+        var key = CreateKey();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        _ = await AdmitAsync(host, key);
+        await Fixture.ShiftRecordIntoPastAsync(HostKey(key), Retention + TimeSpan.FromHours(1), AbortToken);
+
+        (await host.Operations.PeekAsync(key, AbortToken))
+            .Should()
+            .Be(IdempotencyPeekStatus.Pending, "a live attempt keeps its record active past retention");
+
+        await Fixture.ShiftLeaseIntoPastAsync(HostKey(key), LongLease + TimeSpan.FromMinutes(1), AbortToken);
+
+        (await host.Operations.PeekAsync(key, AbortToken))
+            .Should()
+            .Be(IdempotencyPeekStatus.Absent, "once the lease expires past retention the record is absent");
     }
 
     /// <summary>

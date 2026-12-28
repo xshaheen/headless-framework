@@ -58,7 +58,10 @@ internal sealed class HttpIdempotencyLookup(
             result = await operations.GetResultAsync(storeKey, cancellationToken).ConfigureAwait(false);
         }
 
-        if (result is null)
+        if (
+            result is null
+            || !string.Equals(result.Contract, IdempotencyResponseSnapshot.Contract, StringComparison.Ordinal)
+        )
         {
             return false;
         }

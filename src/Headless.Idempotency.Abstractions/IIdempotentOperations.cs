@@ -121,9 +121,7 @@ public interface IIdempotentOperations
     /// <returns>The renewal's result; anything but renewed means the attempt no longer owns the key.</returns>
     /// <remarks>
     /// The status describes this attempt: one that a newer attempt replaced answers
-    /// <see cref="IdempotentLeaseStatus.Stale" /> even after that newer attempt released the key. The cache provider
-    /// answers <see cref="IdempotentLeaseStatus.Released" /> there instead, because a released cache entry no longer
-    /// records which generation released it.
+    /// <see cref="IdempotentLeaseStatus.Stale" /> even after that newer attempt released the key.
     /// </remarks>
     /// <exception cref="ArgumentException">The admission is not admitted.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -143,9 +141,10 @@ public interface IIdempotentOperations
     /// <param name="key">The idempotency key.</param>
     /// <param name="cancellationToken">Token used to cancel the database call.</param>
     /// <returns>
-    /// <see cref="IdempotencyPeekStatus.Absent" /> when no record exists or its retention already elapsed;
-    /// <see cref="IdempotencyPeekStatus.Completed" /> when a result is stored; <see cref="IdempotencyPeekStatus.Pending" />
-    /// while an attempt holds a live lease; otherwise <see cref="IdempotencyPeekStatus.Released" />.
+    /// <see cref="IdempotencyPeekStatus.Absent" /> when no record exists or its retention already elapsed with no live
+    /// lease; <see cref="IdempotencyPeekStatus.Completed" /> when a result is stored;
+    /// <see cref="IdempotencyPeekStatus.Pending" /> while an attempt holds a live lease (even past retention);
+    /// otherwise <see cref="IdempotencyPeekStatus.Released" />.
     /// </returns>
     /// <exception cref="ArgumentException">The key or current tenant id is invalid.</exception>
     ValueTask<IdempotencyPeekStatus> PeekAsync(string key, CancellationToken cancellationToken = default);

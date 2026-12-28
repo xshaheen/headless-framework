@@ -450,6 +450,43 @@ public sealed class IdempotencyRetentionServiceTests : TestBase
         duty.DidNotReceive().RecordProgress();
     }
 
+    [Fact]
+    public async Task should_wait_without_spinning_when_purge_interval_reloads_above_max_timer_duration()
+    {
+        // given - runtime options reload sets PurgeInterval above uint.MaxValue - 1 ms (~49.71 days)
+        _options.PurgeInterval = TimeSpan.FromDays(60);
+        var purged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _store
+            .PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                purged.TrySetResult();
+                return ValueTask.FromResult(0);
+            });
+        using var service = _Service();
+
+        // when - service arms a chunked timer instead of throwing ArgumentOutOfRangeException in a tight loop
+        await service.StartAsync(AbortToken);
+        try
+        {
+            var firstDelay = await _time.WaitForTimerAsync(AbortToken);
+            firstDelay.Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+            _time.Advance(firstDelay);
+
+            var secondDelay = await _time.WaitForTimerAsync(AbortToken);
+            _time.Advance(secondDelay);
+
+            await purged.Task.Bounded();
+        }
+        finally
+        {
+            await service.StopAsync(AbortToken);
+        }
+
+        // then
+        await _store.Received(1).PurgeAsync(TimeSpan.Zero, 2, Arg.Any<CancellationToken>());
+    }
+
     private IdempotencyRetentionService _Service(IClusterDutyElection? dutyElection = null)
     {
         var monitor = Substitute.For<IOptionsMonitor<IdempotentOperationsOptions>>();

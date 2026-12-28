@@ -16,7 +16,9 @@ public sealed class HttpIdempotencyLookupTests : IdempotencyMiddlewareTestBase
 {
     private static readonly IdempotentRequestTarget _Target = new("post", "/transactions", "k1");
 
-    private static readonly string _StoreKey = IdempotencyMiddleware.HashScope("idem:u1:POST:/transactions:k1");
+    private static readonly string _StoreKey = IdempotencyMiddleware.HashScope(
+        "idem:v2:2:u1:4:POST:13:/transactions:0::2:k1"
+    );
 
     [Fact]
     public async Task should_read_the_status_of_the_record_the_middleware_stored_for_the_earlier_request()
@@ -79,6 +81,29 @@ public sealed class HttpIdempotencyLookupTests : IdempotencyMiddlewareTestBase
     }
 
     [Fact]
+    public async Task should_not_decode_or_replay_a_completed_record_stored_under_another_contract()
+    {
+        // given - a completed record stored under an older or non-HTTP contract
+        var operations = Substitute.For<IIdempotentOperations>();
+        var foreign = new IdempotentResult("{\"legacy\":true}"u8.ToArray(), "headless.api.idempotency.response/v1");
+        operations.GetResultAsync(_StoreKey, AbortToken).Returns(foreign);
+        var lookup = _CreateLookup(operations);
+        var context = CreateContext(method: "GET");
+
+        // when
+        var replayed = await lookup.TryReplayAsync(context, _Target, AbortToken);
+
+        // then
+        replayed.Should().BeFalse();
+        context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        context.Response.Body.Length.Should().Be(0);
+
+        var replayDirect = async () =>
+            await IdempotencyRequestScope.ReplayAsync(context, foreign, new HttpIdempotencyOptions(), AbortToken);
+        await replayDirect.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
     public async Task should_address_the_query_string_of_the_earlier_request()
     {
         // given
@@ -92,7 +117,10 @@ public sealed class HttpIdempotencyLookupTests : IdempotencyMiddlewareTestBase
         // then
         await operations
             .Received(1)
-            .PeekAsync(IdempotencyMiddleware.HashScope("idem:u1:POST:/transactions?mode=capture:k1"), AbortToken);
+            .PeekAsync(
+                IdempotencyMiddleware.HashScope("idem:v2:2:u1:4:POST:13:/transactions:13:?mode=capture:2:k1"),
+                AbortToken
+            );
     }
 
     [Fact]

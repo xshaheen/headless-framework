@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers;
+using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Headless.Api;
@@ -10,6 +11,7 @@ using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Serializer;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -76,11 +78,8 @@ internal sealed partial class IdempotencyMiddleware(
         // see EndpointConventionBuilderExtensions remarks.
         var headerValues = context.Request.Headers[appOptions.HeaderName];
 
-        // Indexer instead of LastOrDefault(): the LINQ path boxes StringValues.
-        var keyHeader = headerValues.Count == 0 ? null : headerValues[^1];
-
-        // Missing or whitespace key → pass-through, unless the endpoint requires one for a request it would handle.
-        if (string.IsNullOrWhiteSpace(keyHeader))
+        // Absent key → pass-through, unless the endpoint requires one for a request it would handle.
+        if (headerValues.Count == 0)
         {
             var keylessOptions = _ResolveOptions(context, appOptions);
 
@@ -117,11 +116,37 @@ internal sealed partial class IdempotencyMiddleware(
             return;
         }
 
-        // Header value validation: length, control characters, multi-value
-        if (!_ValidateKeyHeader(headerValues, keyHeader, out var malformedReason))
+        // Reject multi-valued headers before blank checks so a trailing empty header cannot mask an earlier key.
+        if (headerValues.Count > 1)
+        {
+            LogKeyMalformed("multi-valued");
+            await _WriteBadRequestAsync(context, HttpIdempotencyErrors.IdempotencyKeyMalformed()).ConfigureAwait(false);
+            return;
+        }
+
+        var keyHeader = headerValues[0] ?? string.Empty;
+
+        // Validate length and control characters before blank checks so control-character whitespace (such as '\t')
+        // is rejected as malformed rather than treated as a missing key.
+        if (!IdempotencyRequestScope.IsValidKey(keyHeader, out var malformedReason))
         {
             LogKeyMalformed(malformedReason);
             await _WriteBadRequestAsync(context, HttpIdempotencyErrors.IdempotencyKeyMalformed()).ConfigureAwait(false);
+            return;
+        }
+
+        // Single space-only or empty header → pass-through, unless the endpoint requires a key.
+        if (string.IsNullOrWhiteSpace(keyHeader))
+        {
+            if (options.KeyRequired)
+            {
+                LogKeyRequired();
+                await _WriteBadRequestAsync(context, HttpIdempotencyErrors.IdempotencyKeyRequired())
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await next(context).ConfigureAwait(false);
             return;
         }
 
@@ -141,7 +166,6 @@ internal sealed partial class IdempotencyMiddleware(
                 var pd = new ProblemDetails
                 {
                     Status = StatusCodes.Status413PayloadTooLarge,
-                    Detail = tooLarge.Message,
                     Extensions = { ["error"] = tooLarge },
                 };
                 problemDetailsCreator.Normalize(pd);
@@ -408,7 +432,8 @@ internal sealed partial class IdempotencyMiddleware(
         );
         context.Features.Set<IHttpIdempotencyContext>(httpIdempotencyContext);
 
-        var originalBody = context.Response.Body;
+        var originalBodyFeature = context.Features.Get<IHttpResponseBodyFeature>();
+        var originalBody = originalBodyFeature?.Stream ?? context.Response.Body;
 
         // The middleware owns the capture's rental, not the handler: a handler that disposes Response.Body only ends
         // writing to it, and the bytes it sent are read below before the rental goes back to the pool.
@@ -417,10 +442,19 @@ internal sealed partial class IdempotencyMiddleware(
             options.MaxBodySizeForHashing,
             context.Response.Headers
         );
+        CaptureResponseBodyFeature? captureBodyFeature = null;
 
         try
         {
-            context.Response.Body = captureStream;
+            if (originalBodyFeature is not null)
+            {
+                captureBodyFeature = new CaptureResponseBodyFeature(captureStream, originalBodyFeature);
+                context.Features.Set<IHttpResponseBodyFeature>(captureBodyFeature);
+            }
+            else
+            {
+                context.Response.Body = captureStream;
+            }
 
             using var renewalStop = new CancellationTokenSource();
             var renewal = _RenewWhileRunningAsync(admission, options.InFlightLease, request.Key, renewalStop.Token);
@@ -429,20 +463,31 @@ internal sealed partial class IdempotencyMiddleware(
             {
                 using var admissionScope = admissionAccessor.Change(admission);
                 await next(context).ConfigureAwait(false);
+
+                // Flush bytes buffered in Response.BodyWriter before restoring the original body feature, matching
+                // ASP.NET Core's end-of-request CompleteAsync flush without allocating a PipeWriter when unused.
+                if (captureBodyFeature is not null)
+                {
+                    await captureBodyFeature.FlushWriterAsync(context.RequestAborted).ConfigureAwait(false);
+                }
             }
             catch (Exception handlerEx)
             {
-                context.Response.Body = originalBody;
+                _RestoreResponseBody(context, originalBodyFeature, originalBody);
                 LogHandlerThrew(request.Key, handlerEx);
                 await renewalStop.CancelAsync().ConfigureAwait(false);
                 await renewal.ConfigureAwait(false);
                 await _ReleaseAsync(context, admission, request.Key, options, rethrowOnFailure: false)
                     .ConfigureAwait(false);
 
-                // The handler's fence (or recovery point) found that another attempt owns the key now: the same conflict an
-                // in-flight admission reports, so it gets the same 409 instead of surfacing as an unhandled 500. The handler
-                // rolled its unit back, and a retry is admitted, waits, or replays like any other concurrent request.
-                if (handlerEx is StaleAdmissionException && !context.Response.HasStarted)
+                // Only translate a StaleAdmissionException that belongs to THIS request's admission: an inner
+                // IIdempotentOperations call on a different key or generation must propagate to the exception handler.
+                if (
+                    handlerEx is StaleAdmissionException staleEx
+                    && staleEx.Key == admission.Key
+                    && staleEx.Generation == admission.Generation
+                    && !context.Response.HasStarted
+                )
                 {
                     LogHandlerAdmissionStale(request.Key);
                     context.Response.Clear();
@@ -454,7 +499,7 @@ internal sealed partial class IdempotencyMiddleware(
                 throw;
             }
 
-            context.Response.Body = originalBody;
+            _RestoreResponseBody(context, originalBodyFeature, originalBody);
 
             // Stop renewing before settling, so a renewal cannot race the completion that ends the lease.
             // The loop catches its own failures, so awaiting it only waits for the in-flight renewal to finish.
@@ -619,14 +664,17 @@ internal sealed partial class IdempotencyMiddleware(
                     // Cancel the abandoned call so it releases its connection, and observe its outcome so a late
                     // failure is not reported as an unobserved task exception.
                     await callCts.CancelAsync().ConfigureAwait(false);
-                    _ = renewTask.ContinueWith(
-                        static t => _ = t.Exception,
-                        CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    );
+                    _ObserveFaults(renewTask);
                     LogRenewalTimedOut(key, interval);
                     continue;
+                }
+                catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+                {
+                    // Handler finished while a renewal was in flight; cancel and observe any late fault on the
+                    // abandoned task so it never surfaces as TaskScheduler.UnobservedTaskException.
+                    await callCts.CancelAsync().ConfigureAwait(false);
+                    _ObserveFaults(renewTask);
+                    return;
                 }
                 catch (Exception renewEx)
                     when (renewEx is not OperationCanceledException || !stopToken.IsCancellationRequested)
@@ -775,8 +823,48 @@ internal sealed partial class IdempotencyMiddleware(
 
     private async Task _WriteBadRequestAsync(HttpContext context, InvalidRequestError error)
     {
-        var pd = problemDetailsCreator.BadRequest(detail: error.Message, error: error);
+        var pd = problemDetailsCreator.BadRequest(error: error);
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
+    }
+
+    private static void _RestoreResponseBody(
+        HttpContext context,
+        IHttpResponseBodyFeature? originalBodyFeature,
+        Stream originalBody
+    )
+    {
+        if (originalBodyFeature is not null)
+        {
+            context.Features.Set(originalBodyFeature);
+        }
+        else
+        {
+            context.Response.Body = originalBody;
+        }
+    }
+
+    private static void _ObserveFaults(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        if (task.IsFaulted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        if (!task.IsCompleted)
+        {
+            _ = task.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+        }
     }
 
     /// <summary>
@@ -827,25 +915,47 @@ internal sealed partial class IdempotencyMiddleware(
     }
 
     /// <summary>
-    /// Returns the canonical (uppercase) form of an HTTP method without per-request allocation
-    /// for the common cases. <c>HttpMethods.IsXxx</c> performs an ordinal-ignore-case comparison
-    /// and the corresponding constant is an interned string, so a request arriving with any
-    /// casing of a known method maps to the same constant reference.
+    /// Wraps <see cref="StreamResponseBodyFeature"/> around <see cref="CaptureStream"/> so bytes buffered in
+    /// <see cref="HttpResponse.BodyWriter"/> can be flushed into the capture stream before the original body feature
+    /// is restored, without allocating a <see cref="PipeWriter"/> when the handler never touches <c>BodyWriter</c>.
     /// </summary>
-    /// <summary>
-    /// Validates an idempotency-key header value: single-valued, length &lt;= 255, no control
-    /// characters (ASCII 0–31 or DEL). Stripe and other vendors enforce these bounds; relaxing
-    /// them invites key pollution or DoS.
-    /// </summary>
-    private static bool _ValidateKeyHeader(StringValues headerValues, string keyHeader, out string reason)
+    private sealed class CaptureResponseBodyFeature(CaptureStream stream, IHttpResponseBodyFeature priorFeature)
+        : IHttpResponseBodyFeature
     {
-        if (headerValues.Count > 1)
+        private readonly StreamResponseBodyFeature _inner = new(stream, priorFeature);
+        private bool _writerAccessed;
+
+        public Stream Stream => _inner.Stream;
+
+        public PipeWriter Writer
         {
-            reason = "multi-valued";
-            return false;
+            get
+            {
+                _writerAccessed = true;
+                return _inner.Writer;
+            }
         }
 
-        return IdempotencyRequestScope.IsValidKey(keyHeader, out reason);
+        public void DisableBuffering() => _inner.DisableBuffering();
+
+        public Task StartAsync(CancellationToken cancellationToken = default) => _inner.StartAsync(cancellationToken);
+
+        public Task SendFileAsync(
+            string path,
+            long offset,
+            long? count,
+            CancellationToken cancellationToken = default
+        ) => _inner.SendFileAsync(path, offset, count, cancellationToken);
+
+        public Task CompleteAsync() => _inner.CompleteAsync();
+
+        public async ValueTask FlushWriterAsync(CancellationToken cancellationToken)
+        {
+            if (_writerAccessed)
+            {
+                await _inner.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>
