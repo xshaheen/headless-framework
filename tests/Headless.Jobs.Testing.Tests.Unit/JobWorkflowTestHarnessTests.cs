@@ -2059,4 +2059,50 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         hook.OnExecutionFinished(jobId);
     }
+
+    [Fact]
+    public async Task should_preserve_in_flight_sibling_state_when_earlier_root_task_completes_before_sibling_attaches()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(now);
+        var hook = new Headless.Jobs.Testing.Internal.HarnessLifecycleHook();
+        var fastId = Guid.NewGuid();
+        var slowId = Guid.NewGuid();
+        var fastTcs = new TaskCompletionSource();
+        var slowTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // First job in the batch starts and attaches its execution task.
+        hook.BeginTrackExecution(fastId);
+        hook.OnExecutionStarted(fastId);
+        hook.AttachExecutionTask(fastId, fastTcs.Task);
+
+        // Second job begins execution and parks on an attempt timeout + handler delay, before AttachExecutionTask runs.
+        hook.BeginTrackExecution(slowId);
+        hook.OnExecutionStarted(slowId);
+        using (hook.BeginExecutionTimerScope(slowId))
+        {
+            using (hook.EnterTimerScope(slowId, Headless.Jobs.Internal.JobsLifecycleTimerKind.AttemptTimeout))
+            {
+                hook.OnTimerCreated(TimeSpan.FromSeconds(5), now + TimeSpan.FromSeconds(5));
+            }
+
+            hook.OnTimerCreated(TimeSpan.FromSeconds(30), now + TimeSpan.FromSeconds(30));
+        }
+
+        // First job finishes on another thread while the second job is still unattached.
+        hook.OnExecutionFinished(fastId);
+        fastTcs.SetResult();
+
+        // Second job now finishes attaching its execution task.
+        hook.AttachExecutionTask(slowId, slowTcs.Task);
+
+        // Second job's executing/timer state must still be intact so WaitForActiveProgressToSettleAsync settles
+        // instead of deadlocking with _activeTasks non-empty and _executingJobIds wiped out.
+        hook.GetNextTimerWakeAt(now).Should().Be(now + TimeSpan.FromSeconds(5));
+        await hook.WaitForActiveProgressToSettleAsync(() => clock.GetUtcNow(), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+
+        hook.OnExecutionFinished(slowId);
+        slowTcs.SetResult();
+    }
 }
