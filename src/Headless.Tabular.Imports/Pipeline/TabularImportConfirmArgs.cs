@@ -54,7 +54,7 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
     )
     {
         var args = context.Request;
-        using var _ = string.IsNullOrEmpty(args.TenantId) ? null : currentTenant.Change(args.TenantId);
+        using var _ = currentTenant.Change(string.IsNullOrEmpty(args.TenantId) ? null : args.TenantId);
         await pipeline.ExecuteConfirmAsync(args.ImportId, cancellationToken).ConfigureAwait(false);
     }
 }
@@ -88,7 +88,7 @@ internal sealed class TabularImportConfirmConsumer(ITabularImportPipeline pipeli
     )
     {
         var args = context.Message;
-        using var _ = string.IsNullOrEmpty(args.TenantId) ? null : currentTenant.Change(args.TenantId);
+        using var _ = currentTenant.Change(string.IsNullOrEmpty(args.TenantId) ? null : args.TenantId);
         await pipeline.ExecuteConfirmAsync(args.ImportId, cancellationToken).ConfigureAwait(false);
     }
 }

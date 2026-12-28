@@ -53,4 +53,26 @@ public sealed class PostgreSqlTabularConformanceTests(PostgreSqlTabularFixture f
         var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
         planJson.Should().Contain("ix_tabular_import_runs_retention");
     }
+
+    [Fact]
+    public async Task should_reapply_step_four_ddl_idempotently()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessTabularImports(tabular => Fixture.ConfigureTabular(tabular));
+        await using var sp = services.BuildServiceProvider();
+
+        var contributions = sp.GetServices<SchemaContribution>().ToArray();
+        await new SchemaRunner(contributions).ApplyAsync(AbortToken);
+
+        var step4 = contributions
+            .SelectMany(static c => c.Steps)
+            .Single(static s => string.Equals(s.Version, "4", StringComparison.Ordinal));
+
+        await using var connection = (NpgsqlConnection)Fixture.CreateConnection();
+        await connection.OpenAsync(AbortToken);
+        await using var cmd = new NpgsqlCommand(step4.Sql, connection);
+
+        var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
+        await act.Should().NotThrowAsync();
+    }
 }

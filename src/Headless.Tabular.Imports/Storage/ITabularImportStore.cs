@@ -105,6 +105,11 @@ internal interface ITabularImportStore
         CancellationToken cancellationToken = default
     );
 
+    ValueTask RecordBlobDeleteFailuresAsync(
+        IReadOnlyCollection<TabularImportRunKey> keys,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask<IReadOnlyList<TabularRetentionCandidate>> FindRetentionCandidatesAsync(
         TimeSpan retentionWindow,
         TabularRetentionCursor? afterCursor,

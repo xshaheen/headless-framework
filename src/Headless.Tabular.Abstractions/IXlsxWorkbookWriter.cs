@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Headless.Checks;
 
 namespace Headless.Tabular;
 
@@ -160,6 +161,8 @@ public sealed record XlsxRowDefinition
         bool hidden = false
     )
     {
+        Argument.IsNotNull(values);
+
         var cells = new XlsxCellDefinition[values.Count];
         for (var i = 0; i < values.Count; i++)
         {

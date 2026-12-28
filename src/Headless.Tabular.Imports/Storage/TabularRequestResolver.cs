@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.Checks;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.Options;
@@ -124,6 +125,31 @@ internal sealed class TabularRequestResolver(
             throw new ArgumentException($"{paramName} must not start or end with whitespace.", paramName);
         }
 
+        _ValidateNoNulOrUnpairedSurrogates(value, paramName);
+    }
+
+    /// <summary>
+    /// Validates portable non-key text (such as uploaded file names or culture names): enforces maximum UTF-16 length
+    /// and refuses NUL characters and unpaired surrogates without forbidding internal or surrounding spaces.
+    /// </summary>
+    public static void ValidatePortableText(string value, int maxLength, string paramName)
+    {
+        Argument.IsNotNull(value, paramName: paramName);
+
+        if (value.Length > maxLength)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                value.Length,
+                string.Create(CultureInfo.InvariantCulture, $"{paramName} cannot exceed {maxLength} characters.")
+            );
+        }
+
+        _ValidateNoNulOrUnpairedSurrogates(value, paramName);
+    }
+
+    private static void _ValidateNoNulOrUnpairedSurrogates(string value, string paramName)
+    {
         for (var i = 0; i < value.Length; i++)
         {
             var c = value[i];
@@ -146,5 +172,90 @@ internal sealed class TabularRequestResolver(
                 throw new ArgumentException($"{paramName} must not contain unpaired surrogates.", paramName);
             }
         }
+    }
+
+    /// <summary>
+    /// Strips NUL characters and unpaired UTF-16 surrogates, then truncates to at most <paramref name="maxLength" />
+    /// UTF-16 code units without splitting a surrogate pair, so PostgreSQL UTF-8 text columns never reject the value.
+    /// </summary>
+    public static string SanitizeAndTruncateText(string value, int maxLength)
+    {
+        Argument.IsNotNull(value);
+        Argument.IsPositive(maxLength);
+
+        // Fast path: already within limit and clean UTF-16 without NUL.
+        if (value.Length <= maxLength && _IsCleanPortableText(value))
+        {
+            return value;
+        }
+
+        var builder = new StringBuilder(Math.Min(value.Length, maxLength));
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c == '\0')
+            {
+                continue;
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    if (builder.Length + 2 > maxLength)
+                    {
+                        break;
+                    }
+
+                    builder.Append(c);
+                    builder.Append(value[i + 1]);
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (char.IsLowSurrogate(c))
+            {
+                continue;
+            }
+
+            if (builder.Length + 1 > maxLength)
+            {
+                break;
+            }
+
+            builder.Append(c);
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool _IsCleanPortableText(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c == '\0')
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

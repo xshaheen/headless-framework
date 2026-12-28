@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -286,10 +287,10 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                 {
                     RowNumber = rowNumber,
                     Outcome = TabularRowOutcome.Invalid,
-                    Code =
-                        code.Length <= TabularImportFieldLimits.RowResultCodeMaxLength
-                            ? code
-                            : code[..TabularImportFieldLimits.RowResultCodeMaxLength],
+                    Code = TabularRequestResolver.SanitizeAndTruncateText(
+                        code,
+                        TabularImportFieldLimits.RowResultCodeMaxLength
+                    ),
                 }
             );
             lastRowInChunk = Math.Max(lastRowInChunk, rowNumber);
@@ -335,7 +336,10 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                             break;
                     }
 
-                    classified.Add(match with { Outcome = outcome });
+                    if (outcome != TabularRowOutcome.Invalid)
+                    {
+                        classified.Add(match with { Outcome = outcome });
+                    }
 
                     if (outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
                     {
