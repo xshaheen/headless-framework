@@ -8,8 +8,8 @@ import sequences from '../src/module.ts'
 export const now = new Date('2026-11-27T10:00:00Z')
 
 export const invoicePolicy: SequencePolicy = {
-  start: 1,
-  step: 1,
+  start: '1',
+  step: '1',
   mode: 'GapFree',
   blockSize: 1,
   reset: 'Year',
@@ -34,7 +34,7 @@ export function counter(overrides: Partial<SequenceCounter> & Pick<SequenceCount
     tenantId,
     isHost: tenantId === '',
     partition,
-    value: 3,
+    value: '3',
     updatedAt: '2026-11-27T09:30:00Z',
     lastNumber: null,
     isCurrentPartition: true,
@@ -58,14 +58,14 @@ export const acmeInvoice = counter({
 export const acmeInvoiceLastYear = counter({
   name: 'invoice',
   partition: '2025',
-  value: 41,
+  value: '41',
   lastNumber: 'INV-2025-000041',
   isCurrentPartition: false,
   nextResetAt: '2026-12-31T22:00:00Z',
   policy: invoicePolicy,
 })
 
-export const hostTicket = counter({ tenantId: '', name: 'ticket', value: 12 })
+export const hostTicket = counter({ tenantId: '', name: 'ticket', value: '12' })
 
 export const globexOrder = counter({ tenantId: 'globex', name: 'order', partition: '2026-11', reset: 'Month' })
 

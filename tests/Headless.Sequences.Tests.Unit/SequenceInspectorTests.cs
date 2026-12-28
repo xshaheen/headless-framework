@@ -343,6 +343,44 @@ public sealed class SequenceInspectorTests : TestBase
         await badBefore.Should().ThrowAsync<ArgumentException>();
     }
 
+    public static TheoryData<string> UnportableSearches =>
+        new() { "inv\0", "\0", "inv" + (char)0xD800, (char)0xDC00 + "inv" };
+
+    [Theory]
+    [MemberData(nameof(UnportableSearches))]
+    public async Task should_reject_search_terms_with_nul_or_unpaired_surrogates(string search)
+    {
+        var list = async () =>
+            await _inspector.ListCountersAsync(new SequenceCounterQuery { Search = search }, AbortToken);
+        var summary = async () =>
+            await _inspector.GetSummaryAsync(new SequenceSummaryQuery { Search = search }, AbortToken);
+
+        var listEx = await list.Should().ThrowAsync<ArgumentException>();
+        listEx.Which.ParamName.Should().Be("search");
+        var summaryEx = await summary.Should().ThrowAsync<ArgumentException>();
+        summaryEx.Which.ParamName.Should().Be("search");
+        await _reader.DidNotReceiveWithAnyArgs().ListAsync(default!, AbortToken);
+        await _reader.DidNotReceiveWithAnyArgs().CountAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_allow_leading_and_trailing_spaces_in_search_terms()
+    {
+        await _inspector.ListCountersAsync(new SequenceCounterQuery { Search = " inv " }, AbortToken);
+
+        _listed!.Filter.Search.Should().Be(" inv ");
+    }
+
+    [Fact]
+    public async Task should_reject_an_undefined_mode_before_reading()
+    {
+        var act = async () =>
+            await _inspector.ListCountersAsync(new SequenceCounterQuery { Mode = (SequenceMode)99 }, AbortToken);
+
+        await act.Should().ThrowAsync<System.ComponentModel.InvalidEnumArgumentException>();
+        await _reader.DidNotReceiveWithAnyArgs().ListAsync(default!, AbortToken);
+    }
+
     [Fact]
     public void should_depend_on_no_numbering_service_and_not_on_the_current_tenant()
     {

@@ -820,6 +820,53 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     [Fact]
+    public virtual async Task should_not_create_a_row_when_a_new_reported_counter_receives_a_stale_value()
+    {
+        var name = CreateName("pos-stale");
+        await using var host = await Fixture.CreateHostAsync(
+            setup =>
+                setup.Policy(
+                    name,
+                    new SequencePolicy
+                    {
+                        Mode = SequenceMode.Reported,
+                        Start = 100,
+                        Step = 5,
+                    }
+                ),
+            AbortToken
+        );
+
+        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (await unit.Unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+            (await unit.Unit.Sequences.AdvanceToAsync(name, 0, "terminal-0", AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+            await unit.CommitAsync(AbortToken);
+        }
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken))
+            .Should()
+            .BeNull("a rejected first report must leave the database unchanged");
+
+        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
+        {
+            (await unit.Unit.Sequences.AdvanceToAsync(name, 100, "terminal-0", AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+            (await unit.Unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 100));
+            await unit.CommitAsync(AbortToken);
+        }
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken)).Should().Be(100);
+    }
+
+    [Fact]
     public virtual async Task should_leave_a_reported_counter_where_it_was_when_the_unit_rolls_back()
     {
         var name = CreateName("pos-terminal");

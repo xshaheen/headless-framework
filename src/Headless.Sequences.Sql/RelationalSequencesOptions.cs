@@ -27,7 +27,7 @@ public abstract class RelationalSequencesOptions(string defaultTableName)
     public string Schema { get; set; } = HeadlessStorageDefaults.Schema;
 
     /// <summary>
-    /// Gets or sets the name of the counter table. The default is <c>sequences</c> on PostgreSQL,
+    /// Gets or sets the name of the counter table. The default is <c>sequences</c> on PostgreSQL and SQLite,
     /// <c>Sequences</c> on SQL Server.
     /// </summary>
     public string TableName { get; set; } = defaultTableName;
@@ -50,7 +50,9 @@ internal abstract class RelationalSequencesOptionsValidator<TOptions> : Abstract
             .WithMessage($"A {displayName} connection string is required.")
             .When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
+        // Every provider measures derived names against PostgreSQL's limit, so a table name valid on one database
+        // stays valid on the others.
         RuleFor(x => x.Schema).IsValidIdentifierFor(provider);
-        RuleFor(x => x.TableName).IsValidIdentifierFor(provider);
+        RuleFor(x => x.TableName).IsValidIdentifierFor(provider).FitsDerivedPostgreSqlNames();
     }
 }

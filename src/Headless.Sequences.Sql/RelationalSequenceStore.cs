@@ -41,6 +41,7 @@ internal sealed class RelationalSequenceStore(
         _BuildIncrementSql(dialect, options, guardIncrementOverflow)
     );
 
+    private readonly string _advanceReadSql = _BuildAdvanceReadSql(dialect, options);
     private readonly string _advanceInsertSql = _BuildAdvanceInsertSql(dialect, options);
     private readonly string _advanceSql = _BuildAdvanceSql(dialect, options);
 
@@ -161,12 +162,36 @@ internal sealed class RelationalSequenceStore(
         CancellationToken cancellationToken
     )
     {
-        // First make sure the counter exists, so the locked read below always finds a row to lock: two first reports
-        // for one key then queue on that row instead of both reading "absent".
+        if (value <= baseline)
+        {
+            // A value at or below the baseline can never be accepted on a new counter, so read without creating a row;
+            // if one already exists, lock it and return its stored value so Previous reflects the live counter.
+            await using var read = _Command(connection, transaction, _advanceReadSql, key);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : baseline;
+        }
+
+        // Insert the accepted value directly when no row exists so two racing first reports serialize on the key and a
+        // rejected first report never leaves a sentinel row behind.
         await using (var insert = _Command(connection, transaction, _advanceInsertSql, key))
         {
-            _dialect.AddParameter(insert, "Baseline", SqlColumnType.Int64, baseline);
-            await using var inserted = await insert.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            _dialect.AddParameter(insert, "Value", SqlColumnType.Int64, value);
+
+            var inserted = await SqlFencedCommand
+                .ExecuteAsync(
+                    insert,
+                    lockedRead: false,
+                    static (_, _) => ValueTask.FromResult(new CounterRow(0)),
+                    static (reader, _) => ValueTask.FromResult(reader.GetInt64(1)),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (inserted.IsAccepted)
+            {
+                return baseline;
+            }
         }
 
         await using var command = _Command(connection, transaction, _advanceSql, key);
@@ -278,6 +303,17 @@ internal sealed class RelationalSequenceStore(
         ];
     }
 
+    private static string _BuildAdvanceReadSql(ISqlDialect dialect, RelationalSequencesOptions options)
+    {
+        return dialect.Render(
+            new SqlLockedRead(
+                dialect.Qualify(options.Schema, options.TableName),
+                _Key(dialect),
+                [SequencesColumns.Value(dialect)]
+            )
+        );
+    }
+
     private static string _BuildAdvanceInsertSql(ISqlDialect dialect, RelationalSequencesOptions options)
     {
         var value = SequencesColumns.Value(dialect);
@@ -287,7 +323,7 @@ internal sealed class RelationalSequenceStore(
                 dialect.Qualify(options.Schema, options.TableName),
                 _Key(dialect),
                 [value, SequencesColumns.CreatedAt(dialect), SequencesColumns.UpdatedAt(dialect)],
-                ["@Baseline", SqlDialectTokens.Now, SqlDialectTokens.Now],
+                ["@Value", SqlDialectTokens.Now, SqlDialectTokens.Now],
                 [value]
             )
         );

@@ -43,11 +43,11 @@ internal sealed class UnitOfWorkSequencesFeature(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var policy = resolver.Policy(name);
+        var (tenantId, policy) = resolver.ResolveForNumber(name);
         _EnsureGapFree(name, policy);
         var issuedOn = SequenceNumberFormat.IssuedOn(policy, timeProvider.GetUtcNow());
         var partition = SequenceNumberFormat.Partition(policy, issuedOn);
-        var (key, _) = resolver.Resolve(name, partition);
+        var key = new SequenceKey(tenantId, name, partition ?? string.Empty);
         _Enlist(unitOfWork);
 
         var value = await store
@@ -77,11 +77,12 @@ internal sealed class UnitOfWorkSequencesFeature(
             );
         }
 
+        // A new counter has accepted nothing yet; computing the baseline before enlisting leaves an observed unit
+        // retryable if an unvalidated policy underflows Int64.MinValue.
+        var baseline = checked(policy.Start - policy.Step);
+
         _Enlist(unitOfWork);
 
-        // A new counter has accepted nothing yet; storing one step below the start makes the start the next value
-        // expected, so the first report is classified like every later one.
-        var baseline = checked(policy.Start - policy.Step);
         var previous = await store
             .AdvanceEnlistedAsync(unitOfWork, key, value, baseline, cancellationToken)
             .ConfigureAwait(false);
@@ -91,8 +92,11 @@ internal sealed class UnitOfWorkSequencesFeature(
             return new SequenceAdvance(SequenceAdvanceStatus.Stale, previous == baseline ? null : previous);
         }
 
+        // Unsigned distance avoids overflowing Int64.MaxValue when previous is within Step of the limit.
         var status =
-            value == checked(previous + policy.Step) ? SequenceAdvanceStatus.Next : SequenceAdvanceStatus.Skipped;
+            unchecked((ulong)value - (ulong)previous) == (ulong)policy.Step
+                ? SequenceAdvanceStatus.Next
+                : SequenceAdvanceStatus.Skipped;
 
         return new SequenceAdvance(status, previous == baseline ? null : previous);
     }

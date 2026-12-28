@@ -21,7 +21,7 @@ public sealed class UnitOfWorkSequencesAccessorTests : TestBase
         // then
         act.Should()
             .Throw<InvalidOperationException>()
-            .WithMessage("*AddHeadlessSequences*UsePostgreSql*UseSqlServer*");
+            .WithMessage("*AddHeadlessSequences*UsePostgreSql*UseSqlServer*UseSqlite*");
     }
 
     [Fact]

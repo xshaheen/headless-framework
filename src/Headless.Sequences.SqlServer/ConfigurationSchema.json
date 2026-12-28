@@ -30,7 +30,7 @@
                 },
                 "TableName": {
                   "type": "string",
-                  "description": "Gets or sets the name of the counter table. The default is sequences on PostgreSQL, Sequences on SQL Server.",
+                  "description": "Gets or sets the name of the counter table. The default is sequences on PostgreSQL and SQLite, Sequences on SQL Server.",
                   "default": "Sequences"
                 }
               },

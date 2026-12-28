@@ -12,7 +12,7 @@ public static class HeadlessUnitOfWorkSequencesExtensions
 {
     private const string _NotRegisteredMessage =
         "No sequence provider is registered for this unit of work. Configure AddHeadlessSequences with "
-        + "UsePostgreSql or UseSqlServer.";
+        + "UsePostgreSql, UseSqlServer, or UseSqlite.";
 
     extension(IUnitOfWork unitOfWork)
     {

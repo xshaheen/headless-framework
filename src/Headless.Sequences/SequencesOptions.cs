@@ -69,6 +69,13 @@ internal sealed class SequencesOptionsValidator : AbstractValidator<SequencesOpt
         public SequencePolicyValidator()
         {
             RuleFor(x => x.Step).GreaterThan(0);
+            RuleFor(x => x.Start)
+                .Must(static (policy, start) => policy.Step <= 0 || (Int128)start - policy.Step >= long.MinValue)
+                .When(static x => x.Mode == SequenceMode.Reported)
+                .WithMessage(
+                    "A reported counter starts one Step below Start, so Start - Step must not fall below "
+                        + "Int64.MinValue."
+                );
             RuleFor(x => x.Mode).IsInEnum();
             RuleFor(x => x.BlockSize).GreaterThan(0);
             RuleFor(x => x.BlockSize)

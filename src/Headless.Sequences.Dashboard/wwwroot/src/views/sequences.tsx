@@ -27,7 +27,7 @@ import {
   usePageFrame,
   type PageFrameState,
 } from '@headless/dashboard-sdk/components'
-import { DashboardApiError, useDashboardKeysetList } from '@headless/dashboard-sdk/data'
+import { DashboardApiError, listKey, useDashboardKeysetList } from '@headless/dashboard-sdk/data'
 import { ListIcon } from '@headless/dashboard-sdk/icons'
 import { isTimeZone, useFormat } from '@headless/dashboard-sdk/locale'
 import { useQueryClient } from '@headless/dashboard-sdk/query'
@@ -38,6 +38,7 @@ import {
   countersTopic,
   fetchCounters,
   fetchPartitions,
+  formatInt64,
   isReadable,
   modeLabels,
   partitionsTopic,
@@ -74,19 +75,37 @@ type CounterList = { kind: 'read'; list: ReturnType<typeof useCounterList> } | {
 export default function SequencesView() {
   const [params] = useSearchParams()
   const filter = readFilter(params)
+  const searchKey = params.toString()
 
   // A tenant scope with no id reads nothing, so the list is never mounted for it and no request goes out.
-  return isReadable(filter) ? <ReadPage filter={filter} /> : <Page filter={filter} counters={{ kind: 'waiting' }} />
+  return isReadable(filter) ? (
+    <ReadPage filter={filter} searchKey={searchKey} />
+  ) : (
+    <Page filter={filter} searchKey={searchKey} counters={{ kind: 'waiting' }} />
+  )
 }
 
-function ReadPage({ filter }: { filter: CounterFilter }) {
+function ReadPage({ filter, searchKey }: { filter: CounterFilter; searchKey: string }) {
   const list = useCounterList(filter)
 
-  return <Page filter={filter} counters={{ kind: 'read', list }} />
+  return <Page filter={filter} searchKey={searchKey} counters={{ kind: 'read', list }} />
 }
 
 function useCounterList(filter: CounterFilter) {
   const { api } = useDashboard()
+  const client = useQueryClient()
+  const { mode, scope, tenant, current, q } = filter
+
+  // The inspector serves no change stream, so a cached list entry from an earlier visit must refetch on mount even
+  // while the stream lingers within its grace window.
+  useEffect(() => {
+    const queryKey = listKey(countersTopic, { mode, scope, tenant, current, q })
+    const state = client.getQueryState(queryKey)
+
+    if (state && (state.dataUpdatedAt > 0 || state.errorUpdatedAt > 0) && state.fetchStatus === 'idle') {
+      void client.invalidateQueries({ queryKey, exact: true })
+    }
+  }, [client, mode, scope, tenant, current, q])
 
   return useDashboardKeysetList<SequenceCounter>({
     topic: countersTopic,
@@ -95,18 +114,21 @@ function useCounterList(filter: CounterFilter) {
   })
 }
 
-function Page({ filter, counters }: { filter: CounterFilter; counters: CounterList }) {
+function Page({ filter, searchKey, counters }: { filter: CounterFilter; searchKey: string; counters: CounterList }) {
   const format = useFormat()
   const [, setParams] = useSearchParams()
   const summary = useSummary(filter)
   const rows = counters.kind === 'read' ? counters.list.rows : []
   const frame = usePageFrame({ viewId: 'sequences.counters', rows })
-  // Choosing Tenant keeps the list until an id is submitted; only a submitted id enters the URL and the requests.
-  const [isChoosingTenant, setChoosingTenant] = useState(false)
+  // Choosing Tenant keeps the list until an id is submitted; keying by searchKey resets the transient choice
+  // automatically on any external URL change (stat card link, chip click, or Back/Forward).
+  const [choosingTenantFor, setChoosingTenantFor] = useState<string | null>(null)
+  const isChoosingTenant = choosingTenantFor === searchKey
   const scopeChoice: ScopeChoice = isChoosingTenant ? 'tenant' : (filter.scope ?? 'all')
   const active = [filter.mode, filter.scope, filter.current, filter.q].filter(Boolean).length
 
   function update(change: (next: URLSearchParams) => void, replace = false) {
+    setChoosingTenantFor(null)
     setParams(
       (current) => {
         const next = new URLSearchParams(current)
@@ -120,12 +142,11 @@ function Page({ filter, counters }: { filter: CounterFilter; counters: CounterLi
 
   function chooseScope(choice: ScopeChoice) {
     if (choice === 'tenant') {
-      setChoosingTenant(true)
+      setChoosingTenantFor(searchKey)
 
       return
     }
 
-    setChoosingTenant(false)
     update((next) => {
       next.delete('tenant')
 
@@ -138,7 +159,6 @@ function Page({ filter, counters }: { filter: CounterFilter; counters: CounterLi
   }
 
   function submitTenant(tenant: string) {
-    setChoosingTenant(false)
     update((next) => {
       next.set('scope', 'tenant')
 
@@ -155,7 +175,6 @@ function Page({ filter, counters }: { filter: CounterFilter; counters: CounterLi
   }
 
   function clearFilters() {
-    setChoosingTenant(false)
     update((next) => {
       for (const name of ['mode', 'scope', 'tenant', 'current', 'q']) {
         next.delete(name)
@@ -434,7 +453,7 @@ function CountersTable({
         {
           id: 'value',
           header: 'value',
-          cell: (row) => format.number(row.value),
+          cell: (row) => formatInt64(format.locale, row.value),
           kind: 'number',
           width: 100,
         },
@@ -588,7 +607,7 @@ function CounterFields({ counter }: { counter: SequenceCounter }) {
           <TenantText counter={counter} />
         </GridField>
         <GridField label="Partition">{counter.partition ? <Mono>{counter.partition}</Mono> : 'None'}</GridField>
-        <GridField label="Value">{format.number(counter.value)}</GridField>
+        <GridField label="Value">{formatInt64(format.locale, counter.value)}</GridField>
         <GridField label="Last issued">
           <LastNumber counter={counter} />
         </GridField>
@@ -617,8 +636,8 @@ function PolicyFields({ counter }: { counter: SequenceCounter }) {
       label="Policy"
       footnote={counter.policySource === 'default' ? 'Default policy' : 'Registered for this name'}
     >
-      <GridField label="Start">{format.number(policy.start)}</GridField>
-      <GridField label="Step">{format.number(policy.step)}</GridField>
+      <GridField label="Start">{formatInt64(format.locale, policy.start)}</GridField>
+      <GridField label="Step">{formatInt64(format.locale, policy.step)}</GridField>
       <GridField label="Mode">{modeLabels[policy.mode]}</GridField>
       <GridField label="Block size">{format.number(policy.blockSize)}</GridField>
       <GridField label="Reset">{resetLabels[policy.reset]}</GridField>
@@ -633,7 +652,18 @@ function PolicyFields({ counter }: { counter: SequenceCounter }) {
 
 function Partitions({ counter }: { counter: SequenceCounter }) {
   const { api } = useDashboard()
+  const client = useQueryClient()
   const format = useFormat()
+
+  useEffect(() => {
+    const queryKey = listKey(partitionsTopic, { id: counter.id })
+    const state = client.getQueryState(queryKey)
+
+    if (state && (state.dataUpdatedAt > 0 || state.errorUpdatedAt > 0) && state.fetchStatus === 'idle') {
+      void client.invalidateQueries({ queryKey, exact: true })
+    }
+  }, [client, counter.id])
+
   const partitions = useDashboardKeysetList<SequenceCounter>({
     topic: partitionsTopic,
     params: { id: counter.id },
@@ -655,7 +685,7 @@ function Partitions({ counter }: { counter: SequenceCounter }) {
               label="Partitions"
               rows={partitions.rows.map((row) => ({
                 name: row.partition || 'None',
-                value: `${format.number(row.value)} · ${partitionMark(row).label}`,
+                value: `${formatInt64(format.locale, row.value)} · ${partitionMark(row).label}`,
               }))}
             />
             {partitions.loadMoreError ? (

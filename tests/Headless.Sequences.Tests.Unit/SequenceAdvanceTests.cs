@@ -107,6 +107,57 @@ public sealed class SequenceAdvanceTests : TestBase
         unit.Received(1).PreventRetry(Arg.Any<string>());
     }
 
+    [Theory]
+    [InlineData(long.MaxValue - 5, long.MaxValue, 10L, SequenceAdvanceStatus.Skipped)]
+    [InlineData(long.MaxValue - 1, long.MaxValue, 2L, SequenceAdvanceStatus.Skipped)]
+    [InlineData(long.MaxValue - 5, long.MaxValue, 5L, SequenceAdvanceStatus.Next)]
+    public async Task should_classify_an_advance_near_int64_max_without_overflowing(
+        long stored,
+        long reported,
+        long step,
+        SequenceAdvanceStatus expected
+    )
+    {
+        // given
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = step,
+            Step = step,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), reported, 0, AbortToken).Returns(stored);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", reported, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(expected, stored));
+    }
+
+    [Fact]
+    public async Task should_throw_before_preventing_retry_when_reported_baseline_underflows()
+    {
+        // given
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = long.MinValue,
+            Step = 1,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit(isOwned: false);
+
+        // when
+        var act = async () => await context.Feature.AdvanceToAsync(unit, "pos", 1, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OverflowException>();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
+        context.Store.ReceivedCalls().Should().BeEmpty();
+    }
+
     private static SequenceTestContext _Reported(out IUnitOfWork unit)
     {
         var context = new SequenceTestContext();
