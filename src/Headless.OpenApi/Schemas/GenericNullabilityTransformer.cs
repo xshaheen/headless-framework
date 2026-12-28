@@ -4,7 +4,10 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
@@ -88,7 +91,7 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
                 continue;
             }
 
-            var use = returned?.Find(type) ?? TypeUse.Oblivious(type);
+            var use = walker.ResolveResponseUse(returned, method, responseType) ?? TypeUse.Oblivious(type);
             _VisitContent(walker, content, use);
         }
 
@@ -146,14 +149,21 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
             : description.ActionDescriptor.EndpointMetadata.OfType<MethodInfo>().FirstOrDefault();
     }
 
+    private sealed class StubEndpointBuilder : EndpointBuilder
+    {
+        public override Endpoint Build() => throw new NotSupportedException();
+    }
+
     private sealed class DocumentWalker
     {
         private const byte _Annotated = 2;
 
         private readonly OpenApiDocument _document;
+        private readonly IServiceProvider _services;
         private readonly JsonSerializerOptions _jsonOptions;
         private readonly FluentValidationNestedRules _nestedRules;
         private readonly NullabilityInfoContext _nullability = new();
+        private readonly Dictionary<(Type BranchType, MethodInfo Method), IReadOnlyList<int>> _branchStatusCodes = [];
 
         // The component of each generic type as the generator published it, before this walker rewrote it.
         private readonly Dictionary<string, OpenApiSchema> _originals = [with(StringComparer.Ordinal)];
@@ -170,6 +180,7 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
         public DocumentWalker(OpenApiDocument document, IServiceProvider services)
         {
             _document = document;
+            _services = services;
 
             // The serializer options the generator builds schemas with, copied once per source instance because
             // reading type info locks them.
@@ -184,6 +195,116 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
                 return copy;
             });
             _nestedRules = new FluentValidationNestedRules(document, _jsonOptions, services);
+        }
+
+        /// <summary>Resolves the TypeUse for a response status, matching TypedResults union branches by status code.</summary>
+        public TypeUse? ResolveResponseUse(TypeUse? returned, MethodInfo? method, ApiResponseType responseType)
+        {
+            if (returned is null || responseType.Type is not { } type)
+            {
+                return null;
+            }
+
+            if (
+                method is not null
+                && !responseType.IsDefaultResponse
+                && _FindUnionBranchUse(returned, method, responseType.StatusCode, type) is { } matched
+            )
+            {
+                return matched;
+            }
+
+            return returned.Find(type);
+        }
+
+        private TypeUse? _FindUnionBranchUse(TypeUse current, MethodInfo method, int statusCode, Type targetType)
+        {
+            // Unwrap Task<T> / ValueTask<T> to reach a Results<...> union return type.
+            if (current.Type.IsGenericType)
+            {
+                var definition = current.Type.GetGenericTypeDefinition();
+
+                if (definition == typeof(Task<>) || definition == typeof(ValueTask<>))
+                {
+                    return current.Arguments.Count == 1
+                        ? _FindUnionBranchUse(current.Arguments[0], method, statusCode, targetType)
+                        : null;
+                }
+            }
+
+            if (!typeof(INestedHttpResult).IsAssignableFrom(current.Type) || current.Arguments.Count == 0)
+            {
+                return null;
+            }
+
+            foreach (var branch in current.Arguments)
+            {
+                if (typeof(INestedHttpResult).IsAssignableFrom(branch.Type))
+                {
+                    if (_FindUnionBranchUse(branch, method, statusCode, targetType) is { } nested)
+                    {
+                        return nested;
+                    }
+
+                    continue;
+                }
+
+                if (
+                    _GetBranchStatusCodes(branch.Type, method).Contains(statusCode)
+                    && branch.Find(targetType) is { } found
+                )
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private IReadOnlyList<int> _GetBranchStatusCodes(Type branchType, MethodInfo method)
+        {
+            var cacheKey = (branchType, method);
+
+            if (_branchStatusCodes.TryGetValue(cacheKey, out var cached))
+            {
+                return cached;
+            }
+
+            IReadOnlyList<int> result = [];
+
+            if (typeof(IEndpointMetadataProvider).IsAssignableFrom(branchType))
+            {
+                var populate = branchType.GetMethod(
+                    "Microsoft.AspNetCore.Http.Metadata.IEndpointMetadataProvider.PopulateMetadata",
+                    BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public
+                )
+                    ?? branchType.GetMethod(
+                        nameof(IEndpointMetadataProvider.PopulateMetadata),
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic
+                    );
+
+                if (populate is not null)
+                {
+                    try
+                    {
+                        var builder = new StubEndpointBuilder { ApplicationServices = _services };
+                        populate.Invoke(null, [method, builder]);
+                        result =
+                        [
+                            .. builder
+                                .Metadata.OfType<IProducesResponseTypeMetadata>()
+                                .Select(metadata => metadata.StatusCode)
+                                .Distinct(),
+                        ];
+                    }
+#pragma warning disable ERP022 // Deliberate: a custom IEndpointMetadataProvider requiring a concrete RouteEndpointBuilder falls back to returned.Find(type).
+                    catch (TargetInvocationException) { }
+#pragma warning restore ERP022
+                }
+            }
+
+            _branchStatusCodes[cacheKey] = result;
+            return result;
         }
 
         /// <summary>Resolves the schema of one use, and returns the node to put in its place.</summary>
@@ -202,14 +323,17 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
 
                     _replaced.Add(id);
 
-                    return new OpenApiSchemaReference(target, _document)
-                    {
-                        Description = reference.Description,
-                        Default = reference.Default,
-                        Examples = reference.Examples,
-                        ReadOnly = reference.ReadOnly,
-                        WriteOnly = reference.WriteOnly,
-                    };
+                    // Copy only explicit $ref-sibling overrides from Reference, never convenience getters that fall back to Target.
+                    var replacement = new OpenApiSchemaReference(target, _document);
+                    replacement.Reference.Description = reference.Reference.Description;
+                    replacement.Reference.Default = reference.Reference.Default;
+                    replacement.Reference.Examples = reference.Reference.Examples;
+                    replacement.Reference.ReadOnly = reference.Reference.ReadOnly;
+                    replacement.Reference.WriteOnly = reference.Reference.WriteOnly;
+                    replacement.Reference.Deprecated = reference.Reference.Deprecated;
+                    replacement.Reference.Title = reference.Reference.Title;
+
+                    return replacement;
                 }
                 case OpenApiSchema schema:
                     _VisitInline(schema, use);
@@ -427,6 +551,7 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
             }
 
             var baseUse = use.WithoutNullableReferences();
+            var baseKey = id + "|" + baseUse.Key;
 
             if (string.Equals(baseUse.Key, use.Key, StringComparison.Ordinal))
             {
@@ -452,6 +577,9 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
 
             if (
                 !_reenteredWhileBuilding.Contains(key)
+                // While the base component is still building, it still holds the un-updated original schema, so
+                // comparing the nullable variant against it would falsely deduplicate and discard the variant.
+                && !_building.Contains(baseKey)
                 && string.Equals(_Serialize(variant), _Serialize(component), StringComparison.Ordinal)
             )
             {
@@ -605,35 +733,18 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
                 return (TypeUse.From(_CreateNullability(member)), null);
             }
 
-            return (_Substitute(_MemberType(member), _CreateNullability(definition), declaringUse), null);
-        }
+            var position = 0;
 
-        // The use of a member type built from the declaring type's parameters (Envelope<T>, T[]): the parameters take
-        // the arguments of the declaring use, and every other node keeps the member's own annotation.
-        private static TypeUse _Substitute(Type closed, NullabilityInfo open, TypeUse declaringUse)
-        {
-            if (open.Type.IsGenericParameter && open.Type.DeclaringMethod is null)
-            {
-                var position = open.Type.GenericParameterPosition;
-
-                return position < declaringUse.Arguments.Count
-                    ? declaringUse.Arguments[position]
-                    : TypeUse.Oblivious(closed);
-            }
-
-            Type[] closedArguments =
-                closed.IsArray ? [closed.GetElementType()!]
-                : closed.IsGenericType ? closed.GetGenericArguments()
-                : [];
-            NullabilityInfo[] openArguments =
-                open.Type.IsArray && open.ElementType is { } element ? [element] : open.GenericTypeArguments;
-
-            var arguments =
-                closedArguments.Length == openArguments.Length && Nullable.GetUnderlyingType(closed) is null
-                    ? closedArguments.Select((argument, i) => _Substitute(argument, openArguments[i], declaringUse))
-                    : closedArguments.Select(TypeUse.Oblivious);
-
-            return TypeUse.Create(closed, open.ReadState == NullabilityState.Nullable, [.. arguments]);
+            return (
+                _SubstituteType(
+                    _MemberType(member),
+                    declaredType,
+                    declaringUse,
+                    _GetDeclaredFlags(definition),
+                    ref position
+                ),
+                null
+            );
         }
 
         // Follows the base types from the component's type to the type that declares a member, carrying the arguments.
@@ -702,9 +813,15 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
 
             if (open.IsGenericParameter)
             {
-                return open.GenericParameterPosition < declaringUse.Arguments.Count
-                    ? declaringUse.Arguments[open.GenericParameterPosition]
-                    : TypeUse.Oblivious(closed);
+                if (open.GenericParameterPosition < declaringUse.Arguments.Count)
+                {
+                    var argument = declaringUse.Arguments[open.GenericParameterPosition];
+
+                    // Preserve an explicit T? annotation on a nested generic member or generic base type even when T is non-nullable.
+                    return flag == _Annotated ? argument.WithNullable(true) : argument;
+                }
+
+                return TypeUse.Oblivious(closed);
             }
 
             Type[] closedArguments =
@@ -761,6 +878,19 @@ internal sealed class GenericNullabilityTransformer : IOpenApiOperationTransform
             }
 
             return [];
+        }
+
+        // The compiler's nullable flags for a member's type, falling back to the nearest NullableContextAttribute.
+        private static IReadOnlyList<byte> _GetDeclaredFlags(MemberInfo member)
+        {
+            if (_GetNullableFlags(member) is { Count: > 0 } flags)
+            {
+                return flags;
+            }
+
+            var contextFlag = _GetDeclaredFlag(member);
+
+            return contextFlag == 0 ? [] : [contextFlag];
         }
 
         // The compiler's nullable flag for the member's type: 1 for T, 2 for T?, 0 when oblivious. A member without its

@@ -49,7 +49,7 @@ internal static class FileRules
 
     public static IRuleBuilderOptions<T, TFile?> ContentTypes<T, TFile>(
         IRuleBuilder<T, TFile?> builder,
-        Func<TFile, string> getContentType,
+        Func<TFile, string?> getContentType,
         IReadOnlyList<string> contentTypes
     )
         where TFile : class

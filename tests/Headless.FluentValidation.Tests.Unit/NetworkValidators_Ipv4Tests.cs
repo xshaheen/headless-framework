@@ -20,6 +20,10 @@ public sealed class NetworkValidatorsIpv4Tests
     [InlineData("::1", false)]
     [InlineData("1.2.3.4.5", false)]
     [InlineData("abc", false)]
+    [InlineData("010.0.0.1", false)]
+    [InlineData("0x7f.0.0.1", false)]
+    [InlineData("00.0.0.1", false)]
+    [InlineData(" 192.168.0.1", false)]
     [InlineData("", false)]
     [InlineData(" ", false)]
     public void should_validate_ipv4(string? value, bool isValid)

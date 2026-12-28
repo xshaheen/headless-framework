@@ -2,7 +2,10 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization.Metadata;
 using Headless.Generator.Primitives;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -36,15 +39,19 @@ internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
 
         if (!_TryGetValueType(nullableUnderlying ?? type, out var valueType))
         {
-            _DescribeItems(schema, context.JsonTypeInfo.ElementType);
+            _DescribeElement(schema, context.JsonTypeInfo);
 
             return Task.CompletedTask;
         }
 
         var (jsonType, format) = _Describe(valueType);
+        // Non-body parameters (header, query, path, form) do not carry JSON null values in OpenAPI.
         var nullable =
-            nullableUnderlying is not null
-            || (!type.IsValueType && context.JsonPropertyInfo is { IsGetNullable: true });
+            !_IsNonBodyParameter(context.ParameterDescription)
+            && (
+                nullableUnderlying is not null
+                || (!type.IsValueType && context.JsonPropertyInfo is { IsGetNullable: true })
+            );
 
         schema.Type = nullable ? jsonType | JsonSchemaType.Null : jsonType;
         schema.Format = format;
@@ -60,28 +67,61 @@ internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
         return Task.CompletedTask;
     }
 
-    private static void _DescribeItems(OpenApiSchema schema, Type? elementType)
+    private static bool _IsNonBodyParameter(ApiParameterDescription? parameter)
     {
-        if (schema.Items is not null || elementType is null)
+        return parameter?.Source is { } source
+            && (
+                source == BindingSource.Header
+                || source == BindingSource.Query
+                || source == BindingSource.Path
+                || source == BindingSource.Form
+                || source == BindingSource.FormFile
+                || source == BindingSource.ModelBinding
+            );
+    }
+
+    private static void _DescribeElement(OpenApiSchema schema, JsonTypeInfo typeInfo)
+    {
+        if (typeInfo.ElementType is not { } elementType)
         {
             return;
         }
 
+        if (typeInfo.Kind == JsonTypeInfoKind.Enumerable)
+        {
+            if (schema.Items is null && _CreateElementSchema(elementType) is { } items)
+            {
+                schema.Items = items;
+            }
+        }
+        else if (typeInfo.Kind == JsonTypeInfoKind.Dictionary)
+        {
+            if (schema.AdditionalProperties is null && _CreateElementSchema(elementType) is { } values)
+            {
+                schema.AdditionalProperties = values;
+                schema.AdditionalPropertiesAllowed = true;
+            }
+        }
+    }
+
+    private static OpenApiSchema? _CreateElementSchema(Type elementType)
+    {
         var elementUnderlying = Nullable.GetUnderlyingType(elementType);
 
         if (!_TryGetValueType(elementUnderlying ?? elementType, out var valueType))
         {
-            return;
+            return null;
         }
 
         var (jsonType, format) = _Describe(valueType);
-        var items = new OpenApiSchema
+        var elementSchema = new OpenApiSchema
         {
             Type = elementUnderlying is null ? jsonType : jsonType | JsonSchemaType.Null,
             Format = format,
         };
-        _ApplyStringLength(items, elementUnderlying ?? elementType, valueType);
-        schema.Items = items;
+        _ApplyStringLength(elementSchema, elementUnderlying ?? elementType, valueType);
+
+        return elementSchema;
     }
 
     // The generated constructor enforces the attribute's bounds unless it opts out with validate: false, in which case

@@ -61,9 +61,10 @@ public sealed class RuleContext(
         {
             var target = IsObjectSchema ? Schema.Properties![PropertyKey] : Schema;
 
-            if (IsCollectionRule && target is OpenApiSchema { Items: { } items })
+            if (IsCollectionRule)
             {
-                target = items;
+                // A collection published without items (such as a dictionary) has no element schema to constrain.
+                return target is OpenApiSchema { Items: OpenApiSchema items } ? items : null;
             }
 
             return target as OpenApiSchema;
@@ -78,9 +79,12 @@ public sealed class RuleContext(
     {
         var target = IsObjectSchema ? Schema.Properties![PropertyKey] : Schema;
 
-        if (IsCollectionRule && target is OpenApiSchema { Items: { } items } array)
+        if (IsCollectionRule)
         {
-            array.Items = OpenApiSchemaNullability.RemoveNullability(items);
+            if (target is OpenApiSchema { Items: { } items } array)
+            {
+                array.Items = OpenApiSchemaNullability.RemoveNullability(items);
+            }
 
             return;
         }

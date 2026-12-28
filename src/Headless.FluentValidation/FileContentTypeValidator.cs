@@ -1,21 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net.Http.Headers;
 using FluentValidation;
 using FluentValidation.Validators;
 
 namespace Headless.FluentValidation;
 
 /// <summary>
-/// Limits a file's declared content type to a list, compared case-insensitively. A <see langword="null"/> file passes.
-/// A typed validator rather than a predicate, so API documentation can read the list through
-/// <see cref="IFileContentTypeValidator"/>.
+/// Limits a file's declared content type to a list, compared case-insensitively on the media type (ignoring optional
+/// RFC 9110 parameters such as <c>charset</c>). A <see langword="null"/> file passes. A typed validator rather than a
+/// predicate, so API documentation can read the list through <see cref="IFileContentTypeValidator"/>.
 /// </summary>
 /// <remarks>
 /// <paramref name="getContentType"/> reads the declared type, so one implementation serves every file type a rule
 /// accepts. A failure adds the <c>{ContentTypes}</c> message argument: the accepted types, quoted and comma-separated.
 /// </remarks>
 internal sealed class FileContentTypeValidator<T, TFile>(
-    Func<TFile, string> getContentType,
+    Func<TFile, string?> getContentType,
     IReadOnlyList<string> contentTypes
 ) : PropertyValidator<T, TFile?>, IFileContentTypeValidator
     where TFile : class
@@ -34,7 +35,15 @@ internal sealed class FileContentTypeValidator<T, TFile>(
 
         var declared = getContentType(value);
 
-        if (ContentTypes.Any(contentType => declared.Equals(contentType, StringComparison.OrdinalIgnoreCase)))
+        if (
+            !string.IsNullOrWhiteSpace(declared)
+            && MediaTypeHeaderValue.TryParse(declared, out var parsed)
+            && parsed.Parameters.All(parameter => parameter.Value is not null)
+            && parsed.MediaType is { } mediaType
+            && ContentTypes.Any(contentType =>
+                string.Equals(mediaType, contentType, StringComparison.OrdinalIgnoreCase)
+            )
+        )
         {
             return true;
         }

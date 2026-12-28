@@ -312,6 +312,94 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
         await generate.Should().ThrowAsync<InvalidOperationException>().WithMessage("*missing*");
     }
 
+    [Fact]
+    public async Task should_document_403_for_custom_authorization_requirement_data_and_inline_policy_requirements()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/custom-req-data", () => TypedResults.Ok("ok"))
+                    .WithMetadata(new RequireCustomGateAttribute());
+                app.MapGet("/custom-inline", () => TypedResults.Ok("ok"))
+                    .RequireAuthorization(policy => policy.AddRequirements(new CustomGateRequirement()));
+            },
+            "v1",
+            AbortToken
+        );
+
+        _ResponseCodes(document.Operation("/custom-req-data", "get")).Should().Contain("403");
+        _ResponseCodes(document.Operation("/custom-inline", "get")).Should().Contain("403");
+    }
+
+    [Fact]
+    public async Task should_omit_403_when_feature_check_is_disabled_unless_another_forbidding_requirement_applies()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/feature-disabled-only", () => TypedResults.Ok("ok"))
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(
+                            new Headless.Features.FeatureRequirement(),
+                            new Headless.Features.FeatureCheckDisabledRequirement()
+                        )
+                    );
+                app.MapGet("/feature-disabled-with-other", () => TypedResults.Ok("ok"))
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(
+                            new Headless.Features.FeatureRequirement(),
+                            new Headless.Features.FeatureCheckDisabledRequirement(),
+                            new CustomGateRequirement()
+                        )
+                    );
+            },
+            "v1",
+            AbortToken
+        );
+
+        _ResponseCodes(document.Operation("/feature-disabled-only", "get")).Should().NotContain("403");
+        _ResponseCodes(document.Operation("/feature-disabled-with-other", "get")).Should().Contain("403");
+    }
+
+    [Fact]
+    public async Task should_skip_all_mvc_authorize_filters_when_any_allow_anonymous_filter_is_present_regardless_of_order()
+    {
+        var services = new ServiceCollection().AddAuthorization().BuildServiceProvider();
+        var authPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+
+        // AllowAnonymousFilter before AuthorizeFilter: MVC skips all AuthorizeFilters regardless of order.
+        var orderedDescription = TransformerContexts.Description("GET", "ordered");
+        orderedDescription.ActionDescriptor.FilterDescriptors =
+        [
+            new Microsoft.AspNetCore.Mvc.Filters.FilterDescriptor(
+                new Microsoft.AspNetCore.Mvc.Authorization.AllowAnonymousFilter(),
+                Microsoft.AspNetCore.Mvc.Filters.FilterScope.Global
+            ),
+            new Microsoft.AspNetCore.Mvc.Filters.FilterDescriptor(
+                new Microsoft.AspNetCore.Mvc.Authorization.AuthorizeFilter(authPolicy),
+                Microsoft.AspNetCore.Mvc.Filters.FilterScope.Action
+            ),
+        ];
+
+        var customDescription = TransformerContexts.Description("GET", "custom");
+        customDescription.ActionDescriptor.FilterDescriptors =
+        [
+            new Microsoft.AspNetCore.Mvc.Filters.FilterDescriptor(
+                new Microsoft.AspNetCore.Mvc.Authorization.AuthorizeFilter(authPolicy),
+                Microsoft.AspNetCore.Mvc.Filters.FilterScope.Controller
+            ),
+            new Microsoft.AspNetCore.Mvc.Filters.FilterDescriptor(
+                new CustomAllowAnonymousFilter(),
+                Microsoft.AspNetCore.Mvc.Filters.FilterScope.Action
+            ),
+        ];
+
+        (await EndpointAuthorization.ResolveAsync(orderedDescription, services)).Should().BeNull();
+        (await EndpointAuthorization.ResolveAsync(customDescription, services)).Should().BeNull();
+    }
+
     private static string[] _ResponseCodes(JsonNode operation) => operation["responses"]!.ExactStatusCodes();
 
     private sealed class ReportPolicyProvider : IAuthorizationPolicyProvider
@@ -359,3 +447,13 @@ internal sealed class RequireAuditScopeAttribute : Attribute, IAuthorizationRequ
     public IEnumerable<IAuthorizationRequirement> GetRequirements() =>
         [new ClaimsAuthorizationRequirement("scope", ["orders.audit"])];
 }
+
+internal sealed class CustomGateRequirement : IAuthorizationRequirement;
+
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class RequireCustomGateAttribute : Attribute, IAuthorizationRequirementData
+{
+    public IEnumerable<IAuthorizationRequirement> GetRequirements() => [new CustomGateRequirement()];
+}
+
+internal sealed class CustomAllowAnonymousFilter : Microsoft.AspNetCore.Mvc.Authorization.IAllowAnonymousFilter;

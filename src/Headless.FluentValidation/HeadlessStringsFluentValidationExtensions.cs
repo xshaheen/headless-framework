@@ -19,7 +19,6 @@ public static class HeadlessStringsFluentValidationExtensions
     {
         return builder
             .Matches(RegexPatterns.IntegerNumber)
-            .When(x => x is not null)
             .WithErrorDescriptor(() => FluentValidatorErrors.OnlyNumbers());
     }
 
@@ -36,7 +35,6 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Matches(RegexPatterns.DecimalNumber)
-                .When(x => x is not null)
                 .WithErrorDescriptor(() => FluentValidatorErrors.OnlyDecimals());
         }
 
@@ -48,10 +46,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Slug()
         {
-            return builder
-                .Matches(RegexPatterns.Slug)
-                .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidSlug());
+            return builder.Matches(RegexPatterns.Slug).WithErrorDescriptor(() => FluentValidatorErrors.InvalidSlug());
         }
 
         /// <summary>
@@ -64,7 +59,6 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Matches(RegexPatterns.Username)
-                .When(x => x is not null)
                 .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUsername());
         }
 
@@ -77,7 +71,6 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Matches(RegexPatterns.ZipCode)
-                .When(x => x is not null)
                 .WithErrorDescriptor(() => FluentValidatorErrors.InvalidZipCode());
         }
 
@@ -148,33 +141,16 @@ public static class HeadlessStringsFluentValidationExtensions
         }
 
         /// <summary>
-        /// Validates that the string is a culture/locale name accepted by
-        /// <see cref="CultureInfo.GetCultureInfo(string)"/> (for example <c>en</c> or <c>en-US</c>).
-        /// On ICU-backed runtimes any well-formed BCP-47 tag is accepted, not only installed cultures.
-        /// Passes <see langword="null"/> values through without failure.
+        /// Validates that the string resolves to a known non-invariant runtime culture via
+        /// <see cref="CultureHelper.IsValidCultureCode"/> (for example <c>en</c>, <c>en-US</c>, or <c>zh-CN</c>).
+        /// Rejects blank values, surrounding whitespace, invariant aliases, and unknown synthetic tags without
+        /// populating the runtime's global culture cache. Passes <see langword="null"/> values through without failure.
         /// </summary>
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Culture()
         {
             return builder
-                .Must(static value =>
-                {
-                    if (value is null)
-                    {
-                        return true;
-                    }
-
-                    try
-                    {
-                        _ = CultureInfo.GetCultureInfo(value);
-
-                        return true;
-                    }
-                    catch (CultureNotFoundException)
-                    {
-                        return false;
-                    }
-                })
+                .Must(static value => value is null || CultureHelper.IsValidCultureCode(value))
                 .WithErrorDescriptor(() => FluentValidatorErrors.InvalidCulture());
         }
     }
