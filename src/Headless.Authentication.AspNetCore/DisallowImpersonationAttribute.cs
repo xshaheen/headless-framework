@@ -30,7 +30,7 @@ internal sealed class DisallowImpersonationAuthorizationHandler : AuthorizationH
         DisallowImpersonationRequirement requirement
     )
     {
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (!HeadlessAuthenticationPrincipalExtensions.HasAuthenticatedIdentity(context.User))
         {
             // Leave pending so ASP.NET Core challenges with 401 Unauthorized.
             return Task.CompletedTask;

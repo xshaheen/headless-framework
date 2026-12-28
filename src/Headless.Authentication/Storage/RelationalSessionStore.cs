@@ -37,7 +37,6 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     private readonly string _rotateCasSql;
     private readonly string _isActiveSql;
     private readonly string _revokeChainSql;
-    private readonly string _revokeSingleSql;
     private readonly string _updateFactorProofsSql;
     private readonly string _updateScopeSql;
     private readonly string[] _purgeArmSqls;
@@ -191,11 +190,12 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 [new(c.SessionId, "SessionId")],
                 $"{c.Generation} = @PresentedGeneration AND {c.RevokedAt} IS NULL AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now}",
                 $"{c.Generation} = {c.Generation} + 1, "
+                    + $"{c.KeyId} = COALESCE(@ActiveKeyId, {c.KeyId}), "
                     + $"{c.RotatedAt} = {SqlDialectTokens.Now}, "
                     + $"{c.IdleExpiresAt} = CASE WHEN {nextIdleExpr} < {c.AbsoluteExpiresAt} THEN {nextIdleExpr} ELSE {c.AbsoluteExpiresAt} END, "
                     + $"{c.DeviceMetadataJson} = @DeviceMetadataJson, "
                     + $"{c.MetadataJson} = @MetadataJson",
-                [c.Generation, c.RotatedAt, c.IdleExpiresAt, c.DeviceMetadataJson, c.MetadataJson]
+                [c.Generation, c.KeyId, c.RotatedAt, c.IdleExpiresAt, c.DeviceMetadataJson, c.MetadataJson]
             )
         );
 
@@ -205,13 +205,6 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
         // Bounded multi-hop recursive CTE for cascading revocation to all descendant impersonations.
         _revokeChainSql = _BuildRevokeChainSql();
-
-        _revokeSingleSql = dialect.Render(
-            new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now}, {c.RevocationReason} = @Reason "
-                    + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL;"
-            )
-        );
 
         _updateFactorProofsSql = dialect.Render(
             new SqlClockedStatement(
@@ -476,6 +469,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     )
     {
         Argument.IsNotNull(request);
+        PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
 
         return _RunAsync(
             "auth.session.rotate",
@@ -546,21 +540,26 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
             if (parentActive != 1)
             {
-                await using var revokeChild = _Command(connection, transaction, _revokeSingleSql);
-                _dialect.AddParameter(revokeChild, "SessionId", SqlColumnType.Guid, session.SessionId);
-                _dialect.AddParameter(
-                    revokeChild,
-                    "Reason",
-                    SqlColumnType.Int16,
-                    (short)SessionRevocationReason.ParentSessionRevoked
-                );
-                await revokeChild.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await _RevokeAsync(
+                        connection,
+                        transaction,
+                        session.SessionId,
+                        SessionRevocationReason.ParentSessionRevoked,
+                        revocationDetail: null,
+                        revokedBySubjectId: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                var revokedRecord = await _GetAsync(connection, transaction, session.SessionId, cancellationToken)
+                    .ConfigureAwait(false)
+                    ?? locked;
 
                 return new SessionStoreRotateResult
                 {
                     Succeeded = false,
                     FailureReason = SessionRefreshFailureReason.ParentSessionInactive,
-                    Record = locked,
+                    Record = revokedRecord,
                 };
             }
         }
@@ -637,6 +636,12 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             await using var casCommand = _Command(connection, transaction, _rotateCasSql);
             _dialect.AddParameter(casCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
             _dialect.AddParameter(casCommand, "PresentedGeneration", SqlColumnType.Int64, request.PresentedGeneration);
+            _dialect.AddParameter(
+                casCommand,
+                "ActiveKeyId",
+                SqlColumnType.KeyText(SessionFieldLimits.KeyIdMaxLength),
+                request.ActiveKeyId
+            );
             _dialect.AddDuration(casCommand, "IdleLifetime", request.IdleLifetime);
             _dialect.AddParameter(casCommand, "DeviceMetadataJson", SqlColumnType.Json, deviceMetadataJson);
             _dialect.AddParameter(command: casCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
@@ -646,6 +651,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                     SessionStoreRecord,
                     (
                         long Generation,
+                        string KeyId,
                         DateTimeOffset RotatedAt,
                         DateTimeOffset IdleExpiresAt,
                         SessionDeviceMetadata? Device,
@@ -658,19 +664,21 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                     static async (reader, token) =>
                     {
                         var gen = reader.GetInt64(1);
-                        var rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, token).ConfigureAwait(false);
+                        var keyId = reader.GetString(2);
+                        var rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, token).ConfigureAwait(false);
                         var idleExpires = await reader
-                            .GetFieldValueAsync<DateTimeOffset>(3, token)
+                            .GetFieldValueAsync<DateTimeOffset>(4, token)
                             .ConfigureAwait(false);
-                        var devJson = await reader.IsDBNullAsync(4, token).ConfigureAwait(false)
-                            ? null
-                            : reader.GetString(4);
-                        var metaJson = await reader.IsDBNullAsync(5, token).ConfigureAwait(false)
+                        var devJson = await reader.IsDBNullAsync(5, token).ConfigureAwait(false)
                             ? null
                             : reader.GetString(5);
+                        var metaJson = await reader.IsDBNullAsync(6, token).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(6);
 
                         return (
                             gen,
+                            keyId,
                             rotatedAt,
                             idleExpires,
                             AuthenticationJsonSerializer.DeserializeDeviceMetadata(devJson),
@@ -681,31 +689,59 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 )
                 .ConfigureAwait(false);
 
-            return casOutcome.Match(
-                (updated, _) =>
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = true,
-                        ReusedWithinGrace = false,
-                        Record = locked with
+            if (casOutcome.IsAccepted)
+            {
+                return casOutcome.Match(
+                    (updated, _) =>
+                        new SessionStoreRotateResult
                         {
-                            Session = session with
+                            Succeeded = true,
+                            ReusedWithinGrace = false,
+                            Record = locked with
                             {
-                                Generation = updated.Generation,
-                                RotatedAt = updated.RotatedAt,
-                                IdleExpiresAt = updated.IdleExpiresAt,
-                                DeviceMetadata = updated.Device,
-                                Metadata = updated.Metadata,
+                                KeyId = updated.KeyId,
+                                Session = session with
+                                {
+                                    Generation = updated.Generation,
+                                    RotatedAt = updated.RotatedAt,
+                                    IdleExpiresAt = updated.IdleExpiresAt,
+                                    DeviceMetadata = updated.Device,
+                                    Metadata = updated.Metadata,
+                                },
                             },
                         },
-                    },
-                _ => new SessionStoreRotateResult
+                    static _ => throw new UnreachableException()
+                );
+            }
+
+            // Re-evaluate deadlines on the held lock so an AbsoluteExpiresAt that elapsed between _clockStatusSql and
+            // _rotateCasSql is not misreported as IdleExpired.
+            var postMissAbsoluteExpired = session.AbsoluteExpiresAt <= session.IdleExpiresAt;
+
+            await using (var recheckCommand = _Command(connection, transaction, _clockStatusSql))
+            {
+                _dialect.AddParameter(recheckCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
+                _dialect.AddDuration(recheckCommand, "GraceWindow", request.GraceWindow);
+                await using var reader = await recheckCommand
+                    .ExecuteReaderAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    Succeeded = false,
-                    FailureReason = SessionRefreshFailureReason.IdleExpired,
-                    Record = locked,
+                    postMissAbsoluteExpired =
+                        Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 1
+                        || postMissAbsoluteExpired;
                 }
-            );
+            }
+
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = postMissAbsoluteExpired
+                    ? SessionRefreshFailureReason.AbsoluteExpired
+                    : SessionRefreshFailureReason.IdleExpired,
+                Record = locked,
+            };
         }
 
         // 5. Immediately preceding generation within grace window -> apply app grace policy.
@@ -730,34 +766,26 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
 
         // 6. Reuse outside grace window (or older generation) -> revoke entire chain + all descendants.
-        await using var revokeCommand = _Command(connection, transaction, _revokeChainSql);
-        _dialect.AddParameter(revokeCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
-        _dialect.AddParameter(revokeCommand, "Reason", SqlColumnType.Int16, (short)SessionRevocationReason.TokenReuse);
-        _dialect.AddParameter(
-            revokeCommand,
-            "CascadeReason",
-            SqlColumnType.Int16,
-            (short)SessionRevocationReason.ParentSessionRevoked
-        );
-        _dialect.AddParameter(
-            revokeCommand,
-            "RevocationDetail",
-            SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
-            value: null
-        );
-        _dialect.AddParameter(
-            revokeCommand,
-            "RevokedBySubjectId",
-            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-            value: null
-        );
-        await revokeCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await _RevokeAsync(
+                connection,
+                transaction,
+                session.SessionId,
+                SessionRevocationReason.TokenReuse,
+                revocationDetail: null,
+                revokedBySubjectId: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var postRevokeRecord = await _GetAsync(connection, transaction, session.SessionId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? locked;
 
         return new SessionStoreRotateResult
         {
             Succeeded = false,
             FailureReason = SessionRefreshFailureReason.TokenReuseDetected,
-            Record = locked,
+            Record = postRevokeRecord,
         };
     }
 
@@ -831,6 +859,20 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
 
         if (locked is null || locked.Session.IsRevoked || !isInRealm(locked.Session))
+        {
+            return null;
+        }
+
+        if (
+            locked.Session.Impersonation is { } impersonation
+            && !await _IsAncestorChainActiveAsync(
+                    connection,
+                    transaction,
+                    impersonation.ImpersonatorSessionId,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
         {
             return null;
         }
@@ -1058,12 +1100,11 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         CancellationToken cancellationToken
     )
     {
-        var c = _c;
-        var where = _BuildSubjectFilter(tenantId is not null, accountId is not null, includeEnded: false);
-        var sql = _dialect.Render(
-            new SqlClockedStatement(
-                $"SELECT {_selectAllColumns} FROM {_table} WHERE {where} ORDER BY {c.CreatedAt} DESC;"
-            )
+        var sql = _BuildActiveSubjectListSql(
+            tenantId is not null,
+            accountId is not null,
+            paginated: false,
+            countOnly: false
         );
 
         return _RunReadAsync(
@@ -1093,13 +1134,23 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         Argument.IsNotNull(query);
 
         var c = _c;
-        var where = _BuildSubjectFilter(query.TenantId is not null, query.AccountId is not null, query.IncludeEnded);
-        var countSql = query.IncludeEnded
-            ? $"SELECT COUNT(*) FROM {_table} WHERE {where};"
-            : _dialect.Render(new SqlClockedStatement($"SELECT COUNT(*) FROM {_table} WHERE {where};"));
-        var pageBody =
-            $"SELECT {_selectAllColumns} FROM {_table} WHERE {where} ORDER BY {c.CreatedAt} DESC {_dialect.Limit("Limit", "Offset")};";
-        var pageSql = query.IncludeEnded ? pageBody : _dialect.Render(new SqlClockedStatement(pageBody));
+        var hasTenant = query.TenantId is not null;
+        var hasAccount = query.AccountId is not null;
+        string countSql;
+        string pageSql;
+
+        if (query.IncludeEnded)
+        {
+            var where = _BuildSubjectFilter(hasTenant, hasAccount, includeEnded: true);
+            countSql = $"SELECT COUNT(*) FROM {_table} WHERE {where};";
+            pageSql =
+                $"SELECT {_selectAllColumns} FROM {_table} WHERE {where} ORDER BY {c.CreatedAt} DESC {_dialect.Limit("Limit", "Offset")};";
+        }
+        else
+        {
+            countSql = _BuildActiveSubjectListSql(hasTenant, hasAccount, paginated: false, countOnly: true);
+            pageSql = _BuildActiveSubjectListSql(hasTenant, hasAccount, paginated: true, countOnly: false);
+        }
 
         return _RunReadAsync(
             "auth.session.list_page",
@@ -1219,6 +1270,20 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
 
         if (locked is null || locked.Session.IsRevoked || !isInRealm(locked.Session))
+        {
+            return null;
+        }
+
+        if (
+            locked.Session.Impersonation is { } impersonation
+            && !await _IsAncestorChainActiveAsync(
+                    connection,
+                    transaction,
+                    impersonation.ImpersonatorSessionId,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
         {
             return null;
         }
@@ -1389,6 +1454,105 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
 
         return string.Join(" AND ", parts);
+    }
+
+    private async Task<bool> _IsAncestorChainActiveAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid impersonatorSessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var parentCommand = _Command(connection, transaction, _isActiveSql);
+        _dialect.AddParameter(parentCommand, "SessionId", SqlColumnType.Guid, impersonatorSessionId);
+        var parentActive = Convert.ToInt32(
+            await parentCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture
+        );
+        return parentActive == 1;
+    }
+
+    private string _BuildActiveSubjectListSql(bool hasTenant, bool hasAccount, bool paginated, bool countOnly)
+    {
+        var c = _c;
+        var maxDepth = SessionFieldLimits.MaxActorChainDepth.ToString(CultureInfo.InvariantCulture);
+        var nowExpr = _isPostgreSql ? "clock.now" : "@now";
+        var filters = new List<string>
+        {
+            $"s.{c.SubjectId} = @SubjectId",
+            $"s.{c.RevokedAt} IS NULL",
+            $"s.{c.IdleExpiresAt} > {nowExpr}",
+            $"s.{c.AbsoluteExpiresAt} > {nowExpr}",
+        };
+
+        if (hasTenant)
+        {
+            filters.Add($"s.{c.TenantId} = @TenantId");
+        }
+
+        if (hasAccount)
+        {
+            filters.Add($"s.{c.AccountId} = @AccountId");
+        }
+
+        var anchorWhere = string.Join(" AND ", filters);
+        var limitClause = paginated ? $" {_dialect.Limit("Limit", "Offset")}" : string.Empty;
+        var seek = _isPostgreSql ? string.Empty : " WITH (FORCESEEK)";
+        var body = countOnly
+            ? "SELECT COUNT(*) FROM active_roots;"
+            : $"SELECT {_selectAllPrefixed} FROM {_table} s{seek} INNER JOIN active_roots ar ON s.{c.SessionId} = ar.root_id ORDER BY s.{c.CreatedAt} DESC{limitClause};";
+
+        if (_isPostgreSql)
+        {
+            return $"""
+                WITH RECURSIVE clock AS (SELECT clock_timestamp() AS now),
+                chain (root_id, impersonator_session_id, is_active, depth) AS (
+                    SELECT s.{c.SessionId}, s.{c.ImpersonatorSessionId}, 1, 0
+                    FROM {_table} s, clock
+                    WHERE {anchorWhere}
+                    UNION ALL
+                    SELECT ch.root_id, p.{c.ImpersonatorSessionId},
+                           CASE WHEN p.{c.RevokedAt} IS NULL AND p.{c.IdleExpiresAt} > clock.now AND p.{c.AbsoluteExpiresAt} > clock.now THEN 1 ELSE 0 END,
+                           ch.depth + 1
+                    FROM chain ch
+                    INNER JOIN {_table} p ON ch.impersonator_session_id = p.{c.SessionId}
+                    CROSS JOIN clock
+                    WHERE ch.impersonator_session_id IS NOT NULL AND ch.depth < {maxDepth} AND ch.is_active = 1
+                ),
+                active_roots AS (
+                    SELECT root_id
+                    FROM chain
+                    GROUP BY root_id
+                    HAVING MIN(is_active) = 1
+                       AND MAX(CASE WHEN impersonator_session_id IS NULL THEN 1 ELSE 0 END) = 1
+                )
+                {body}
+                """;
+        }
+
+        return $"""
+            DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+            WITH chain (root_id, impersonator_session_id, is_active, depth) AS (
+                SELECT s.{c.SessionId}, s.{c.ImpersonatorSessionId}, 1, 0
+                FROM {_table} s WITH (FORCESEEK)
+                WHERE {anchorWhere}
+                UNION ALL
+                SELECT ch.root_id, p.{c.ImpersonatorSessionId},
+                       CASE WHEN p.{c.RevokedAt} IS NULL AND p.{c.IdleExpiresAt} > @now AND p.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END,
+                       ch.depth + 1
+                FROM chain ch
+                INNER JOIN {_table} p WITH (FORCESEEK) ON ch.impersonator_session_id = p.{c.SessionId}
+                WHERE ch.impersonator_session_id IS NOT NULL AND ch.depth < {maxDepth} AND ch.is_active = 1
+            ),
+            active_roots AS (
+                SELECT root_id
+                FROM chain
+                GROUP BY root_id
+                HAVING MIN(is_active) = 1
+                   AND MAX(CASE WHEN impersonator_session_id IS NULL THEN 1 ELSE 0 END) = 1
+            )
+            {body}
+            """;
     }
 
     private void _BindSubjectFilterParameters(DbCommand command, string subjectId, string? tenantId, string? accountId)
@@ -1619,6 +1783,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     )
     {
         Argument.IsNotNull(request);
+        PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _RotateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);

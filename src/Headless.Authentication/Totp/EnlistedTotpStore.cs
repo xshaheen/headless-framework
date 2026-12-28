@@ -16,15 +16,18 @@ internal sealed class EnlistedTotpStore(IEnlistableTotpStore store, IUnitOfWork 
     public Task<TotpAuthenticatorStoreRecord?> GetAsync(string subjectId, CancellationToken cancellationToken) =>
         store.GetEnlistedAsync(unitOfWork, subjectId, cancellationToken);
 
-    public Task<DateTimeOffset?> TryConfirmAsync(
+    public async Task<DateTimeOffset?> TryConfirmAsync(
         string subjectId,
         Guid enrollmentId,
         long matchedStep,
         IReadOnlyList<ReadOnlyMemory<byte>> recoveryCodeHashes,
         TimeSpan setupLifetime,
         CancellationToken cancellationToken
-    ) =>
-        _Writer()
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var confirmedAt = await store
             .TryConfirmEnlistedAsync(
                 unitOfWork,
                 subjectId,
@@ -33,29 +36,91 @@ internal sealed class EnlistedTotpStore(IEnlistableTotpStore store, IUnitOfWork 
                 recoveryCodeHashes,
                 setupLifetime,
                 cancellationToken
-            );
+            )
+            .ConfigureAwait(false);
 
-    public Task<bool> TryAdvanceStepAsync(
+        if (confirmedAt.HasValue)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return confirmedAt;
+    }
+
+    public async Task<bool> TryAdvanceStepAsync(
         string subjectId,
         Guid enrollmentId,
         long step,
         CancellationToken cancellationToken
-    ) => _Writer().TryAdvanceStepEnlistedAsync(unitOfWork, subjectId, enrollmentId, step, cancellationToken);
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
-    public Task<TotpRecoveryCodeConsumeResult?> TryConsumeRecoveryCodeAsync(
+        var advanced = await store
+            .TryAdvanceStepEnlistedAsync(unitOfWork, subjectId, enrollmentId, step, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (advanced)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return advanced;
+    }
+
+    public async Task<TotpRecoveryCodeConsumeResult?> TryConsumeRecoveryCodeAsync(
         string subjectId,
         ReadOnlyMemory<byte> codeHash,
         CancellationToken cancellationToken
-    ) => _Writer().TryConsumeRecoveryCodeEnlistedAsync(unitOfWork, subjectId, codeHash, cancellationToken);
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
-    public Task<bool> ReplaceRecoveryCodesAsync(
+        var consumed = await store
+            .TryConsumeRecoveryCodeEnlistedAsync(unitOfWork, subjectId, codeHash, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (consumed is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return consumed;
+    }
+
+    public async Task<bool> ReplaceRecoveryCodesAsync(
         string subjectId,
         IReadOnlyList<ReadOnlyMemory<byte>> codeHashes,
         CancellationToken cancellationToken
-    ) => _Writer().ReplaceRecoveryCodesEnlistedAsync(unitOfWork, subjectId, codeHashes, cancellationToken);
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
-    public Task<bool> DisableAsync(string subjectId, CancellationToken cancellationToken) =>
-        _Writer().DisableEnlistedAsync(unitOfWork, subjectId, cancellationToken);
+        var replaced = await store
+            .ReplaceRecoveryCodesEnlistedAsync(unitOfWork, subjectId, codeHashes, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (replaced)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return replaced;
+    }
+
+    public async Task<bool> DisableAsync(string subjectId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var disabled = await store.DisableEnlistedAsync(unitOfWork, subjectId, cancellationToken).ConfigureAwait(false);
+
+        if (disabled)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return disabled;
+    }
 
     // Starting a setup and reading the status have no enlisted form, so unit.Totp exposes neither.
     public Task<TotpPendingUpsertResult> BeginOrReusePendingAsync(
@@ -66,11 +131,4 @@ internal sealed class EnlistedTotpStore(IEnlistableTotpStore store, IUnitOfWork 
 
     public Task<int> CountRecoveryCodesAsync(string subjectId, CancellationToken cancellationToken) =>
         throw new UnreachableException();
-
-    private IEnlistableTotpStore _Writer()
-    {
-        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
-
-        return store;
-    }
 }

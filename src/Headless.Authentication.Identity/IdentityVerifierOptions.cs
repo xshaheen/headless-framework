@@ -29,7 +29,9 @@ internal sealed class IdentityVerifierOptionsValidator : AbstractValidator<Ident
 {
     public IdentityVerifierOptionsValidator()
     {
-        RuleFor(x => x.TotpReplayWindow).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(15));
+        RuleFor(x => x.TotpReplayWindow)
+            .GreaterThanOrEqualTo(TimeSpan.FromMicroseconds(1))
+            .LessThanOrEqualTo(TimeSpan.FromMinutes(15));
         RuleFor(x => x.MaxInMemoryTotpReplayEntries).GreaterThan(0);
     }
 }

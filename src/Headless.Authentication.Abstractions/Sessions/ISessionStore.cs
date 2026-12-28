@@ -43,6 +43,13 @@ public sealed record SessionStoreRotateRequest
     public required SessionGracePolicy GracePolicy { get; init; }
 
     /// <summary>
+    /// Optional active pepper key identifier to re-key the session onto during generation rotation; when
+    /// <see langword="null" />, preserves the session's existing key identifier. Grace-window reissues always preserve
+    /// the stored key identifier.
+    /// </summary>
+    public string? ActiveKeyId { get; init; }
+
+    /// <summary>
     /// The scope the caller decided on, or <see langword="null" /> to skip the check. When the locked session has another
     /// scope, a refresh that would succeed returns <see cref="SessionRefreshFailureReason.ConcurrentRefreshConflict" /> and
     /// changes nothing, because the decision was about another account. A replay still revokes the session.

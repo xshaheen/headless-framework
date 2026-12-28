@@ -67,7 +67,7 @@ internal sealed class StepUpAuthorizationHandler(
             return;
         }
 
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (!HeadlessAuthenticationPrincipalExtensions.HasAuthenticatedIdentity(context.User))
         {
             // Leave pending so ASP.NET Core challenges with 401 Unauthorized.
             return;
@@ -88,14 +88,24 @@ internal sealed class StepUpAuthorizationHandler(
         if (sessionStore is not null && context.User.TryGetSessionId(out var sessionId))
         {
             session = await sessionStore.GetActiveAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            var principalSub = context.User.FindFirst(JwtClaimTypes.Subject)?.Value
-                ?? context.User.FindFirst(UserClaimTypes.UserId)?.Value;
+            var principalSub = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                context.User,
+                JwtClaimTypes.Subject
+            )
+                ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                    context.User,
+                    UserClaimTypes.UserId
+                );
 
             var realmMatches = true;
 
             if (
                 session is not null
-                && context.User.FindFirst(JwtClaimTypes.Issuer)?.Value is { } tokenIssuer
+                && HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                    context.User,
+                    JwtClaimTypes.Issuer
+                )
+                    is { } tokenIssuer
                 && _serviceProvider.GetService<JwtSigningKeyRegistry>() is not null
                 && _serviceProvider.GetService<IOptionsMonitor<JwtTokenOptions>>() is { } jwtOptionsMonitor
             )
@@ -129,8 +139,14 @@ internal sealed class StepUpAuthorizationHandler(
         var (subjectFromClaims, statelessNonMetaCount) = session is null
             ? _BuildSubjectFromClaims(context.User, _timeProvider)
             : (null, 0);
-        var roles = context.User.FindAll(UserClaimTypes.Roles).Select(static c => c.Value).ToArray();
-        var accountType = session?.AccountType ?? context.User.FindFirst(UserClaimTypes.AccountType)?.Value;
+        var roles = HeadlessAuthenticationPrincipalExtensions
+            .FindAuthenticatedAllValues(context.User, UserClaimTypes.Roles)
+            .ToArray();
+        var accountType = session?.AccountType
+            ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                context.User,
+                UserClaimTypes.AccountType
+            );
 
         foreach (var requirement in requirements)
         {
@@ -172,7 +188,11 @@ internal sealed class StepUpAuthorizationHandler(
                             Roles = roles,
                             AccountType = accountType,
                             Requirement = requirement.Requirement,
-                            TenantId = session?.TenantId ?? context.User.FindFirst(UserClaimTypes.TenantId)?.Value,
+                            TenantId = session?.TenantId
+                                ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                                    context.User,
+                                    UserClaimTypes.TenantId
+                                ),
                         },
                         cancellationToken
                     )
@@ -196,17 +216,26 @@ internal sealed class StepUpAuthorizationHandler(
         TimeProvider timeProvider
     )
     {
-        var subjectId = principal.FindFirst(JwtClaimTypes.Subject)?.Value
-            ?? principal.FindFirst(UserClaimTypes.UserId)?.Value
+        var subjectId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.Subject
+        )
+            ?? HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(principal, UserClaimTypes.UserId)
             ?? string.Empty;
 
-        var acr = principal.FindFirst(JwtClaimTypes.AuthenticationContextClassReference)?.Value;
+        var acr = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.AuthenticationContextClassReference
+        );
         var assurance = _ParseAcr(acr);
         var now = timeProvider.GetUtcNow();
 
         // Fail closed on missing, non-positive, unparseable, or future auth_time claims so MaxAge checks never
         // falsely pass.
-        var authTimeClaim = principal.FindFirst(JwtClaimTypes.AuthenticationTime)?.Value;
+        var authTimeClaim = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+            principal,
+            JwtClaimTypes.AuthenticationTime
+        );
         var provedAt = DateTimeOffset.MinValue;
 
         if (
@@ -223,9 +252,8 @@ internal sealed class StepUpAuthorizationHandler(
             }
         }
 
-        var amrClaims = principal
-            .FindAll(JwtClaimTypes.AuthenticationMethod)
-            .Select(static c => c.Value)
+        var amrClaims = HeadlessAuthenticationPrincipalExtensions
+            .FindAuthenticatedAllValues(principal, JwtClaimTypes.AuthenticationMethod)
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var proofs = new List<AuthenticationMethodProof>(amrClaims.Count);
@@ -264,10 +292,25 @@ internal sealed class StepUpAuthorizationHandler(
         var subject = new VerifiedSubject
         {
             SubjectId = subjectId,
-            TenantId = principal.FindFirst(UserClaimTypes.TenantId)?.Value,
-            AccountId = principal.FindFirst(UserClaimTypes.AccountId)?.Value,
-            AccountType = principal.FindFirst(UserClaimTypes.AccountType)?.Value,
-            Roles = [.. principal.FindAll(UserClaimTypes.Roles).Select(static c => c.Value)],
+            TenantId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.TenantId
+            ),
+            AccountId = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.AccountId
+            ),
+            AccountType = HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedFirstValue(
+                principal,
+                UserClaimTypes.AccountType
+            ),
+            Roles =
+            [
+                .. HeadlessAuthenticationPrincipalExtensions.FindAuthenticatedAllValues(
+                    principal,
+                    UserClaimTypes.Roles
+                ),
+            ],
             Proofs = proofs,
         };
 

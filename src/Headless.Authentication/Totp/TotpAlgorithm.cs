@@ -254,6 +254,11 @@ public static class TotpAlgorithm
             }
         }
 
+        if (output.Count == 0)
+        {
+            throw new FormatException("The TOTP shared key is not valid RFC 4648 Base32.");
+        }
+
         return [.. output];
     }
 }

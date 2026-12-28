@@ -23,10 +23,13 @@ internal sealed class UnitOfWorkChallengesFeature(
         Argument.IsNotNull(unitOfWork);
         Argument.IsNotNull(request);
         var (create, secret) = ChallengeRequests.PrepareIssue(request, optionsMonitor.CurrentValue, guidGenerator);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var record = await _Enlist(unitOfWork)
             .CreateEnlistedAsync(unitOfWork, create, cancellationToken)
             .ConfigureAwait(false);
+
+        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
 
         return ChallengeRequests.ToIssued(record, secret);
     }
@@ -41,10 +44,18 @@ internal sealed class UnitOfWorkChallengesFeature(
     {
         Argument.IsNotNull(unitOfWork);
         ChallengeRequests.ValidateRevokeByTarget(purpose, target, tenantId);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var revokedCount = await _Enlist(unitOfWork)
             .RevokeByTargetEnlistedAsync(unitOfWork, purpose, target, tenantId, cancellationToken)
             .ConfigureAwait(false);
+
+        if (revokedCount > 0)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return revokedCount;
     }
 
     public async Task<int> RevokeBySubjectAsync(
@@ -57,10 +68,18 @@ internal sealed class UnitOfWorkChallengesFeature(
     {
         Argument.IsNotNull(unitOfWork);
         ChallengeRequests.ValidateRevokeBySubject(purpose, subjectId, tenantId);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        return await _Enlist(unitOfWork)
+        var revokedCount = await _Enlist(unitOfWork)
             .RevokeBySubjectEnlistedAsync(unitOfWork, purpose, subjectId, tenantId, cancellationToken)
             .ConfigureAwait(false);
+
+        if (revokedCount > 0)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return revokedCount;
     }
 
     private IEnlistableChallengeStore _Enlist(IUnitOfWork unitOfWork)
@@ -72,7 +91,6 @@ internal sealed class UnitOfWorkChallengesFeature(
             ?? throw UnitOfWorkEnlistment.StoreCannotEnlist(store, nameof(IEnlistableChallengeStore));
 
         enlistable.ValidateEnlistment(unitOfWork);
-        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
 
         return enlistable;
     }

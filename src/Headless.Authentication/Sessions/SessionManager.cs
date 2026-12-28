@@ -35,6 +35,11 @@ internal sealed class SessionManager(
     )
     {
         Argument.IsNotNull(request);
+        if (request.AccessTokenLifetime is { } accessTokenLifetime)
+        {
+            Argument.IsPositive(accessTokenLifetime, paramName: nameof(request.AccessTokenLifetime));
+        }
+
         var (create, keyRing) = SessionRequests.PrepareIssue(request, _optionsMonitor.CurrentValue, _guidGenerator);
         var stored = await _store.CreateAsync(create, cancellationToken).ConfigureAwait(false);
         var refreshToken = SessionRequests.CreateRefreshToken(keyRing, stored);
@@ -54,10 +59,15 @@ internal sealed class SessionManager(
             )
             .ConfigureAwait(false);
 
-        foreach (var hook in _lifecycleHooks)
-        {
-            await hook.OnIssuedAsync(stored.Session, cancellationToken).ConfigureAwait(false);
-        }
+        await SessionRequests
+            .NotifyLifecycleHooksAsync(
+                _lifecycleHooks,
+                _logger,
+                nameof(ISessionLifecycleHook.OnIssuedAsync),
+                stored.Session.SessionId,
+                hook => hook.OnIssuedAsync(stored.Session, cancellationToken)
+            )
+            .ConfigureAwait(false);
 
         return new SessionIssued
         {
@@ -73,6 +83,12 @@ internal sealed class SessionManager(
     )
     {
         Argument.IsNotNull(request);
+        var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
+
+        if (request.AccessTokenLifetime is { } accessTokenLifetime)
+        {
+            Argument.IsPositive(accessTokenLifetime, paramName: nameof(request.AccessTokenLifetime));
+        }
 
         if (!RefreshTokenProtector.TryParse(request.RefreshToken, out var parsed))
         {
@@ -89,7 +105,7 @@ internal sealed class SessionManager(
         var options = _optionsMonitor.CurrentValue;
         var keyRing = SessionRequests.CreateKeyRing(options);
 
-        if (SessionRequests.CheckRefresh(request, keyRing, existing, in parsed) is { } refusal)
+        if (SessionRequests.CheckRefresh(requestedRealm, keyRing, existing, in parsed) is { } refusal)
         {
             // An unverified caller learns nothing about the session it named.
             return SessionRefreshResult.Failure(
@@ -178,11 +194,15 @@ internal sealed class SessionManager(
             )
             .ConfigureAwait(false);
 
-        foreach (var hook in _lifecycleHooks)
-        {
-            await hook.OnRotatedAsync(rotated.Record.Session, rotated.ReusedWithinGrace, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        await SessionRequests
+            .NotifyLifecycleHooksAsync(
+                _lifecycleHooks,
+                _logger,
+                nameof(ISessionLifecycleHook.OnRotatedAsync),
+                rotated.Record.Session.SessionId,
+                hook => hook.OnRotatedAsync(rotated.Record.Session, rotated.ReusedWithinGrace, cancellationToken)
+            )
+            .ConfigureAwait(false);
 
         return SessionRefreshResult.Success(
             rotated.Record.Session,
@@ -204,10 +224,15 @@ internal sealed class SessionManager(
         {
             _logger.LogRefreshTokenReuseDetected(session.SessionId);
 
-            foreach (var hook in _lifecycleHooks)
-            {
-                await hook.OnReuseDetectedAsync(session, cancellationToken).ConfigureAwait(false);
-            }
+            await SessionRequests
+                .NotifyLifecycleHooksAsync(
+                    _lifecycleHooks,
+                    _logger,
+                    nameof(ISessionLifecycleHook.OnReuseDetectedAsync),
+                    session.SessionId,
+                    hook => hook.OnReuseDetectedAsync(session, cancellationToken)
+                )
+                .ConfigureAwait(false);
         }
 
         return SessionRefreshResult.Failure(
@@ -224,6 +249,11 @@ internal sealed class SessionManager(
         Argument.IsNotNull(request);
         Argument.IsNotEmpty(request.SessionId);
         Argument.IsNotNullOrEmpty(request.Proofs);
+
+        if (request.MintAccessToken && request.AccessTokenLifetime is { } accessTokenLifetime)
+        {
+            Argument.IsPositive(accessTokenLifetime, paramName: nameof(request.AccessTokenLifetime));
+        }
 
         var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
         var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
@@ -283,6 +313,12 @@ internal sealed class SessionManager(
     )
     {
         var (update, requestedRealm) = SessionRequests.PrepareScopeUpdate(request);
+
+        if (request.MintAccessToken && request.AccessTokenLifetime is { } accessTokenLifetime)
+        {
+            Argument.IsPositive(accessTokenLifetime, paramName: nameof(request.AccessTokenLifetime));
+        }
+
         var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         if (existing is null || !string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
@@ -358,10 +394,15 @@ internal sealed class SessionManager(
 
         if (revoked)
         {
-            foreach (var hook in _lifecycleHooks)
-            {
-                await hook.OnRevokedAsync(sessionId, reason, revocationDetail, cancellationToken).ConfigureAwait(false);
-            }
+            await SessionRequests
+                .NotifyLifecycleHooksAsync(
+                    _lifecycleHooks,
+                    _logger,
+                    nameof(ISessionLifecycleHook.OnRevokedAsync),
+                    sessionId,
+                    hook => hook.OnRevokedAsync(sessionId, reason, revocationDetail, cancellationToken)
+                )
+                .ConfigureAwait(false);
         }
 
         return revoked;

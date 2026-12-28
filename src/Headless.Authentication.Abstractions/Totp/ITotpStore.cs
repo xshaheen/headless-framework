@@ -14,8 +14,9 @@ public interface ITotpStore
 
     /// <summary>
     /// Atomically inserts a new pending authenticator, reuses an existing unexpired pending authenticator created by
-    /// the same <see cref="TotpStorePendingRequest.SetupSessionId"/>, replaces an expired or different-session pending
-    /// authenticator, or reports <see cref="TotpPendingUpsertStatus.AlreadyConfirmed"/> without mutating storage.
+    /// the same <see cref="TotpStorePendingRequest.SetupSessionId"/> and <see cref="TotpStorePendingRequest.TenantId"/>,
+    /// replaces an expired, different-session, or different-tenant pending authenticator, or reports
+    /// <see cref="TotpPendingUpsertStatus.AlreadyConfirmed"/> without mutating storage.
     /// </summary>
     Task<TotpPendingUpsertResult> BeginOrReusePendingAsync(
         TotpStorePendingRequest request,
