@@ -35,6 +35,19 @@ internal static class AuditLogMigrationNames
             nameof(table)
         );
 
+        // Derived objects (triggers, functions, template tables) inherit the database's identifier limit:
+        // PostgreSQL's longest migration suffix is "_append_only_truncate" (21 bytes); SQL Server's is
+        // "TR_{table}_AppendOnly" (14 chars).
+        var longestDerived =
+            provider is StorageProvider.PostgreSql
+                ? $"{tableName}_append_only_truncate"
+                : $"TR_{tableName}_{AuditLogStorageNames.AppendOnlyTrigger}";
+        Argument.IsTrue(
+            longestDerived.Length <= maxLength,
+            $"'{tableName}' leaves no room for the derived object '{longestDerived}' within the {provider} identifier limit ({maxLength}).",
+            nameof(table)
+        );
+
         return tableName;
     }
 

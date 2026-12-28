@@ -147,6 +147,78 @@ public sealed class EfAuditLogRetentionTests : TestBase
         remaining.Should().ContainSingle().Which.Action.Should().Be("entity.created");
     }
 
+    [Fact]
+    public async Task should_close_purge_window_in_finally_when_ef_purge_fails_and_return_zero_on_extreme_older_than()
+    {
+        // given — no AuditLogEntries table created so ExecuteDeleteAsync fails after OpenPurgeWindowAsync runs
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync(AbortToken);
+        var dbOptions = new DbContextOptionsBuilder<AuditStoreDbContext>().UseSqlite(conn).Options;
+        await using var metricServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var retention = new TrackingWindowEfRetention(
+            new SqliteContextFactory(dbOptions),
+            new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)),
+            new AuditLogMetrics(metricServices.GetRequiredService<IMeterFactory>())
+        );
+
+        // Extreme olderThan exceeding now - DateTimeOffset.MinValue returns 0 without throwing underflow
+        (await retention.PurgeAsync(TimeSpan.MaxValue, limit: 10, AbortToken)).Should().Be(0);
+        retention.Opened.Should().Be(0);
+
+        // When ExecuteDeleteAsync throws, ClosePurgeWindowAsync still runs in finally after transaction rollback
+        var act = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, AbortToken);
+
+        await act.Should().ThrowAsync<SqliteException>();
+        retention.Opened.Should().Be(1);
+        retention.Closed.Should().Be(1);
+        retention.ClosedOutsideTransaction.Should().BeTrue();
+
+        // Even when OpenPurgeWindowAsync itself throws (e.g. timeout after server set SESSION_CONTEXT), cleanup still runs
+        retention.ThrowOnOpen = true;
+        var openAct = () => retention.PurgeAsync(TimeSpan.FromDays(7), limit: 10, AbortToken);
+
+        await openAct.Should().ThrowAsync<InvalidOperationException>().WithMessage("Open timed out");
+        retention.Opened.Should().Be(2);
+        retention.Closed.Should().Be(2);
+        retention.ClosedOutsideTransaction.Should().BeTrue();
+    }
+
+    private sealed class TrackingWindowEfRetention(
+        IDbContextFactory<AuditStoreDbContext> dbFactory,
+        TimeProvider timeProvider,
+        AuditLogMetrics metrics
+    )
+        : EfAuditLogRetention<AuditStoreDbContext>(
+            dbFactory,
+            Microsoft.Extensions.Options.Options.Create(new AuditLogStorageOptions()),
+            timeProvider,
+            metrics
+        )
+    {
+        public int Opened { get; private set; }
+        public int Closed { get; private set; }
+        public bool ClosedOutsideTransaction { get; private set; }
+        public bool ThrowOnOpen { get; set; }
+
+        protected override Task OpenPurgeWindowAsync(AuditStoreDbContext context, CancellationToken cancellationToken)
+        {
+            Opened++;
+            if (ThrowOnOpen)
+            {
+                throw new InvalidOperationException("Open timed out");
+            }
+
+            return Task.CompletedTask;
+        }
+
+        protected override Task ClosePurgeWindowAsync(AuditStoreDbContext context, CancellationToken cancellationToken)
+        {
+            Closed++;
+            ClosedOutsideTransaction = context.Database.CurrentTransaction is null;
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class SqliteContextFactory(DbContextOptions<AuditStoreDbContext> options)
         : IDbContextFactory<AuditStoreDbContext>
     {

@@ -47,6 +47,25 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
     }
 
     [Fact]
+    public void should_compute_expected_months_at_min_and_max_date_boundaries_without_overflow()
+    {
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(DateTimeOffset.MinValue, monthsAhead: 2)
+            .Should()
+            .Equal(new DateOnly(1, 1, 1), new DateOnly(1, 2, 1), new DateOnly(1, 3, 1));
+
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero), monthsAhead: 0)
+            .Should()
+            .Equal(new DateOnly(9999, 12, 1));
+
+        PostgreSqlAuditLogPartitionHorizon
+            .ExpectedMonths(new DateTimeOffset(9999, 11, 15, 0, 0, 0, TimeSpan.Zero), monthsAhead: 6)
+            .Should()
+            .Equal(new DateOnly(9999, 11, 1), new DateOnly(9999, 12, 1));
+    }
+
+    [Fact]
     public void should_detect_audit_table_and_partition_write_failures_only()
     {
         var tableFault = new PostgresException(
@@ -74,6 +93,22 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
             schemaName: "headless",
             tableName: "users"
         );
+        var prefixSiblingTableFault = new PostgresException(
+            "unique",
+            "ERROR",
+            "ERROR",
+            "23505",
+            schemaName: "headless",
+            tableName: "audit_logs_archive"
+        );
+        var defaultPartitionFault = new PostgresException(
+            "refused",
+            "ERROR",
+            "ERROR",
+            "42501",
+            schemaName: "headless",
+            tableName: "audit_logs_default"
+        );
         var otherSchemaFault = new PostgresException(
             "refused",
             "ERROR",
@@ -92,11 +127,19 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
             .Should()
             .BeTrue();
         PostgreSqlAuditWriteFailureInterceptor
+            .IsAuditWriteFailure(defaultPartitionFault, "headless", "audit_logs")
+            .Should()
+            .BeTrue();
+        PostgreSqlAuditWriteFailureInterceptor
             .IsAuditWriteFailure(wrappedFault, "headless", "audit_logs")
             .Should()
             .BeTrue();
         PostgreSqlAuditWriteFailureInterceptor
             .IsAuditWriteFailure(otherTableFault, "headless", "audit_logs")
+            .Should()
+            .BeFalse();
+        PostgreSqlAuditWriteFailureInterceptor
+            .IsAuditWriteFailure(prefixSiblingTableFault, "headless", "audit_logs")
             .Should()
             .BeFalse();
         PostgreSqlAuditWriteFailureInterceptor
@@ -146,6 +189,51 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
         logs.Entries.Should().HaveCount(2);
         logs.Entries.Should()
             .OnlyContain(static e => e.Level == LogLevel.Critical && e.EventId.Name == "AuditWriteFailed");
+    }
+
+    [Fact]
+    public void should_resolve_public_schema_when_audit_log_entry_is_mapped_with_no_schema()
+    {
+        using var logs = new RecordingLoggerProvider();
+        var storageOptions = Options.Create(
+            new AuditLogStorageOptions { Schema = "headless", TableName = "audit_log_entries" }
+        );
+        var interceptor = new PostgreSqlAuditWriteFailureInterceptor(
+            storageOptions,
+            logs.CreateLogger<PostgreSqlAuditWriteFailureInterceptor>()
+        );
+        var services = new ServiceCollection();
+        services.AddSingleton(storageOptions);
+        services.AddDbContext<PublicSchemaAuditDbContext>(o => o.UseNpgsql("Host=127.0.0.1;Database=audit"));
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<PublicSchemaAuditDbContext>();
+
+        var publicFault = new PostgresException(
+            "no partition",
+            "ERROR",
+            "ERROR",
+            "23514",
+            schemaName: "public",
+            tableName: "audit_log_entries_2031_05"
+        );
+        var definition = new EventDefinition(
+            Substitute.For<ILoggingOptions>(),
+            CoreEventId.SaveChangesFailed,
+            LogLevel.Error,
+            nameof(CoreEventId.SaveChangesFailed),
+            _ => static (_, _) => { }
+        );
+        var eventData = new DbContextErrorEventData(
+            definition,
+            static (_, _) => string.Empty,
+            db,
+            new DbUpdateException("failed", publicFault)
+        );
+
+        interceptor.SaveChangesFailed(eventData);
+
+        logs.Entries.Should().ContainSingle(e => e.Level == LogLevel.Critical && e.EventId.Name == "AuditWriteFailed");
     }
 
     [Fact]
@@ -211,4 +299,14 @@ public sealed class PostgreSqlAuditLogPartitionsHealthCheckTests : TestBase
     }
 
     private sealed class AuditDbContext(DbContextOptions<AuditDbContext> options) : DbContext(options);
+
+    private sealed class PublicSchemaAuditDbContext(DbContextOptions<PublicSchemaAuditDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessAuditLog(this);
+            modelBuilder.Entity<AuditLogEntry>().ToTable("audit_log_entries", schema: null);
+        }
+    }
 }

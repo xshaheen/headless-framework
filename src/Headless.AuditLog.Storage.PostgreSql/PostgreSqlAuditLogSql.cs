@@ -282,6 +282,105 @@ internal static class PostgreSqlAuditLogSql
     }
 
     /// <summary>
+    /// Replaces <c>{table}_ensure_partitions</c> so it checks <c>pg_catalog.pg_inherits</c> rather than
+    /// <c>to_regclass</c>: a detached partition or unrelated table of the same name fails loudly instead of being
+    /// skipped as if it were an attached partition.
+    /// </summary>
+    public static string EnsurePartitionsFunctionSql(string schema, string table)
+    {
+        var qualified = Qualify(schema, table);
+        var ensure = Qualify(schema, EnsurePartitionsFunction(table));
+        var lockKey = $"{schema}.{table}";
+        var maxMonths = MaxMonthsAhead.ToString(CultureInfo.InvariantCulture);
+
+        return $"""
+            CREATE OR REPLACE FUNCTION {ensure}(p_from timestamp with time zone, p_months_ahead integer) RETURNS integer
+                {_OwnerFunctionSettings} {_PartitionLockTimeout} AS $headless$
+            DECLARE
+                v_parent regclass := '{qualified}'::regclass;
+                v_first date;
+                v_start date;
+                v_name text;
+                v_partition regclass;
+                v_created integer := 0;
+            BEGIN
+                IF p_from IS NULL OR p_months_ahead IS NULL OR p_months_ahead < 0 OR p_months_ahead > {maxMonths} THEN
+                    RAISE EXCEPTION 'The audit log partitions need a start instant and 0 to {maxMonths} months ahead.'
+                        USING ERRCODE = 'invalid_parameter_value';
+                END IF;
+                PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('{lockKey}', 0));
+                v_first := pg_catalog.date_trunc('month', p_from)::date;
+                FOR v_offset IN 0..p_months_ahead LOOP
+                    v_start := (v_first + pg_catalog.make_interval(months => v_offset))::date;
+                    v_name := '{table}_' || pg_catalog.to_char(v_start, 'YYYY_MM');
+                    CONTINUE WHEN EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_inherits AS i
+                        JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid
+                        JOIN pg_catalog.pg_namespace AS ns ON ns.oid = c.relnamespace
+                        WHERE i.inhparent = v_parent
+                            AND ns.nspname = '{schema}'
+                            AND c.relname = v_name
+                    );
+                    EXECUTE pg_catalog.format(
+                        'CREATE TABLE %I.%I PARTITION OF %s FOR VALUES FROM (%L) TO (%L)',
+                        '{schema}', v_name, v_parent, v_start, (v_start + pg_catalog.make_interval(months => 1))::date
+                    );
+                    v_created := v_created + 1;
+                END LOOP;
+            {_TruncateGuardLoop(schema, table)}
+                RETURN v_created;
+            END;
+            $headless$;
+            REVOKE ALL ON FUNCTION {ensure} FROM PUBLIC;
+            """;
+    }
+
+    /// <summary>
+    /// Creates <c>{table}_drop_partitions</c>, which drops monthly partitions whose upper bound is at or before the
+    /// cutoff while honoring <paramref name="minimumRetention"/>.
+    /// </summary>
+    public static string DropPartitionsFunctionSql(string schema, string table, TimeSpan? minimumRetention)
+    {
+        var qualified = Qualify(schema, table);
+        var drop = Qualify(schema, DropPartitionsFunction(table));
+        var lockKey = $"{schema}.{table}";
+
+        return $"""
+            CREATE OR REPLACE FUNCTION {drop}(p_cutoff timestamp with time zone) RETURNS integer
+                {_OwnerFunctionSettings} {_PartitionLockTimeout} AS $headless$
+            DECLARE
+                v_partition record;
+                v_dropped integer := 0;
+            BEGIN
+                IF p_cutoff IS NULL THEN
+                    RAISE EXCEPTION 'The audit log partitions need a cutoff.' USING ERRCODE = 'invalid_parameter_value';
+                END IF;
+            {_MinimumRetentionCheck(minimumRetention)}
+                PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('{lockKey}', 0));
+                FOR v_partition IN
+                    SELECT
+                        c.oid::regclass AS name,
+                        pg_catalog.substring(pg_catalog.pg_get_expr(c.relpartbound, c.oid), 'TO \(''([^'']+)''\)$') AS upper_bound
+                    FROM pg_catalog.pg_inherits AS i
+                    JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid
+                    WHERE i.inhparent = '{qualified}'::regclass
+                LOOP
+                    -- A default partition, or one open to MAXVALUE, has no upper bound to compare and is never dropped.
+                    CONTINUE WHEN v_partition.upper_bound IS NULL;
+                    IF v_partition.upper_bound::timestamp with time zone <= p_cutoff THEN
+                        EXECUTE pg_catalog.format('DROP TABLE %s', v_partition.name);
+                        v_dropped := v_dropped + 1;
+                    END IF;
+                END LOOP;
+                RETURN v_dropped;
+            END;
+            $headless$;
+            REVOKE ALL ON FUNCTION {drop} FROM PUBLIC;
+            """;
+    }
+
+    /// <summary>
     /// Stops with an error unless the audit log table is a partitioned table. The partition functions only add and
     /// drop partitions; PostgreSQL cannot partition a table in place, so the migration that creates the table must
     /// create it partitioned.

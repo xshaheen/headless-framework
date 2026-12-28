@@ -30,6 +30,7 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
                 """CREATE TRIGGER "audit_log_entries_append_only_truncate" BEFORE TRUNCATE ON "headless"."audit_log_entries" FOR EACH STATEMENT"""
             );
         sql.Should().NotContain("SECURITY DEFINER");
+        sql.Should().Contain("""DROP FUNCTION IF EXISTS "headless"."audit_log_entries_purge";""");
     }
 
     [Fact]
@@ -203,10 +204,45 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
     }
 
     [Fact]
+    public void should_partition_audit_table_scaffolded_with_null_schema_when_public_schema_is_requested()
+    {
+        // given — EF Core scaffolds CreateTable with schema: null when AuditLogEntry is mapped to PostgreSQL's default public schema
+        var migrationBuilder = new MigrationBuilder(_Npgsql);
+        _ScaffoldAuditTable(migrationBuilder, "audit_log_entries", schema: null);
+
+        // when
+        migrationBuilder.AddHeadlessPostgreSqlAuditLogPartitions(schema: "public");
+
+        // then
+        var template = (CreateTableOperation)migrationBuilder.Operations[0];
+        template.Name.Should().Be("audit_log_entries_template");
+        var copy = ((SqlOperation)migrationBuilder.Operations[1]).Sql;
+        copy.Should()
+            .StartWith(
+                """CREATE TABLE "public"."audit_log_entries" (LIKE "public"."audit_log_entries_template" INCLUDING ALL EXCLUDING INDEXES) PARTITION BY RANGE ("created_at");"""
+            );
+    }
+
+    [Fact]
+    public void should_refuse_table_names_whose_partition_grant_functions_exceed_postgresql_identifier_limit()
+    {
+        // "{table}_ensure_partitions" adds 18 chars -> 45 chars fits (63), 46 chars exceeds (64).
+        PostgreSqlAuditLogPartitionFunctions
+            .GrantExecuteStatement("app", new string('a', 45))
+            .Should()
+            .Contain("GRANT");
+        FluentActions
+            .Invoking(() => PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement("app", new string('a', 46)))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("table");
+    }
+
+    [Fact]
     public void should_refuse_a_table_name_that_leaves_no_room_for_the_template()
     {
-        // given - 63 characters, the longest PostgreSQL identifier
-        var table = new string('a', 63);
+        // given - 43 characters exceed PostgreSQL's 63-byte derived identifier limit ("{table}_append_only_truncate")
+        var table = new string('a', 43);
         var migrationBuilder = new MigrationBuilder(_Npgsql);
         _ScaffoldAuditTable(migrationBuilder, table, "headless");
 
@@ -214,7 +250,7 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
         var act = () => migrationBuilder.AddHeadlessPostgreSqlAuditLogPartitions(table);
 
         // then
-        act.Should().Throw<ArgumentException>().WithMessage("*template*");
+        act.Should().Throw<ArgumentException>();
         migrationBuilder
             .Operations.Should()
             .ContainSingle()
@@ -266,7 +302,7 @@ public sealed class PostgreSqlAuditLogMigrationBuilderExtensionsTests
         migrationBuilder.Operations.Should().BeEmpty();
     }
 
-    private static void _ScaffoldAuditTable(MigrationBuilder migrationBuilder, string table, string schema)
+    private static void _ScaffoldAuditTable(MigrationBuilder migrationBuilder, string table, string? schema)
     {
         migrationBuilder.CreateTable(
             name: table,

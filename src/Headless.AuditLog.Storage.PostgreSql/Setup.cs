@@ -74,7 +74,7 @@ public static class SetupAuditLogPostgreSql
         /// <remarks>
         /// The deployment creates the schema and table with <c>resources provision</c> (serialized with
         /// <c>pg_advisory_xact_lock</c> across replicas), and a host start verifies them. Audit rows
-        /// are written via batched <c>INSERT … VALUES</c> statements (up to 500 rows per command).
+        /// are written via batched <c>INSERT … VALUES</c> statements (up to 100 rows per command).
         /// When an <see cref="IAmbientDbTransactionAccessor"/> is registered and the calling
         /// <c>DbContext</c> has an open <c>NpgsqlTransaction</c>, writes enroll atomically in
         /// that transaction; otherwise <see cref="AuditLogOptions.MissingTransactionStrategy"/> decides whether
@@ -98,7 +98,7 @@ public static class SetupAuditLogPostgreSql
         /// <remarks>
         /// The deployment creates the schema and table with <c>resources provision</c> (serialized with
         /// <c>pg_advisory_xact_lock</c> across replicas), and a host start verifies them. Audit rows
-        /// are written via batched <c>INSERT … VALUES</c> statements (up to 500 rows per command).
+        /// are written via batched <c>INSERT … VALUES</c> statements (up to 100 rows per command).
         /// When an <see cref="IAmbientDbTransactionAccessor"/> is registered and the calling
         /// <c>DbContext</c> has an open <c>NpgsqlTransaction</c>, writes enroll atomically in
         /// that transaction; otherwise <see cref="AuditLogOptions.MissingTransactionStrategy"/> decides whether
@@ -123,7 +123,7 @@ public static class SetupAuditLogPostgreSql
         /// <remarks>
         /// The deployment creates the schema and table with <c>resources provision</c> (serialized with
         /// <c>pg_advisory_xact_lock</c> across replicas), and a host start verifies them. Audit rows
-        /// are written via batched <c>INSERT … VALUES</c> statements (up to 500 rows per command).
+        /// are written via batched <c>INSERT … VALUES</c> statements (up to 100 rows per command).
         /// When an <see cref="IAmbientDbTransactionAccessor"/> is registered and the calling
         /// <c>DbContext</c> has an open <c>NpgsqlTransaction</c>, writes enroll atomically in
         /// that transaction; otherwise <see cref="AuditLogOptions.MissingTransactionStrategy"/> decides whether

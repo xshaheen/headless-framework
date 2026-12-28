@@ -52,6 +52,25 @@ public sealed class AuditLogSetupTests
     }
 
     [Fact]
+    public void should_reject_undefined_audit_log_option_enums_at_startup()
+    {
+        var validator = new AuditLogOptionsValidator();
+
+        validator
+            .Validate(new AuditLogOptions { SensitiveDataStrategy = (SensitiveDataStrategy)99 })
+            .IsValid.Should()
+            .BeFalse();
+        validator
+            .Validate(new AuditLogOptions { CaptureErrorStrategy = (CaptureErrorStrategy)99 })
+            .IsValid.Should()
+            .BeFalse();
+        validator
+            .Validate(new AuditLogOptions { MissingTransactionStrategy = (MissingTransactionStrategy)99 })
+            .IsValid.Should()
+            .BeFalse();
+    }
+
+    [Fact]
     public void add_headless_audit_log_with_setup_throws_when_no_storage_provider_is_registered()
     {
         // given

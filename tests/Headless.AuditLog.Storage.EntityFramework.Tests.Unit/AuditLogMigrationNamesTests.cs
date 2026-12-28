@@ -35,6 +35,32 @@ public sealed class AuditLogMigrationNamesTests
     }
 
     [Fact]
+    public void should_refuse_table_names_whose_derived_triggers_or_functions_exceed_database_identifier_limits()
+    {
+        // PostgreSQL: "{table}_append_only_truncate" adds 21 chars, so max table length is 42 bytes (43 -> 64 bytes).
+        AuditLogMigrationNames
+            .Resolve(StorageProvider.PostgreSql, "headless", new string('a', 42))
+            .Should()
+            .HaveLength(42);
+        FluentActions
+            .Invoking(() => AuditLogMigrationNames.Resolve(StorageProvider.PostgreSql, "headless", new string('a', 43)))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("table");
+
+        // SQL Server: "TR_{table}_AppendOnly" adds 14 chars, so max table length is 114 chars (115 -> 129 chars).
+        AuditLogMigrationNames
+            .Resolve(StorageProvider.SqlServer, "headless", new string('a', 114))
+            .Should()
+            .HaveLength(114);
+        FluentActions
+            .Invoking(() => AuditLogMigrationNames.Resolve(StorageProvider.SqlServer, "headless", new string('a', 115)))
+            .Should()
+            .Throw<ArgumentException>()
+            .WithParameterName("table");
+    }
+
+    [Fact]
     public void should_refuse_a_name_longer_than_the_database_keeps()
     {
         // given - 64 characters fit SQL Server and not PostgreSQL
