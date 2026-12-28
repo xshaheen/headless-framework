@@ -39,14 +39,18 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
-        var ordinalNamesStep = current.Steps.Single(static s => s.Version == "5");
-        var definitionScopeStep = current.Steps.Single(static s => s.Version == "6");
+        var ordinalNamesStep = current.Steps.Single(static s =>
+            string.Equals(s.Version, "5", StringComparison.Ordinal)
+        );
+        var definitionScopeStep = current.Steps.Single(static s =>
+            string.Equals(s.Version, "6", StringComparison.Ordinal)
+        );
         var earlier = new SchemaContribution(
             current.Feature,
             current.Dialect,
             current.CreateConnection,
             current.Schema,
-            [.. current.Steps.TakeWhile(static s => s.Version != "5")],
+            [.. current.Steps.TakeWhile(static s => !string.Equals(s.Version, "5", StringComparison.Ordinal))],
             hostStateTables: current.HostStateTables,
             objects: current.Objects
         );
