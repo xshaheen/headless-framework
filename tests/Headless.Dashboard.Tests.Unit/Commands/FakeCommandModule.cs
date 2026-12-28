@@ -26,6 +26,7 @@ internal sealed class FakeCommandModule(FakeRunStore store)
     public const string Pause = "diag.pause";
     public const string Resume = "diag.resume";
     public const string Duplicate = "diag.duplicate";
+    public const string UnmappedCapability = "diag.unmapped-capability";
 
     public string Id => "diag";
 
@@ -133,13 +134,27 @@ internal sealed class FakeCommandModule(FakeRunStore store)
                 },
             ],
         },
+        new()
+        {
+            Id = UnmappedCapability,
+            Label = "Unmapped capability",
+            ObjectKind = "run",
+            Capability = UnmappedCapability,
+            Confirmation = DashboardConfirmation.Confirm,
+        },
     ];
 
     /// <summary>Every command request the module ran, in order.</summary>
     public List<DashboardCommandRequest> Executed { get; } = [];
 
+    /// <summary>Every scope request the module prepared, in order.</summary>
+    public List<DashboardOperationScopeRequest> PreparedScopes { get; } = [];
+
     /// <summary>Every chunk request the module ran, in order.</summary>
     public List<DashboardOperationChunkRequest> Chunks { get; } = [];
+
+    /// <summary>When set, <see cref="GetAllowedCommandsAsync"/> throws this.</summary>
+    public Exception? AllowedFailure { get; set; }
 
     /// <summary>When set, every command execution is recorded and then throws this, as a module failing mid-run would.</summary>
     public Exception? ExecuteFailure { get; set; }
@@ -175,6 +190,11 @@ internal sealed class FakeCommandModule(FakeRunStore store)
         CancellationToken cancellationToken
     )
     {
+        if (AllowedFailure is { } failure)
+        {
+            throw failure;
+        }
+
         var answers = new List<DashboardCommandAvailability>();
 
         foreach (var target in request.Targets)
@@ -248,6 +268,11 @@ internal sealed class FakeCommandModule(FakeRunStore store)
         CancellationToken cancellationToken
     )
     {
+        lock (PreparedScopes)
+        {
+            PreparedScopes.Add(request);
+        }
+
         if (PrepareFailure is { } failure)
         {
             throw failure;

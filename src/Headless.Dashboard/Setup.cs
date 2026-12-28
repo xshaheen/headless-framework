@@ -122,6 +122,7 @@ public static class SetupDashboard
             DashboardServing.AddServingServices(services);
             services.TryAddSingleton<DashboardManifestProvider>();
             services.AddStartupValidator<ContributionOverrideValidator>();
+            services.AddStartupValidator<DashboardShellPolicyStartupValidator>();
             services.AddTransient<IStartupFilter>(_ => new DashboardStartupFilter(registration));
 
             return services;
@@ -313,5 +314,88 @@ internal sealed class DashboardStartupFilter(DashboardRegistration registration)
         var candidate = builder.ToString();
 
         return HeadlessDashboardOptionsValidator.IsValidBasePath(candidate) ? candidate : "/admin";
+    }
+}
+
+/// <summary>
+/// Fails host startup when a shell module configures a ViewPolicy, OperatePolicy, PayloadPolicy, or PeerPolicy that
+/// the host does not register.
+/// </summary>
+internal sealed class DashboardShellPolicyStartupValidator(
+    IOptionsMonitor<DashboardAuthenticationOptions> auth,
+    DashboardRegistration registration,
+    DashboardManifestProvider manifestProvider,
+    IServiceProvider services
+) : IHeadlessStartupValidator
+{
+    public async Task ValidateAsync(CancellationToken cancellationToken)
+    {
+        var policies = services.GetService<IAuthorizationPolicyProvider>();
+        if (policies is null)
+        {
+            return;
+        }
+
+        var config = auth.Get(SetupDashboard.AuthenticationName);
+
+        if (config.Mode == DashboardAuthenticationMode.Host)
+        {
+            foreach (var descriptor in registration.Modules)
+            {
+                var moduleOptions = descriptor.ResolveOptions(services);
+                await _EnsureModulePolicyAsync(policies, descriptor.Id, moduleOptions.ViewPolicy, "ViewPolicy")
+                    .ConfigureAwait(false);
+                await _EnsureModulePolicyAsync(policies, descriptor.Id, moduleOptions.OperatePolicy, "OperatePolicy")
+                    .ConfigureAwait(false);
+
+                if (moduleOptions is IDashboardPayloadPolicyOptions payload)
+                {
+                    await _EnsureModulePolicyAsync(policies, descriptor.Id, payload.PayloadPolicy, "PayloadPolicy")
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (config.Mode != DashboardAuthenticationMode.Anonymous)
+        {
+            foreach (var module in manifestProvider.Manifest.Modules)
+            {
+                if (module.IsRefused || module.Module is not IDashboardPeerAccess peer)
+                {
+                    continue;
+                }
+
+                if (
+                    string.IsNullOrEmpty(peer.PeerPolicy)
+                    || await policies.GetPolicyAsync(peer.PeerPolicy).ConfigureAwait(false) is null
+                )
+                {
+                    throw new InvalidOperationException(
+                        $"Dashboard module '{module.Id}' admits peer calls under the authorization policy "
+                            + $"'{peer.PeerPolicy}', which the host does not register."
+                    );
+                }
+            }
+        }
+    }
+
+    private static async Task _EnsureModulePolicyAsync(
+        IAuthorizationPolicyProvider policies,
+        string moduleId,
+        string? policyName,
+        string optionName
+    )
+    {
+        if (string.IsNullOrEmpty(policyName))
+        {
+            return;
+        }
+
+        if (await policies.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
+        {
+            throw new InvalidOperationException(
+                $"Dashboard module '{moduleId}' sets {optionName} to '{policyName}', which the host does not register."
+            );
+        }
     }
 }

@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using FluentValidation;
+using Headless.Validators;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -32,6 +32,9 @@ public sealed class DashboardHostAuthenticationOptions
 
     /// <summary>The default <see cref="SessionLifetime"/>: 8 hours.</summary>
     public static readonly TimeSpan DefaultSessionLifetime = TimeSpan.FromHours(8);
+
+    /// <summary>The maximum <see cref="SessionLifetime"/> and <see cref="SessionIdleTimeout"/>: 365 days.</summary>
+    public static readonly TimeSpan MaxSessionLifetime = TimeSpan.FromDays(365);
 
     /// <summary>
     /// Gets or sets the host authorization policy a user must pass to open the dashboard and read from it. When
@@ -76,10 +79,11 @@ public sealed class DashboardHostAuthenticationOptions
 
     /// <summary>
     /// Gets or sets the name of the dashboard's session cookie. When <see langword="null"/> or empty, the dashboard
-    /// shell's cookie is <c>__Host-headless-dashboard-</c> followed by the host's application name, reduced to
-    /// lower-case letters, digits, and <c>-</c>, and any other dashboard's is <c>__Host-</c> followed by its
-    /// authentication name in lower case. Set it when two applications on one host name share an application name, so
-    /// their sessions do not overwrite each other.
+    /// shell's cookie is <c>__Host-headless-dashboard-</c> followed by the host's application name, and any other
+    /// dashboard's is <c>__Host-</c> followed by its authentication name, lower-cased with every character outside
+    /// ASCII letters, digits, and <c>-</c> replaced by <c>-</c> and a short deterministic hash suffix appended whenever
+    /// any character was replaced. Set it when two applications on one host name share an application name, so their
+    /// sessions do not overwrite each other.
     /// </summary>
     /// <remarks>
     /// The cookie is always host-only and written with <c>Path=/</c>, <c>Secure</c>, <c>HttpOnly</c>, and
@@ -116,13 +120,17 @@ public sealed class DashboardHostAuthenticationOptions
 }
 
 /// <summary>Validates <see cref="DashboardHostAuthenticationOptions"/> when the dashboard runs in host mode.</summary>
-internal sealed partial class DashboardHostAuthenticationOptionsValidator
+internal sealed class DashboardHostAuthenticationOptionsValidator
     : AbstractValidator<DashboardHostAuthenticationOptions>
 {
     public DashboardHostAuthenticationOptionsValidator()
     {
-        RuleFor(x => x.SessionIdleTimeout).GreaterThan(TimeSpan.Zero);
-        RuleFor(x => x.SessionLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.SessionIdleTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(DashboardHostAuthenticationOptions.MaxSessionLifetime);
+        RuleFor(x => x.SessionLifetime)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(DashboardHostAuthenticationOptions.MaxSessionLifetime);
         RuleFor(x => x.SessionIdleTimeout)
             .LessThanOrEqualTo(x => x.SessionLifetime)
             .WithMessage("SessionIdleTimeout must not exceed SessionLifetime.");
@@ -137,7 +145,7 @@ internal sealed partial class DashboardHostAuthenticationOptionsValidator
             .WithMessage("RevalidationInterval must be positive.");
 
         RuleFor(x => x.SessionCookieName)
-            .Must(name => _CookieNameRegex.IsMatch(name!))
+            .Must(HttpTokenValidator.IsValid)
             .When(x => !string.IsNullOrEmpty(x.SessionCookieName))
             .WithMessage("SessionCookieName must be a cookie name token: letters, digits, and !#$%&'*+-.^_`|~.");
 
@@ -163,12 +171,4 @@ internal sealed partial class DashboardHostAuthenticationOptionsValidator
             && !url.Contains('#', StringComparison.Ordinal)
             && !url.Contains('\\', StringComparison.Ordinal);
     }
-
-    // RFC 6265 cookie names are RFC 7230 tokens; anything else is dropped or mangled by browsers.
-    [GeneratedRegex(
-        @"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+\z",
-        RegexOptions.None,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
-    private static partial Regex _CookieNameRegex { get; }
 }

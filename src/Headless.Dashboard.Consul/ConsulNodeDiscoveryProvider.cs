@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Runtime.ExceptionServices;
 using Consul;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
@@ -37,17 +38,69 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
     /// <inheritdoc />
     public void Dispose() => _consul.Dispose();
 
+    internal string ServiceId =>
+        string.IsNullOrWhiteSpace(_options.NodeId) ? _options.NodeName ?? string.Empty : _options.NodeId;
+
     private static ConsulClient _CreateClient(ConsulDiscoveryOptions options)
     {
         return new ConsulClient(config =>
         {
             config.WaitTime = TimeSpan.FromSeconds(5);
-            config.Address = new UriBuilder(
-                Uri.UriSchemeHttp,
-                options.DiscoveryServerHostName,
-                options.DiscoveryServerPort
-            ).Uri;
+            config.Address = BuildDiscoveryServerAddress(options);
         });
+    }
+
+    internal static Uri BuildDiscoveryServerAddress(ConsulDiscoveryOptions options)
+    {
+        var host = options.DiscoveryServerHostName;
+
+        if (
+            (
+                host.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || host.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            ) && Uri.TryCreate(host, UriKind.Absolute, out var uri)
+        )
+        {
+            var builder = new UriBuilder(uri);
+            if (!_HasExplicitPort(host))
+            {
+                builder.Port = options.DiscoveryServerPort;
+            }
+
+            return builder.Uri;
+        }
+
+        return new UriBuilder(Uri.UriSchemeHttp, host, options.DiscoveryServerPort).Uri;
+    }
+
+    private static bool _HasExplicitPort(string rawUri)
+    {
+        var schemeEnd = rawUri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        var authorityStart = schemeEnd + 3;
+        var authorityEnd = rawUri.IndexOfAny(['/', '?', '#'], authorityStart);
+        var authority =
+            authorityEnd < 0
+                ? rawUri.AsSpan(authorityStart)
+                : rawUri.AsSpan(authorityStart, authorityEnd - authorityStart);
+
+        var atIndex = authority.LastIndexOf('@');
+        if (atIndex >= 0)
+        {
+            authority = authority[(atIndex + 1)..];
+        }
+
+        if (authority.StartsWith("[", StringComparison.Ordinal))
+        {
+            var bracketEnd = authority.IndexOf(']');
+            return bracketEnd >= 0 && authority[(bracketEnd + 1)..].StartsWith(":", StringComparison.Ordinal);
+        }
+
+        return authority.Contains(':');
     }
 
     public async Task<DashboardNode?> GetNodeAsync(
@@ -87,6 +140,10 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         try
         {
             var services = await _consul.Catalog.Services(cancellationToken).ConfigureAwait(false);
+            if (services.Response is null)
+            {
+                return [];
+            }
 
             // The catalog listing already carries each service's tags, so a service without the messaging tag
             // is skipped here instead of costing one round trip that returns nothing. Consul's own tag filter
@@ -105,7 +162,9 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                 return [];
             }
 
-            var serviceNodes = new List<DashboardNode>[matchingServices.Count];
+            var serviceNodes = new List<DashboardNode>?[matchingServices.Count];
+            Exception? firstServiceFailure = null;
+            var succeededServices = 0;
 
             await Parallel
                 .ForEachAsync(
@@ -117,19 +176,43 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                     },
                     async (index, ct) =>
                     {
-                        var serviceInfo = await _consul
-                            .Catalog.Service(matchingServices[index], _MessagingTag, ct)
-                            .ConfigureAwait(false);
+                        try
+                        {
+                            var serviceInfo = await _consul
+                                .Catalog.Service(matchingServices[index], _MessagingTag, ct)
+                                .ConfigureAwait(false);
 
-                        serviceNodes[index] = [.. serviceInfo.Response.Select(_BuildNode)];
+                            serviceNodes[index] = serviceInfo.Response is null
+                                ? []
+                                : [.. serviceInfo.Response.Select(_BuildNode)];
+                            Interlocked.Increment(ref succeededServices);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            // Isolate individual service failures so one bad entry does not hide healthy peers.
+                            _logger.LogConsulGetNodeException(ex, ex.Message);
+                            LazyInitializer.EnsureInitialized(ref firstServiceFailure, () => ex);
+                        }
                     }
                 )
                 .ConfigureAwait(false);
 
+            if (succeededServices == 0 && firstServiceFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(firstServiceFailure).Throw();
+            }
+
             var nodes = new List<DashboardNode>();
             foreach (var batch in serviceNodes)
             {
-                nodes.AddRange(batch);
+                if (batch is not null)
+                {
+                    nodes.AddRange(batch);
+                }
             }
 
             return nodes;
@@ -141,7 +224,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         catch (Exception ex)
         {
             _logger.LogConsulGetNodesException(ex.Message, ex.InnerException?.Message);
-            return [];
+            throw;
         }
     }
 
@@ -169,7 +252,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                 .Agent.ServiceRegister(
                     new AgentServiceRegistration
                     {
-                        ID = _options.NodeId,
+                        ID = string.IsNullOrWhiteSpace(_options.NodeId) ? null : _options.NodeId,
                         Name = _options.NodeName,
                         Address = _options.CurrentNodeHostName,
                         Port = _options.CurrentNodePort,
@@ -191,7 +274,47 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         }
         catch (Exception e)
         {
-            _logger.LogConsulGetNodesException(e.Message, e.InnerException?.Message);
+            _logger.LogConsulNodeRegisterFailed(e);
+            throw;
+        }
+    }
+
+    internal async Task<bool> IsNodeRegisteredAsync(CancellationToken cancellationToken = default)
+    {
+        var serviceId = ServiceId;
+        if (string.IsNullOrWhiteSpace(serviceId))
+        {
+            return false;
+        }
+
+        var services = await _consul.Agent.Services(cancellationToken).ConfigureAwait(false);
+        return services.Response?.ContainsKey(serviceId) == true;
+    }
+
+    internal async Task DeregisterNodeAsync(CancellationToken cancellationToken = default)
+    {
+        var serviceId = ServiceId;
+        if (string.IsNullOrWhiteSpace(serviceId))
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _consul.Agent.ServiceDeregister(serviceId, cancellationToken).ConfigureAwait(false);
+
+            if (result.StatusCode == HttpStatusCode.OK)
+            {
+                _logger.LogConsulNodeDeregisterSuccess();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            _logger.LogConsulNodeDeregisterFailed(e);
         }
     }
 
@@ -265,4 +388,28 @@ internal static partial class ConsulNodeDiscoveryProviderLog
         Message = "Consul node registered successfully"
     )]
     internal static partial void LogConsulNodeRegisterSuccess(this ILogger logger);
+
+    [LoggerMessage(
+        EventId = 6,
+        EventName = "ConsulNodeRegisterFailed",
+        Level = LogLevel.Error,
+        Message = "Consul node registration failed"
+    )]
+    internal static partial void LogConsulNodeRegisterFailed(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 7,
+        EventName = "ConsulNodeDeregisterSuccess",
+        Level = LogLevel.Information,
+        Message = "Consul node deregistered successfully"
+    )]
+    internal static partial void LogConsulNodeDeregisterSuccess(this ILogger logger);
+
+    [LoggerMessage(
+        EventId = 8,
+        EventName = "ConsulNodeDeregisterFailed",
+        Level = LogLevel.Warning,
+        Message = "Consul node deregistration failed"
+    )]
+    internal static partial void LogConsulNodeDeregisterFailed(this ILogger logger, Exception exception);
 }

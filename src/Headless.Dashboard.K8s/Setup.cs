@@ -36,24 +36,11 @@ public static class SetupK8sDiscovery
 
                         // Bind the JSON-bindable properties explicitly rather than through ConfigurationBinder,
                         // which reads K8sClientConfig's getter and triggers ambient kubeconfig loading.
-                        var section = configuration.GetSection(K8sDiscoveryOptions.SectionPath);
-
-                        if (section[nameof(K8sDiscoveryOptions.Scheme)] is { } scheme)
-                        {
-                            options.Scheme = scheme;
-                        }
-
-                        if (section[nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)] is { } showOnly)
-                        {
-                            if (!bool.TryParse(showOnly, out var parsed))
-                            {
-                                throw new InvalidOperationException(
-                                    $"Configuration value '{showOnly}' at '{K8sDiscoveryOptions.SectionPath}:{nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)}' is not a valid boolean."
-                                );
-                            }
-
-                            options.ShowOnlyExplicitVisibleNodes = parsed;
-                        }
+                        _BindSection(
+                            options,
+                            configuration.GetSection(K8sDiscoveryOptions.SectionPath),
+                            K8sDiscoveryOptions.SectionPath
+                        );
                     }
                 )
                 .TrackConfigurationSection(K8sDiscoveryOptions.SectionPath);
@@ -93,6 +80,7 @@ public static class SetupK8sDiscovery
 
         /// <summary>
         /// Enables Kubernetes-based node discovery for the Headless dashboard bound from <paramref name="configuration"/>.
+        /// It does not read <see cref="K8sDiscoveryOptions.K8sClientConfig"/> from that section.
         /// </summary>
         /// <param name="configuration">The configuration section to bind.</param>
         /// <returns>The same builder for chaining.</returns>
@@ -101,9 +89,35 @@ public static class SetupK8sDiscovery
         {
             Argument.IsNotNull(configuration);
 
-            dashboard.Services.Configure<K8sDiscoveryOptions>(configuration);
+            var sectionPath = (configuration as IConfigurationSection)?.Path;
+            var pathPrefix = string.IsNullOrEmpty(sectionPath) ? K8sDiscoveryOptions.SectionPath : sectionPath;
+
+            dashboard
+                .Services.AddOptions<K8sDiscoveryOptions>()
+                .Configure(options => _BindSection(options, configuration, pathPrefix))
+                .TrackConfigurationSection(configuration);
 
             return _AddK8sDiscovery(dashboard);
+        }
+    }
+
+    private static void _BindSection(K8sDiscoveryOptions options, IConfiguration section, string sectionPath)
+    {
+        if (section[nameof(K8sDiscoveryOptions.Scheme)] is { } scheme)
+        {
+            options.Scheme = scheme;
+        }
+
+        if (section[nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)] is { } showOnly)
+        {
+            if (!bool.TryParse(showOnly, out var parsed))
+            {
+                throw new InvalidOperationException(
+                    $"Configuration value '{showOnly}' at '{sectionPath}:{nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)}' is not a valid boolean."
+                );
+            }
+
+            options.ShowOnlyExplicitVisibleNodes = parsed;
         }
     }
 

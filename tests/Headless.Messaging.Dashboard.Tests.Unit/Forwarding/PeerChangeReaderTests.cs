@@ -12,7 +12,9 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Module;
 
 namespace Tests.Forwarding;
@@ -512,6 +514,161 @@ public sealed class PeerChangeReaderTests : TestBase
         callsBefore.Should().Be(0);
         reader.IsRelaying("node-b").Should().BeTrue();
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_not_publish_stale_or_reset_from_a_superseded_watch_after_unwatch_and_rewatch()
+    {
+        // given: watch 1 starts healthy; on the next discovery refresh, watch 1 is unwatched and replaced by watch 2
+        // while watch 1's discovery read is still in flight, and watch 1's read then returns an empty peer list.
+        var clock = new TimerDisposalFakeTimeProvider(new DateTimeOffset(2026, 11, 8, 12, 0, 0, TimeSpan.Zero));
+        var discovery = new SwitchingDiscovery(ForwardingHost.Entry("node-b", "https://node-b"));
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            new StaticDiscovery(),
+            clock,
+            _log,
+            AbortToken
+        );
+        _network.Add("node-b", nodeB);
+        await using var nodeA = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            new StaticDiscovery(),
+            clock,
+            _log,
+            AbortToken,
+            configure: services => services.Replace(ServiceDescriptor.Singleton<INodeDiscoveryProvider>(discovery))
+        );
+        using var reader = _Reader(nodeA);
+
+        var started1 = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Watch("node-b");
+        await started1.WaitAsync(_WaitTimeout, AbortToken);
+
+        // Capture watch 1's poll loop PeriodicTimer (the most recent PollInterval timer created before /start).
+        var watch1LoopDisposed = clock.WhenLastTimerDisposed(PeerChangeReader.PollInterval);
+
+        var watch1RefreshEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWatch1Refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var intercepted = 0;
+
+        discovery.OnRead = async _ =>
+        {
+            if (Interlocked.Exchange(ref intercepted, 1) == 0)
+            {
+                watch1RefreshEntered.TrySetResult();
+                await releaseWatch1Refresh.Task.WaitAsync(_WaitTimeout, AbortToken);
+                // Return empty for watch 1 (ignoring its cancellation) after Unwatch + replacement Watch ran.
+                return [];
+            }
+
+            return [ForwardingHost.Entry("node-b", "https://node-b")];
+        };
+
+        // Advance past DiscoveryLifetime so watch 1 triggers a discovery refresh on the next poll tick.
+        clock.Advance(PeerDirectory.DiscoveryLifetime);
+        await watch1RefreshEntered.Task.WaitAsync(_WaitTimeout, AbortToken);
+
+        // when: watch 1 is unwatched and replaced by watch 2 while watch 1's read is still in flight
+        var started2 = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        reader.Unwatch("node-b");
+        reader.Watch("node-b");
+        releaseWatch1Refresh.TrySetResult();
+
+        // Wait until watch 1's _RunAsync loop has finished its post-read handling and disposed its PeriodicTimer.
+        await watch1LoopDisposed.WaitAsync(_WaitTimeout, AbortToken);
+
+        // Ensure watch 2 starts relaying (stepping the clock if watch 2 saw the empty snapshot written by watch 1).
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        timeout.CancelAfter(_WaitTimeout);
+        while (!started2.IsCompleted && !timeout.IsCancellationRequested)
+        {
+            if (_network.InFlight == 0)
+            {
+                clock.Advance(PeerChangeReader.PollInterval);
+            }
+
+            await Task.Run(static () => { }, AbortToken);
+        }
+
+        started2.IsCompleted.Should().BeTrue("the replacement watch should start relaying node-b");
+
+        // then: the superseded watch 1 must never publish stale or reset while watch 2 relays normally
+        reader.IsRelaying("node-b").Should().BeTrue();
+        _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+        _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
+    }
+
+    // create-timer: tracks ITimer disposal so tests wait for a stopped watch's PeriodicTimer to exit cleanly.
+    private sealed class TimerDisposalFakeTimeProvider(DateTimeOffset startDateTime) : FakeTimeProvider(startDateTime)
+    {
+        private readonly Lock _lock = new();
+        private readonly Dictionary<TimeSpan, TrackedTimer> _lastByPeriod = [];
+
+        public Task WhenLastTimerDisposed(TimeSpan period)
+        {
+            lock (_lock)
+            {
+                return _lastByPeriod.TryGetValue(period, out var timer)
+                    ? timer.Disposed
+                    : throw new InvalidOperationException($"No timer was created with period {period}.");
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var tracked = new TrackedTimer(base.CreateTimer(callback, state, dueTime, period));
+            lock (_lock)
+            {
+                _lastByPeriod[period] = tracked;
+            }
+
+            return tracked;
+        }
+
+        private sealed class TrackedTimer(ITimer inner) : ITimer
+        {
+            private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task Disposed => _disposed.Task;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                inner.Dispose();
+                _disposed.TrySetResult();
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                await inner.DisposeAsync().ConfigureAwait(false);
+                _disposed.TrySetResult();
+            }
+        }
+    }
+
+    private sealed class SwitchingDiscovery(params DashboardNode[] initial) : INodeDiscoveryProvider
+    {
+        public Func<CancellationToken, Task<IList<DashboardNode>>>? OnRead { get; set; }
+
+        public Task<IList<DashboardNode>> GetNodesAsync(
+            string? ns = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return OnRead is { } onRead
+                ? onRead(cancellationToken)
+                : Task.FromResult<IList<DashboardNode>>([.. initial]);
+        }
+
+        public Task<DashboardNode?> GetNodeAsync(
+            string nodeName,
+            string? ns = null,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult<DashboardNode?>(null);
     }
 
     private PeerChangeReader _Reader(WebApplication node) =>

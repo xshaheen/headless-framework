@@ -202,7 +202,7 @@ A module's `IDashboardCommandSource.Commands` declares its commands once, at sta
 | Member | Default | Effect |
 | --- | --- | --- |
 | `Permission` | `Operate` | `Operate` needs the module's operate policy; `View` needs only its view policy. |
-| `Capability` | none | A named capability such as `jobs.delete`. When the host registers an authorization policy with that name, the command needs that policy instead of the operate policy. |
+| `Capability` | none | A named capability such as `jobs.delete`. When the host explicitly registers an authorization policy with that name in `AuthorizationOptions`, the command needs that policy instead of the operate policy; unmapped capabilities fall back to the operate policy even when a dynamic `IAuthorizationPolicyProvider` synthesizes policies for unknown names. |
 | `Confirmation` | `None` | `Confirm` (a dialog) or `Typed` (type the row count). A confirmed command over more than 100 rows is always `Typed`. |
 | `InverseCommandId` | none | The command that undoes this one. A command with an inverse runs without confirmation, and the shell offers Undo. |
 | `RequiresReason` | `false` | The operator must give a reason, at most 1,000 characters. An Operation always needs one. |

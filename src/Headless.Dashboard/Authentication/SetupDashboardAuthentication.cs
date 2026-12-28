@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Hosting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -389,6 +390,77 @@ public static class SetupDashboardAuthentication
             name
         ));
 
+        if (
+            !services.Any(descriptor =>
+                descriptor.ServiceType == typeof(HostPolicyValidatorMarker)
+                && descriptor.IsKeyedService
+                && string.Equals(descriptor.ServiceKey as string, name, StringComparison.Ordinal)
+            )
+        )
+        {
+            services.AddKeyedSingleton<HostPolicyValidatorMarker>(name);
+            services.AddStartupValidator(provider => new DashboardHostPolicyStartupValidator(name, provider));
+        }
+
         return services;
+    }
+
+    private sealed class HostPolicyValidatorMarker;
+
+    private sealed class DashboardHostPolicyStartupValidator(string authenticationName, IServiceProvider services)
+        : IHeadlessStartupValidator
+    {
+        public async Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            var config = services
+                .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+                .Get(authenticationName);
+
+            if (config.Mode != DashboardAuthenticationMode.Host)
+            {
+                return;
+            }
+
+            var policies = services.GetService<IAuthorizationPolicyProvider>();
+            if (policies is not null)
+            {
+                await _EnsurePolicyExistsAsync(policies, config.Host.ViewPolicy, "Host.ViewPolicy")
+                    .ConfigureAwait(false);
+                await _EnsurePolicyExistsAsync(policies, config.Host.OperatePolicy, "Host.OperatePolicy")
+                    .ConfigureAwait(false);
+            }
+
+            if (
+                !string.IsNullOrEmpty(config.Host.ChallengeScheme)
+                && services.GetService<IAuthenticationSchemeProvider>() is { } schemes
+                && await schemes.GetSchemeAsync(config.Host.ChallengeScheme).ConfigureAwait(false) is null
+            )
+            {
+                throw new InvalidOperationException(
+                    $"Dashboard authentication '{authenticationName}' sets Host.ChallengeScheme to "
+                        + $"'{config.Host.ChallengeScheme}', which the host does not register."
+                );
+            }
+        }
+
+        private async Task _EnsurePolicyExistsAsync(
+            IAuthorizationPolicyProvider policies,
+            string? policyName,
+            string optionName
+        )
+        {
+            if (string.IsNullOrEmpty(policyName))
+            {
+                return;
+            }
+
+            if (await policies.GetPolicyAsync(policyName).ConfigureAwait(false) is null)
+            {
+                throw new InvalidOperationException(
+                    $"Dashboard authentication '{authenticationName}' sets {optionName} to '{policyName}', "
+                        + "which the host does not register."
+                );
+            }
+        }
     }
 }

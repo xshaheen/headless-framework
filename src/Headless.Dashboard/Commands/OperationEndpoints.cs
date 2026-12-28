@@ -127,7 +127,17 @@ internal static class OperationEndpoints
             return CommandEndpoints.Invalid(ScopeTooLarge());
         }
 
-        var token = NewToken(context, module.Id, command, filter, scope, CommandEndpoints.Reason(body), arguments);
+        var owner = await CommandAuthorization.GetOperationOwnerAsync(context).ConfigureAwait(false);
+        var token = NewToken(
+            context,
+            module.Id,
+            command,
+            filter,
+            scope,
+            CommandEndpoints.Reason(body),
+            arguments,
+            owner
+        );
         var now = token.FrozenAt;
         var protector = context.RequestServices.GetRequiredService<OperationScopeTokenProtector>();
         var signed = protector.Protect(token);
@@ -208,8 +218,14 @@ internal static class OperationEndpoints
         }
 
         var actor = CommandAuthorization.GetActor(context.User);
+        var owner = await CommandAuthorization.GetOperationOwnerAsync(context).ConfigureAwait(false);
 
-        if (!string.Equals(token.Actor, actor, StringComparison.Ordinal))
+        if (
+            !string.Equals(token.Actor, actor, StringComparison.Ordinal)
+            || token.Owner is null
+            || owner is null
+            || !string.Equals(token.Owner, owner, StringComparison.Ordinal)
+        )
         {
             return TypedResults.Problem(
                 detail: "This Operation was confirmed by another operator. Confirm it again to run it yourself.",
@@ -384,7 +400,8 @@ internal static class OperationEndpoints
         JsonElement filter,
         DashboardOperationScope scope,
         string? reason = null,
-        IReadOnlyDictionary<string, JsonElement>? arguments = null
+        IReadOnlyDictionary<string, JsonElement>? arguments = null,
+        string? owner = null
     )
     {
         var now = CommandEndpoints.Now(context);
@@ -399,6 +416,7 @@ internal static class OperationEndpoints
             HighWaterMark = scope.HighWaterMark,
             Count = scope.Count,
             Actor = CommandAuthorization.GetActor(context.User),
+            Owner = owner ?? CommandAuthorization.GetPrincipalOwner(context.User),
             Reason = reason,
             Arguments = arguments is not { Count: > 0 }
                 ? null
