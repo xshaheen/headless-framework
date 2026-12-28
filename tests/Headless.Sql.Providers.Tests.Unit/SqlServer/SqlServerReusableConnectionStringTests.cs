@@ -15,6 +15,12 @@ public sealed class SqlServerReusableConnectionStringTests : TestBase
     [InlineData("Server=localhost;Database=app;Integrated Security=True")]
     [InlineData("Server=localhost;Database=app;Authentication=Active Directory Default")]
     [InlineData("Server=localhost;Database=app;User ID=client;Authentication=Active Directory Managed Identity")]
+    [InlineData(
+        "Server=localhost;Database=app;User ID=user@contoso.com;Password=secret;Authentication=Active Directory Password"
+    )]
+    [InlineData(
+        "Server=localhost;Database=app;User ID=client-id;Password=secret;Authentication=Active Directory Service Principal"
+    )]
     [InlineData("")]
     public void should_return_the_connection_string_when_it_carries_the_authentication(string connectionString)
     {
@@ -77,11 +83,15 @@ public sealed class SqlServerReusableConnectionStringTests : TestBase
         act.Should().Throw<InvalidOperationException>().WithMessage("*SqlCredential*");
     }
 
-    [Fact]
-    public void should_throw_when_the_connection_string_names_a_login_without_a_password()
+    [Theory]
+    [InlineData("Server=localhost;Database=app;User ID=sa")]
+    [InlineData("Server=localhost;Database=app;User ID=sa;Authentication=SqlPassword")]
+    [InlineData("Server=localhost;Database=app;User ID=user@contoso.com;Authentication=Active Directory Password")]
+    [InlineData("Server=localhost;Database=app;User ID=client-id;Authentication=Active Directory Service Principal")]
+    public void should_throw_when_the_connection_string_names_a_login_without_a_password(string connectionString)
     {
         // given: the shape SqlClient leaves on an opened connection unless Persist Security Info is set
-        using var connection = new SqlConnection("Server=localhost;Database=app;User ID=sa");
+        using var connection = new SqlConnection(connectionString);
 
         // when
         var act = () => connection.GetReusableConnectionString();

@@ -262,6 +262,37 @@ public sealed class ArabicSearchModelTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_reject_blank_optional_schema_and_source_column_for_arabic_search_helpers(string blank)
+    {
+        var migration = new MigrationBuilder("Npgsql.EntityFrameworkCore.PostgreSQL");
+        var blankMigrationSchema = () =>
+            migration.SetArabicSearchKeyExpression(
+                "people",
+                "name_search",
+                "name",
+                ArabicSearchVersion.V1,
+                schema: blank
+            );
+
+        blankMigrationSchema.Should().Throw<ArgumentException>().WithParameterName("schema");
+
+        using var context = new SearchDbContext(
+            (model, entity) =>
+            {
+                model.HasHeadlessArabicSearch(ArabicSearchVersion.V1);
+                var blankSourceColumn = () =>
+                    entity.HasArabicSearchKey(p => p.Name, p => p.NameSearch, sourceColumn: blank);
+
+                blankSourceColumn.Should().Throw<ArgumentException>();
+            }
+        );
+
+        _ = context.Model;
+    }
+
     private static IModel _DesignModel(DbContext context) => context.GetService<IDesignTimeModel>().Model;
 
     private sealed class SearchDbContext(

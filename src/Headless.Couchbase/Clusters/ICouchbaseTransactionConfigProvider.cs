@@ -49,7 +49,7 @@ public sealed class CouchbaseTransactionConfigProvider : ICouchbaseTransactionCo
 
 /// <summary>
 /// An <see cref="ICouchbaseTransactionConfigProvider"/> that builds environment-aware defaults:
-/// shorter expiration in development, majority durability, and cleanup enabled.
+/// longer expiration in development (500 s vs 100 s), majority durability, and cleanup enabled.
 /// </summary>
 public sealed class DefaultCouchbaseTransactionConfigProvider(IHostEnvironment environment)
     : ICouchbaseTransactionConfigProvider

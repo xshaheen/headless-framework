@@ -179,6 +179,41 @@ public sealed class PostgreSqlArabicSearchSchemaTests : TestBase
         blankColumn.Should().Throw<ArgumentException>().WithParameterName("column");
     }
 
+    [Fact]
+    public void should_check_argument_types_in_generated_function_ddl()
+    {
+        var rules = new SearchRuleSetBuilder().Output('a', 'z').Build();
+
+        var sql = Headless.Search.PostgreSql.PostgreSqlSearchFunction.CreateSql("headless", "latin_norm_v1", rules);
+
+        sql.Should().Contain("p.proargtypes = ARRAY['pg_catalog.text'::regtype]::oidvector");
+    }
+
+    [Theory]
+    [InlineData("a_very_long_postgresql_search_function_name_that_exceeds_63_bytes_limit")]
+    [InlineData("invalid-name")]
+    [InlineData("1starts_with_digit")]
+    public void should_reject_invalid_or_overlong_identifiers_in_create_sql_and_add_search_function(string invalidName)
+    {
+        var rules = new SearchRuleSetBuilder().Output('a', 'z').Build();
+
+        var invalidFn = () =>
+            Headless.Search.PostgreSql.PostgreSqlSearchFunction.CreateSql("headless", invalidName, rules);
+        var invalidSchema = () =>
+            Headless.Search.PostgreSql.PostgreSqlSearchFunction.CreateSql(invalidName, "latin_norm_v1", rules);
+        var invalidSetup = () =>
+        {
+            var services = new ServiceCollection();
+            services.AddHeadlessSearch(setup =>
+                setup.UsePostgreSql(_ConnectionString).AddSearchFunction("LatinSearch", "1", invalidName, rules)
+            );
+        };
+
+        invalidFn.Should().Throw<ArgumentException>().WithParameterName("functionName");
+        invalidSchema.Should().Throw<ArgumentException>().WithParameterName("schema");
+        invalidSetup.Should().Throw<ArgumentException>().WithParameterName("functionName");
+    }
+
     private static ServiceProvider _Provider(Action<Headless.Search.PostgreSql.PostgreSqlSearchOptions> configure)
     {
         var services = new ServiceCollection();

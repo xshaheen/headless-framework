@@ -50,6 +50,11 @@ public static class HeadlessArabicSearchMigrationBuilderExtensions
         Argument.IsNotNullOrWhiteSpace(sourceColumn);
         Argument.IsNotNullOrWhiteSpace(functionSchema);
 
+        if (schema is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(schema);
+        }
+
         var dialect = PostgreSqlDialect.Instance;
         var qualifiedTable = schema is null ? dialect.Quote(table) : dialect.Qualify(schema, table);
         var expression = PostgreSqlArabicSearchFunction.Call(functionSchema, version, sourceColumn);

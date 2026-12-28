@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Hosting.Schema;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Data.Sqlite;
 
 namespace Headless.Sql.Sqlite;
@@ -109,7 +110,7 @@ public sealed class SqliteSchemaDialect : ISchemaDialect
             return dataSource;
         }
 
-        return Path.GetFullPath(dataSource);
+        return SqliteFileIdentity.NormalizeDataSource(dataSource);
     }
 
     /// <inheritdoc />

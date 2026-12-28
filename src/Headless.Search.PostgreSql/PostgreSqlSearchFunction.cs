@@ -67,17 +67,44 @@ public static class PostgreSqlSearchFunction
     /// Never uses <c>CREATE OR REPLACE</c>: stored generated columns and indexes depend on the function, and replacing
     /// its body would leave stored keys stale with no error. Ship rule changes under a new function name.
     /// </remarks>
-    /// <exception cref="ArgumentException"><paramref name="schema" /> or <paramref name="functionName" /> is blank.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="schema" /> or <paramref name="functionName" /> is not a valid PostgreSQL identifier (at most 63
+    /// ASCII identifier characters).
+    /// </exception>
     /// <exception cref="ArgumentNullException"><paramref name="rules" /> is <see langword="null" />.</exception>
     public static string CreateSql(string schema, string functionName, SearchRuleSet rules)
     {
         return CreateSql(schema, functionName, rules, quoteFunctionName: true);
     }
 
-    internal static string CreateSql(string schema, string functionName, SearchRuleSet rules, bool quoteFunctionName)
+    internal static void ValidateIdentifier(string identifier, string paramName)
     {
-        Argument.IsNotNullOrWhiteSpace(schema);
-        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsNotNullOrWhiteSpace(identifier, paramName);
+
+        if (
+            identifier.Length > StorageIdentifier.PostgreSql.IdentifierMaxLength
+            || !StorageIdentifier.PostgreSql.IdentifierPattern.IsMatch(identifier)
+        )
+        {
+            throw new ArgumentException(
+                $"'{identifier}' is not a valid PostgreSQL identifier (must start with an ASCII letter or underscore, "
+                    + $"contain only ASCII letters, digits, or underscores, and be at most "
+                    + $"{StorageIdentifier.PostgreSql.IdentifierMaxLength} characters).",
+                paramName
+            );
+        }
+    }
+
+    internal static string CreateSql(
+        string schema,
+        string functionName,
+        SearchRuleSet rules,
+        bool quoteFunctionName,
+        bool checkArgTypes = true
+    )
+    {
+        ValidateIdentifier(schema, nameof(schema));
+        ValidateIdentifier(functionName, nameof(functionName));
         Argument.IsNotNull(rules);
 
         // translate() deletes each source character that has no counterpart in the target string, so the deletions
@@ -101,6 +128,7 @@ public static class PostgreSqlSearchFunction
         var qualifiedName = quoteFunctionName
             ? PostgreSqlDialect.Instance.Qualify(schema, functionName)
             : $"{PostgreSqlDialect.Instance.Quote(schema)}.{functionName}";
+        var argTypesClause = checkArgTypes ? " AND p.proargtypes = ARRAY['pg_catalog.text'::regtype]::oidvector" : "";
 
         return $"""
             DO ${tag}$
@@ -113,7 +141,7 @@ public static class PostgreSqlSearchFunction
                 "'",
                 "''",
                 StringComparison.Ordinal
-            )}' AND p.proname = '{functionName.Replace("'", "''", StringComparison.Ordinal)}'
+            )}' AND p.proname = '{functionName.Replace("'", "''", StringComparison.Ordinal)}'{argTypesClause}
                 ) THEN
                     CREATE FUNCTION {qualifiedName}(value text) RETURNS text
                         LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE

@@ -290,7 +290,41 @@ public sealed class PostgreSqlSearchTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*zero trigrams*LC_CTYPE*");
     }
 
-    private sealed class FakeDbConnection(ConnectionState initialState, IReadOnlyList<object?[]> rows) : DbConnection
+    [Fact]
+    public async Task should_preserve_original_missing_object_exception_when_diagnostic_query_hits_aborted_transaction()
+    {
+        var missingFunction = new PostgresException(
+            "function headless.ar_norm_v1(text) does not exist",
+            "ERROR",
+            "ERROR",
+            "42883"
+        );
+        var abortedTransaction = new PostgresException(
+            "current transaction is aborted, commands ignored until end of transaction block",
+            "ERROR",
+            "ERROR",
+            "25P02"
+        );
+        var calls = 0;
+
+        await using var connection = new FakeDbConnection(ConnectionState.Open, [], onExecute: _ =>
+        {
+            calls++;
+            throw calls == 1 ? missingFunction : abortedTransaction;
+        });
+
+        var act = async () =>
+            await PostgreSqlSearch.EnsureReadyAsync(connection, o => o.RequireArabicSearch(), AbortToken);
+
+        var thrown = await act.Should().ThrowAsync<InvalidOperationException>();
+        thrown.Which.InnerException.Should().BeSameAs(missingFunction);
+    }
+
+    private sealed class FakeDbConnection(
+        ConnectionState initialState,
+        IReadOnlyList<object?[]> rows,
+        Action<string>? onExecute = null
+    ) : DbConnection
     {
         private ConnectionState _state = initialState;
 
@@ -331,9 +365,13 @@ public sealed class PostgreSqlSearchTests : TestBase
         protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
             throw new NotSupportedException();
 
-        protected override DbCommand CreateDbCommand() => new FakeDbCommand(this, rows);
+        protected override DbCommand CreateDbCommand() => new FakeDbCommand(this, rows, onExecute);
 
-        private sealed class FakeDbCommand(FakeDbConnection connection, IReadOnlyList<object?[]> rows) : DbCommand
+        private sealed class FakeDbCommand(
+            FakeDbConnection connection,
+            IReadOnlyList<object?[]> rows,
+            Action<string>? onExecute
+        ) : DbCommand
         {
             private readonly FakeParameterCollection _parameters = new();
 
@@ -370,6 +408,7 @@ public sealed class PostgreSqlSearchTests : TestBase
                 connection.LastParameters = _parameters
                     .Cast<DbParameter>()
                     .ToDictionary(static p => p.ParameterName, static p => p.Value, StringComparer.Ordinal);
+                onExecute?.Invoke(CommandText);
 
                 return new FakeDbDataReader(rows);
             }

@@ -409,6 +409,110 @@ public abstract class SqlDialectConformanceTests : TestBase
     }
 
     [Fact]
+    public virtual async Task should_execute_insert_if_absent_and_fenced_transition_with_empty_returning()
+    {
+        var table = await _CreateTableAsync();
+        await using var connection = await _OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        await using (var insert = connection.CreateCommand())
+        {
+            insert.Transaction = transaction;
+            insert.CommandText = Dialect.Render(
+                new SqlInsertIfAbsent(table, [new SqlKeyColumn(_Column("Key"), "k")], [_Column("Value")], ["@v"], [])
+            );
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), "empty-ret");
+            Dialect.AddParameter(insert, "v", SqlColumnType.Int64, 1L);
+            Convert
+                .ToBoolean(await insert.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture)
+                .Should()
+                .BeTrue();
+        }
+
+        await using (var transition = connection.CreateCommand())
+        {
+            transition.Transaction = transaction;
+            transition.CommandText = Dialect.Render(
+                new SqlFencedTransition(
+                    table,
+                    [new SqlKeyColumn(_Column("Key"), "k")],
+                    $"{_Column("Value")} = 1",
+                    $"{_Column("Value")} = 2",
+                    []
+                )
+            );
+            Dialect.AddParameter(transition, "k", SqlColumnType.KeyText(64), "empty-ret");
+            Convert
+                .ToBoolean(await transition.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture)
+                .Should()
+                .BeTrue();
+        }
+
+        await transaction.CommitAsync(AbortToken);
+        (await _ReadValueAsync(table, "empty-ret")).Should().Be(2);
+    }
+
+    [Fact]
+    public virtual async Task should_retry_transaction_lock_deadlock_victims_in_autonomous_transactions()
+    {
+        if (SerializesWriteTransactions)
+        {
+            return;
+        }
+
+        var lockA = $"conformance.dl.a.{Guid.NewGuid():N}";
+        var lockB = $"conformance.dl.b.{Guid.NewGuid():N}";
+        var rendezvous = new AsyncCountdownEvent(2);
+        var deadlocks = 0;
+
+        async Task<int> runAsync(string firstLock, string secondLock)
+        {
+            var attempts = 0;
+
+            return await SqlAutonomousTransaction.RunAsync(
+                "conformance.lock_deadlock",
+                () => Dialect.CreateConnection(ConnectionString),
+                async (connection, transaction, ct) =>
+                {
+                    attempts++;
+
+                    try
+                    {
+                        await _TakeTransactionLockAsync(connection, transaction, firstLock);
+
+                        if (attempts == 1)
+                        {
+                            rendezvous.Signal();
+                            await rendezvous.WaitAsync(ct).WaitAsync(_RendezvousTimeout, ct);
+                        }
+
+                        await _TakeTransactionLockAsync(connection, transaction, secondLock);
+                    }
+                    catch (Exception fault) when (Dialect.Classify(fault) == SqlErrorKind.Deadlock)
+                    {
+                        Interlocked.Increment(ref deadlocks);
+
+                        throw;
+                    }
+
+                    return attempts;
+                },
+                TimeProvider.System,
+                AbortToken
+            );
+        }
+
+        var committedOnAttempt = await Task.WhenAll(
+            Task.Run(() => runAsync(lockA, lockB), AbortToken),
+            Task.Run(() => runAsync(lockB, lockA), AbortToken)
+        );
+
+        Volatile.Read(ref deadlocks).Should().BeGreaterThanOrEqualTo(1);
+        committedOnAttempt.Should().Contain(1);
+        committedOnAttempt.Should().Contain(a => a >= 2);
+    }
+
+    [Fact]
     public virtual async Task should_hold_every_name_one_transaction_lock_statement_takes()
     {
         var resources = Enumerable.Range(0, 3).Select(_ => $"conformance.{Guid.NewGuid():N}").ToArray();

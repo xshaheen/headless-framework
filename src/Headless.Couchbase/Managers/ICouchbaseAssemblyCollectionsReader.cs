@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Couchbase.Linq;
+using Headless.Checks;
 using Headless.Couchbase.Context;
 
 namespace Headless.Couchbase.Managers;
@@ -41,6 +42,8 @@ public sealed class CouchbaseAssemblyCollectionsReader : ICouchbaseAssemblyColle
     /// <inheritdoc/>
     public IEnumerable<ScopeCollection> ReadCollections(string assemblyPrefix)
     {
+        Argument.IsNotNull(assemblyPrefix);
+
         var assemblies = _GetAssemblies(assemblyPrefix);
 
         return ReadCollections(assemblies);
@@ -49,10 +52,14 @@ public sealed class CouchbaseAssemblyCollectionsReader : ICouchbaseAssemblyColle
     /// <inheritdoc/>
     public IEnumerable<ScopeCollection> ReadCollections(IEnumerable<Assembly> assemblies)
     {
-        var bucketContextType = typeof(CouchbaseBucketContext);
-        var modulesTypes = assemblies.SelectMany(assembly => assembly.GetTypes());
+        Argument.IsNotNull(assemblies);
 
-        var contextTypes = modulesTypes.Where(type => type.IsClass && type.IsSubclassOf(bucketContextType));
+        var bucketContextType = typeof(CouchbaseBucketContext);
+        var modulesTypes = assemblies.SelectMany(_GetLoadableTypes);
+
+        var contextTypes = modulesTypes.Where(type =>
+            type.IsClass && !type.IsAbstract && !type.IsGenericTypeDefinition && type.IsSubclassOf(bucketContextType)
+        );
 
         return _ReadCollections(contextTypes);
     }
@@ -60,6 +67,8 @@ public sealed class CouchbaseAssemblyCollectionsReader : ICouchbaseAssemblyColle
     /// <inheritdoc/>
     public IEnumerable<ScopeCollection> ReadCollections(List<CouchbaseBucketContext> contexts)
     {
+        Argument.IsNotNull(contexts);
+
         var contextTypes = contexts.Select(context => context.GetType());
 
         return _ReadCollections(contextTypes);
@@ -67,16 +76,30 @@ public sealed class CouchbaseAssemblyCollectionsReader : ICouchbaseAssemblyColle
 
     #region Helpers
 
+    private static IEnumerable<Type> _GetLoadableTypes(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException e)
+        {
+            return e.Types.Where(static type => type is not null)!;
+        }
+    }
+
     private static IEnumerable<ScopeCollection> _ReadCollections(IEnumerable<Type> contextTypes)
     {
         var collectionAttributeType = typeof(CouchbaseCollectionAttribute);
         var documentSetType = typeof(IDocumentSet<>);
+        var seen = new HashSet<ScopeCollection>();
 
         var couchbaseTypes = contextTypes.SelectMany(contextType =>
             contextType
-                .GetProperties()
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(property =>
-                    property.PropertyType.IsGenericType
+                    property.CanWrite
+                    && property.PropertyType.IsGenericType
                     && property.PropertyType.GetGenericTypeDefinition() == documentSetType
                     && Attribute.IsDefined(property, collectionAttributeType)
                 )
@@ -89,7 +112,11 @@ public sealed class CouchbaseAssemblyCollectionsReader : ICouchbaseAssemblyColle
                 is CouchbaseCollectionAttribute documentAttribute
             )
             {
-                yield return new(documentAttribute.Scope, documentAttribute.Collection);
+                var pair = new ScopeCollection(documentAttribute.Scope, documentAttribute.Collection);
+                if (seen.Add(pair))
+                {
+                    yield return pair;
+                }
             }
         }
     }

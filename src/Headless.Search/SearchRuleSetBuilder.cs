@@ -23,8 +23,8 @@ public sealed class SearchRuleSetBuilder
     /// <param name="character">The character to allow in normalized search keys.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException">
-    /// <paramref name="character" /> is a control character or space, or is already assigned as a mapping, expansion, or
-    /// deletion source.
+    /// <paramref name="character" /> is a control character, space, UTF-16 surrogate, or SQL <c>LIKE</c> metacharacter
+    /// (<c>%</c>, <c>_</c>, <c>\</c>), or is already assigned as a mapping, expansion, or deletion source.
     /// </exception>
     public SearchRuleSetBuilder Output(char character)
     {
@@ -62,6 +62,7 @@ public sealed class SearchRuleSetBuilder
     /// </exception>
     public SearchRuleSetBuilder Map(char source, char target)
     {
+        _ValidateSourceChar(source, nameof(source));
         _EnsureInOutput(target, nameof(target));
         _EnsureUnassigned(source);
         _mappings.Add(source, target);
@@ -151,6 +152,7 @@ public sealed class SearchRuleSetBuilder
     /// <exception cref="ArgumentException"><paramref name="character" /> is already assigned.</exception>
     public SearchRuleSetBuilder Delete(char character)
     {
+        _ValidateSourceChar(character, nameof(character));
         _EnsureUnassigned(character);
         _deletions.Add(character);
 
@@ -190,23 +192,64 @@ public sealed class SearchRuleSetBuilder
 
     private static void _ValidateOutputChar(char character)
     {
-        if (character <= ' ')
+        if (char.IsControl(character) || character == ' ')
         {
             throw new ArgumentException(
                 $"Output alphabet character U+{(int)character:X4} cannot be a control character or space.",
                 nameof(character)
             );
         }
+
+        if (char.IsSurrogate(character))
+        {
+            throw new ArgumentException(
+                $"Output alphabet character U+{(int)character:X4} cannot be a UTF-16 surrogate.",
+                nameof(character)
+            );
+        }
+
+        if (character is '%' or '_' or '\\')
+        {
+            throw new ArgumentException(
+                $"Output alphabet character '{character}' cannot be a SQL LIKE metacharacter ('%', '_', or '\\').",
+                nameof(character)
+            );
+        }
+    }
+
+    private static void _ValidateSourceChar(char character, string paramName)
+    {
+        if (character == '\0')
+        {
+            throw new ArgumentException("Rule character cannot be U+0000 (NUL).", paramName);
+        }
+
+        if (char.IsSurrogate(character))
+        {
+            throw new ArgumentException(
+                $"Rule character U+{(int)character:X4} cannot be a UTF-16 surrogate.",
+                paramName
+            );
+        }
     }
 
     private static void _ValidateCodePoint(int codePoint, string paramName)
     {
-        if (codePoint is < char.MinValue or > char.MaxValue)
+        if (codePoint is <= char.MinValue or > char.MaxValue)
         {
             throw new ArgumentOutOfRangeException(
                 paramName,
                 codePoint,
-                "Code point must be within the UTF-16 BMP (U+0000..U+FFFF)."
+                "Code point must be a non-NUL UTF-16 BMP scalar value (U+0001..U+FFFF, excluding surrogates)."
+            );
+        }
+
+        if (codePoint is >= 0xD800 and <= 0xDFFF)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                codePoint,
+                "Code point cannot be a UTF-16 surrogate (U+D800..U+DFFF)."
             );
         }
     }
@@ -219,6 +262,15 @@ public sealed class SearchRuleSetBuilder
         if (from > to)
         {
             throw new ArgumentOutOfRangeException(nameof(to), to, "Range end must be greater than or equal to start.");
+        }
+
+        if (from <= 0xDFFF && to >= 0xD800)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(to),
+                to,
+                "Range cannot include UTF-16 surrogate code points (U+D800..U+DFFF)."
+            );
         }
     }
 

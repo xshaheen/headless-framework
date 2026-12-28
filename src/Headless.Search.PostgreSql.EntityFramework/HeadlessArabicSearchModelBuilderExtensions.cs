@@ -193,6 +193,11 @@ public static class HeadlessArabicSearchModelBuilderExtensions
             Argument.IsNotNullOrWhiteSpace(localizedFunctionSchema);
         }
 
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var (version, schema) = _RequireArabicSearchAnnotations(builder);
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         var flattenCall = PostgreSqlLocalizedTextSearchFunction.Call(localizedFunctionSchema ?? schema, column);
@@ -233,6 +238,11 @@ public static class HeadlessArabicSearchModelBuilderExtensions
     )
         where TEntity : class
     {
+        if (sourceColumn is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(sourceColumn);
+        }
+
         var (version, schema) = _RequireArabicSearchAnnotations(builder);
         var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
         key.HasComputedColumnSql(PostgreSqlArabicSearchFunction.Call(schema, version, column), stored: true);

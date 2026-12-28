@@ -211,6 +211,10 @@ internal static class SqlServerTransientFaults
         49920,
         49977,
         49983,
+        // Raised by SqlTransactionLock from sp_getapplock return codes -1 (timeout) and -3 (deadlock victim),
+        // which SQL Server reports by return code without raising native errors 1222 / 1205.
+        SqlErrorCodes.SqlServer.ApplicationLockTimeout,
+        SqlErrorCodes.SqlServer.ApplicationLockDeadlockVictim,
     ]);
 
     // Reflection runs only on the fault path, but a fault under load is exactly when a per-call GetProperty
