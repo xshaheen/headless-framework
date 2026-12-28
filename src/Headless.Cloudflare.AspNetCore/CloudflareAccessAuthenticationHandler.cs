@@ -39,7 +39,10 @@ internal sealed class CloudflareAccessAuthenticationHandler(
 
     private static readonly string[] _Algorithms = [SecurityAlgorithms.RsaSha256, SecurityAlgorithms.EcdsaSha256];
 
-    private static readonly JsonWebTokenHandler _TokenHandler = new();
+    private static readonly JsonWebTokenHandler _TokenHandler = new()
+    {
+        MaximumTokenSizeInBytes = CloudflareAccessOptionsValidator.MaxTokenLengthLimit,
+    };
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -138,7 +141,7 @@ internal sealed class CloudflareAccessAuthenticationHandler(
 
         foreach (var cookie in cookies)
         {
-            if (cookie.Name.Equals(name, StringComparison.Ordinal) && ++count > 1)
+            if (cookie.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && ++count > 1)
             {
                 return true;
             }

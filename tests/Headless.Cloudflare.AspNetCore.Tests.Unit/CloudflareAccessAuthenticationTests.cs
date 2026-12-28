@@ -733,8 +733,14 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
         certs.CallCount.Should().Be(0);
     }
 
-    [Fact]
-    public async Task should_reject_duplicate_cf_authorization_cookies_when_cookie_fallback_is_on()
+    [Theory]
+    [InlineData("CF_Authorization", "CF_Authorization")]
+    [InlineData("CF_Authorization", "cf_authorization")]
+    [InlineData("cf_authorization", "CF_Authorization")]
+    public async Task should_reject_duplicate_cf_authorization_cookies_when_cookie_fallback_is_on(
+        string firstName,
+        string secondName
+    )
     {
         using var certs = _Certs();
         await using var app = await CloudflareAccessTestHost.StartAsync(
@@ -745,16 +751,126 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
         );
         var token = new AccessToken().Sign(_rsa.Credentials, _time);
         using var request = new HttpRequestMessage(HttpMethod.Get, CloudflareAccessTestHost.MePath);
-        request.Headers.TryAddWithoutValidation(
-            "Cookie",
-            $"{CloudflareAccessDefaults.CookieName}={token}; {CloudflareAccessDefaults.CookieName}={token}"
-        );
+        request.Headers.TryAddWithoutValidation("Cookie", $"{firstName}={token}; {secondName}={token}");
 
         using var client = app.GetTestClient();
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         certs.CallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_accept_valid_token_within_max_token_length_limit_above_256000_chars()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            certs,
+            _time,
+            options => options.MaxTokenLength = CloudflareAccessOptionsValidator.MaxTokenLengthLimit,
+            cancellationToken: AbortToken
+        );
+
+        var paddedEmail = new string('a', 193_000) + "@example.com";
+        var token = new AccessToken { Email = paddedEmail }.Sign(_rsa.Credentials, _time);
+        token
+            .Length.Should()
+            .BeGreaterThan(256_000)
+            .And.BeLessThanOrEqualTo(CloudflareAccessOptionsValidator.MaxTokenLengthLimit);
+
+        using var response = await app.GetMeAsync(token, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task should_allow_idempotent_dispose_and_fail_closed_when_disposed_before_or_during_refresh()
+    {
+        var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var blockingCerts = new BlockingHttpMessageHandler(async cancellationToken =>
+        {
+            fetchStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+            return CloudflareAccessTestHost.Keys(_rsa);
+        });
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            blockingCerts,
+            _time,
+            cancellationToken: AbortToken
+        );
+        var cache = app.Services.GetRequiredService<CloudflareAccessConfigurationCache>();
+        var options = app
+            .Services.GetRequiredService<IOptionsMonitor<CloudflareAccessOptions>>()
+            .Get(CloudflareAccessDefaults.AuthenticationScheme);
+
+        var inFlight = cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        await fetchStarted.Task.WaitAsync(AbortToken);
+
+        cache.Dispose();
+        var secondDispose = () => cache.Dispose();
+
+        secondDispose.Should().NotThrow();
+        (await inFlight).Should().BeNull();
+
+        var afterDispose = await cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+
+        afterDispose.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_refresh_keys_on_rotation_and_staleness_after_backward_wall_clock_jump()
+    {
+        var clock = new SkewableTimeProvider(new DateTimeOffset(2030, 1, 1, 9, 0, 0, TimeSpan.Zero));
+        var serveRotated = false;
+        using var certs = new StubHttpMessageHandler(_ =>
+            serveRotated ? CloudflareAccessTestHost.Keys(_rotated) : CloudflareAccessTestHost.Keys(_rsa)
+        );
+        await using var app = await CloudflareAccessTestHost.StartAsync(
+            certs,
+            clock,
+            options =>
+            {
+                options.JwksRefreshCooldown = TimeSpan.FromSeconds(30);
+                options.JwksAutomaticRefreshInterval = TimeSpan.FromMinutes(5);
+            },
+            cancellationToken: AbortToken
+        );
+
+        using var initial = await app.GetMeAsync(new AccessToken().Sign(_rsa.Credentials, clock), AbortToken);
+        initial.StatusCode.Should().Be(HttpStatusCode.OK);
+        certs.CallCount.Should().Be(1);
+
+        // Step wall clock backward by 10 minutes while monotonic time advances past the 30s cooldown.
+        clock.StepWallClock(TimeSpan.FromMinutes(-10));
+        clock.AdvanceMonotonic(TimeSpan.FromSeconds(31));
+        serveRotated = true;
+
+        using var rotatedResponse = await app.GetMeAsync(
+            new AccessToken().Sign(_rotated.Credentials, clock),
+            AbortToken
+        );
+        rotatedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        certs.CallCount.Should().Be(2);
+
+        // Advance monotonic time past JwksAutomaticRefreshInterval while wall clock is still behind initial fetch.
+        clock.AdvanceMonotonic(TimeSpan.FromMinutes(6));
+
+        using var staleRefresh = await app.GetMeAsync(new AccessToken().Sign(_rotated.Credentials, clock), AbortToken);
+        staleRefresh.StatusCode.Should().Be(HttpStatusCode.OK);
+        certs.CallCount.Should().Be(3);
     }
 
     [Fact]
@@ -844,6 +960,22 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
         _rotated.Dispose();
 
         return base.DisposeAsyncCore();
+    }
+
+    private sealed class SkewableTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = start;
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public override long GetTimestamp() => _timestamp;
+
+        public void StepWallClock(TimeSpan delta) => _utcNow += delta;
+
+        public void AdvanceMonotonic(TimeSpan delta) => _timestamp += delta.Ticks;
     }
 
     private StubHttpMessageHandler _Certs() => new(_ => CloudflareAccessTestHost.Keys(_published));

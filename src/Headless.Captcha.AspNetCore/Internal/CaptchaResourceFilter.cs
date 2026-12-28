@@ -10,12 +10,8 @@ namespace Headless.Captcha.Internal;
 /// Runs the CAPTCHA check for <see cref="RequireCaptchaAttribute"/> as a resource filter, which MVC runs before model
 /// binding reads the body.
 /// </summary>
-internal sealed class CaptchaResourceFilter : IAsyncResourceFilter
+internal sealed class CaptchaResourceFilter(RequireCaptchaAttribute requirement) : IAsyncResourceFilter
 {
-    public static readonly CaptchaResourceFilter Instance = new();
-
-    private CaptchaResourceFilter() { }
-
     public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
     {
         IEnumerable<object> metadata = context.HttpContext.GetEndpoint()?.Metadata
@@ -27,8 +23,15 @@ internal sealed class CaptchaResourceFilter : IAsyncResourceFilter
             return;
         }
 
-        // Every requirement applies: the controller's and the action's attribute, and a MapControllers() convention.
-        var requirements = metadata.OfType<RequireCaptchaAttribute>().ToArray();
+        // Every requirement applies: the controller's and the action's attribute, a MapControllers() convention,
+        // and any filter registered through MvcOptions.Filters (such as Add<RequireCaptchaAttribute>() or AddService).
+        var requirements = metadata.OfType<RequireCaptchaAttribute>().ToList();
+
+        if (!requirements.Contains(requirement, ReferenceEqualityComparer.Instance))
+        {
+            requirements.Add(requirement);
+        }
+
         var rejection = await CaptchaRequestGuard.CheckAsync(context.HttpContext, requirements).ConfigureAwait(false);
 
         if (rejection is not null)

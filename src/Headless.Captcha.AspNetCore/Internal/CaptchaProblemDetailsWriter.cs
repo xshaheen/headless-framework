@@ -17,8 +17,8 @@ internal static class CaptchaProblemDetailsWriter
         if (creator is not null)
         {
             return rejection.StatusCode == StatusCodes.Status503ServiceUnavailable
-                ? creator.ServiceUnavailable(detail: error.Message, error: error)
-                : creator.BadRequest(detail: error.Message, error: error);
+                ? creator.ServiceUnavailable(error: error)
+                : creator.BadRequest(error: error);
         }
 
         var isUnavailable = rejection.StatusCode == StatusCodes.Status503ServiceUnavailable;

@@ -126,9 +126,11 @@ internal sealed class CloudflareProxyOptionsValidator : AbstractValidator<Cloudf
 
     public CloudflareProxyOptionsValidator()
     {
+        RuleFor(x => x.OriginSecrets).NotNull();
+
         RuleFor(x => x.OriginSecretHeader)
             .NotEmpty()
-            .When(x => x.OriginSecrets.Count > 0)
+            .When(x => x.OriginSecrets is { Count: > 0 })
             .WithMessage("OriginSecretHeader is required when OriginSecrets are set.");
 
         RuleFor(x => x.OriginSecrets)
@@ -152,6 +154,9 @@ internal sealed class CloudflareProxyOptionsValidator : AbstractValidator<Cloudf
             .WithMessage(
                 "An excluded path must start with '/', must not be '/' alone or end with '/', and must not contain '//', whitespace, '?', or '#'."
             );
+
+        RuleFor(x => x.AdditionalTrustedProxies).NotNull();
+        RuleFor(x => x.BypassNetworks).NotNull();
 
         _NetworkRules(RuleForEach(x => x.AdditionalTrustedProxies));
         _NetworkRules(RuleForEach(x => x.BypassNetworks));

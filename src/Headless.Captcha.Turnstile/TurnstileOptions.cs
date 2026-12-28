@@ -47,8 +47,10 @@ internal sealed class TurnstileOptionsValidator : AbstractValidator<TurnstileOpt
 {
     public TurnstileOptionsValidator()
     {
-        RuleFor(x => x.VerifyBaseUrl).HttpsOrLoopbackHttpUrl();
+        RuleFor(x => x.VerifyBaseUrl).NotEmpty().HttpsOrLoopbackHttpUrl();
         RuleFor(x => x.SiteKey).NotEmpty();
         RuleFor(x => x.SiteSecret).NotEmpty();
+        RuleFor(x => x.ExpectedAction).NotEmpty().When(x => x.ExpectedAction is not null);
+        RuleFor(x => x.ExpectedHostName).NotEmpty().When(x => x.ExpectedHostName is not null);
     }
 }

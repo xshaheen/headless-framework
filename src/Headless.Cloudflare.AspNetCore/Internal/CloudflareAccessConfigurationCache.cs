@@ -25,15 +25,28 @@ namespace Headless.Cloudflare;
 /// single caller's abort while still recording the attempt against <see cref="CloudflareAccessOptions.JwksRefreshCooldown"/>.
 /// </para>
 /// </remarks>
-internal sealed class CloudflareAccessConfigurationCache(
-    IHttpClientFactory httpClientFactory,
-    ILogger<CloudflareAccessConfigurationCache> logger
-) : IDisposable
+internal sealed class CloudflareAccessConfigurationCache : IDisposable
 {
     internal const string HttpClientName = "Headless.Cloudflare.Access";
 
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<CloudflareAccessConfigurationCache> _logger;
     private readonly ConcurrentDictionary<string, SchemeKeys> _schemes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationToken _disposeToken;
+    private int _disposed;
+
+    public CloudflareAccessConfigurationCache(
+        IHttpClientFactory httpClientFactory,
+        ILogger<CloudflareAccessConfigurationCache> logger
+    )
+    {
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+        // Captured before any Dispose() call so an in-flight refresh observes cancellation without throwing
+        // ObjectDisposedException when reading the token.
+        _disposeToken = _disposeCts.Token;
+    }
 
     /// <summary>
     /// Returns the signing key named <paramref name="keyId"/>, fetching the keys first when they are stale or lack it
@@ -54,7 +67,7 @@ internal sealed class CloudflareAccessConfigurationCache(
 
         if (key is not null)
         {
-            if (!snapshot!.IsStale(timeProvider.GetUtcNow(), options))
+            if (!snapshot!.IsStale(timeProvider, timeProvider.GetTimestamp(), options))
             {
                 return key;
             }
@@ -93,6 +106,11 @@ internal sealed class CloudflareAccessConfigurationCache(
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _disposeCts.Cancel();
         _disposeCts.Dispose();
     }
@@ -109,10 +127,17 @@ internal sealed class CloudflareAccessConfigurationCache(
     {
         lock (state.Gate)
         {
-            var now = timeProvider.GetUtcNow();
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                refreshTask = null;
+
+                return false;
+            }
+
+            var nowTimestamp = timeProvider.GetTimestamp();
             var snapshot = state.Snapshot;
 
-            if (snapshot?.Find(keyId) is not null && !snapshot.IsStale(now, options))
+            if (snapshot?.Find(keyId) is not null && !snapshot.IsStale(timeProvider, nowTimestamp, options))
             {
                 refreshTask = null;
 
@@ -126,7 +151,10 @@ internal sealed class CloudflareAccessConfigurationCache(
                 return refreshTask is not null;
             }
 
-            if (state.LastAttemptAt is { } lastAttempt && now < lastAttempt + options.JwksRefreshCooldown)
+            if (
+                state.LastAttemptTimestamp is { } lastAttempt
+                && timeProvider.GetElapsedTime(lastAttempt, nowTimestamp) < options.JwksRefreshCooldown
+            )
             {
                 refreshTask = null;
 
@@ -134,8 +162,8 @@ internal sealed class CloudflareAccessConfigurationCache(
             }
 
             // Record the attempt before starting the fetch so an aborted caller cannot skip the cooldown.
-            state.LastAttemptAt = now;
-            refreshTask = _RunRefreshAsync(state, scheme, options, now);
+            state.LastAttemptTimestamp = nowTimestamp;
+            refreshTask = _RunRefreshAsync(state, scheme, options, nowTimestamp);
 
             // A synchronous completion already ran its finally block on this thread; only publish an active task.
             if (!refreshTask.IsCompleted)
@@ -151,19 +179,19 @@ internal sealed class CloudflareAccessConfigurationCache(
         SchemeKeys state,
         string scheme,
         CloudflareAccessOptions options,
-        DateTimeOffset startedAt
+        long startedTimestamp
     )
     {
         try
         {
             // Driven by the cache's lifetime, not a single caller's RequestAborted, so one client dropping its
             // connection cannot cancel a shared key rotation fetch other requests are awaiting.
-            var keys = await _FetchAsync(scheme, options, _disposeCts.Token).ConfigureAwait(false);
+            var keys = await _FetchAsync(scheme, options, _disposeToken).ConfigureAwait(false);
 
             if (keys is not null)
             {
-                state.Snapshot = new KeySnapshot(keys, startedAt);
-                logger.LogAccessKeysRefreshed(scheme, keys.Count);
+                state.Snapshot = new KeySnapshot(keys, startedTimestamp);
+                _logger.LogAccessKeysRefreshed(scheme, keys.Count);
             }
         }
         finally
@@ -185,14 +213,14 @@ internal sealed class CloudflareAccessConfigurationCache(
 
         try
         {
-            var client = httpClientFactory.CreateClient(HttpClientName);
+            var client = _httpClientFactory.CreateClient(HttpClientName);
             using var response = await client
                 .GetAsync(new Uri(options.EffectiveMetadataAddress, UriKind.Absolute), cancellationToken)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogAccessKeysRejected(
+                _logger.LogAccessKeysRejected(
                     scheme,
                     string.Create(CultureInfo.InvariantCulture, $"HTTP {(int)response.StatusCode}")
                 );
@@ -210,7 +238,7 @@ internal sealed class CloudflareAccessConfigurationCache(
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            logger.LogAccessKeysFetchFailed(e, scheme);
+            _logger.LogAccessKeysFetchFailed(e, scheme);
 
             return null;
         }
@@ -223,7 +251,7 @@ internal sealed class CloudflareAccessConfigurationCache(
         }
         catch (ArgumentException)
         {
-            logger.LogAccessKeysRejected(scheme, "the response is not a JSON Web Key Set");
+            _logger.LogAccessKeysRejected(scheme, "the response is not a JSON Web Key Set");
 
             return null;
         }
@@ -240,7 +268,7 @@ internal sealed class CloudflareAccessConfigurationCache(
 
         if (keys.Count == 0)
         {
-            logger.LogAccessKeysRejected(scheme, "the key set has no signing key with a key ID");
+            _logger.LogAccessKeysRejected(scheme, "the key set has no signing key with a key ID");
 
             return null;
         }
@@ -260,16 +288,16 @@ internal sealed class CloudflareAccessConfigurationCache(
         }
 
         // Read and written only under the gate.
-        public DateTimeOffset? LastAttemptAt { get; set; }
+        public long? LastAttemptTimestamp { get; set; }
 
         public Task? InFlightRefresh { get; set; }
     }
 
-    private sealed class KeySnapshot(Dictionary<string, SecurityKey> keys, DateTimeOffset fetchedAt)
+    private sealed class KeySnapshot(Dictionary<string, SecurityKey> keys, long fetchedTimestamp)
     {
         public SecurityKey? Find(string keyId) => keys.GetValueOrDefault(keyId);
 
-        public bool IsStale(DateTimeOffset now, CloudflareAccessOptions options) =>
-            now >= fetchedAt + options.JwksAutomaticRefreshInterval;
+        public bool IsStale(TimeProvider timeProvider, long nowTimestamp, CloudflareAccessOptions options) =>
+            timeProvider.GetElapsedTime(fetchedTimestamp, nowTimestamp) >= options.JwksAutomaticRefreshInterval;
     }
 }

@@ -60,18 +60,55 @@ public sealed class ReCaptchaTagHelperTests
         src.Should().Contain("render=v3-site");
     }
 
-    [Fact]
-    public void v3_script_js_helper_throws_when_callback_is_not_js_identifier()
+    [Theory]
+    [InlineData("alert(1)")]
+    [InlineData("onToken\n")]
+    public void v3_script_js_helper_throws_when_callback_is_not_js_identifier(string callback)
     {
         var helper = new ReCaptchaV3ScriptJsTagHelper(_Options(CaptchaConstants.ReCaptchaV3Provider, "v3-site"))
         {
-            Callback = "alert(1)",
+            Callback = callback,
         };
         var output = _NewOutput("recaptcha-script-v3-js");
 
         var act = () => helper.Process(_NewContext(), output);
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*alert(1)*");
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void v3_script_js_helper_throws_when_execute_is_true_and_callback_is_missing(string? callback)
+    {
+        var helper = new ReCaptchaV3ScriptJsTagHelper(_Options(CaptchaConstants.ReCaptchaV3Provider, "v3-site"))
+        {
+            Action = "login",
+            Callback = callback,
+        };
+        var output = _NewOutput("recaptcha-script-v3-js");
+
+        var act = () => helper.Process(_NewContext(), output);
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void v3_script_js_helper_execute_false_allows_omitted_callback()
+    {
+        var helper = new ReCaptchaV3ScriptJsTagHelper(_Options(CaptchaConstants.ReCaptchaV3Provider, "v3-site"))
+        {
+            Execute = false,
+            Callback = null,
+        };
+        var output = _NewOutput("recaptcha-script-v3-js");
+
+        helper.Process(_NewContext(), output);
+
+        var content = output.Content.GetContent();
+        content.Should().Contain("function(callback)");
+        content.Should().Contain(".then(callback)");
     }
 
     [Fact]
@@ -145,6 +182,35 @@ public sealed class ReCaptchaTagHelperTests
     }
 
     [Fact]
+    public void v2_element_and_div_helpers_merge_existing_class_attribute()
+    {
+        var elementHelper = new ReCaptchaV2ElementTagHelper(_Options(CaptchaConstants.ReCaptchaV2Provider, "v2-site"))
+        {
+            Callback = "onSubmit",
+        };
+        var buttonOutput = _NewOutput("button", new TagHelperAttribute("class", "btn btn-primary"));
+
+        elementHelper.Process(_NewContext(), buttonOutput);
+
+        var buttonClasses = buttonOutput
+            .Attributes.Where(a => string.Equals(a.Name, "class", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        buttonClasses.Should().ContainSingle();
+        (buttonClasses[0].Value?.ToString()).Should().Be("btn btn-primary g-recaptcha");
+
+        var divHelper = new ReCaptchaV2DivTagHelper(_Options(CaptchaConstants.ReCaptchaV2Provider, "v2-site"));
+        var divOutput = _NewOutput("recaptcha-div-v2", new TagHelperAttribute("class", "my-4"));
+
+        divHelper.Process(_NewContext(), divOutput);
+
+        var divClasses = divOutput
+            .Attributes.Where(a => string.Equals(a.Name, "class", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        divClasses.Should().ContainSingle();
+        (divClasses[0].Value?.ToString()).Should().Be("my-4 g-recaptcha");
+    }
+
+    [Fact]
     public void v2_element_helper_throws_when_default_provider_not_registered()
     {
         var helper = new ReCaptchaV2ElementTagHelper(_Options(CaptchaConstants.ReCaptchaV2Provider, ""));
@@ -199,8 +265,10 @@ public sealed class ReCaptchaTagHelperTests
         return new([], new Dictionary<object, object>(), "test-id");
     }
 
-    private static TagHelperOutput _NewOutput(string tagName)
+    private static TagHelperOutput _NewOutput(string tagName, params TagHelperAttribute[] attributes)
     {
-        return new(tagName, [], (_, _) => Task.FromResult<TagHelperContent>(new DefaultTagHelperContent()));
+        return new(tagName, [.. attributes], (_, _) =>
+            Task.FromResult<TagHelperContent>(new DefaultTagHelperContent())
+        );
     }
 }

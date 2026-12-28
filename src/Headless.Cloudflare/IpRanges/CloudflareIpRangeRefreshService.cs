@@ -176,7 +176,14 @@ internal sealed class CloudflareIpRangeRefreshService(
             return false;
         }
 
-        var jdCloud = includeJdCloudRanges ? result.JdCloudCidrs ?? [] : [];
+        if (includeJdCloudRanges && result.JdCloudCidrs is not { Count: > 0 })
+        {
+            reason = "the response listed no JD Cloud networks";
+
+            return false;
+        }
+
+        var jdCloud = includeJdCloudRanges ? result.JdCloudCidrs! : [];
 
         if (result.Ipv4Cidrs.Count + result.Ipv6Cidrs.Count + jdCloud.Count > MaxNetworkCount)
         {

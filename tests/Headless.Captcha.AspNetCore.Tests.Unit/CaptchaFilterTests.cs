@@ -396,6 +396,43 @@ public sealed class CaptchaFilterTests : TestBase
     }
 
     [Fact]
+    public async Task whitespace_only_header_and_form_tokens_are_treated_as_missing()
+    {
+        await using var app = await _host.StartAsync(
+            a => a.MapPost("/login", () => "ok").RequireCaptcha(),
+            cancellationToken: AbortToken
+        );
+
+        var client = app.GetTestClient();
+
+        using var blankHeader = await _SendAsync(client, "/login", token: "   ");
+        await _AssertProblemAsync(blankHeader, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
+
+        using var blankForm = await _SendAsync(client, "/login", content: _Form("cf-turnstile-response", "   "));
+        await _AssertProblemAsync(blankForm, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
+        _host.DefaultRequests.Should().BeEmpty();
+
+        using var blankHeaderWithValidForm = await _SendAsync(
+            client,
+            "/login",
+            token: "   ",
+            content: _Form("cf-turnstile-response", _Token)
+        );
+        blankHeaderWithValidForm.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        using var blankFirstFieldWithValidSecond = await _SendAsync(
+            client,
+            "/login",
+            content: new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["cf-turnstile-response"] = "   ", ["g-recaptcha-response"] = _Token }
+            )
+        );
+        blankFirstFieldWithValidSecond.StatusCode.Should().Be(HttpStatusCode.OK);
+        _host.DefaultRequests.Should().HaveCount(2);
+        _host.DefaultRequests.Should().AllSatisfy(r => r.Response.Should().Be(_Token));
+    }
+
+    [Fact]
     public async Task oversized_token_is_refused_without_calling_the_verifier()
     {
         await using var app = await _host.StartAsync(
@@ -638,6 +675,72 @@ public sealed class CaptchaFilterTests : TestBase
         mvcProblem.GetProperty("title").GetString().Should().Be("from-creator");
     }
 
+    [Fact]
+    public async Task registered_problem_details_creator_receives_null_detail_so_localized_error_promotes()
+    {
+        var creator = Substitute.For<IProblemDetailsCreator>();
+        creator
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(call =>
+            {
+                var detail = call.ArgAt<string?>(0);
+                var error = call.ArgAt<Error?>(1);
+                var problem = _CreatorProblem(StatusCodes.Status400BadRequest, error);
+                problem.Detail = detail ?? $"localized:{error?.Code}";
+                return problem;
+            });
+        creator
+            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(call =>
+            {
+                var detail = call.ArgAt<string?>(1);
+                var error = call.ArgAt<Error?>(2);
+                var problem = _CreatorProblem(StatusCodes.Status503ServiceUnavailable, error);
+                problem.Detail = detail ?? $"localized:{error?.Code}";
+                return problem;
+            });
+
+        _host
+            .NamedVerifier.VerifyAsync(Arg.Any<CaptchaVerifyRequest>(), Arg.Any<CancellationToken>())
+            .Returns<CaptchaVerifyResult>(_ => throw new TimeoutException());
+
+        await using var app = await _host.StartAsync(
+            a =>
+            {
+                a.MapPost("/login", () => "ok").RequireCaptcha();
+                a.MapPost("/down", () => "ok").RequireCaptcha(providerName: CaptchaTestHost.NamedProvider);
+            },
+            services: s => s.AddSingleton(creator),
+            cancellationToken: AbortToken
+        );
+
+        var client = app.GetTestClient();
+
+        using var badRequest = await _SendAsync(client, "/login");
+        var badRequestProblem = await _AssertProblemAsync(
+            badRequest,
+            HttpStatusCode.BadRequest,
+            CaptchaErrors.Codes.CaptchaRequired
+        );
+        badRequestProblem
+            .GetProperty("detail")
+            .GetString()
+            .Should()
+            .Be($"localized:{CaptchaErrors.Codes.CaptchaRequired}");
+
+        using var unavailable = await _SendAsync(client, "/down", token: _Token);
+        var unavailableProblem = await _AssertProblemAsync(
+            unavailable,
+            HttpStatusCode.ServiceUnavailable,
+            CaptchaErrors.Codes.CaptchaUnavailable
+        );
+        unavailableProblem
+            .GetProperty("detail")
+            .GetString()
+            .Should()
+            .Be($"localized:{CaptchaErrors.Codes.CaptchaUnavailable}");
+    }
+
     #endregion
 
     #region MVC
@@ -749,6 +852,71 @@ public sealed class CaptchaFilterTests : TestBase
 
         using var skipped = await _SendAsync(client, "/mvc-protected/skip");
         skipped.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task global_type_filter_registration_enforces_captcha_and_honors_skip()
+    {
+        await using var app = await _host.StartAsync(
+            a => a.MapControllers(),
+            services: s => s.Configure<MvcOptions>(o => o.Filters.Add<RequireCaptchaAttribute>()),
+            cancellationToken: AbortToken
+        );
+
+        var client = app.GetTestClient();
+
+        using var missing = await _SendAsync(client, "/mvc/open");
+        await _AssertProblemAsync(missing, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
+
+        using var valid = await _SendAsync(client, "/mvc/open", token: _Token);
+        valid.StatusCode.Should().Be(HttpStatusCode.OK);
+        _host.DefaultRequests.Should().ContainSingle();
+
+        using var checkout = await _SendAsync(client, "/mvc-protected/checkout", token: _Token);
+        await _AssertProblemAsync(checkout, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
+        _host.DefaultRequests.Should().HaveCount(2);
+
+        using var skipped = await _SendAsync(client, "/mvc-protected/skip");
+        skipped.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task global_service_filter_registration_enforces_its_provider_and_action()
+    {
+        await using var app = await _host.StartAsync(
+            a => a.MapControllers(),
+            services: s =>
+            {
+                s.AddSingleton(
+                    new RequireCaptchaAttribute
+                    {
+                        ProviderName = CaptchaTestHost.NamedProvider,
+                        ExpectedAction = "signup",
+                    }
+                );
+                s.Configure<MvcOptions>(o => o.Filters.AddService<RequireCaptchaAttribute>());
+            },
+            cancellationToken: AbortToken
+        );
+
+        var client = app.GetTestClient();
+
+        using var missing = await _SendAsync(client, "/mvc/open");
+        await _AssertProblemAsync(missing, HttpStatusCode.BadRequest, CaptchaErrors.Codes.CaptchaRequired);
+
+        using var valid = await _SendAsync(client, "/mvc/open", token: _Token);
+        valid.StatusCode.Should().Be(HttpStatusCode.OK);
+        _host.NamedRequests.Should().ContainSingle();
+        _host.DefaultRequests.Should().BeEmpty();
+
+        _host
+            .NamedVerifier.VerifyAsync(Arg.Any<CaptchaVerifyRequest>(), Arg.Any<CancellationToken>())
+            .Returns(new CaptchaVerifyResult { Success = true, Action = "other" });
+
+        using var wrongAction = await _SendAsync(client, "/mvc/open", token: _Token);
+        await _AssertProblemAsync(wrongAction, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
+        _host.NamedRequests.Should().HaveCount(2);
+        _host.DefaultRequests.Should().BeEmpty();
     }
 
     #endregion
