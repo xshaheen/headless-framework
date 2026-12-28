@@ -29,9 +29,10 @@ public sealed class ClientVisibleFeaturesReaderTests : TestBase
         var hidden = new FeatureDefinition("Billing.Internal") { IsVisibleToClients = false };
         _definitionManager.GetFeaturesAsync(AbortToken).Returns([visible, hidden]);
         _featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), AbortToken)
             .Returns(call =>
-                call.Arg<IReadOnlyCollection<string>>()
+                call.Arg<IReadOnlyCollection<Feature>>()
+                    .Select(key => key.Name)
                     .ToDictionary(name => name, name => new FeatureValue(name, "true", null), StringComparer.Ordinal)
             );
 
@@ -45,8 +46,8 @@ public sealed class ClientVisibleFeaturesReaderTests : TestBase
         await _featureManager
             .Received(1)
             .GetAllAsync(
-                Arg.Is<IReadOnlyCollection<string>>(names =>
-                    names.ToHashSet(StringComparer.Ordinal).SetEquals(new[] { "Reports.Export" })
+                Arg.Is<IReadOnlyCollection<Feature>>(keys =>
+                    keys.Select(key => key.Name).ToHashSet(StringComparer.Ordinal).SetEquals(new[] { "Reports.Export" })
                 ),
                 AbortToken
             );
@@ -65,7 +66,7 @@ public sealed class ClientVisibleFeaturesReaderTests : TestBase
         ClaimsPrincipal? principalDuringRead = null;
         string? tenantDuringRead = null;
         _featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), AbortToken)
             .Returns(_ =>
             {
                 principalDuringRead = _principalAccessor.Principal;

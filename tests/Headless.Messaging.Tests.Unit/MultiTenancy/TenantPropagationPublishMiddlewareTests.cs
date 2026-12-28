@@ -21,6 +21,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
                 ? new PublishOptions { SuppressAmbientBusinessContext = true }
                 : new QueueOptions { SuppressAmbientBusinessContext = true };
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("captured"),
             lane,
             options,
@@ -49,6 +50,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant { Id = "acme" };
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -77,6 +79,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant { Id = "acme" };
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             new PublishOptions { TenantId = "system" },
@@ -99,6 +102,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant { Id = "acme" };
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             new PublishOptions { CorrelationId = "corr-1", MessageId = "msg-1" },
@@ -126,12 +130,12 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var options = new OutboxOptions
         {
-            MessageName = "orders.callback",
             CorrelationId = "corr-1",
             CallbackName = "orders.next",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal) { ["x-order"] = "42" },
         };
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             lane,
             options,
@@ -146,7 +150,6 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         // then — the same record type with only the tenant added
         var stamped = context.Options.Should().BeOfType<OutboxOptions>().Subject;
         stamped.TenantId.Should().Be("acme");
-        stamped.MessageName.Should().Be("orders.callback");
         stamped.CorrelationId.Should().Be("corr-1");
         stamped.CallbackName.Should().Be("orders.next");
         stamped.Headers.Should().ContainKey("x-order").WhoseValue.Should().Be("42");
@@ -159,6 +162,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant();
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var nullContext = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -167,6 +171,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
             cancellationToken: AbortToken
         );
         var whitespaceContext = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -192,6 +197,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant { Id = new string('x', MessageOptions.TenantIdMaxLength + 1) };
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -225,6 +231,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
             loggerFactory.CreateLogger<TenantPropagationPublishMiddleware>()
         );
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -252,6 +259,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         var currentTenant = new TestCurrentTenant { Id = exactlyMax };
         var middleware = new TenantPropagationPublishMiddleware(currentTenant);
         var context = new PublishContext<Payload>(
+            Payload.Topic,
             new Payload("hello"),
             MessageLane.Bus,
             options: null,
@@ -277,5 +285,8 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         act.Should().Throw<ArgumentNullException>();
     }
 
-    private sealed record Payload(string Value);
+    private sealed record Payload(string Value)
+    {
+        public static readonly SignalTopic<Payload> Topic = new("orders.payload");
+    }
 }

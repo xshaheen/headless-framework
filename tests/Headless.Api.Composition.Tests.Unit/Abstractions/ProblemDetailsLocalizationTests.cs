@@ -31,10 +31,10 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         ["entity-not-found"] = (c => c.EntityNotFound(), "problem:entity_not_found"),
         ["bad-request"] = (c => c.BadRequest(), "problem:bad_request"),
         ["unprocessable-entity"] = (
-            c => c.UnprocessableEntity(new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)),
+            c => c.UnprocessableEntity(new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)),
             "problem:unprocessable_entity"
         ),
-        ["conflict"] = (c => c.Conflict(new ErrorDescriptor("app:conflict", "Conflict.")), "problem:conflict"),
+        ["conflict"] = (c => c.Conflict(), "problem:conflict"),
         ["forbidden"] = (c => c.Forbidden(), "problem:forbidden"),
         ["unauthorized"] = (c => c.Unauthorized(), "problem:unauthorized"),
         ["request-timeout"] = (c => c.RequestTimeout(), "problem:request_timeout"),
@@ -67,6 +67,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             ["endpoint-not-found"] = (c, d) => c.EndpointNotFound(d),
             ["entity-not-found"] = (c, d) => c.EntityNotFound(d),
             ["bad-request"] = (c, d) => c.BadRequest(d),
+            ["conflict"] = (c, d) => c.Conflict(d),
             ["forbidden"] = (c, d) => c.Forbidden(d),
             ["unauthorized"] = (c, d) => c.Unauthorized(d),
             ["request-timeout"] = (c, d) => c.RequestTimeout(d),
@@ -95,6 +96,11 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         english.Detail.Should().Be(_Expected(key, _English));
         arabic.Detail.Should().Be(_Expected(key, _Arabic));
         arabic.Detail.Should().NotBe(english.Detail, "an Arabic translation must ship for every default detail");
+
+        if (arabic.Extensions.TryGetValue("error", out var error))
+        {
+            error.Should().BeOfType<ProblemDetailsError>().Which.Message.Should().Be(arabic.Detail);
+        }
     }
 
     [Theory]
@@ -162,27 +168,27 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var arabic = _InCulture(_Arabic, () => creator.Forbidden(error: TenancyErrors.TenantRequired()));
 
         // then
-        var englishError = english.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
-        var arabicError = arabic.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Subject;
+        var englishError = english.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Subject;
+        var arabicError = arabic.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Subject;
         englishError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
         arabicError.Code.Should().Be(TenancyErrors.Codes.TenantRequired);
-        arabicError.Description.Should().NotBe(englishError.Description);
+        arabicError.Message.Should().NotBe(englishError.Message);
     }
 
     [Theory]
     [InlineData("tenant-required")]
     [InlineData("cross-tenant-write")]
-    [InlineData("invalid-request-type")]
+    [InlineData("concurrency-failure")]
     public void should_resolve_framework_descriptor_under_the_current_culture_not_the_first_access_culture(
         string descriptorName
     )
     {
         // given
-        Func<ErrorDescriptor> describe = descriptorName switch
+        Func<Error> describe = descriptorName switch
         {
             "tenant-required" => () => TenancyErrors.TenantRequired(),
             "cross-tenant-write" => () => TenancyErrors.CrossTenantWrite(),
-            _ => () => GeneralErrors.InvalidRequestType(),
+            _ => () => GeneralErrors.ConcurrencyFailure(),
         };
 
         // when: the first access runs under English, the second under Arabic
@@ -191,45 +197,33 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
 
         // then
         second.Code.Should().Be(first.Code);
-        first.Description.Should().Be(_Expected(first.Code, _English));
-        second.Description.Should().Be(_Expected(first.Code, _Arabic));
-        second.Description.Should().NotBe(first.Description);
+        first.Message.Should().Be(_Expected(first.Code, _English));
+        second.Message.Should().Be(_Expected(first.Code, _Arabic));
+        second.Message.Should().NotBe(first.Message);
     }
 
     [Fact]
-    public void should_apply_localizer_to_single_error_and_keep_code_severity_and_params()
+    public void should_apply_localizer_to_single_error_and_keep_code_and_params()
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer(("app:out_of_stock", "نفدت الكمية")));
-        var error = new ErrorDescriptor(
-            "app:out_of_stock",
-            "Out of stock.",
-            ValidationSeverity.Warning,
-            ("sku", "A-1")
-        );
+        var error = new ConflictError("app:out_of_stock", "Out of stock.", ("sku", "A-1"));
 
         // when
-        var result = creator.Conflict(error);
+        var result = creator.Conflict(error: error);
         var single = creator.BadRequest(error: error);
 
         // then
-        var localized = result
-            .Extensions["errors"]
-            .Should()
-            .BeAssignableTo<IReadOnlyCollection<ErrorDescriptor>>()
-            .Subject.Should()
-            .ContainSingle()
-            .Subject;
+        var localized = result.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Subject;
         localized.Code.Should().Be("app:out_of_stock");
-        localized.Description.Should().Be("نفدت الكمية");
-        localized.Severity.Should().Be(ValidationSeverity.Warning);
+        localized.Message.Should().Be("نفدت الكمية");
         localized.Params.Should().ContainKey("sku").WhoseValue.Should().Be("A-1");
 
-        single.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Description.Should().Be("نفدت الكمية");
+        single.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Message.Should().Be("نفدت الكمية");
         single.Detail.Should().Be("نفدت الكمية");
 
         // the caller's descriptor is copied, never mutated
-        error.Description.Should().Be("Out of stock.");
+        error.Message.Should().Be("Out of stock.");
     }
 
     [Fact]
@@ -237,10 +231,10 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer(("app:email_taken", "البريد مستخدم")));
-        var errors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+        var errors = new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)
         {
-            ["name"] = [new ErrorDescriptor("app:name_required", "Name is required.")],
-            ["email"] = [new ErrorDescriptor("app:email_taken", "Email is taken.")],
+            ["name"] = [new ValidationError("app:name_required", "Name is required.")],
+            ["email"] = [new ValidationError("app:email_taken", "Email is taken.")],
         };
 
         // when
@@ -250,28 +244,63 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var written = result
             .Extensions["errors"]
             .Should()
-            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>()
+            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ProblemDetailsError>>>()
             .Subject;
         written.Keys.Should().Equal("name", "email");
-        written["name"].Should().ContainSingle().Which.Description.Should().Be("Name is required.");
-        written["email"].Should().ContainSingle().Which.Description.Should().Be("البريد مستخدم");
+        written["name"].Should().ContainSingle().Which.Message.Should().Be("Name is required.");
+        written["email"].Should().ContainSingle().Which.Message.Should().Be("البريد مستخدم");
     }
 
     [Fact]
-    public void should_keep_original_descriptor_when_localizer_returns_null()
+    public void should_keep_the_caller_detail_in_the_default_error_when_the_localizer_maps_its_code()
+    {
+        // given
+        const string callerDetail = "Order 7 is closed.";
+        var creator = _CreateCreator(new DictionaryLocalizer((CommonErrorCodes.Conflict, "تعارض")));
+        var external = new ProblemDetails { Status = StatusCodes.Status409Conflict, Detail = callerDetail };
+
+        // when
+        var created = creator.Conflict(detail: callerDetail);
+        creator.Normalize(external);
+
+        // then
+        var expected = new ProblemDetailsError { Code = CommonErrorCodes.Conflict, Message = callerDetail };
+        created.Detail.Should().Be(callerDetail);
+        created.Extensions["error"].Should().Be(expected);
+        external.Detail.Should().Be(callerDetail);
+        external.Extensions["error"].Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_apply_localizer_to_the_default_error_when_the_caller_gives_no_detail()
+    {
+        // given
+        var creator = _CreateCreator(new DictionaryLocalizer((CommonErrorCodes.Conflict, "تعارض")));
+
+        // when
+        var created = creator.Conflict();
+        var normalized = _Normalized(creator, StatusCodes.Status409Conflict);
+
+        // then
+        var expected = new ProblemDetailsError { Code = CommonErrorCodes.Conflict, Message = "تعارض" };
+        created.Detail.Should().Be("تعارض");
+        created.Extensions["error"].Should().Be(expected);
+        normalized.Detail.Should().Be("تعارض");
+        normalized.Extensions["error"].Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_keep_the_original_message_when_localizer_returns_null()
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer());
-        var error = new ErrorDescriptor("app:unknown_to_localizer", "Original description.");
-        IReadOnlyCollection<ErrorDescriptor> errors = [error];
+        var error = new ConflictError("app:unknown_to_localizer", "Original message.");
 
         // when
         var single = creator.Forbidden(error: error);
-        var many = creator.Conflict(errors);
 
         // then
-        single.Extensions["error"].Should().BeSameAs(error);
-        many.Extensions["errors"].Should().BeSameAs(errors);
+        single.Extensions["error"].Should().Be(ProblemDetailsError.From(error));
     }
 
     [Fact]
@@ -282,14 +311,14 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var problemDetails = new ProblemDetails
         {
             Status = StatusCodes.Status423Locked,
-            Extensions = { ["error"] = new ErrorDescriptor("app:locked", "Locked.") },
+            Extensions = { ["error"] = new ConflictError("app:locked", "Locked.") },
         };
 
         // when
         creator.Normalize(problemDetails);
 
         // then
-        problemDetails.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Description.Should().Be("مقفل");
+        problemDetails.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Message.Should().Be("مقفل");
     }
 
     private static ProblemDetails _Normalized(ProblemDetailsCreator creator, int status)
@@ -316,16 +345,16 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             "problem:forbidden" => ApiMessagesText.Problem.Forbidden(culture),
             "problem:unauthorized" => ApiMessagesText.Problem.Unauthorized(culture),
             "problem:request_timeout" => ApiMessagesText.Problem.RequestTimeout(culture),
-            "problem:precondition_failed" => ApiMessagesText.Problem.PreconditionFailed(culture),
+            "problem:precondition_failed" => ApiMessagesText.General.PreconditionFailed(culture),
             "problem:precondition_required" => ApiMessagesText.Problem.PreconditionRequired(culture),
             "problem:not_implemented" => ApiMessagesText.Problem.NotImplemented(culture),
             "problem:too_many_requests" => ApiMessagesText.Problem.TooManyRequests(culture),
             "problem:service_unavailable" => ApiMessagesText.Problem.ServiceUnavailable(culture),
             "problem:internal_error" => ApiMessagesText.Problem.InternalError(culture),
             "problem:payload_too_large" => ApiMessagesText.Problem.PayloadTooLarge(culture),
-            "g:tenant_required" => TenancyErrors.TenantRequired(culture).Description,
-            "g:cross_tenant_write" => TenancyErrors.CrossTenantWrite(culture).Description,
-            "g:invalid_request_type" => GeneralErrors.InvalidRequestType(culture).Description,
+            "g:tenant_required" => TenancyErrors.TenantRequired(culture).Message,
+            "g:cross_tenant_write" => TenancyErrors.CrossTenantWrite(culture).Message,
+            "g:concurrency_failure" => GeneralErrors.ConcurrencyFailure(culture).Message,
             _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unexpected test resource key."),
         };
     }
@@ -373,15 +402,15 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         );
     }
 
-    private sealed class DictionaryLocalizer(params (string Code, string Description)[] entries)
+    private sealed class DictionaryLocalizer(params (string Code, string Message)[] entries)
         : IErrorDescriptionLocalizer
     {
         private readonly Dictionary<string, string> _entries = entries.ToDictionary(
             e => e.Code,
-            e => e.Description,
+            e => e.Message,
             StringComparer.Ordinal
         );
 
-        public string? Localize(ErrorDescriptor error) => _entries.GetValueOrDefault(error.Code);
+        public string? Localize(Error error) => _entries.GetValueOrDefault(error.Code);
     }
 }

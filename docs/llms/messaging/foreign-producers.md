@@ -13,7 +13,7 @@ A producer that does not use Headless, such as a Python worker publishing JSON w
 
 ```csharp
 services.ConfigureMessaging(m =>
-    m.Message<OrderPlaced>("orders.placed", MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
+    m.Message(OrderTopics.Placed, MessageLanes.Queue, "2").OnQueue(q => q.RawPayload())
 );
 ```
 
@@ -44,9 +44,15 @@ using System.Text.Json.Serialization;
 
 // A stream covering the filter is declared in NatsMessagingOptions.Streams, as in External subjects below.
 services.ConfigureMessaging(m =>
-    m.Message<RawJson>("runs.result", MessageLanes.Queue)
+    m.Message(WorkerTopics.RunResult, MessageLanes.Queue)
         .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")))
 );
+
+public static class WorkerTopics
+{
+    // The worker publishes it, so this project only names it.
+    public static readonly SignalTopic<RawJson> RunResult = new("runs.result");
+}
 
 public sealed record RunResult(string RunId, string Status);
 
@@ -69,8 +75,9 @@ public sealed class IngestRunResult : IConsume<RawJson>
 }
 ```
 
+- **One raw feed per host.** `RawJson` is one message type, so it has [one topic](publishing.md#topic-rules). For a second feed, declare a message type of its own for each.
 - **The body must be one JSON value.** A body that is not JSON, or a JSON `null`, takes the poison path without a retry.
-- **Queue-only raw workers.** Declare `Message<RawJson>("runs.result", MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
+- **Queue-only raw workers.** Declare `Message(WorkerTopics.RunResult, MessageLanes.Queue)` when the host consumes foreign Queue traffic only and should not expose or provision a Bus route (or call `m.RestrictTo<RawJson>(MessageLane.Queue)` on a host narrowing a shared `MessageLanes.Both` contract). See [Restricting a contract to one lane](consumers.md#restricting-a-contract-to-one-lane).
 - **Publishing a `RawJson` sends its bytes unchanged.** `new RawJson(utf8Json)` copies the bytes and throws `ArgumentException` unless they hold exactly one complete JSON value.
 - **A replacement `IMessageSerializer`** built on `System.Text.Json` keeps this behavior through `RawJson`'s `[JsonConverter]`. One built on another library handles `RawJson` itself.
 

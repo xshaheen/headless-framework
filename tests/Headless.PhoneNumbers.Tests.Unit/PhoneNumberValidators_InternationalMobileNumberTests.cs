@@ -49,7 +49,7 @@ public sealed class PhoneNumberValidatorsInternationalMobileNumberTests
     {
         var result = _sut.TestValidate(new TestModel("+20123"));
 
-        var error = result.Errors.ToErrorDescriptors()["phoneNumber"].Single();
+        var error = result.Errors.ToValidationErrors()["phoneNumber"].Single();
 
         error.Params.Should().BeNull();
     }

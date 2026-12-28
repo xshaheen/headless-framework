@@ -47,6 +47,7 @@ public sealed class LockReleasedStrictTenancyTests : TestBase
         published.Headers.Should().NotContainKey(Headers.TenantId);
         var applicationPublish = () =>
             harness.Publisher.PublishAsync(
+                DistributedLockTopics.Released,
                 new DistributedLockReleased(resource, lease.LeaseId),
                 cancellationToken: AbortToken
             );

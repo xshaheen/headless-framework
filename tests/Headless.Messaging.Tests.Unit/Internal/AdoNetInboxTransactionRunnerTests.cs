@@ -7,6 +7,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests.Internal;
@@ -102,6 +103,106 @@ public sealed class AdoNetInboxTransactionRunnerTests : TestBase
         connection.Transaction!.Committed.Should().BeTrue();
         connection.Transaction.WasDisposed.Should().BeTrue();
         connection.WasDisposed.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_mark_only_the_handler_as_a_raw_inbox_attempt(bool batch)
+    {
+        // given: after-commit work runs once the row is durable, so it may commit on its own
+        await using var connection = new FakeConnection();
+        _CompleteEveryRow();
+        bool? afterCommit = null;
+        _unitOfWork
+            .CompleteAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                afterCommit = RawInboxAttempt.IsRunning;
+
+                return ValueTask.CompletedTask;
+            });
+        var runner = _CreateRunner(connection, (_, _) => _unitOfWork);
+        bool? inHandler = null;
+
+        // when
+        await _RunAsync(runner, batch, async () =>
+        {
+            await Task.Yield();
+            inHandler = RawInboxAttempt.IsRunning;
+        });
+
+        // then
+        inHandler.Should().BeTrue();
+        afterCommit.Should().BeFalse();
+        RawInboxAttempt.IsRunning.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_unmark_a_background_task_when_the_attempt_faults(bool batch)
+    {
+        // given: the handler leaves a task running and then throws
+        await using var connection = new FakeConnection();
+        var runner = _CreateRunner(connection, (_, _) => _unitOfWork);
+        var attemptEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool>? background = null;
+
+        // when
+        var act = () => _RunAsync(runner, batch, () =>
+            {
+                background = readAfterTheAttemptAsync();
+
+                throw new InvalidOperationException("handler");
+            });
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler");
+        attemptEnded.SetResult();
+        (await background!.Bounded()).Should().BeFalse();
+        RawInboxAttempt.IsRunning.Should().BeFalse();
+
+        async Task<bool> readAfterTheAttemptAsync()
+        {
+            await attemptEnded.Task;
+
+            return RawInboxAttempt.IsRunning;
+        }
+    }
+
+    private Task _RunAsync(AdoNetInboxTransactionRunner runner, bool batch, Func<Task> handler)
+    {
+        return batch
+            ? runner.ExecuteBatchAsync(
+                [_message],
+                async (_, _) =>
+                {
+                    await handler();
+
+                    return new InboxBatchSettlement([_message], []);
+                },
+                AbortToken
+            )
+            : runner.ExecuteAsync(_message, (_, _) => handler(), AbortToken);
+    }
+
+    private void _CompleteEveryRow()
+    {
+        _storage
+            .CompleteReceivedInboxAsync(_message, Arg.Any<DbTransaction>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(true));
+        _storage
+            .CompleteReceivedInboxesAsync(
+                Arg.Any<IReadOnlyList<MediumMessage>>(),
+                Arg.Any<DbTransaction>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                ValueTask.FromResult<IReadOnlyList<ReceivedRowResult>>([
+                    new() { StorageId = _message.StorageId, Outcome = ReceivedRowOutcome.Applied },
+                ])
+            );
     }
 
     private AdoNetInboxTransactionRunner _CreateRunner(

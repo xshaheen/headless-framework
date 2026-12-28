@@ -39,24 +39,6 @@ public static class SetupFeatures
             return _AddFeaturesStorageCore(services, setup);
         }
 
-        /// <summary>Registers a custom <see cref="IFeatureDefinitionProvider"/> that contributes in-code feature definitions.</summary>
-        /// <typeparam name="T">The provider type to register.</typeparam>
-        /// <returns>The <see cref="IServiceCollection"/> to allow chaining.</returns>
-        /// <remarks>
-        /// Providers are invoked in registration order during the static-store build.
-        /// If two providers declare a feature with the same name, the static store throws
-        /// <see cref="InvalidOperationException"/> at startup.
-        /// </remarks>
-        public IServiceCollection AddFeatureDefinitionProvider<T>()
-            where T : class, IFeatureDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<FeatureManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
         /// <summary>Registers a custom <see cref="IFeatureValueReadProvider"/> at the top of the provider chain, so it has the highest priority.</summary>
         /// <typeparam name="T">The provider type to register.</typeparam>
         /// <returns>The <see cref="IServiceCollection"/> to allow chaining.</returns>
@@ -198,12 +180,13 @@ public static class SetupFeatures
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcement's wire name is declared rather than convention-derived, so services sharing a
-        // broker agree on it whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
-            messaging.OptionalMessage<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
-        );
+        {
+            messaging.AddModule<AppModule>();
+            messaging.OptionalMessage(FeatureTopics.Changed, MessageLanes.Bus, "1");
+        });
 
         services.TryAddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
 

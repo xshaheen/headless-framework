@@ -128,17 +128,21 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
             Options.Create(new SettingManagementOptions()),
             NullLogger<SettingValueStore>.Instance
         );
-        await using var unit = await Factory.BeginAsync(owner, AbortToken);
-
-        await store.SetAllEnlistedAsync(
-            unit,
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = "light" },
-            "Tenant",
-            "t1",
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await store.SetAllEnlistedAsync(
+                    unit,
+                    new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = "light" },
+                    "Tenant",
+                    "t1",
+                    AbortToken
+                );
+                _cache.ReceivedCalls().Should().BeEmpty();
+            },
             AbortToken
         );
-        _cache.ReceivedCalls().Should().BeEmpty();
-        await unit.CompleteAsync(AbortToken);
 
         var expectedKey = SettingValueCacheItem.CalculateCacheKey(name, "Tenant", "t1");
         await _cache
@@ -160,29 +164,38 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         var value = _Value("App.Theme");
 
         // when a unit inserts
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await Repository.SaveEnlistedAsync(unit, [value], [], [], AbortToken);
-            _cache.ReceivedCalls().Should().BeEmpty();
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await Repository.SaveEnlistedAsync(unit, [value], [], [], AbortToken);
+                _cache.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         // and a second unit updates it
         value.Value = "light";
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await Repository.SaveEnlistedAsync(unit, [], [value], [], AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await Repository.SaveEnlistedAsync(unit, [], [value], [], AbortToken);
+            },
+            AbortToken
+        );
 
         var afterUpdate = await Repository.GetListAsync("Tenant", "t1", AbortToken);
 
         // and a third deletes it
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await Repository.SaveEnlistedAsync(unit, [], [], [value], AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await Repository.SaveEnlistedAsync(unit, [], [], [value], AbortToken);
+            },
+            AbortToken
+        );
 
         // then
         afterUpdate.Should().ContainSingle().Which.Value.Should().Be("light");
@@ -377,15 +390,18 @@ public sealed class EfSettingValueRecordRepositoryUnitOfWorkTests
         var version = await _VersionAsync(names);
         var values = names.ToDictionary(name => name, _ => (string?)null, StringComparer.Ordinal);
         values["App.Absent0"] = "new";
-        string saved;
+        string saved = default!;
 
         // when
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            saved = await _Store().SetAllVersionedEnlistedAsync(unit, values, "Tenant", "t1", version, AbortToken);
-            _cache.ReceivedCalls().Should().BeEmpty();
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                saved = await _Store().SetAllVersionedEnlistedAsync(unit, values, "Tenant", "t1", version, AbortToken);
+                _cache.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         // then only the requested change is stored, and the rows that held the absent names are gone
         (await Repository.GetListAsync("Tenant", "t1", AbortToken))

@@ -359,7 +359,10 @@ public sealed class MessagingHistoryApiTests : TestBase
         return store;
     }
 
-    public sealed record OrderPlaced(string OrderId);
+    public sealed record OrderPlaced(string OrderId)
+    {
+        public static readonly SignalTopic<OrderPlaced> Topic = new("OrderPlaced");
+    }
 
     public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
     {
@@ -373,6 +376,8 @@ public sealed class MessagingHistoryApiTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(OrderPlaced.Topic);
+
             catalog.AddBusConsumer<OrderPlacedConsumer, OrderPlaced>(Identity, everyInstance: false, static (_, _, _) =>
                 ValueTask.CompletedTask
             );

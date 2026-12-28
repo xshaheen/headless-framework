@@ -142,6 +142,13 @@ public sealed record ConsumerMetadata(
     public bool Sequential { get; init; }
 
     /// <summary>
+    /// Whether this consumer takes part in the <c>Development</c> and <c>Test</c> rehearsal.
+    /// <see langword="false"/> when <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Rehearse</c> configuration
+    /// opted it out.
+    /// </summary>
+    public bool Rehearse { get; init; } = true;
+
+    /// <summary>
     /// The named transport <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Transport</c> configuration bound
     /// this consumer to, or <see langword="null"/> when it subscribes on the default transport.
     /// </summary>

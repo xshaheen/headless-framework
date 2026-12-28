@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -12,6 +12,6 @@ public sealed class ServiceUnavailableProblemDetails : HeadlessProblemDetails
     /// </summary>
     public int? RetryAfter { get; init; }
 
-    /// <summary>The stable descriptor identifying why the service is unavailable, when one was supplied.</summary>
-    public ErrorDescriptor? Error { get; init; }
+    /// <summary>The stable error identifying why the service is unavailable.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

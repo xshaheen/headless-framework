@@ -473,8 +473,8 @@ internal sealed class Bootstrapper(
     /// and unrestricted).
     /// </summary>
     /// <remarks>
-    /// A <see cref="MessageLanes.Both"/> contract without a host restriction, a raw name mapping, or an optional
-    /// framework announcement filters to lanes the default transport carries, so a Queue-only transport accepts it. An
+    /// A <see cref="MessageLanes.Both"/> contract without a host restriction, and an optional framework
+    /// announcement, filter to lanes the default transport carries, so a Queue-only transport accepts them. An
     /// explicit contract limited to one lane (inline or through <c>RestrictTo&lt;T&gt;</c>) requires the default
     /// transport to support that lane at startup, while a named transport is checked only for consumers bound to it.
     /// </remarks>
@@ -515,7 +515,7 @@ internal sealed class Bootstrapper(
     }
 
     /// <summary>
-    /// Every route the host names, in order: consumer routes, declared routes, then effective message-name routes.
+    /// Every route the host names, in order: consumer routes, then declared routes.
     /// <c>NeedsTransportLane</c> marks an unrestricted route that names a message for both lanes, and so counts only
     /// on a lane the transport carries.
     /// </summary>
@@ -546,11 +546,6 @@ internal sealed class Bootstrapper(
                 null
             );
         }
-
-        foreach (var route in _GetEffectiveMessageNameRoutes(registry))
-        {
-            yield return (route, true, null);
-        }
     }
 
     // The transport one consumer route is bound to; Name is null for the default transport.
@@ -562,20 +557,11 @@ internal sealed class Bootstrapper(
     {
         foreach (var registration in registry.DeclaredRoutes)
         {
-            var rawName = registration.MessageName;
-            if (
-                rawName is null
-                && !registry.TryGetRawMessageName(registration.MessageType, registration.Lane, out rawName)
-            )
-            {
-                rawName = options.Value.Conventions.GetMessageName(registration.MessageType);
-            }
-
             yield return (
                 registration,
                 new MessageRouteKey(
                     registration.MessageType,
-                    options.Value.ApplyMessageNamePrefix(rawName),
+                    options.Value.ApplyMessageNamePrefix(registration.MessageName!),
                     registration.Lane
                 )
             );
@@ -583,8 +569,8 @@ internal sealed class Bootstrapper(
     }
 
     /// <summary>
-    /// Rejects any message name inside the reserved reply namespace, on either lane and whether or not the transport
-    /// carries that lane.
+    /// Rejects any topic whose name is inside the reserved reply namespace. Every consumer and contract takes its name from
+    /// a topic, so the topics cover them on both lanes, and also a topic that this host only publishes.
     /// </summary>
     /// <remarks>
     /// A responder writes a reply to whatever address a request names once the address passes the namespace check, so
@@ -594,12 +580,13 @@ internal sealed class Bootstrapper(
     /// </remarks>
     private void _CheckReplyNamespaceIsFree()
     {
-        foreach (var (route, _, _) in _GetAllRoutes())
+        foreach (var topic in serviceProvider.GetRequiredService<ConsumerRegistry>().Topics)
         {
-            if (route.MessageName.StartsWith(ReplyAddresses.Prefix, StringComparison.Ordinal))
+            var messageName = options.Value.ApplyMessageNamePrefix(topic.Name);
+            if (messageName.StartsWith(ReplyAddresses.Prefix, StringComparison.Ordinal))
             {
                 throw new MessagingConfigurationException(
-                    $"Message name '{route.MessageName}' of {route.ContractType.FullName ?? route.ContractType.Name} on lane {route.Lane} is inside the reserved reply namespace '{ReplyAddresses.Prefix}'. Rename the message, or change {nameof(MessagingOptions.MessageNamePrefix)} if it adds the reserved prefix."
+                    $"Message name '{messageName}' of {topic.MessageType.FullName ?? topic.MessageType.Name} is inside the reserved reply namespace '{ReplyAddresses.Prefix}'. Rename the message, or change {nameof(MessagingOptions.MessageNamePrefix)} if it adds the reserved prefix."
                 );
             }
         }
@@ -636,47 +623,6 @@ internal sealed class Bootstrapper(
         }
     }
 
-    private IEnumerable<MessageRouteKey> _GetEffectiveMessageNameRoutes(ConsumerRegistry registry)
-    {
-        var laneMappings = registry.GetLaneMessageNameMappings();
-        var lanePolicy = registry.LanePolicy;
-
-        foreach (var mapping in registry.GetMessageNameMappings())
-        {
-            var name = options.Value.ApplyMessageNamePrefix(mapping.Value);
-
-            if (
-                lanePolicy.IsLaneAllowed(mapping.Key, MessageLane.Bus)
-                && !laneMappings.ContainsKey((mapping.Key, MessageLane.Bus))
-            )
-            {
-                yield return new MessageRouteKey(mapping.Key, name, MessageLane.Bus);
-            }
-
-            if (
-                lanePolicy.IsLaneAllowed(mapping.Key, MessageLane.Queue)
-                && !laneMappings.ContainsKey((mapping.Key, MessageLane.Queue))
-            )
-            {
-                yield return new MessageRouteKey(mapping.Key, name, MessageLane.Queue);
-            }
-        }
-
-        foreach (var mapping in laneMappings)
-        {
-            if (!lanePolicy.IsLaneAllowed(mapping.Key.MessageType, mapping.Key.Lane))
-            {
-                continue;
-            }
-
-            yield return new MessageRouteKey(
-                mapping.Key.MessageType,
-                options.Value.ApplyMessageNamePrefix(mapping.Value),
-                mapping.Key.Lane
-            );
-        }
-    }
-
     private void _CheckMessageNameCollisions()
     {
         var registry = serviceProvider.GetRequiredService<ConsumerRegistry>();
@@ -693,13 +639,19 @@ internal sealed class Bootstrapper(
             _TrackMessageName(namesByLane, consumer.Lane, consumer.MessageName, consumer.MessageType);
         }
 
-        foreach (var route in _GetEffectiveMessageNameRoutes(registry))
+        // Every contract registered its topic, so this covers the contracts and the topics that modules declare. Two types
+        // under one name would hand a consumer of the first the payload of the second.
+        foreach (var topic in registry.Topics)
         {
-            _TrackMessageName(namesByLane, route.Lane, route.MessageName, route.ContractType);
+            var name = options.Value.ApplyMessageNamePrefix(topic.Name);
+            foreach (var lane in namesByLane.Keys.Where(lane => lanePolicy.IsLaneAllowed(topic.MessageType, lane)))
+            {
+                _TrackMessageName(namesByLane, lane, name, topic.MessageType);
+            }
         }
 
         // Keep each restricted contract's prefixed name reserved on its excluded lane so no second type can claim that
-        // route via a declaration, generic mapping, or consumer. Reservations never enter capabilities or topology.
+        // route via a declaration or a consumer. Reservations never enter capabilities or topology.
         foreach (var excluded in lanePolicy.ExcludedRoutes)
         {
             _TrackMessageName(namesByLane, excluded.ExcludedLane, excluded.EffectiveMessageName, excluded.MessageType);

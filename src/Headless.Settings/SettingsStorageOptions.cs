@@ -138,6 +138,13 @@ internal static class SettingsStorageOptionsRules
     /// </summary>
     private const int _ColumnMaxLength = 4000;
 
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(SettingsStorageOptions)}.{nameof(SettingsStorageOptions.SettingValuesProviderNameMaxLength)}",
+        $"{nameof(SettingsStorageOptions)}.{nameof(SettingsStorageOptions.SettingValuesProviderKeyMaxLength)}",
+    ];
+
     public static void AddColumnLengthRules(this AbstractValidator<SettingsStorageOptions> validator)
     {
         validator.RuleFor(x => x.SettingValuesNameMaxLength).InclusiveBetween(1, _ColumnMaxLength);

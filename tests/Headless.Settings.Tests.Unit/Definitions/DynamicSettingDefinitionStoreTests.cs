@@ -67,7 +67,18 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
     {
         const string name = "App.Theme";
         var clock = new FakeTimeProvider();
-        var record = new SettingDefinitionRecord(Guid.NewGuid(), name, name, null, "dark", null, false, true, false);
+        var record = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            name,
+            name,
+            null,
+            "dark",
+            null,
+            false,
+            true,
+            false,
+            SettingScope.User
+        );
         var lease = Substitute.For<IDistributedLease>();
         _distributedLockProvider
             .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
@@ -145,7 +156,8 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
         var declared = new SettingDefinitionRecord(
             Guid.NewGuid(),
@@ -156,7 +168,8 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
 
         var lease = Substitute.For<IDistributedLease>();
@@ -278,7 +291,8 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
         var innerClock = new FakeTimeProvider();
         var shiftingClock = new WallClockShiftingTimeProvider(innerClock);
@@ -320,7 +334,8 @@ public sealed class DynamicSettingDefinitionStoreTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
         _cache
             .GetAsync<string>(_options.CommonSettingsUpdatedStampCacheKey, Arg.Any<CancellationToken>())

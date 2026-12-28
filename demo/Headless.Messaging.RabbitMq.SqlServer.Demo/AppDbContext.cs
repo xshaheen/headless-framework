@@ -1,9 +1,13 @@
+using Headless.Messaging;
 using Microsoft.EntityFrameworkCore;
 
 namespace Demo;
 
 public class Person
 {
+    /// <summary>Sent when the row it announces commits, so it goes through <c>unit.Outbox</c>.</summary>
+    public static readonly CommittedTopic<Person> Topic = new("sample.rabbitmq.sqlserver");
+
     public int Id { get; set; }
 
     public required string Name { get; set; }

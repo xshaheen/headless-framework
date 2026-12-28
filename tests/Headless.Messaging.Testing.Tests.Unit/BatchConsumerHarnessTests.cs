@@ -14,7 +14,10 @@ namespace Tests;
 
 // ─── Batch consumer ──────────────────────────────────────────────────────────
 
-public sealed record BatchOrder(string Id);
+public sealed record BatchOrder(string Id)
+{
+    public static readonly SignalTopic<BatchOrder> Topic = new("tests.messaging-testing.batch-order");
+}
 
 /// <summary>Every batch the projection handled, as the ids of its messages.</summary>
 public sealed class BatchOrderLog
@@ -47,7 +50,10 @@ public sealed class BatchOrderProjection(BatchOrderLog log) : IConsumeBatch<Batc
 
 public sealed class BatchOrderModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrder.Topic);
+
         catalog.AddQueueBatchConsumer<BatchOrderProjection, BatchOrder>(
             BatchOrderProjection.Identity,
             static (services, context, cancellationToken) =>
@@ -55,6 +61,7 @@ public sealed class BatchOrderModule : IMessagingModule
                     .CreateInstance<BatchOrderProjection>(services)
                     .ConsumeAsync((ConsumeBatchContext<BatchOrder>)context, cancellationToken)
         );
+    }
 }
 
 /// <summary>
@@ -78,7 +85,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
         // when
         foreach (var id in ids)
         {
-            await harness.Queue.EnqueueAsync(new BatchOrder(id), AbortToken);
+            await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder(id), AbortToken);
         }
 
         // then
@@ -103,9 +110,9 @@ public sealed class BatchConsumerHarnessTests : TestBase
         await using var harness = await _CreateHarnessAsync(maxSize: 3);
 
         // when
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("bad-2"), AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-3"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("bad-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-3"), AbortToken);
 
         // then
         var faulted = await harness.WaitForFaultedAsync<BatchOrder>(cancellationToken: AbortToken);
@@ -128,8 +135,8 @@ public sealed class BatchConsumerHarnessTests : TestBase
     {
         // given: a batch far from full, on a clock that never reaches its maximum wait
         await using var harness = await _CreateHarnessAsync(maxSize: 100);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
 
         // when
         await harness.FlushBatchesAsync(cancellationToken: AbortToken);
@@ -150,7 +157,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
         // already reads Succeeded, so no storage row says it is still in flight
         var gate = new ReceiveGate();
         await using var harness = await _CreateHarnessAsync(maxSize: 100, gate: gate);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
         await gate.Entered.WaitAsync(AbortToken);
         await harness.WaitForOutboxStatusAsync<BatchOrder>(StatusName.Succeeded, cancellationToken: AbortToken);
 
@@ -180,8 +187,8 @@ public sealed class BatchConsumerHarnessTests : TestBase
     {
         // given
         await using var harness = await _CreateHarnessAsync(maxSize: 100);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
 
         // when
         await harness.ResetAsync(cancellationToken: AbortToken);
@@ -200,9 +207,9 @@ public sealed class BatchConsumerHarnessTests : TestBase
         // while o-1's published row already reads Succeeded, so no storage row says either is still in flight
         var gate = new ReceiveGate();
         await using var harness = await _CreateHarnessAsync(maxSize: 100, gate: gate);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
         await gate.Entered.WaitAsync(AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
         await harness.WaitForOutboxStatusAsync<BatchOrder>(
             StatusName.Succeeded,
             static order => string.Equals(order.Id, "o-2", StringComparison.Ordinal),
@@ -239,7 +246,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
         var clients = new ConsumerClientRecorder();
         await using var harness = await _CreateHarnessAsync(maxSize: 100, clients: clients);
         await clients.PauseAllAsync(AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
         await harness.WaitForOutboxStatusAsync<BatchOrder>(StatusName.Succeeded, cancellationToken: AbortToken);
 
         // when
@@ -248,7 +255,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
         // then: the reset returned without o-1, and o-1 does not run once the consumer resumes; the consumer reads in
         // order, so o-1 would reach the batch ahead of o-2
         await clients.ResumeAllAsync(AbortToken);
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
         await harness.FlushBatchesAsync(cancellationToken: AbortToken);
         _log.Batches.SelectMany(static batch => batch).Should().Equal("o-2");
     }
@@ -265,13 +272,13 @@ public sealed class BatchConsumerHarnessTests : TestBase
             rejecter: receiver,
             backoffClock: backoffClock
         );
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-1"), AbortToken);
         // The first redelivery waits about a second; the host keeps longer timers of its own on the same clock.
         await backoffClock.WaitForTimerAsync(
             static due => due > TimeSpan.Zero && due <= TimeSpan.FromSeconds(1),
             AbortToken
         );
-        await harness.Queue.EnqueueAsync(new BatchOrder("o-2"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
         await receiver.Gate.Entered.WaitAsync(AbortToken);
 
         // when: o-1's delay ends while the reset waits for o-2
@@ -326,7 +333,7 @@ public sealed class BatchConsumerHarnessTests : TestBase
                 services.AddSingleton(_log);
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<BatchOrder>("tests.messaging-testing.batch-order", MessageLanes.Queue);
+                    messaging.Message(BatchOrder.Topic, MessageLanes.Queue);
                     messaging.AddModule<BatchOrderModule>();
                 });
                 var messaging = services.AddHeadlessMessaging(setup =>

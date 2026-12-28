@@ -276,7 +276,7 @@ internal sealed class DynamicPermissionDefinitionStore(
     )
     {
         var permission = permissionContainer.AddChild(
-            permissionRecord.Name,
+            Permission.FromRuntimeName(permissionRecord.Name),
             permissionRecord.DisplayName,
             permissionRecord.IsEnabled
         );
@@ -294,7 +294,7 @@ internal sealed class DynamicPermissionDefinitionStore(
 
         if (dependsOn.Length != 0)
         {
-            permission.AddDependencies(dependsOn);
+            permission.AddDependencies([.. dependsOn.Select(Permission.FromRuntimeName)]);
         }
 
         foreach (var property in permissionRecord.ExtraProperties)
@@ -471,7 +471,7 @@ internal sealed class DynamicPermissionDefinitionStore(
             };
 
             await messagePublisher
-                .PublishAsync(message, _ChangedPublishOptions, cancellationToken)
+                .PublishAsync(PermissionTopics.DefinitionsChanged, message, _ChangedPublishOptions, cancellationToken)
                 .ConfigureAwait(false);
 
             _unannouncedPermissions = _unannouncedPermissions.Clear();

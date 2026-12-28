@@ -15,7 +15,7 @@ namespace Headless.Primitives;
 /// <remarks>
 /// <para>
 /// The type is a C# union of <typeparamref name="T"/> and <see cref="Error"/>, so a method returns either one directly:
-/// <c>return order;</c> or <c>return Error.NotFound("Order", id);</c>.
+/// <c>return order;</c> or <c>return OrderErrors.NotFound();</c>.
 /// </para>
 /// <para>
 /// Read it with a <see langword="switch"/> over the value and the error kinds, or with

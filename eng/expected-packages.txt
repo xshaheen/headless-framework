@@ -73,6 +73,7 @@ Headless.DistributedLocks.Messaging
 Headless.DistributedLocks.PostgreSql
 Headless.DistributedLocks.Redis
 Headless.DistributedLocks.SqlServer
+Headless.Docs
 Headless.Domain
 Headless.Emails
 Headless.Emails.Abstractions
@@ -141,7 +142,6 @@ Headless.Jobs.Dashboard
 Headless.Jobs.EntityFramework
 Headless.Jobs.EntityFramework.PostgreSql
 Headless.Jobs.EntityFramework.SqlServer
-Headless.Jobs.SourceGenerator
 Headless.Jobs.Testing
 Headless.Leases.Dashboard
 Headless.Logging
@@ -163,7 +163,6 @@ Headless.Messaging.Nats
 Headless.Messaging.Queue.Abstractions
 Headless.Messaging.RabbitMq
 Headless.Messaging.Redis
-Headless.Messaging.SourceGenerator
 Headless.Messaging.Storage.InMemory
 Headless.Messaging.Storage.PostgreSql
 Headless.Messaging.Storage.PostgreSql.EntityFramework
@@ -262,6 +261,5 @@ Headless.Tus.FileSystem
 Headless.Tus.S3
 Headless.UnitOfWork
 Headless.UnitOfWork.Abstractions
-Headless.UnitOfWork.Analyzers
 Headless.UnitOfWork.EntityFramework
 Headless.Urls

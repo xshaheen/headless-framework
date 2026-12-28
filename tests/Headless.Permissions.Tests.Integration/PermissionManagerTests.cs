@@ -40,7 +40,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         var permissions = await permissionManager.GetAllAsync(currentUser, cancellationToken: AbortToken);
 
         var permission = await permissionManager.GetAsync(
-            somePermission.Name,
+            Permission.FromRuntimeName(somePermission.Name),
             currentUser,
             cancellationToken: AbortToken
         );
@@ -66,7 +66,17 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
 
         // when
         await Task.WhenAll(
-            Enumerable.Range(0, 8).Select(_ => permissionManager.SetAsync(name, "Role", "racing", true, AbortToken))
+            Enumerable
+                .Range(0, 8)
+                .Select(_ =>
+                    permissionManager.SetAndCommitAsync(
+                        Permission.FromRuntimeName(name),
+                        "Role",
+                        "racing",
+                        true,
+                        AbortToken
+                    )
+                )
         );
 
         // then
@@ -89,8 +99,16 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var somePermission = _GroupDefinitions[0].Permissions[0];
 
-        await permissionManager.GrantToRoleAsync(somePermission.Name, "Role1", AbortToken);
-        await permissionManager.RevokeFromRoleAsync(somePermission.Name, "Role2", AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            "Role1",
+            AbortToken
+        );
+        await permissionManager.RevokeFromRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            "Role2",
+            AbortToken
+        );
 
         var currentUser = new TestCurrentUser
         {
@@ -101,7 +119,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
 
         // when
         var permission = await permissionManager.GetAsync(
-            somePermission.Name,
+            Permission.FromRuntimeName(somePermission.Name),
             currentUser,
             cancellationToken: AbortToken
         );
@@ -127,7 +145,11 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when
-        var permission = await permissionManager.GetAsync("NotDefined", currentUser, cancellationToken: AbortToken);
+        var permission = await permissionManager.GetAsync(
+            Permission.FromRuntimeName("NotDefined"),
+            currentUser,
+            cancellationToken: AbortToken
+        );
 
         // then
         permission.Should().NotBeNull();
@@ -156,11 +178,15 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when: grant
-        await permissionManager.GrantToRoleAsync(somePermission.Name, roleName: roleName, AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            roleName: roleName,
+            AbortToken
+        );
 
         // then: granted
         var permission = await permissionManager.GetAsync(
-            somePermission.Name,
+            Permission.FromRuntimeName(somePermission.Name),
             currentUser,
             cancellationToken: AbortToken
         );
@@ -180,10 +206,18 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         notGranted.Should().HaveCount(15);
 
         // when: revoke
-        await permissionManager.RevokeFromRoleAsync(somePermission.Name, roleName, cancellationToken: AbortToken);
+        await permissionManager.RevokeFromRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            roleName,
+            cancellationToken: AbortToken
+        );
 
         // then: revoked
-        permission = await permissionManager.GetAsync(somePermission.Name, currentUser, cancellationToken: AbortToken);
+        permission = await permissionManager.GetAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            currentUser,
+            cancellationToken: AbortToken
+        );
         permission.Should().NotBeNull();
         permission.IsGranted.Should().BeFalse();
         permission.Name.Should().Be(somePermission.Name);
@@ -211,21 +245,33 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when: grant to user
-        await permissionManager.GrantToUserAsync(somePermission.Name, userId.ToString(), AbortToken);
+        await permissionManager.GrantToUserAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            userId.ToString(),
+            AbortToken
+        );
 
         // then: user has permission
         var permission = await permissionManager.GetAsync(
-            somePermission.Name,
+            Permission.FromRuntimeName(somePermission.Name),
             currentUser,
             cancellationToken: AbortToken
         );
         permission.IsGranted.Should().BeTrue();
 
         // when: deny at role level (explicit deny via revoke = Prohibited status)
-        await permissionManager.RevokeFromRoleAsync(somePermission.Name, roleName, AbortToken);
+        await permissionManager.RevokeFromRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            roleName,
+            AbortToken
+        );
 
         // then: explicit deny overrides user grant (AWS IAM-style)
-        permission = await permissionManager.GetAsync(somePermission.Name, currentUser, cancellationToken: AbortToken);
+        permission = await permissionManager.GetAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            currentUser,
+            cancellationToken: AbortToken
+        );
         permission.IsGranted.Should().BeFalse("explicit deny should override all grants");
         permission.Providers.Should().BeEmpty();
     }
@@ -251,11 +297,15 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when: grant to role
-        await permissionManager.GrantToRoleAsync(somePermission.Name, roleName, AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            roleName,
+            AbortToken
+        );
 
         // then: permission granted via role
         var permission = await permissionManager.GetAsync(
-            somePermission.Name,
+            Permission.FromRuntimeName(somePermission.Name),
             currentUser,
             cancellationToken: AbortToken
         );
@@ -263,10 +313,18 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         permission.Providers.Should().ContainSingle();
 
         // when: also grant to user
-        await permissionManager.GrantToUserAsync(somePermission.Name, userId.ToString(), AbortToken);
+        await permissionManager.GrantToUserAndCommitAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            userId.ToString(),
+            AbortToken
+        );
 
         // then: permission still granted, multiple providers
-        permission = await permissionManager.GetAsync(somePermission.Name, currentUser, cancellationToken: AbortToken);
+        permission = await permissionManager.GetAsync(
+            Permission.FromRuntimeName(somePermission.Name),
+            currentUser,
+            cancellationToken: AbortToken
+        );
         permission.IsGranted.Should().BeTrue();
         permission.Providers.Should().HaveCount(2);
     }
@@ -290,9 +348,19 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
             WritableRoles = { roleName },
         };
 
-        await permissionManager.GrantToRoleAsync(permissionName, roleName, AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName(permissionName),
+            roleName,
+            AbortToken
+        );
 
-        (await permissionManager.GetAsync(permissionName, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager.GetAsync(
+                Permission.FromRuntimeName(permissionName),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeTrue();
 
@@ -308,7 +376,13 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         await grantRepository.DeleteAsync(record!, AbortToken);
 
         // then
-        (await permissionManager.GetAsync(permissionName, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager.GetAsync(
+                Permission.FromRuntimeName(permissionName),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeFalse();
     }
@@ -361,32 +435,56 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         host2Permissions.Should().ContainSingle(x => x.Name == host2Permission);
 
         // when: change dynamic permission value in host1
-        await permissionManager1.GrantToUserAsync(
-            host2Permission,
+        await permissionManager1.GrantToUserAndCommitAsync(
+            Permission.FromRuntimeName(host2Permission),
             currentUser.UserId.ToString(),
             cancellationToken: AbortToken
         );
 
         // then: dynamic permission value should be available in both hosts
-        (await permissionManager1.GetAsync(host2Permission, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager1.GetAsync(
+                Permission.FromRuntimeName(host2Permission),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeTrue();
-        (await permissionManager2.GetAsync(host2Permission, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager2.GetAsync(
+                Permission.FromRuntimeName(host2Permission),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeTrue();
 
         // when: change dynamic permission value in host2
-        await permissionManager2.RevokeFromUserAsync(
-            host2Permission,
+        await permissionManager2.RevokeFromUserAndCommitAsync(
+            Permission.FromRuntimeName(host2Permission),
             currentUser.UserId.ToString(),
             cancellationToken: AbortToken
         );
 
         // then: dynamic permission value should be changed
-        (await permissionManager1.GetAsync(host2Permission, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager1.GetAsync(
+                Permission.FromRuntimeName(host2Permission),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeFalse();
-        (await permissionManager2.GetAsync(host2Permission, currentUser, cancellationToken: AbortToken))
+        (
+            await permissionManager2.GetAsync(
+                Permission.FromRuntimeName(host2Permission),
+                currentUser,
+                cancellationToken: AbortToken
+            )
+        )
             .IsGranted.Should()
             .BeFalse();
     }
@@ -470,12 +568,12 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         var second = _GroupDefinitions[0].Permissions[1].Name;
         string[] names = [first, second];
         var read = await permissionManager.GetVersionedAsync(
-            names,
+            [.. names.Select(Permission.FromRuntimeName)],
             RolePermissionGrantProvider.ProviderName,
             "Role1",
             AbortToken
         );
-        await permissionManager.SetVersionedAsync(
+        await permissionManager.SetVersionedAndCommitAsync(
             new Dictionary<string, bool?>(StringComparer.Ordinal) { [first] = true, [second] = false },
             RolePermissionGrantProvider.ProviderName,
             "Role1",
@@ -485,7 +583,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
 
         // when the second saves from the version it read
         var act = () =>
-            permissionManager.SetVersionedAsync(
+            permissionManager.SetVersionedAndCommitAsync(
                 new Dictionary<string, bool?>(StringComparer.Ordinal) { [first] = null, [second] = true },
                 RolePermissionGrantProvider.ProviderName,
                 "Role1",
@@ -496,11 +594,9 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         // then only the first save landed, and the role's users see it
         read.Grants.Should().BeEquivalentTo(new Dictionary<string, bool?> { [first] = null, [second] = null });
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception
-            .Error.Should()
-            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName)));
+        exception.Error.Should().Be(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName));
         var current = await permissionManager.GetVersionedAsync(
-            names,
+            [.. names.Select(Permission.FromRuntimeName)],
             RolePermissionGrantProvider.ProviderName,
             "Role1",
             AbortToken
@@ -513,7 +609,9 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
             UserId = new UserId("123"),
             WritableRoles = { "Role1" },
         };
-        (await permissionManager.GetAsync(first, user, cancellationToken: AbortToken)).IsGranted.Should().BeTrue();
+        (await permissionManager.GetAsync(Permission.FromRuntimeName(first), user, cancellationToken: AbortToken))
+            .IsGranted.Should()
+            .BeTrue();
     }
 
     [Fact]
@@ -535,29 +633,57 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when — grant only the child permission without its parent or dependencies
-        await permissionManager.GrantToRoleAsync("Orders.Refund", "RefundAgent", AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName("Orders.Refund"),
+            "RefundAgent",
+            AbortToken
+        );
 
         // then — child resolves granted independently while parent and dependency stay ungranted
-        (await permissionManager.IsGrantedAsync(user, "Orders.Refund", AbortToken)).Should().BeTrue();
-        (await permissionManager.IsGrantedAsync(user, "Orders.Manage", AbortToken)).Should().BeFalse();
-        (await permissionManager.IsGrantedAsync(user, "Payments.View", AbortToken)).Should().BeFalse();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Orders.Refund"), AbortToken))
+            .Should()
+            .BeTrue();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Orders.Manage"), AbortToken))
+            .Should()
+            .BeFalse();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Payments.View"), AbortToken))
+            .Should()
+            .BeFalse();
 
         // when — grant parent and dependency to role, but explicitly prohibit the child on the user
-        await permissionManager.GrantToRoleAsync("Orders.Manage", "RefundAgent", AbortToken);
-        await permissionManager.GrantToRoleAsync("Payments.View", "RefundAgent", AbortToken);
-        await permissionManager.RevokeFromUserAsync("Orders.Refund", userId.ToString(), AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName("Orders.Manage"),
+            "RefundAgent",
+            AbortToken
+        );
+        await permissionManager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName("Payments.View"),
+            "RefundAgent",
+            AbortToken
+        );
+        await permissionManager.RevokeFromUserAndCommitAsync(
+            Permission.FromRuntimeName("Orders.Refund"),
+            userId.ToString(),
+            AbortToken
+        );
 
         // then — explicit prohibition wins regardless of granted parent and dependencies
-        (await permissionManager.IsGrantedAsync(user, "Orders.Manage", AbortToken)).Should().BeTrue();
-        (await permissionManager.IsGrantedAsync(user, "Payments.View", AbortToken)).Should().BeTrue();
-        (await permissionManager.IsGrantedAsync(user, "Orders.Refund", AbortToken)).Should().BeFalse();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Orders.Manage"), AbortToken))
+            .Should()
+            .BeTrue();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Payments.View"), AbortToken))
+            .Should()
+            .BeTrue();
+        (await permissionManager.IsGrantedAsync(user, Permission.FromRuntimeName("Orders.Refund"), AbortToken))
+            .Should()
+            .BeFalse();
     }
 
     private sealed class Host1PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Group1").AddChild("Permission1");
+            context.AddGroup("Group1").AddChild(Permission.FromRuntimeName("Permission1"));
         }
     }
 
@@ -565,7 +691,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Group2").AddChild("Permission2");
+            context.AddGroup("Group2").AddChild(Permission.FromRuntimeName("Permission2"));
         }
     }
 
@@ -598,9 +724,15 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         public void Define(IPermissionDefinitionContext context)
         {
             var orders = context.AddGroup("Orders");
-            var manage = orders.AddChild("Orders.Manage");
-            orders.AddChild("Payments.View");
-            manage.AddChild("Orders.Refund").AddDependencies("Orders.Manage", "Payments.View").WithSecurityCritical();
+            var manage = orders.AddChild(Permission.FromRuntimeName("Orders.Manage"));
+            orders.AddChild(Permission.FromRuntimeName("Payments.View"));
+            manage
+                .AddChild(Permission.FromRuntimeName("Orders.Refund"))
+                .AddDependencies(
+                    Permission.FromRuntimeName("Orders.Manage"),
+                    Permission.FromRuntimeName("Payments.View")
+                )
+                .WithSecurityCritical();
         }
     }
 }

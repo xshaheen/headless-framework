@@ -26,9 +26,10 @@ The tabular packages split cleanly into two independent layers:
 - Report a row your commit refused or skipped with `chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku")` before you commit the checkpoint. Do not throw for one bad row: an exception stops the import at that chunk. Pass a stable code, never a value from the file, because the code is stored. `Report` throws `InvalidOperationException` once the checkpoint is recorded.
 - Call `chunk.ClearReports()` first inside a `RunAsync` block that can replay. Reports live on the chunk, so without it a replay keeps the reports of the failed attempt, and `Report` throws.
 - Leave `TabularImportPreviewRequest.IncludeCellValues` and `TabularReadOptions.IncludeCellValues` off unless the caller may read the file. They return raw cell text, whole malformed records, and match keys, which can hold personal data.
+- Let a `TabularException` escape an HTTP handler. It carries an `Error`, so the API exception handler answers it: 400 for a file the caller has to fix (an unsupported format, a size limit, a missing sheet), 404 for an unknown import id, and 409 for an import whose state refuses the call. An import type no handler is registered for answers 400 when the request names it. When a stored run names it, the host is misconfigured and the call throws `InvalidOperationException`.
 - Do not put cell values in `TabularRowError.Message`, `TabularRowError.Code`, or a handler's exception message. The framework returns the first two as they are and logs the exception. It also stores the message of a `TabularException` in `TabularImportRun.FailureMessage`.
 - Provision the staging blob container before the first `StageAsync` call (`IBlobContainerManager.EnsureContainerAsync` or IaC), and run `resources provision` before starting the host when using `UsePostgreSql` or `UseSqlServer`.
-- Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport).
+- Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport). A host that calls `UseOutboxConfirm()` and never `AddHeadlessMessaging` fails to start.
 - Keep `UseInMemory()` out of multi-instance production hosts: its ledger lives in process memory and cannot enlist in a relational `IUnitOfWork`.
 
 ## Core Concepts
@@ -143,9 +144,11 @@ dotnet add package Headless.Tabular.Imports.PostgreSql
 ```
 
 ```csharp
+using Headless.Jobs;
 using Headless.Tabular;
 
 builder.Services.AddPostgreSqlSql(connectionString);
+builder.Services.AddHeadlessJobs(); // UseJobsConfirm() adds two jobs; the package is Headless.Jobs
 builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UsePostgreSql();
@@ -212,7 +215,7 @@ Row-level retention for `TabularImportRuns` and `TabularImportRowResults` is opt
 
 ### Import job retries
 
-`UseJobsConfirm()` adds two jobs. Each declares its own failure policy, so `DefaultFailurePolicy` changes neither.
+`UseJobsConfirm()` adds two jobs. The host must also install `Headless.Jobs`, which this package does not bring, and call `AddHeadlessJobs`, or it does not start. Each declares its own failure policy, so `DefaultFailurePolicy` changes neither.
 
 - **`tabular.import-confirm`** makes up to 5 delayed retries, from 30 seconds capped at 15 minutes, and resumes after the last committed row. A lease another execution holds (`g:tabular_import_lease_conflict`) and a handler this host does not register (`g:tabular_import_handler_not_found`) retry too. Any other `TabularException` fails the job at once, because the run is already `Failed` or does not exist. When the store cannot record that failure, `ExecuteConfirmAsync` throws the store's exception instead of the coded one, the run stays `Confirming`, and the job retries.
 - **Longer leases.** A worker that died keeps its lease until `ConfirmLeaseDuration` ends. The retries span at least 12 minutes, which covers the default of 5. When you raise the option above 10 minutes, replace the policy with `Tune("tabular.import-confirm", job => job.FailurePolicy(...))`.

@@ -59,9 +59,10 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
     }
 
     [Fact]
-    public async Task should_add_only_the_lock_table_to_a_database_an_earlier_release_provisioned()
+    public async Task should_add_the_lock_table_and_the_definition_scope_to_a_database_an_earlier_release_provisioned()
     {
-        // given a database without the lock table step, which holds a value the earlier release wrote
+        // given a database without the lock table and definition scope steps, which holds a value and a definition the earlier
+        // release wrote
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
@@ -84,12 +85,24 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             fixture.NamingStyle == StorageNamingStyle.SnakeCase
                 ? ("setting_values", "id, name, value, provider_name, provider_key, created_at")
                 : ("SettingValues", "Id, Name, Value, ProviderName, ProviderKey, CreatedAt");
+        var (definitionsTable, definitionColumns) =
+            fixture.NamingStyle == StorageNamingStyle.SnakeCase
+                ? (
+                    "setting_definitions",
+                    "id, name, display_name, is_visible_to_clients, is_inherited, is_encrypted, extra_properties"
+                )
+                : (
+                    "SettingDefinitions",
+                    "Id, Name, DisplayName, IsVisibleToClients, IsInherited, IsEncrypted, ExtraProperties"
+                );
+        var no = fixture.NamingStyle == StorageNamingStyle.SnakeCase ? "false" : "0";
         await using var connection = fixture.CreateConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var command = connection.CreateCommand();
 #pragma warning disable CA2100 // Test SQL over constants.
         command.CommandText =
-            $"INSERT INTO {_Schema}.{table} ({columns}) VALUES ('{Guid.NewGuid()}', 'Kept', 'old', 'Tenant', 't1', '2026-01-01T00:00:00+00:00')";
+            $"INSERT INTO {_Schema}.{table} ({columns}) VALUES ('{Guid.NewGuid()}', 'Kept', 'old', 'Tenant', 't1', '2026-01-01T00:00:00+00:00');"
+            + $"INSERT INTO {_Schema}.{definitionsTable} ({definitionColumns}) VALUES ('{Guid.NewGuid()}', 'Kept', 'Kept', {no}, {no}, {no}, '{{}}')";
 #pragma warning restore CA2100
         await command.ExecuteNonQueryAsync(AbortToken);
 
@@ -110,6 +123,14 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             .Select(x => (x.Name, x.Value))
             .Should()
             .BeEquivalentTo([("Kept", "old"), ("Added", "new")]);
+
+        // and the definition keeps accepting a value at every level, as it did before it had a scope
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+        (await definitions.GetListAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Scope.Should()
+            .Be(SettingScope.User);
     }
 
     [Fact]
@@ -231,7 +252,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             providers: null,
             isVisibleToClients: false,
             isInherited: true,
-            isEncrypted: false
+            isEncrypted: false,
+            SettingScope.Tenant
         );
 
         // when
@@ -269,7 +291,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             providers: null,
             isVisibleToClients: false,
             isInherited: true,
-            isEncrypted: false
+            isEncrypted: false,
+            SettingScope.Tenant
         );
         record.SetProperty("Group", "Billing").SetProperty("Order", 5L).SetProperty("USD", true);
 
@@ -298,11 +321,11 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         });
         await host.StartAsync(AbortToken);
         var manager = host.Services.GetRequiredService<ISettingManager>();
-        await manager.SetGlobalAsync(_ThemeSetting, "dark", AbortToken);
-        await manager.SetForTenantAsync(_ThemeSetting, "light", "t1", cancellationToken: AbortToken);
+        await manager.SetGlobalAndCommitAsync(_ThemeSettingKey, "dark", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_ThemeSettingKey, "light", "t1", cancellationToken: AbortToken);
 
         // when
-        var value = await manager.GetForUserAsync(_ThemeSetting, "user-1", cancellationToken: AbortToken);
+        var value = await manager.GetForUserAsync(_ThemeSettingKey, "user-1", cancellationToken: AbortToken);
 
         // then the user sees the tenant's value, not the host's
         value.Should().Be("light");
@@ -325,25 +348,44 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var userValues = new Dictionary<string, string?>(StringComparer.Ordinal) { [_ThemeSetting] = "dark" };
 
         // when
-        await manager.SetAllForTenantAsync(tenantValues, "t1", AbortToken);
-        await manager.SetAllForUserAsync(userValues, "user-1", AbortToken);
+        await manager.SetAllForTenantAndCommitAsync(tenantValues, "t1", AbortToken);
+        await manager.SetAllForUserAndCommitAsync(userValues, "user-1", AbortToken);
 
         // then each id holds its own value, and another id holds none
-        var forTenant = await manager.GetForTenantAsync(_ThemeSetting, "t1", fallback: false, AbortToken);
-        var forUser = await manager.GetForUserAsync(_ThemeSetting, "user-1", fallback: false, AbortToken);
-        var forOther = await manager.GetForTenantAsync(_ThemeSetting, "t2", fallback: false, AbortToken);
-        forTenant.Should().Be("light");
-        forUser.Should().Be("dark");
-        forOther.Should().BeNull();
+        var forTenant = await manager.GetValueAsync(
+            _ThemeSettingKey,
+            SettingValueProviderNames.Tenant,
+            "t1",
+            fallback: false,
+            AbortToken
+        );
+        var forUser = await manager.GetValueAsync(
+            _ThemeSettingKey,
+            SettingValueProviderNames.User,
+            "user-1",
+            fallback: false,
+            AbortToken
+        );
+        var forOther = await manager.GetValueAsync(
+            _ThemeSettingKey,
+            SettingValueProviderNames.Tenant,
+            "t2",
+            fallback: false,
+            AbortToken
+        );
+        forTenant.Value.Should().Be("light");
+        forUser.Value.Should().Be("dark");
+        forOther.Value.Should().BeNull();
     }
 
     private const string _ThemeSetting = "App.Theme";
+    private static readonly Setting<string?> _ThemeSettingKey = new(_ThemeSetting, SettingScope.User);
 
     private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)
         {
-            context.Add(new SettingDefinitionCreateOptions { Name = _ThemeSetting });
+            context.Add(_ThemeSettingKey, null);
         }
     }
 
@@ -666,8 +708,13 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         // when
         var act = () => repository.InsertAsync(record, AbortToken);
 
-        // then
-        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
+        // then the refusal names the option, which the database cannot do
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith(
+                "A key of 72 characters does not fit its column, which holds 64. Raise "
+                    + "`SettingsStorageOptions.SettingValuesProviderKeyMaxLength`, and widen the column in a database that already has the table."
+            );
     }
 
     [Fact]

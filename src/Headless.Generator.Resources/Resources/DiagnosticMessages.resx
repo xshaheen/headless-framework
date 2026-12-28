@@ -126,4 +126,10 @@
   <data name="RawErrorCodeLiteralMessage" xml:space="preserve">
     <value>Use a catalog constant (*Errors.Codes.* or *ErrorCodes.*) instead of raw error-code string literal '{0}'</value>
   </data>
+  <data name="ValidationTextLiteralTitle" xml:space="preserve">
+    <value>Validation text outside the catalog</value>
+  </data>
+  <data name="ValidationTextLiteralMessage" xml:space="preserve">
+    <value>Every client reads {0} in this one language, because the text is not in a catalog. Add it under 'errors.validation' and use WithError(() =&gt; OrderErrors.Name()), or add it under 'text' and use WithMessage(_ =&gt; OrderText.Name()).</value>
+  </data>
 </root>

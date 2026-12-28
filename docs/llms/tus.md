@@ -80,7 +80,7 @@ For Cloudflare R2, replace step 1 and `UseAzure` with `UseCloudflareR2` ([Headle
 
 **Verify:** `dotnet MyApp.dll resources provision -k AzureBlob` reports `Ok`, and `resources verify -k AzureBlob` exits `0` (the `resources` verb needs [`RunHeadlessAsync(args)`](utilities.md#resource-provisioning)). Until the container exists, a started host's readiness endpoint reports the `warmup` check `Unhealthy` naming it. In a test, `await host.Services.WaitForWarmupAsync(ct)` returns once it exists. An authenticated `POST /files` with `Tus-Resumable: 1.0.0`, `Upload-Length`, and `Upload-Metadata` carrying `filename` and `filetype` (`video/mp4`) returns `201` with a `Location` header. With no signed-in user it returns `401`.
 
-Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/Headless.Tus.Demo](../../demo/Headless.Tus.Demo/README.md) runs an Azure-backed host with a React frontend that uses Uppy Dashboard and `use-tus`. It maps its endpoint with tusdotnet's `MapTus`, so it shows the protocol and the store, not the upload endpoint layer.
+Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/Headless.Tus.Demo](https://github.com/xshaheen/headless-framework/blob/main/demo/Headless.Tus.Demo/README.md) runs an Azure-backed host with a React frontend that uses Uppy Dashboard and `use-tus`. It maps its endpoint with tusdotnet's `MapTus`, so it shows the protocol and the store, not the upload endpoint layer.
 
 ## Agent Rules
 

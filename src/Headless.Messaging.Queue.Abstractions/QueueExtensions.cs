@@ -16,16 +16,18 @@ public static class QueueExtensions
         /// <summary>Enqueues a nullable message payload with a freshly built options snapshot.</summary>
         /// <exception cref="ArgumentNullException">The queue or configuration callback is null.</exception>
         public Task<PublishReceipt> EnqueueAsync<T>(
-            T? contentObj,
+            SignalTopic<T> topic,
+            T? message,
             Action<QueueOptionsBuilder> configure,
             CancellationToken cancellationToken = default
         )
+            where T : class
         {
             Argument.IsNotNull(queue);
             Argument.IsNotNull(configure);
             var builder = new QueueOptionsBuilder();
             configure(builder);
-            return queue.EnqueueAsync(contentObj, builder.Build(), cancellationToken);
+            return queue.EnqueueAsync(topic, message, builder.Build(), cancellationToken);
         }
     }
 }

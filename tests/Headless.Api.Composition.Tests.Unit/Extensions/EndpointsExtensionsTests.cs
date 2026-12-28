@@ -105,6 +105,6 @@ public sealed class EndpointsExtensionsTests : TestBase
         // then - permanent redirect; ProblemDetails creator must NOT have been touched
         var redirectResult = result.Should().BeAssignableTo<IResult>().Subject;
         redirectResult.Should().NotBeOfType<ProblemHttpResult>();
-        creator.DidNotReceive().BadRequest(Arg.Any<string?>(), Arg.Any<Headless.Primitives.ErrorDescriptor?>());
+        creator.DidNotReceive().BadRequest(Arg.Any<string?>(), Arg.Any<Headless.Primitives.Error?>());
     }
 }

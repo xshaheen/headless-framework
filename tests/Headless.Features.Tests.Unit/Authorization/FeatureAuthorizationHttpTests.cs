@@ -469,7 +469,7 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
             builder.Services.AddAuthorization(authorization =>
             {
                 authorization.AddPolicy(_ReportsView, policy =>
-                    policy.AddRequirements(new PermissionRequirement(_ReportsView))
+                    policy.AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(_ReportsView)))
                 );
 
                 if (options.RequireUserByDefault)
@@ -518,22 +518,32 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
 
             if (options.GateControllersOn is not null)
             {
-                controllers.RequireAuthorization(policy => policy.RequireFeatures(options.GateControllersOn));
+                controllers.RequireAuthorization(policy =>
+                    policy.RequireFeatures(Feature.FromRuntimeName<bool>(options.GateControllersOn))
+                );
             }
         }
 
         // RequireAuthorization with a policy adds no user requirement, but it replaces the fallback policy; the
         // metadata and attribute shapes below add the feature requirement alone and keep the fallback in force.
-        app.MapGet("/minimal", () => "minimal").RequireAuthorization(policy => policy.RequireFeatures(_Reports));
+        app.MapGet("/minimal", () => "minimal")
+            .RequireAuthorization(policy => policy.RequireFeatures(Feature.FromRuntimeName<bool>(_Reports)));
         app.MapGet("/minimal/metadata", () => "metadata").WithMetadata(new RequiresFeatureAttribute(_Reports));
         app.MapGet("/minimal/attribute", [RequiresFeature(_Reports)] () => "attribute");
         app.MapGet("/minimal/all", () => "all")
-            .RequireAuthorization(policy => policy.RequireFeatures(requiresAll: true, _Reports, _Exports));
+            .RequireAuthorization(policy =>
+                policy.RequireFeatures(
+                    requiresAll: true,
+                    Feature.FromRuntimeName<bool>(_Reports),
+                    Feature.FromRuntimeName<bool>(_Exports)
+                )
+            );
         app.MapGet("/permission-and-feature", () => "both")
             .RequireAuthorization(_ReportsView)
-            .RequireAuthorization(policy => policy.RequireFeatures(_Reports));
+            .RequireAuthorization(policy => policy.RequireFeatures(Feature.FromRuntimeName<bool>(_Reports)));
 
-        var group = app.MapGroup("/group").RequireAuthorization(policy => policy.RequireFeatures(_Reports));
+        var group = app.MapGroup("/group")
+            .RequireAuthorization(policy => policy.RequireFeatures(Feature.FromRuntimeName<bool>(_Reports)));
         group.MapGet("/gated", () => "gated");
         group.MapGet("/open-attribute", [DisableFeatureCheck] () => "open");
         group.MapGet("/open-metadata", () => "open").WithMetadata(new DisableFeatureCheckAttribute());
@@ -562,8 +572,8 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
     {
         var featureManager = Substitute.For<IFeatureManager>();
         featureManager
-            .GetAsync(
-                Arg.Any<string>(),
+            .GetValueAsync(
+                Arg.Any<Feature>(),
                 Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<bool>(),
@@ -571,16 +581,16 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
             )
             .Returns(call =>
             {
-                var name = call.ArgAt<string>(0);
+                var name = call.ArgAt<Feature>(0).Name;
                 var value = enabledFeatures.Contains(name, StringComparer.Ordinal) ? "true" : "false";
 
                 return new FeatureValue(name, value, Provider: null);
             });
         featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                var names = call.ArgAt<IReadOnlyCollection<string>>(0);
+                var names = call.ArgAt<IReadOnlyCollection<Feature>>(0).Select(key => key.Name);
 
                 return names.ToDictionary(
                     name => name,
@@ -601,13 +611,14 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         var permissionManager = Substitute.For<IPermissionManager>();
         permissionManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Permission>>(),
                 Arg.Any<ICurrentUser>(),
                 Arg.Any<string?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>
-                call.ArgAt<IReadOnlyCollection<string>>(0)
+                call.ArgAt<IReadOnlyCollection<Permission>>(0)
+                    .Select(key => key.Name)
                     .Select(name => new GrantedPermissionResult(name, granted))
                     .ToList()
             );

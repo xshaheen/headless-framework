@@ -39,7 +39,7 @@ internal sealed class TenantContextRequiredFeature : IStatusCodeRejectionFeature
         var error = TenancyErrors.TenantRequired();
         var problemDetails = context
             .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-            .Forbidden(detail: error.Description, error: error);
+            .Forbidden(detail: error.Message, error: error);
 
         await TenantCatalogRejectionWriter
             .WriteAsync(context, StatusCodes.Status403Forbidden, problemDetails)

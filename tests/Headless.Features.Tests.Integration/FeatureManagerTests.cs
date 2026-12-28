@@ -31,7 +31,12 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when
-        var act = () => featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
+        var act = () =>
+            featureManager.GetValueAsync(
+                Feature.FromRuntimeName<string?>(featureName),
+                FeatureValueProviderNames.Edition,
+                editionId
+            );
 
         // then
         await act.Should()
@@ -69,8 +74,15 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         var oneOfFeatures = Random.Shared.GetRandomOfList(defaultFeatureValues);
 
         // when
-        var features = await featureManager.GetAllDefaultAsync(cancellationToken: AbortToken);
-        var feature = await featureManager.GetDefaultAsync(oneOfFeatures.Name, cancellationToken: AbortToken);
+        var features = await featureManager.GetAllAsync(
+            FeatureValueProviderNames.DefaultValue,
+            cancellationToken: AbortToken
+        );
+        var feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(oneOfFeatures.Name),
+            FeatureValueProviderNames.DefaultValue,
+            cancellationToken: AbortToken
+        );
 
         // then
         features.Should().HaveCount(16);
@@ -99,8 +111,9 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
 
         // when
         var features = await featureManager.GetAllForEditionAsync(editionId, cancellationToken: AbortToken);
-        var feature = await featureManager.GetForEditionAsync(
-            oneOfFeatures.Name,
+        var feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(oneOfFeatures.Name),
+            FeatureValueProviderNames.Edition,
             editionId,
             cancellationToken: AbortToken
         );
@@ -133,8 +146,9 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
             fallback: false,
             cancellationToken: AbortToken
         );
-        var feature = await featureManager.GetForEditionAsync(
-            oneOfFeatures.Name,
+        var feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(oneOfFeatures.Name),
+            FeatureValueProviderNames.Edition,
             editionId,
             fallback: false,
             cancellationToken: AbortToken
@@ -162,7 +176,12 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // pre conditions: not granted
-        var feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
+        var feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(featureName),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken: AbortToken
+        );
         feature.Should().NotBeNull();
         feature.Value.Should().Be("false");
         feature.Name.Should().Be(featureName);
@@ -175,10 +194,19 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         features[0].Should().BeEquivalentTo(feature);
 
         // when: grant
-        await featureManager.GrantToEditionAsync(featureName, editionId, AbortToken);
+        await featureManager.GrantToEditionAndCommitAsync(
+            Feature.FromRuntimeName<bool>(featureName),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then: granted
-        feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
+        feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(featureName),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken: AbortToken
+        );
         feature.Should().NotBeNull();
         feature.Value.Should().Be("true");
         feature.Name.Should().Be(featureName);
@@ -191,10 +219,19 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         features[0].Should().BeEquivalentTo(feature);
 
         // when: revoke
-        await featureManager.RevokeFromEditionAsync(featureName, editionId, AbortToken);
+        await featureManager.RevokeFromEditionAndCommitAsync(
+            Feature.FromRuntimeName<bool>(featureName),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then: revoked
-        feature = await featureManager.GetForEditionAsync(featureName, editionId, cancellationToken: AbortToken);
+        feature = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>(featureName),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken: AbortToken
+        );
         feature.Should().NotBeNull();
         feature.Value.Should().Be("false");
         feature.Name.Should().Be(featureName);
@@ -213,10 +250,14 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         var featureManager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
         var valueRepository = scope.ServiceProvider.GetRequiredService<IFeatureValueRecordRepository>();
         const string editionId = "AnyEditionId";
-        await featureManager.GrantToEditionAsync("Feature2", editionId, AbortToken);
+        await featureManager.GrantToEditionAndCommitAsync(
+            Feature.FromRuntimeName<bool>("Feature2"),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // when
-        await featureManager.SetAsync(
+        await featureManager.SetAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "true", ["Feature2"] = null },
             FeatureValueProviderNames.Edition,
             editionId,
@@ -224,10 +265,22 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         );
 
         // then
-        (await featureManager.GetForEditionAsync("Feature1", editionId, cancellationToken: AbortToken))
+        (
+            await featureManager.GetValueAsync(
+                Feature.FromRuntimeName<string?>("Feature1"),
+                FeatureValueProviderNames.Edition,
+                editionId,
+                cancellationToken: AbortToken
+            )
+        )
             .Value.Should()
             .Be("true");
-        var feature2 = await featureManager.GetForEditionAsync("Feature2", editionId, cancellationToken: AbortToken);
+        var feature2 = await featureManager.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Feature2"),
+            FeatureValueProviderNames.Edition,
+            editionId,
+            cancellationToken: AbortToken
+        );
         feature2.Value.Should().Be("false");
         feature2.Provider!.Name.Should().Be(DefaultValueFeatureValueProvider.ProviderName);
         var stored = await valueRepository.GetListAsync(
@@ -251,8 +304,8 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
         const string updatedValue = "UpdatedByRepository";
 
-        await featureManager.SetAsync(
-            featureName,
+        await featureManager.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
             "true",
             FeatureValueProviderNames.Edition,
             editionId,
@@ -260,8 +313,8 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         );
 
         (
-            await featureManager.GetAsync(
-                featureName,
+            await featureManager.GetValueAsync(
+                Feature.FromRuntimeName<string?>(featureName),
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken: AbortToken
@@ -290,8 +343,8 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
 
         // then
         (
-            await featureManager.GetAsync(
-                featureName,
+            await featureManager.GetValueAsync(
+                Feature.FromRuntimeName<string?>(featureName),
                 FeatureValueProviderNames.Edition,
                 editionId,
                 cancellationToken: AbortToken
@@ -325,7 +378,10 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         await dynamicStore2.SaveAsync(AbortToken);
 
         // when: get dynamic features from host1
-        var host1Features = await featureManager1.GetAllDefaultAsync(cancellationToken: AbortToken);
+        var host1Features = await featureManager1.GetAllAsync(
+            FeatureValueProviderNames.DefaultValue,
+            cancellationToken: AbortToken
+        );
 
         // then: dynamic features should be returned
         host1Features.Should().HaveCount(2);
@@ -336,7 +392,10 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         await dynamicStore1.SaveAsync(AbortToken);
 
         // when: get dynamic features from host1
-        var host2Features = await featureManager1.GetAllDefaultAsync(cancellationToken: AbortToken);
+        var host2Features = await featureManager1.GetAllAsync(
+            FeatureValueProviderNames.DefaultValue,
+            cancellationToken: AbortToken
+        );
 
         // then: dynamic features should be returned
         host2Features.Should().HaveCount(2);
@@ -347,24 +406,60 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         const string editionId = "AnyEditionId";
 
         // when: change dynamic feature value in host1
-        await featureManager1.GrantToEditionAsync(host2Feature, editionId, AbortToken);
+        await featureManager1.GrantToEditionAndCommitAsync(
+            Feature.FromRuntimeName<bool>(host2Feature),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then: dynamic feature value should be available in both hosts
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+        (
+            await featureManager1.GetValueAsync(
+                Feature.FromRuntimeName<string?>(host2Feature),
+                FeatureValueProviderNames.Edition,
+                editionId,
+                cancellationToken: AbortToken
+            )
+        )
             .Value.Should()
             .Be("true");
-        (await featureManager2.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+        (
+            await featureManager2.GetValueAsync(
+                Feature.FromRuntimeName<string?>(host2Feature),
+                FeatureValueProviderNames.Edition,
+                editionId,
+                cancellationToken: AbortToken
+            )
+        )
             .Value.Should()
             .Be("true");
 
         // when: change dynamic feature value in host2
-        await featureManager2.RevokeFromEditionAsync(host2Feature, editionId, AbortToken);
+        await featureManager2.RevokeFromEditionAndCommitAsync(
+            Feature.FromRuntimeName<bool>(host2Feature),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then: dynamic feature value should be changed
-        (await featureManager1.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+        (
+            await featureManager1.GetValueAsync(
+                Feature.FromRuntimeName<string?>(host2Feature),
+                FeatureValueProviderNames.Edition,
+                editionId,
+                cancellationToken: AbortToken
+            )
+        )
             .Value.Should()
             .Be("false");
-        (await featureManager2.GetForEditionAsync(host2Feature, editionId, cancellationToken: AbortToken))
+        (
+            await featureManager2.GetValueAsync(
+                Feature.FromRuntimeName<string?>(host2Feature),
+                FeatureValueProviderNames.Edition,
+                editionId,
+                cancellationToken: AbortToken
+            )
+        )
             .Value.Should()
             .Be("false");
     }
@@ -396,7 +491,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
     {
         public void Define(IFeatureDefinitionContext context)
         {
-            context.AddGroup("Group1").AddChild(new() { Name = "Feature1", DefaultValue = "Value1" });
+            context.AddGroup("Group1").AddChild(Feature.FromRuntimeName<string?>("Feature1"), "Value1");
         }
     }
 
@@ -404,7 +499,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
     {
         public void Define(IFeatureDefinitionContext context)
         {
-            context.AddGroup("Group2").AddChild(new() { Name = "Feature2", DefaultValue = "Value2" });
+            context.AddGroup("Group2").AddChild(Feature.FromRuntimeName<string?>("Feature2"), "Value2");
         }
     }
 
@@ -418,16 +513,16 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         var featureManager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
         var errorsDescriptor = scope.ServiceProvider.GetRequiredService<IFeatureErrorsDescriptor>();
         const string editionId = "AnyEditionId";
-        HashSet<string> names = ["Feature1", "Feature2"];
+        Feature[] features = [Feature.FromRuntimeName<bool>("Feature1"), Feature.FromRuntimeName<bool>("Feature2")];
         var read = await featureManager.GetVersionedAsync(
-            names,
+            features,
             EditionFeatureValueProvider.ProviderName,
             editionId,
             cancellationToken: AbortToken
         );
 
         // when the first saves, then the second saves from the same version
-        await featureManager.SetVersionedAsync(
+        await featureManager.SetVersionedAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "true", ["Feature2"] = null },
             EditionFeatureValueProvider.ProviderName,
             editionId,
@@ -435,7 +530,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
             cancellationToken: AbortToken
         );
         var act = () =>
-            featureManager.SetVersionedAsync(
+            featureManager.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = null, ["Feature2"] = "true" },
                 EditionFeatureValueProvider.ProviderName,
                 editionId,
@@ -447,11 +542,9 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         read.Values.Should()
             .BeEquivalentTo([new FeatureValue("Feature1", Value: null), new FeatureValue("Feature2", Value: null)]);
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception
-            .Error.Should()
-            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName)));
+        exception.Error.Should().Be(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName));
         var current = await featureManager.GetVersionedAsync(
-            names,
+            features,
             EditionFeatureValueProvider.ProviderName,
             editionId,
             cancellationToken: AbortToken
@@ -473,7 +566,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
     {
         public void Define(IFeatureDefinitionContext context)
         {
-            context.AddGroup("Group1").AddChild(new() { Name = "Feature1", DefaultValue = "false" });
+            context.AddGroup("Group1").AddChild(Feature.FromRuntimeName<string?>("Feature1"), "false");
         }
     }
 
@@ -482,8 +575,8 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         public void Define(IFeatureDefinitionContext context)
         {
             var group = context.AddGroup("Group1");
-            group.AddChild(new() { Name = "Feature1", DefaultValue = "false" });
-            group.AddChild(new() { Name = "Feature2", DefaultValue = "false" });
+            group.AddChild(Feature.FromRuntimeName<string?>("Feature1"), "false");
+            group.AddChild(Feature.FromRuntimeName<string?>("Feature2"), "false");
         }
     }
 

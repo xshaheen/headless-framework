@@ -4,6 +4,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Settings.Internal;
 
@@ -70,6 +71,21 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
             nameof(SettingDefinitionRecord.Name),
             nameof(HeadlessSettingsModelBuilderExtensions.ConfigureHeadlessSettings)
         );
+
+        // The seeder saves the definitions of the host. Without definitions, or with the seeder off, the host may only
+        // read, and then no save raises an event.
+        if (
+            services.GetRequiredService<IOptions<SettingManagementOptions>>().Value.SaveStaticSettingsToDatabase
+            && (
+                await services
+                    .GetRequiredService<IStaticSettingDefinitionStore>()
+                    .GetAllAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count != 0
+        )
+        {
+            DomainEventDispatcherCheck.EnsureRegistered(context, services, "Headless.Settings");
+        }
     }
 
     /// <summary>

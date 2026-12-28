@@ -29,7 +29,8 @@ Write tags with `CacheEntryOptions.Tags` on `GetOrAddAsync` or `UpsertEntryAsync
 
 ```csharp
 await cache.UpsertEntryAsync(
-    "product:42",
+    ProductCache.ById,
+    product.Id,
     product,
     new CacheEntryOptions { Duration = TimeSpan.FromMinutes(30), Tags = ["products"] },
     ct

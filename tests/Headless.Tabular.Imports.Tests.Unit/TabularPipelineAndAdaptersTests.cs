@@ -10,10 +10,12 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Tabular;
 using Headless.Tabular.Storage;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
@@ -238,6 +240,115 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_the_start_when_outbox_confirm_has_no_messaging()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddSingleton<IBlobStorage>(new InMemoryTestBlobStorage());
+        builder.Services.AddHeadlessTabularImports(tabular => tabular.UseInMemory().UseOutboxConfirm());
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*AddHeadlessMessaging*");
+    }
+
+    [Fact]
+    public async Task should_refuse_the_request_when_no_handler_is_registered_for_the_named_import_type()
+    {
+        // given
+        await using var host = _CreateHost(new InMemoryTestBlobStorage(), withHandler: false);
+        await using var file = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nM-1,7\n"));
+        var pipeline = host.GetRequiredService<ITabularImportPipeline>();
+
+        // when
+        var act = async () => await pipeline.StageAsync(_CreateStageRequest(file), AbortToken);
+
+        // then: the request names the type, so the caller can correct it.
+        var error = (await act.Should().ThrowAsync<TabularException>()).Which.Error;
+        error.Should().BeOfType<InvalidRequestError>();
+        error.Code.Should().Be(TabularImportsErrors.Codes.TabularImportHandlerNotFound);
+    }
+
+    [Fact]
+    public async Task should_fail_as_a_host_fault_when_a_stored_import_has_no_handler_on_this_host()
+    {
+        // given: two hosts share the ledger and the blobs, and only the first registers the handler.
+        var blobs = new InMemoryTestBlobStorage();
+        await using var first = _CreateHost(blobs, withHandler: true);
+        await using var second = _CreateHost(
+            blobs,
+            withHandler: false,
+            first.GetRequiredService<ITabularImportStore>()
+        );
+        var firstPipeline = first.GetRequiredService<ITabularImportPipeline>();
+        var secondPipeline = second.GetRequiredService<ITabularImportPipeline>();
+
+        await using var file = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nM-1,7\n"));
+        var staged = await firstPipeline.StageAsync(_CreateStageRequest(file), AbortToken);
+
+        // when
+        var preview = async () => await secondPipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        // then: nothing the caller sends can fix the host's setup, so the answer is a 500 and not a refusal.
+        await preview.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'items'*");
+
+        await firstPipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        var confirm = async () =>
+            await secondPipeline.ConfirmAsync(
+                staged.ImportId,
+                new TabularImportConfirmRequest
+                {
+                    ExpectedContentSha256 = staged.ContentSha256,
+                    Mode = TabularConfirmMode.Inline,
+                },
+                AbortToken
+            );
+        await confirm.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'items'*");
+    }
+
+    private static ServiceProvider _CreateHost(
+        IBlobStorage blobs,
+        bool withHandler,
+        ITabularImportStore? sharedStore = null
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+
+            if (withHandler)
+            {
+                tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+            }
+        });
+
+        if (sharedStore is not null)
+        {
+            services.AddSingleton(sharedStore);
+        }
+
+        return services.BuildServiceProvider();
+    }
+
+    private static TabularImportStageRequest _CreateStageRequest(Stream content)
+    {
+        return new TabularImportStageRequest
+        {
+            ImportType = "items",
+            Format = TabularFormat.Csv,
+            FileName = "items.csv",
+            Content = content,
+        };
+    }
+
+    [Fact]
     public void should_localize_tabular_errors_in_en_ar_and_ar_eg()
     {
         var savedUi = CultureInfo.CurrentUICulture;
@@ -256,9 +367,9 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             ar.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
             arEg.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
 
-            en.Description.Should().Contain("UTF-8");
-            ar.Description.Should().NotBe(en.Description);
-            arEg.Description.Should().NotBe(ar.Description);
+            en.Message.Should().Contain("UTF-8");
+            ar.Message.Should().NotBe(en.Message);
+            arEg.Message.Should().NotBe(ar.Message);
         }
         finally
         {
@@ -630,12 +741,17 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
         var messageIds = new List<string?>();
         var queueAttempts = 0;
-        var queue = Substitute.For<IQueue>();
+        var queue = Substitute.For<ICommittedQueue>();
         queue
-            .EnqueueAsync(Arg.Any<TabularImportConfirmArgs>(), Arg.Any<QueueOptions?>(), Arg.Any<CancellationToken>())
+            .EnqueueAsync(
+                TabularImportTopics.Confirm,
+                Arg.Any<TabularImportConfirmArgs>(),
+                Arg.Any<QueueOptions?>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(callInfo =>
             {
-                var options = callInfo.ArgAt<QueueOptions?>(1);
+                var options = callInfo.ArgAt<QueueOptions?>(2);
                 messageIds.Add(options?.MessageId);
                 if (Interlocked.Increment(ref queueAttempts) == 1)
                 {
@@ -942,8 +1058,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         );
 
         var actHostB = () => pipelineB.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
-        var missingEx = await actHostB.Should().ThrowAsync<TabularException>();
-        missingEx.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportHandlerNotFound);
+        await actHostB.Should().ThrowAsync<InvalidOperationException>();
 
         // The run must stay Confirming (not Failed) and its lease must be released so Host A can execute at once.
         (await inspector.GetAsync(staged.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Confirming);

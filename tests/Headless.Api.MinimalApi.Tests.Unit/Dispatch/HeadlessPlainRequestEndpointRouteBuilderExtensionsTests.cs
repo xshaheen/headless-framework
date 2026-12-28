@@ -2,9 +2,9 @@
 
 using Headless;
 using Headless.Api;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -154,11 +154,10 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
     }
 
     [Fact]
-    public async Task should_answer_204_for_unit_requests_on_every_verb()
+    public async Task should_answer_204_for_requests_that_return_nothing_on_every_verb()
     {
         // given
         await using var services = _CreateServices();
-        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),
@@ -266,7 +265,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         _sender.Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>()).Returns(new ItemView("plain", "Pen"));
         _sender
             .Send(Arg.Any<FindResultItem>(), Arg.Any<CancellationToken>())
-            .Returns(Result<ItemView>.Failure(Error.NotFound("item", "a1")));
+            .Returns(Result<ItemView>.Failure(Error.NotFound("item:not_found", "The item does not exist.")));
         var plain = new TestEndpointRouteBuilder(services);
         var apiResult = new TestEndpointRouteBuilder(services);
 
@@ -292,7 +291,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item", "a1"));
+            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item:not_found", "The item does not exist."));
         endpoints.MapGetRequest<FindItem, ItemView>("/items/{id}");
         var httpContext = _GetContext(services);
 

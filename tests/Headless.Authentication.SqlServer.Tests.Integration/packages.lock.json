@@ -681,7 +681,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context.abstractions": {
         "type": "Project",
@@ -690,6 +693,9 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Primitives": "[1.0.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.encryption.abstractions": {
         "type": "Project",
@@ -813,6 +819,7 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )",
           "Polly.Core": "[8.9.1, )"
         }
@@ -820,7 +827,8 @@
       "headless.unitofwork.abstractions": {
         "type": "Project",
         "dependencies": {
-          "Headless.Checks": "[1.0.0, )"
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Primitives": "[1.0.0, )"
         }
       },
       "FluentValidation": {

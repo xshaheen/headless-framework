@@ -78,6 +78,9 @@
         "type": "Transitive",
         "resolved": "11.0.1",
         "contentHash": "ES2UAKbqf2VlwjGDGDj3kosrDEJ9BtEQ45MBmNKZ72wXgGsyyuv+FDORkunOYfWgf14PVbSFzLwaOeBgyXZwTg=="
+      },
+      "headless.docs": {
+        "type": "Project"
       }
     }
   }

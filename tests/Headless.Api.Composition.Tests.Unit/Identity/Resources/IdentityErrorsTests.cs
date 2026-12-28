@@ -29,8 +29,8 @@ public sealed class IdentityErrorsTests : TestBase
             var arabicRemaining = remaining.Humanize(culture: arabic);
             arabicRemaining.Should().NotBe(remaining.Humanize(culture: CultureInfo.InvariantCulture));
             arabicRemaining.Should().NotContainAny("minute", "Minute");
-            descriptor.Description.Should().Contain(arabicRemaining);
-            descriptor.Description.Should().Contain(cooldown.Humanize(culture: arabic));
+            descriptor.Message.Should().Contain(arabicRemaining);
+            descriptor.Message.Should().Contain(cooldown.Humanize(culture: arabic));
         }
         finally
         {

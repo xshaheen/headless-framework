@@ -17,18 +17,19 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - `result.ToHttpResult()` on a `Result<T>` or a `Result`, and `result.ToCreatedHttpResult(value => location)` on a `Result<T>`: on success, 200 with the value, 204 for a `Result`, or 201 with the value and a `Location` field. On failure, the error's problem-details response. They return `ApiHttpResult<T>`, `ApiHttpResult`, and `ApiCreatedHttpResult<T>`, which publish only the success type to OpenAPI. `Headless.OpenApi` documents the error responses on every operation. See [openapi.md](../openapi.md#headlessopenapi).
   - The problem body is built when the result executes, from the request's `IProblemDetailsCreator`, so the endpoint never injects the creator.
   - `error.ToHttpResult()` answers an error you hold, with no result around it. It returns `ApiErrorHttpResult`, which also fits your own union: `Results<Ok<OrderView>, ApiErrorHttpResult>`.
-  - All of these types implement `IResultOutcome`, so code that receives any value can ask whether it is a failure. `Results<...>` and ASP.NET Core's own results do not: to let such code see the failure, return the Headless type to it and build the union afterwards.
-  - A custom error's `Metadata` reaches the body as its descriptor's `params` (`errors[].params` for the default 409, `error.params` for a mapped status), never as top-level extensions.
+  - All of these types implement `IResultOutcome`, so code that receives any value can ask whether it is a failure. A `RunAsync` block that returns a failed one rolls back. `Results<...>` and ASP.NET Core's own results do not implement it: to let such code see the failure, return the Headless type to it and build the union afterwards. A block that returns `Results<...>` fails the build ([`HF3003`](../diagnostics.md#hf3003)).
+  - A custom error's `Params` reach the body as `error.params`, never as top-level extensions. A property your type adds stays on the server.
   - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `result.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, and, for a `Result`, `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. It writes the value, or no body for a `Result`. The `location` overloads add a `Location` field. They return `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult` for a `Result`, which publishes only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
-- `ISender.DispatchAsync(request, ct)`, `ISender.DispatchCreatedAsync(request, value => location, ct)`, and `ISender.DispatchAcceptedAsync(request, ct)` or `DispatchAcceptedAsync(request, location, ct)`: send a `Mediator` `IRequest` whose handler returns `Result<T>` or `Result`, and return the matching HTTP result. A `null` request answers 400 without reaching the mediator.
-- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest`: map a route whose whole handler is bind, dispatch, respond, for a `Mediator` `IRequest`. `MapPostRequestFromParameters`, `MapPutRequestFromParameters`, and `MapPatchRequestFromParameters` bind a write from the route, the query string, and one body member. `<TRequest, TResponse>` returns 200 with the value. `<TRequest>` returns 204. The `MapPost*<TRequest, TResponse>(pattern, value => location)` overloads return 201. The request's handler may return `Result<TResponse>` or `Result`, or the plain `TResponse` or Mediator `Unit`: the same call maps either, because the compiler picks the overload whose constraint the request's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
-- `IEndpointGroup` and `app.MapEndpoints<TGroup>()`: one class declares a set of endpoints, and one call maps every such class in an assembly through its generated `EndpointsModule`. See [Endpoint groups](#endpoint-groups).
+- `ISender.DispatchAsync(request, ct)`, `ISender.DispatchCreatedAsync(request, value => location, ct)`, and `ISender.DispatchAcceptedAsync(request, ct)` or `DispatchAcceptedAsync(request, location, ct)`: send an `IRequest` of [`Headless.Mediator`](../mediator.md) whose handler returns `Result<T>` or `Result`, and return the matching HTTP result. A `null` request answers 400 without reaching the mediator.
+- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest`: map a route whose whole handler is bind, dispatch, respond, for an `IRequest` of [`Headless.Mediator`](../mediator.md). `MapPostRequestFromParameters`, `MapPutRequestFromParameters`, and `MapPatchRequestFromParameters` bind a write from the route, the query string, and one body member. `<TRequest, TResponse>` returns 200 with the value. `<TRequest>` returns 204. The `MapPost*<TRequest, TResponse>(pattern, value => location)` overloads return 201. The request's handler may return `Result<TResponse>` or `Result`, or the plain `TResponse`, or nothing at all as an `IRequest`: the same call maps either, because the compiler picks the overload whose constraint the request's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
+- `IEndpointGroup` and `app.MapEndpoints()`: one class declares a set of endpoints, and one call maps every such class of the added modules. `MapEndpoints<TGroup>()` maps one of them under a prefix or a policy. See [Endpoint groups](#endpoint-groups).
 - `MapGetLocaleValues<TEnum>(pattern)`: maps a GET route that reads `IEnumLocaleAccessor`, returns 200 OK with `CollectionEnvelope<EnumLocale<TEnum>>` (`{ "items": [...] }`), and applies `VaryByAcceptLanguage()` so shared caches vary by `Accept-Language`.
-- `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the argument is missing. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
+- `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the request leaves out an optional argument of that type, and throws `InvalidOperationException` when the handler takes no such argument. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
 - `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
 - `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
 - `app.MapApiSurface(name)`: maps a surface's route group with its prefix, authorization, tenancy, and OpenAPI tag defaults.
+- `.RequirePermission(permission)` on a route group or endpoint: refuses a caller who lacks the `Permission` with 403, and an anonymous one with 401. It needs `AddHeadlessPermissions(...)`. See [permissions.md](../permissions.md).
 - `.RunToCompletion()` on a route group or endpoint: lets the handler finish after the client disconnects. Its `CancellationToken` and `HttpContext.RequestAborted` are never cancelled once the arguments are bound.
 - `.TreatBlankFormValuesAsMissing()` on a route group or endpoint: treats a form field sent empty or as white space as not sent, so an optional member binds `null` and a required one answers 400.
 - `.WithEntityTag()` on a route group or endpoint, and `.RequireIfMatch()`: entity-tag concurrency filters. An endpoint that carries `RequireIfMatchAttribute` as metadata instead, through `.WithMetadata(new RequireIfMatchAttribute())`, its route group, or the attribute on the handler method, gets the same `If-Match` check once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered. Combining both on one endpoint checks the request once.
@@ -36,12 +37,12 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 
 ### Design constraints
 
-- **The `ISender.Dispatch*Async` helpers require `Result<T>` or `Result`.** In your own handler, send a `Mediator` request that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
-- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so for a missing entity `throw Error.NotFound("Order", id)` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `Result<T>` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead. Naming `Result` throws too: use the `<TRequest>` form.
+- **The `ISender.Dispatch*Async` helpers require `Result<T>` or `Result`.** In your own handler, send a request that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
+- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so for a missing entity `throw OrderErrors.NotFound()` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `Result<T>` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead. Naming `Result` throws too: use the `<TRequest>` form.
 - **A `Result` has no 201 conversion.** A created resource has at least an id, so return `Result<T>` and use `ToCreatedHttpResult`.
-- **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Convert it, or the build fails with [HE004](../core.md#he004), in every project that reaches `Headless.Checks`, also through another package. The rule reads the lambda, the method group, or the delegate type at the `MapGet`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `MapMethods`, `Map`, or `MapFallback` call, and the fix is to return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`. It cannot see a handler held in a variable or parameter of type `Delegate`, one passed to your own mapping method, or a result that a conditional, a `switch`, or a cast turns into `object`. A declared `Result` return type it cannot see then stops ASP.NET Core from building any endpoint, so every route answers 500. A handler that returns the result as `object` answers 500 on its own route. A handler held as a `RequestDelegate` answers an empty 200, even for a failure; [HF3001](../core.md#hf3001) reports it where it becomes one. A lambda that takes only the `HttpContext` becomes a `RequestDelegate` in the `Map*` call, so both rules report it there, and the fix is the same. To discard or store a result there, assign it: `_ = await service.PingAsync()` is not reported when the handler returns nothing.
+- **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`, or the build fails, in every project that reaches `Headless.Checks`, also through another package. [HE004](../diagnostics.md#he004) lists the handlers the rule cannot see and what each of those routes answers.
 - **No envelope-specific dispatch.** A handler that returns `Result<DataEnvelope<T>>`, `Result<CollectionEnvelope<T>>`, or `Result<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
-- **The helpers and `Dispatch*Async` take `IRequest` only.** A message declared as Mediator's `ICommand` or `IQuery` does not compile with them: declare it as `IRequest`, and its handler as `IRequestHandler`. A pipeline behavior of yours constrained to `ICommand` or `IQuery` then stops running for that message, with no error: constrain it to an interface the message still implements, such as a marker of your own.
+- **The helpers and `Dispatch*Async` take the `IRequest` of `Headless.Mediator` only.** A message type of another mediator library does not compile with them.
 - **The `Map*Request` helpers bind the whole request from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body, so a route value in the pattern never reaches the request.
 - **The `FromParameters` helpers bind a write like a GET, plus one body member.** For `RenameOrder(Guid Id, RenameOrderBody Body)` on `PUT /orders/{id}`, `Id` comes from the route and `Body` is the JSON body. A missing, empty, or `null` body answers 400 unless the member is nullable. A request with no complex member reads no body, so it suits `POST /orders/{id}/archive`. Mark an array that comes from the query string `[FromQuery]`, because on a write ASP.NET Core reads an unmarked array from the body. Two complex members fail when the app builds its endpoints.
 - **`RunToCompletion()` stops at the handler.** Reading the request body still stops when the client disconnects, and the handler does not run then. A request timeout has no effect once the handler runs, so give a call that can hang its own timeout. Take the `CancellationToken` as a handler parameter: one held inside an `[AsParameters]` type throws `InvalidOperationException` when the app builds its endpoints. `MapControllers().RunToCompletion()` covers every MVC action. For one action, pass `CancellationToken.None` to the calls that must finish.
@@ -50,7 +51,7 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - **`ValidateArguments()` decides once per endpoint, when endpoints are built.** It keeps the handler parameters whose type has an `IValidator<T>` registration. An endpoint with none gets no filter. A validator registered after the endpoints are built is not seen. Do not also apply `.Validate<T>()` for the same argument, or its validators run twice.
 - **An enum naming binds parameters by the host's spelling.** With [`AddHeadlessEnumNaming(...)`](../serialization.md#enum-naming), a plain enum parameter from the route, query, headers, or form binds the text a JSON body accepts, and an unknown name or a number answers 400 `g:invalid_parameter_value`, with no call on the endpoint. The handler sees the member name, not the client's text, in `HttpContext.Request.Query`, route values, headers, and form for that parameter.
 - **Without an enum naming, `RejectEnumNumbers()` refuses only enum numbers.** Outside the body, ASP.NET Core binds an enum member name exactly as declared, answers its own generic 400 for anything else (other casing, an unknown name, a `[JsonStringEnumMemberName]` alias), and also binds a number. The convention refuses a value whose text, or any comma-separated part of a `[Flags]` value, starts with a digit or a sign. It checks route, query, and header values, a simple `[FromForm]` enum, the direct enum members of a `[FromForm]` type, and the members of an `[AsParameters]` type. An enum nested deeper in a form type is left to ASP.NET Core, which binds a number there. An endpoint with no enum parameter runs unchanged, and applying it twice has no further effect. Other bad simple values (`?page=abc`) and empty values get ASP.NET Core's generic bad-request. The Headless web preset writes enums by member name, so a value a client copies from a response or the OpenAPI document binds as it is. Do not alias an enum you bind from a route, query, header, or form value. Rename the member instead, because an alias binds only from the body.
-- **Validate a mediator request in one place.** With `AddMediatorValidationRequestBehavior()` registered (see [mediator.md](../mediator.md)), the validators of a request that a `Map*Request` route or `DispatchAsync` sends run twice: once in the `ValidateArguments()` filter, which answers 422, and again in the mediator, which throws `ValidationException`. An MVC action under `AddHeadlessMvcArgumentValidation()` does the same. An async validator that queries a database doubles its I/O. Pick one. Validate in the mediator when requests also come from message consumers or jobs, and leave HTTP validation off. Otherwise leave the mediator behavior unregistered and validate at the endpoint. Both answer the same 422. The framework does not detect the overlap.
+- **A mediator request is validated by the send, not by the endpoint.** Its registered validators run once, in the mediator, and a refused request answers 422 (see [mediator.md](../mediator.md#what-one-send-does)). `ValidateArguments()` and `Validate<T>()` skip every argument that is a mediator request, so adding them to a group changes nothing for a `Map*Request` route. They validate the other arguments. An endpoint that takes a mediator request and never sends it validates nothing: send it, or declare the argument as a plain type.
 
 ### Install
 
@@ -71,8 +72,8 @@ var app = builder.Build();
 app.UseHeadless();
 app.MapHeadlessEndpoints();
 
-// This app validates at the endpoint and does not register AddMediatorValidationRequestBehavior(); an app that
-// does should drop ValidateArguments() here, or each request's validators run twice.
+// The mediator validates every request these routes send. ValidateArguments() validates the other arguments, such as
+// the UpdateOrder body below.
 var orders = app.MapGroup("/orders").WithTags("Orders").ValidateArguments();
 
 // Bind, dispatch, respond: GetOrder binds {id} with [AsParameters]; CreateOrder binds from the body.
@@ -132,7 +133,7 @@ public sealed record ArchiveOrder(Guid Id) : IRequest<Result>;
 
 ### Endpoint groups
 
-Implement `IEndpointGroup` on a class to declare a set of endpoints. A source generator inside `Headless.Api.MinimalApi` collects every group of the assembly into `<AssemblyName>.EndpointsModule`. Map that module once:
+Implement `IEndpointGroup` on a class to declare a set of endpoints. The build adds every group of a project to that project's [generated `AppModule`](../core.md#generated-module). Add the module and call `MapEndpoints()`, each once:
 
 ```csharp
 // Features/Orders/OrderEndpoints.cs, in the project MyApp
@@ -148,40 +149,62 @@ public sealed class OrderEndpoints : IEndpointGroup
 }
 
 // Program.cs
+builder.Services.AddModule<MyApp.AppModule>();   // using Headless.Hosting;
+// ...
 app.MapHeadlessEndpoints();
-app.MapEndpoints<MyApp.EndpointsModule>();
+app.MapEndpoints();
 ```
 
-A new group needs no other edit: the next build adds it to the module.
+A new group needs no other edit: the next build adds it to the module, and `MapEndpoints()` maps it.
 
-- **Call `MapEndpoints` yourself, once per assembly.** Nothing maps implicitly, and nothing reports a missing call: every route of that assembly answers 404. A second call on the same route builder maps each route twice, and a request to one then fails with `AmbiguousMatchException`. An assembly without groups has no `EndpointsModule`.
-- **Keep `app.MapHeadlessEndpoints()`.** It maps the framework's own endpoints, and the module does not replace it.
-- **Name `IEndpointGroup` in the class's own base list.** The generator does not find a class that only inherits it from a base class, or one that names it through a `using` alias.
+- **`MapEndpoints()` maps the groups of every added module.** For a second project with groups, add its module (`AddModule<Billing.AppModule>()`). Do not call `MapEndpoints()` again: a second call throws `InvalidOperationException`, and so does a call when no added module has a group.
+- **An added module with an unmapped group stops the start.** The exception names the groups and the missing `MapEndpoints()` call. A host with no web server, such as a worker that adds the same module, starts normally.
+- **A project whose module you never add is not checked.** Its routes answer 404.
+- **Keep `app.MapHeadlessEndpoints()`.** It maps the framework's own endpoints, and `MapEndpoints()` does not replace it.
 - **Take services as handler parameters.** A group is never constructed, so it has no constructor injection. `Map` runs once at startup.
-- **Set shared conventions on the route builder.** `app.MapGroup("/v1").RequireAuthorization().MapEndpoints<MyApp.EndpointsModule>()` applies the prefix and the policy to every group.
 - **Map one surface from several groups.** Each group calls `endpoints.MapApiSurface("portal")` itself and gets the surface's prefix, policy, and defaults.
-- **Map one group alone** with `app.MapEndpoints<OrderEndpoints>()`, for example in a test host.
-- Groups map in ordinal order of their full type names. Route matching does not depend on that order.
+- Modules map in the order you added them, and the groups of one module in the ordinal order of their full type names. Route matching does not depend on that order.
+- MVC controllers need no counterpart: `MapControllers()` finds them.
 
-The module's namespace comes from the assembly name, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.EndpointsModule`.
+#### Put groups under a prefix or a policy
 
-A group the module cannot map fails the build:
+Map them on a route group first, then let `MapEndpoints()` map the rest:
 
-| Error | Cause | Fix |
-| --- | --- | --- |
-| <a id="he001"></a>HE001 | An abstract class or an interface names `IEndpointGroup`. | Name `IEndpointGroup` on the concrete class that implements `Map`. |
-| <a id="he002"></a>HE002 | The group is generic, or nested in a generic type. | Move `Map` to a non-generic class. |
-| <a id="he003"></a>HE003 | The group, or a type that contains it, is `private`, `protected`, or `file`-local. | Make each of them `public` or `internal`. |
+```csharp
+app.MapGroup("/admin").RequireAuthorization("Admins").MapEndpoints<AdminEndpoints>();     // one group
+app.MapGroup("/billing").RequireAuthorization().MapEndpoints<Billing.AppModule>();        // the groups of one project
+app.MapEndpoints();                                                                       // every other group
+```
 
-If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with the `MapEndpoints` call.
+- **A group maps once per application**, so `MapEndpoints()` never adds a second copy of its routes outside the policy. Groups that inherit one `Map` from the same base type count as one.
+- **To leave a group out in production, return from its own `Map`**: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`. A condition around `MapEndpoints<TGroup>()` does not leave it out, because `MapEndpoints()` then maps it with no prefix or policy. The build reports that as HE007 when it sees both calls. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
+- **Keep the order.** `MapEndpoints<AdminEndpoints>()` throws `InvalidOperationException` when the group is already mapped, because its policy could no longer apply. `MapEndpoints<Billing.AppModule>()` skips the groups that an earlier call mapped on its own.
+- **For one policy on every group**, map them all on the route group: `app.MapGroup("/v1").RequireAuthorization().MapEndpoints()`.
+- **Never call `OrderEndpoints.Map(app)` yourself.** The application then does not know that the group is mapped, and `MapEndpoints()` maps it again without your prefix and policy. The build reports it as HE006.
+- **A group that maps another group** calls `endpoints.MapEndpoints<InnerEndpoints>()` in its `Map`. Map the outer group by name before `MapEndpoints()`, or the start fails when the inner one happened to map first.
+- **In a test host**, `app.MapEndpoints<OrderEndpoints>()` maps one group alone and needs no module.
 
-**Verify:** a request to one route of each group answers something other than 404. To check them all, compare the `RouteEndpoint`s of `app.Services.GetRequiredService<EndpointDataSource>()` before and after the change in a test.
+#### Build errors
+
+A mistake in a group or in how it is mapped fails the build. [Headless diagnostics](../diagnostics.md#he001) explains each rule:
+
+- [HE001](../diagnostics.md#he001) and [HE002](../diagnostics.md#he002): an abstract or generic group that nothing derives from.
+- [HE003](../diagnostics.md#he003): a group that generated code cannot see.
+- [HE005](../diagnostics.md#he005): a group that runs another type's `Map`.
+- [HE006](../diagnostics.md#he006): a direct call to a group's `Map`.
+- [HE007](../diagnostics.md#he007): a condition around `MapEndpoints<TGroup>()` that does not leave the group out.
+
+A project that sets `GenerateHeadlessAppModule` to `false` gets HE004, HE006, and HE007 only. HE007 then covers the groups of the other projects whose modules it maps.
+
+If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with `AddModule` and `MapEndpoints()`.
+
+**Verify:** the host starts, and a request to one route of each added module answers something other than 404. To compare every route, read the `RouteEndpoint`s of `app.Services.GetRequiredService<EndpointDataSource>()` before and after the change in a test.
 
 ### Configuration
 
 #### API surfaces
 
-After `AddHeadlessApiSurface(...)`, `app.MapApiSurface("portal")` returns a `RouteGroupBuilder` with the surface's prefix and named authorization policy. The optional callback and the returned builder take ordinary endpoint conventions, including `ValidateArguments()` and `WithoutStandardProblemResponses()` for the whole surface. The example assumes the app does not register `AddMediatorValidationRequestBehavior()`.
+After `AddHeadlessApiSurface(...)`, `app.MapApiSurface("portal")` returns a `RouteGroupBuilder` with the surface's prefix and named authorization policy. The optional callback and the returned builder take ordinary endpoint conventions, including `ValidateArguments()` and `WithoutStandardProblemResponses()` for the whole surface.
 
 ```csharp
 var portal = app.MapApiSurface("portal").ValidateArguments();
@@ -210,7 +233,7 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - `MapApiSurface` adds the surface's route, authorization, tenancy, and default-tag conventions, and applies `RejectEnumNumbers()` to every surface endpoint.
 - `ConfigureHeadlessMinimalApi` configures `JsonOptions` and request binding. It adds no middleware, exception handling, or validation.
 - A converted `Result<T>` publishes its success response to OpenAPI with no `.Produces(...)` call. The error responses come from `Headless.OpenApi`, so no endpoint needs `.ProducesProblem(...)` for 404, 409, or 422.
-- Single-error results (`UnauthenticatedError`, `ForbiddenError`, `PreconditionFailedError`, `RateLimitedError`, `UnavailableError`, and custom mapped errors) write their descriptor's localized description (after `IErrorDescriptionLocalizer`) as the problem `detail`. Returning an error and throwing it produce, for a client that accepts JSON, the same status, body, and `Retry-After` header ([the response of each error kind](errors-and-localization.md#map-your-own-exceptions-and-errors)). MVC `ToActionResult` shares the mapping. Both 503 forms carry `Cache-Control: no-store`. ASP.NET Core's exception middleware marks every other thrown error response `no-store` too; every other returned error gets the caching of any other response: the endpoint's own cache headers, or the no-cache header `UseHeadless()` adds when there are none.
+- Single-error results (`InvalidRequestError`, `NotFoundError`, `ConflictError`, `UnauthenticatedError`, `ForbiddenError`, `PreconditionFailedError`, `RateLimitedError`, `UnavailableError`, and custom mapped errors) write their localized message (after `IErrorDescriptionLocalizer`) as the problem `detail`. Returning an error and throwing it produce, for a client that accepts JSON, the same status, body, and `Retry-After` header ([the response of each error kind](errors-and-localization.md#map-your-own-exceptions-and-errors)). MVC `ToActionResult` shares the mapping. Both 503 forms carry `Cache-Control: no-store`. ASP.NET Core's exception middleware marks every other thrown error response `no-store` too; every other returned error gets the caching of any other response: the endpoint's own cache headers, or the no-cache header `UseHeadless()` adds when there are none.
 - A `ValidationError` answers with camelCase field paths, as a FluentValidation failure does: `Error.Validation((nameof(request.Name), "..."))` writes `errors.name`.
 - For a client whose `Accept` header allows no JSON, a returned error keeps its status on a Minimal API endpoint and answers MVC's bare 406 on an action. A thrown one keeps its status on both, with your `ExceptionHandlerPath` page when you set one.
 - An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
@@ -224,7 +247,7 @@ A controller action moved to a Minimal API endpoint keeps its route but not all 
 
 | Area | MVC | Minimal API | Fix |
 | --- | --- | --- | --- |
-| Discovery | `MapControllers()` finds every controller | Only mapped endpoints exist | Implement `IEndpointGroup` on each set of endpoints and call `app.MapEndpoints<MyApp.EndpointsModule>()` once. See [Endpoint groups](#endpoint-groups) |
+| Discovery | `MapControllers()` finds every controller | Only mapped endpoints exist | Implement `IEndpointGroup` on each set of endpoints, and call `services.AddModule<MyApp.AppModule>()` and `app.MapEndpoints()` once each. See [Endpoint groups](#endpoint-groups) |
 | Operation id | `{Controller}_{Action}`, or the `[HttpGet(Name = ...)]` route name | Method plus path (`GetOrdersById`), so every generated client method is renamed | `.WithOperationId("Orders_Get")` with the old id. Never `WithName`: see below |
 | Missing query value | `[FromQuery]` binds the default, a property initializer included | `[AsParameters]` answers 400 when a non-nullable member is missing, even one a property initializer sets | Make the member nullable (`int? Size`), or give a positional record's constructor parameter a default (`int Take = 20`). [`EndpointAssertions`](../testing.md#request-binding) names every default that is ignored |
 | Query collections | `List<T>` and `IReadOnlyCollection<T>` bind repeated values | `List<T>`, `IReadOnlyList<T>`, and `IReadOnlyCollection<T>` fail with `InvalidOperationException` when the app builds its endpoints, so the endpoint never serves. `IEnumerable<T>` starts but binds an empty sequence whatever the query holds | Declare an array (`string[] Tags`). A missing array binds empty, not 400. On POST, PUT, and PATCH mark it `[FromQuery]`, or it binds from the JSON body |

@@ -424,13 +424,9 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
                     .Select(copy =>
                         hosts[copy % hosts.Count]
                             .Queue.EnqueueAsync(
+                                ChaosRequest.Topic,
                                 new ChaosRequest(key),
-                                new QueueOptions
-                                {
-                                    MessageName = ChaosModule.RequestName,
-                                    MessageId = key,
-                                    DeliveryMode = DeliveryMode.Direct,
-                                },
+                                new QueueOptions { MessageId = key, DeliveryMode = DeliveryMode.Direct },
                                 AbortToken
                             )
                     )

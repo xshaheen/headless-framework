@@ -27,7 +27,7 @@ public sealed class SaveChangesCompletionDrainTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessDbContext<ShipmentsDbContext>(options => options.UseSqlite(connection)).AddDomainEvents();
-        services.AddScoped<IDomainEventHandler<ShipmentPlaced>, FaultingCallbackHandler>();
+        services.AddDomainEventHandler<ShipmentPlaced, FaultingCallbackHandler>();
         await using var provider = services.BuildServiceProvider();
 
         await using (var setup = provider.CreateAsyncScope())

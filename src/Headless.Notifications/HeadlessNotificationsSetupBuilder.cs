@@ -36,7 +36,8 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
 
     /// <summary>
     /// Delivers each send through the Headless Messaging queue lane. <c>unit.Notifications</c> writes the message to
-    /// the outbox in the caller's transaction. Needs <c>AddHeadlessMessaging</c>.
+    /// the outbox in the caller's transaction. Needs <c>AddHeadlessMessaging</c>, before or after
+    /// <c>AddHeadlessNotifications</c>; a host without it fails to start.
     /// </summary>
     public HeadlessNotificationsSetupBuilder UseMessagingDelivery()
     {
@@ -45,13 +46,9 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
             s.TryAddSingleton<INotificationDelivery, MessagingNotificationDelivery>();
             s.ConfigureMessaging(static messaging =>
             {
-                messaging.Message<NotificationDispatchMessage>(
-                    NotificationDispatchMessage.MessageName,
-                    MessageLanes.Queue,
-                    "1"
-                );
-                messaging.AddModule<MessagingModule>();
+                messaging.Message(NotificationTopics.Dispatch, MessageLanes.Queue, "1");
             });
+            GeneratedConsumers.Record<AppModule>(s);
         });
 
         return this;
@@ -64,7 +61,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     /// </summary>
     public HeadlessNotificationsSetupBuilder UseJobsDelivery()
     {
-        // Setup adds the compiled JobsModule for the sweep under either delivery, and it already holds this job.
+        // Setup adds this package's module for the sweep under either delivery, and it already holds this job.
         _deliveries.Add(static s => s.TryAddSingleton<INotificationDelivery, JobsNotificationDelivery>());
 
         return this;

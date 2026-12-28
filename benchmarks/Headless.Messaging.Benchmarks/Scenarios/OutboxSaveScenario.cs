@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.Domain;
 using Headless.EntityFramework;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,12 @@ using Testcontainers.MsSql;
 using Testcontainers.PostgreSql;
 
 #pragma warning disable CA1303, MA0076 // Console report of a standalone scenario: not localized, and the invariant-culture numbers are only read by a person.
+
+[assembly: HostCheckExemption(
+    "HA034",
+    typeof(Headless.Messaging.Benchmarks.Scenarios.OutboxSaveScenario.OrderPlaced),
+    "The scenario measures the send alone."
+)]
 
 namespace Headless.Messaging.Benchmarks.Scenarios;
 
@@ -86,9 +93,7 @@ internal static class OutboxSaveScenario
                 setup.UseSqlServer(connectionString);
             }
         });
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus, "1")
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Bus, "1"));
         services.AddDbContext<SaveBenchmarkDbContext>(options =>
         {
             if (provider is Provider.PostgreSql)
@@ -210,7 +215,10 @@ internal static class OutboxSaveScenario
         }
     }
 
-    internal sealed record OrderPlaced(Guid OrderId, int Line, string Body);
+    internal sealed record OrderPlaced(Guid OrderId, int Line, string Body)
+    {
+        public static readonly CommittedTopic<OrderPlaced> Topic = new("orders.placed");
+    }
 
     internal sealed class Order : AggregateRoot, IEntity<Guid>
     {

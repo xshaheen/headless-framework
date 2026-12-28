@@ -247,7 +247,7 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 - **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
 - **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry delays, node-death policy) and an optional scheduled time. Priority comes from the job's declaration.
-- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
+- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances. A builder builds once, and a second `Build()` throws, so create the builder inside a `RunAsync` block that calls `Build()`: a retry runs the block again.
 - **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
 - **Depth and node count.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path, and `SchedulerOptionsBuilder.MaxWorkflowNodes` (default 512) bounds total nodes per workflow. `EnqueueAsync` rejects a deeper or larger workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard depth bound, and `MaxChainDepth` cannot exceed it.
 - **No keyed control.** A workflow has no keyed identity.
@@ -677,7 +677,7 @@ Operational limits:
 
 ### Use the managers
 
-`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied.
+`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied. Their add and keyed members are also on `unit.TimeJobs<T>()` and `unit.CronJobs<T>()`; update and delete commit at once and are not.
 
 - **Members.** `AddAsync`, `AddBatchAsync`, `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync`. `ITimeJobManager` adds `AddIdempotentAsync`, the keyed `ScheduleKeyedAsync` and `CancelKeyedAsync`, and the delayed `AddAsync(entity, delay)` and `AddIdempotentAsync(entity, key, ttl, delay)`. A decorator or fake of the interface implements them all.
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.

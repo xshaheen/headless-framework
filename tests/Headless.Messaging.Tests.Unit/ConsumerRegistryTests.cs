@@ -854,118 +854,6 @@ public sealed class ConsumerRegistryTests : TestBase
     }
 
     [Fact]
-    public void should_register_and_lookup_raw_message_name_mapping()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-
-        // when
-        registry.RegisterMessageName(typeof(TestMessage), "orders.created");
-
-        // then
-        registry.TryGetRawMessageName(typeof(TestMessage), out var messageName).Should().BeTrue();
-        messageName.Should().Be("orders.created");
-    }
-
-    [Fact]
-    public void should_reject_conflicting_message_name_mapping_for_same_type()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "orders.created");
-
-        // when
-        var act = () => registry.RegisterMessageName(typeof(TestMessage), "orders.renamed");
-
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*orders.created*orders.renamed*");
-    }
-
-    [Fact]
-    public void should_allow_identical_message_name_mapping_for_same_type()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "orders.created");
-
-        // when
-        var act = () => registry.RegisterMessageName(typeof(TestMessage), "orders.created");
-
-        // then
-        act.Should().NotThrow();
-    }
-
-    [Fact]
-    public void should_return_false_when_message_name_mapping_is_missing()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-
-        // when
-        var found = registry.TryGetRawMessageName(typeof(TestMessage), out var messageName);
-
-        // then
-        found.Should().BeFalse();
-        messageName.Should().BeNull();
-    }
-
-    [Fact]
-    public void should_reject_message_name_mapping_after_freeze()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-        _ = registry.GetAll();
-
-        // when
-        var act = () => registry.RegisterMessageName(typeof(TestMessage), "orders.created");
-
-        // then
-        act.Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("*Cannot register message-name mappings after the registry has been frozen*");
-    }
-
-    [Fact]
-    public void lane_specific_message_names_coexist_and_override_the_global_fallback()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "orders.global");
-        registry.RegisterMessageName(typeof(TestMessage), MessageLane.Bus, "orders.bus");
-
-        // when
-        var hasBus = registry.TryGetRawMessageName(typeof(TestMessage), MessageLane.Bus, out var busName);
-        var hasQueue = registry.TryGetRawMessageName(typeof(TestMessage), MessageLane.Queue, out var queueName);
-
-        // then
-        hasBus.Should().BeTrue();
-        busName.Should().Be("orders.bus");
-        hasQueue.Should().BeTrue();
-        queueName.Should().Be("orders.global");
-    }
-
-    [Fact]
-    public void same_lane_names_are_case_insensitive_but_opposite_lane_is_independent()
-    {
-        // given
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), MessageLane.Bus, "orders.placed");
-        registry.RegisterMessageName(typeof(TestMessage), MessageLane.Queue, "orders.queue");
-
-        // when
-        var sameLaneCaseVariant = () =>
-            registry.RegisterMessageName(typeof(TestMessage), MessageLane.Bus, "Orders.Placed");
-        var sameLaneConflict = () =>
-            registry.RegisterMessageName(typeof(TestMessage), MessageLane.Bus, "orders.renamed");
-
-        // then
-        sameLaneCaseVariant.Should().NotThrow();
-        sameLaneConflict.Should().Throw<InvalidOperationException>();
-        registry.TryGetRawMessageName(typeof(TestMessage), MessageLane.Queue, out var queueName).Should().BeTrue();
-        queueName.Should().Be("orders.queue");
-    }
-
-    [Fact]
     public void same_durable_identity_and_contract_version_are_independent_across_lanes()
     {
         var registry = new ConsumerRegistry();
@@ -1008,7 +896,7 @@ public sealed class ConsumerRegistryTests : TestBase
         registry.Register(
             _DurableMetadata(MessageLane.Bus, "orders.created") with
             {
-                DeclaringModule = "Orders.MessagingModule",
+                DeclaringModule = "Orders.AppModule",
             }
         );
 
@@ -1017,15 +905,15 @@ public sealed class ConsumerRegistryTests : TestBase
                 _DurableMetadata(MessageLane.Bus, "orders.shipped") with
                 {
                     ConsumerType = typeof(OtherMessageConsumer),
-                    DeclaringModule = "Billing.MessagingModule",
+                    DeclaringModule = "Billing.AppModule",
                 }
             );
 
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage(
-                "*'orders-projection'*declared by two consumer classes*TestConsumer in Orders.MessagingModule*"
-                    + "OtherMessageConsumer in Billing.MessagingModule*"
+                "*'orders-projection'*declared by two consumer classes*TestConsumer in Orders.AppModule*"
+                    + "OtherMessageConsumer in Billing.AppModule*"
             );
     }
 
@@ -1050,20 +938,18 @@ public sealed class ConsumerRegistryTests : TestBase
     public void second_declared_queue_consumer_for_one_message_fails_naming_both()
     {
         var registry = new ConsumerRegistry();
-        registry.Register(
-            _DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.MessagingModule")
-        );
+        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.AppModule"));
 
         var act = () =>
             registry.Register(
-                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.MessagingModule")
+                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.AppModule")
             );
 
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage(
                 "Queue message 'orders.issue-invoice-command' has two consumers: 'orders.issue-invoice'*"
-                    + "Orders.MessagingModule*'billing.issue-invoice'*Billing.MessagingModule*at most one Queue consumer*"
+                    + "Orders.AppModule*'billing.issue-invoice'*Billing.AppModule*at most one Queue consumer*"
             );
     }
 
@@ -1071,17 +957,11 @@ public sealed class ConsumerRegistryTests : TestBase
     public void declared_queue_consumers_for_different_messages_coexist()
     {
         var registry = new ConsumerRegistry();
-        registry.Register(
-            _DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.MessagingModule")
-        );
+        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.AppModule"));
 
         var act = () =>
             registry.Register(
-                _DeclaredQueueMetadata(
-                    "billing.issue-invoice",
-                    typeof(OtherMessageConsumer),
-                    "Billing.MessagingModule"
-                ) with
+                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.AppModule") with
                 {
                     MessageName = "billing.close-invoice-command",
                 }

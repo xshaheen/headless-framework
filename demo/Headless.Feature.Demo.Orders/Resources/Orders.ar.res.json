@@ -1,0 +1,7 @@
+{
+  "errors": {
+    "not_found": "الطلب غير موجود.",
+    "duplicate_reference": "يوجد طلب آخر بهذا المرجع.",
+    "quantity_over_limit": "لا يمكن أن يتجاوز الطلب {@limit} قطعة."
+  }
+}

@@ -620,6 +620,7 @@ public sealed class BatchSettlementFaultTests : TestBase
             try
             {
                 _ = await client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                    BatchExecutionOrder.Topic,
                     new BatchExecutionOrder("probe"),
                     new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
                     cancellationToken
@@ -646,6 +647,7 @@ public sealed class BatchSettlementFaultTests : TestBase
 
         var afterAct = () =>
             client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                BatchExecutionOrder.Topic,
                 new BatchExecutionOrder("after"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
                 AbortToken
@@ -1047,9 +1049,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         services.AddSingleton(probe);
         services.AddSingleton<IMessageStateObserver>(_states);
         services.AddSingleton<IInboxTransactionRunner>(_runner);
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue));
     }
 
     /// <summary>
@@ -1269,6 +1269,12 @@ public sealed class BatchSettlementFaultTests : TestBase
         {
             throw new NotSupportedException("Batch settlement tests run batches only.");
         }
+
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
 
         public async Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,

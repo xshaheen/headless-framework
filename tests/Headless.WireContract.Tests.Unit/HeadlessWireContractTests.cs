@@ -159,6 +159,7 @@ public sealed partial class HeadlessWireContractTests : TestBase
     {
         Error[] errors =
         [
+            Error.InvalidRequest(),
             Error.Conflict("Taken."),
             Error.Forbidden("Not yours."),
             Error.Unauthenticated(),
@@ -172,6 +173,7 @@ public sealed partial class HeadlessWireContractTests : TestBase
             .Select(error => error.Code)
             .Should()
             .Equal(
+                "g:invalid_request",
                 "g:conflict",
                 "g:forbidden",
                 "g:unauthenticated",
@@ -180,6 +182,10 @@ public sealed partial class HeadlessWireContractTests : TestBase
                 "g:unavailable"
             );
         FrameworkErrorCodes.Read().Select(entry => entry.Code).Should().Contain(errors.Select(error => error.Code));
+
+        // No kind has a parameterless not-found or validation error, but a 404 without one and a set of fields use these.
+        CommonErrorCodes.NotFound.Should().Be("g:not_found");
+        Error.Validation(("name", "Required.")).Code.Should().Be("g:validation_failed");
     }
 
     [Theory]

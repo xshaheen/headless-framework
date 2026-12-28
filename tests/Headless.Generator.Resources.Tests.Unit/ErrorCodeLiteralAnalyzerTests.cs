@@ -1,60 +1,106 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
+using System.Globalization;
 using Headless.Testing.Tests;
+using Microsoft.CodeAnalysis;
 using Tests.Helpers;
 
 namespace Tests;
 
 public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
 {
-    [Fact]
-    public async Task should_report_HRESX100_on_raw_string_literals_and_allow_constants()
+    [Theory]
+    [InlineData("new InvalidRequestError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new ValidationError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new UnauthenticatedError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new ForbiddenError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new NotFoundError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new ConflictError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new PreconditionFailedError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new RateLimitedError(\"sample:raw\", \"Raw.\", default)")]
+    [InlineData("new UnavailableError(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.InvalidRequest(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.NotFound(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.Conflict(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.Forbidden(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.Unauthenticated(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.PreconditionFailed(\"sample:raw\", \"Raw.\")")]
+    [InlineData("Error.RateLimited(\"sample:raw\", \"Raw.\", default)")]
+    [InlineData("Error.Unavailable(\"sample:raw\", \"Raw.\")")]
+    [InlineData("new ConflictError(SampleErrorCodes.Known, \"Raw.\") { Code = \"sample:raw\" }")]
+    [InlineData("Error.Unavailable() with { Code = \"sample:raw\" }")]
+    [InlineData("Error.NotFound(nameof(Usage), \"Raw.\")")]
+    [InlineData("Error.Conflict($\"sample:{1}\", \"Raw.\")")]
+    [InlineData("new Declined(\"sample:raw\")")]
+    public async Task should_report_HRESX100_for_a_raw_code_of_any_error(string expression)
     {
-        const string source = """
+        var diagnostics = await _AnalyzeAsync(expression);
+
+        diagnostics.Should().ContainSingle(d => d.Id == "HRESX100");
+    }
+
+    [Fact]
+    public async Task should_report_HRESX100_for_a_raw_code_passed_to_the_base_of_a_custom_error()
+    {
+        const string types = """
+            public sealed record Primary() : CustomError("sample:raw_1", "Raw.");
+
+            public sealed record Body : CustomError
+            {
+                public Body() : base("sample:raw_2", "Raw.") { }
+            }
+            """;
+
+        var diagnostics = await _AnalyzeAsync("new Primary()", types);
+
+        diagnostics
+            .Where(d => string.Equals(d.Id, "HRESX100", StringComparison.Ordinal))
+            .Select(d => d.GetMessage(CultureInfo.InvariantCulture))
+            .Should()
+            .HaveCount(2)
+            .And.Contain(message => message.Contains("sample:raw_1", StringComparison.Ordinal))
+            .And.Contain(message => message.Contains("sample:raw_2", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("new ConflictError(SampleErrorCodes.Known, \"Ok.\")")]
+    [InlineData("Error.NotFound(SampleErrorCodes.Known, \"Ok.\")")]
+    [InlineData("Error.Conflict(\"Taken.\")")]
+    [InlineData("Error.Unavailable() with { Message = \"Later.\" }")]
+    [InlineData("Error.Conflict(\"Taken.\").Find(\"sample:lookup\")")]
+    [InlineData("Error.Validation((\"email\", \"Required.\"))")]
+    public async Task should_accept_a_declared_code_and_a_lookup(string expression)
+    {
+        (await _AnalyzeAsync(expression)).Should().BeEmpty();
+    }
+
+    private Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(string expression, string types = "")
+    {
+        var source = $$"""
             using Headless.Primitives;
 
             namespace Demo;
 
             public static class SampleErrorCodes
             {
-                public const string Duplicate = "sample:duplicate";
+                public const string Known = "sample:known";
             }
+
+            public sealed record Declined(string code) : CustomError(code, "Declined.");
+
+            {{types}}
 
             public static class Usage
             {
-                public static void Examples()
-                {
-                    _ = new ErrorDescriptor("sample:raw_1", "Raw description");
-                    _ = new ConflictError("sample:raw_2", "Raw conflict");
-                    _ = Error.Conflict("sample:raw_3", "Raw conflict");
-                    _ = Error.Unauthenticated("Raw unauthenticated", "sample:raw_4");
-                    _ = Error.PreconditionFailed("Raw precondition", "sample:raw_5");
-
-                    // Valid: constant references, default code arguments, and lookups by code should not be flagged.
-                    _ = new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok");
-                    _ = Error.Conflict(SampleErrorCodes.Duplicate, "Ok");
-                    _ = Error.Conflict(new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok"));
-                    _ = Error.Unauthenticated("Default unauthenticated code");
-                    _ = Error.Conflict("Taken.").FindDescriptor("sample:lookup");
-                }
+                public static object? Example() => {{expression}};
             }
             """;
 
-        var diagnostics = await ResourceGeneratorTestHarness.RunAnalyzerAsync(
+        return ResourceGeneratorTestHarness.RunAnalyzerAsync(
             [("/proj/Usage.cs", source)],
             cancellationToken: AbortToken
         );
-
-        var hresx100 = diagnostics.Where(d => string.Equals(d.Id, "HRESX100", StringComparison.Ordinal)).ToList();
-        hresx100.Should().HaveCount(5);
-        hresx100
-            .Select(d => d.GetMessage())
-            .Should()
-            .Contain(m => m.Contains("sample:raw_1", StringComparison.Ordinal));
-        hresx100
-            .Select(d => d.GetMessage())
-            .Should()
-            .Contain(m => m.Contains("sample:raw_5", StringComparison.Ordinal));
     }
 
     [Fact]

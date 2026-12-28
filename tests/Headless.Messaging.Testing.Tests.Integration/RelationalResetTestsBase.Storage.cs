@@ -27,6 +27,7 @@ public abstract partial class RelationalResetTestsBase
         var storage = provider.GetRequiredService<IDataStorage>();
         var added = DateTimeOffset.UnixEpoch.AddHours(3).ToOffset(TimeSpan.FromHours(3));
         var held = await inspector.SeedOutboxAsync(
+            GatedEvent.Topic,
             new GatedEvent("held"),
             new OutboxSeedOptions
             {
@@ -37,6 +38,7 @@ public abstract partial class RelationalResetTestsBase
             AbortToken
         );
         var due = await inspector.SeedOutboxAsync(
+            GatedEvent.Topic,
             new GatedEvent("recover"),
             new OutboxSeedOptions
             {
@@ -70,7 +72,11 @@ public abstract partial class RelationalResetTestsBase
         await using var host = await _StartHostAsync("lineage");
         host.Provider.GetRequiredService<GatedConsumer>().Release();
         var harness = host.Provider.GetRequiredService<MessagingTestHarness>();
-        await harness.Publisher.PublishAsync(new GatedEvent("original"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            GatedEvent.Topic,
+            new GatedEvent("original"),
+            cancellationToken: AbortToken
+        );
         var committed = await harness.WaitForInboxCommittedAsync<GatedEvent>(
             timeout: _LoadedDatabaseBound,
             cancellationToken: AbortToken
@@ -135,29 +141,35 @@ public abstract partial class RelationalResetTestsBase
         await using var provider = services.BuildServiceProvider();
         await provider.ProvisionResourcesAsync(AbortToken);
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        await using (
-            var unit = connection switch
-            {
-                NpgsqlConnection pg => await factory.BeginAsync(pg, AbortToken),
-                SqlConnection sql => await factory.BeginAsync(sql, AbortToken),
-                _ => throw new NotSupportedException(),
-            }
-        )
+        Func<IUnitOfWork, CancellationToken, Task> publishBoth = async (unit, _) =>
         {
             await unit.Outbox.PublishAsync(
+                CommittedTopic.FromRuntimeName<GatedEvent>(GatedEvent.Topic.Name),
                 new GatedEvent("first"),
                 new OutboxOptions { MessageId = "first" },
                 AbortToken
             );
             var write = () =>
                 unit.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<GatedEvent>(GatedEvent.Topic.Name),
                     new GatedEvent("rollback"),
                     new OutboxOptions { MessageId = "second" },
                     AbortToken
                 );
             (await write.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
             observed.Should().Equal("first", "second");
-        }
+
+            // The second row never reached the store, so the block must not commit the first one.
+            await unit.RollbackAsync();
+        };
+        await (
+            connection switch
+            {
+                NpgsqlConnection pg => factory.RunAsync(pg, publishBoth, AbortToken),
+                SqlConnection sql => factory.RunAsync(sql, publishBoth, AbortToken),
+                _ => throw new NotSupportedException(),
+            }
+        );
 
         var inspector = provider.GetRequiredService<MessagingStorageInspector>();
         (await inspector.GetPublishedAsync("first", AbortToken)).Should().BeEmpty();

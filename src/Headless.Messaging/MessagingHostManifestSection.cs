@@ -73,7 +73,7 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
 
         writer.WriteEndArray();
 
-        _WriteMessages(writer, _registry.DeclaredRoutes, capabilities);
+        _WriteMessages(writer, _registry, capabilities);
         _WriteOutboxes(writer, _services.GetService<MessagingOutboxes>());
         _WriteTransports(
             writer,
@@ -85,20 +85,21 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
         writer.WriteEndObject();
     }
 
-    // One entry per declared contract, with the lanes it publishes on. Optional framework announcements whose lane the
-    // default transport does not carry are omitted. Settings at their default are omitted, so two manifests of the same
-    // declarations diff cleanly and a new default does not show up as a change.
+    // One entry per declared contract, with whether its topic commits with the caller's transaction and the lanes it
+    // publishes on. Optional framework announcements whose lane the default transport does not carry are omitted.
+    // Settings at their default are omitted, so two manifests of the same declarations diff cleanly and a new default
+    // does not show up as a change.
     private static void _WriteMessages(
         Utf8JsonWriter writer,
-        IReadOnlyList<MessageRegistration> routes,
+        ConsumerRegistry registry,
         IMessagingCapabilityModel? capabilities
     )
     {
         writer.WriteStartArray("messages");
 
         foreach (
-            var message in routes
-                .Where(route =>
+            var message in registry
+                .DeclaredRoutes.Where(route =>
                     route.MessageName is not null
                     && (
                         !route.IsOptional || capabilities?.Supports(route.Lane, MessagingProviderRole.Transport) == true
@@ -110,7 +111,15 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
         {
             writer.WriteStartObject();
             writer.WriteString("name", message.Key);
-            writer.WriteString("contractVersion", message.First().ContractVersion);
+
+            var contract = message.First();
+            writer.WriteString("contractVersion", contract.ContractVersion);
+
+            if (registry.TryGetTopic(contract.MessageType, out var topic))
+            {
+                writer.WriteString("capture", topic.Capture is TopicCapture.Committed ? "committed" : "signal");
+            }
+
             writer.WriteStartArray("lanes");
 
             foreach (var route in message.OrderBy(static x => x.Lane))

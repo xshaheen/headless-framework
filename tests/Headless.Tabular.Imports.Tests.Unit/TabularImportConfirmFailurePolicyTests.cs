@@ -52,10 +52,7 @@ public sealed class TabularImportConfirmFailurePolicyTests : TestBase
             .ShouldFail(new TabularException(TabularImportsErrors.TabularImportBlobMissing("import-1")))
             .Should()
             .BeTrue();
-        policy
-            .ShouldFail(new TabularException(TabularImportsErrors.TabularImportNotFound("import-1")))
-            .Should()
-            .BeTrue();
+        policy.ShouldFail(new TabularException(TabularImportsErrors.TabularImportNotFound())).Should().BeTrue();
     }
 
     private sealed class LowestRandom : Random

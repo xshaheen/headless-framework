@@ -172,8 +172,8 @@ public sealed class ConsumerGroupStartupTests : TestBase
         services.AddKeyedSingleton<IConsumerClientFactory>("beta", betaFactory);
         services.ConfigureMessaging(static m =>
         {
-            m.Message<AlphaMessage>("tests.named.alpha", MessageLanes.Queue);
-            m.Message<BetaMessage>("tests.named.beta", MessageLanes.Queue);
+            m.Message(AlphaMessage.Topic, MessageLanes.Queue);
+            m.Message(BetaMessage.Topic, MessageLanes.Queue);
         });
         services.AddSingleton<AlphaConsumer>();
         services.AddSingleton<BetaConsumer>();
@@ -258,13 +258,9 @@ public sealed class ConsumerGroupStartupTests : TestBase
         // when: a runtime subscription is attached
         await using var handle = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineRefund>(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_RuntimeMessage),
                 static (_, _, _) => ValueTask.CompletedTask,
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = _RuntimeMessage,
-                    Identity = _RuntimeMessage,
-                    HandlerId = _RuntimeMessage,
-                },
+                new RuntimeSubscriptionOptions { Identity = _RuntimeMessage, HandlerId = _RuntimeMessage },
                 AbortToken
             );
 
@@ -516,7 +512,7 @@ public sealed class ConsumerGroupStartupTests : TestBase
             configure?.Invoke(setup);
         });
         services.AddSingleton(clientFactory);
-        services.ConfigureMessaging(static m => m.Message<AlphaMessage>("tests.named.alpha", MessageLanes.Queue));
+        services.ConfigureMessaging(static m => m.Message(AlphaMessage.Topic, MessageLanes.Queue));
         services.AddSingleton<AlphaConsumer>();
         configureServices?.Invoke(services);
         return services.BuildServiceProvider();
@@ -601,9 +597,15 @@ public sealed class ConsumerGroupStartupTests : TestBase
         }
     }
 
-    private sealed record AlphaMessage(string Id);
+    private sealed record AlphaMessage(string Id)
+    {
+        public static readonly SignalTopic<AlphaMessage> Topic = new("tests.named.alpha");
+    }
 
-    private sealed record BetaMessage(string Id);
+    private sealed record BetaMessage(string Id)
+    {
+        public static readonly SignalTopic<BetaMessage> Topic = new("tests.named.beta");
+    }
 
     [QueueConsumer(Identity)]
     private sealed class AlphaConsumer : IConsume<AlphaMessage>

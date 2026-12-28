@@ -25,7 +25,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 services.RemoveAll<IDomainEventHandler<OrderShipping>>();
                 services.AddSingleton(evidence);
-                services.AddScoped<IDomainEventHandler<OrderShipping>, PublishBeforeTransientFailure>();
+                services.AddDomainEventHandler<OrderShipping, PublishBeforeTransientFailure>();
             },
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>()
         );
@@ -87,7 +87,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 attempts++;
                 db.Orders.Add(order);
-                await unit.Outbox.PublishAsync(new OrderShipped(key), ct);
+                await unit.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped(key), ct);
 
                 if (attempts == 1)
                 {
@@ -121,7 +121,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 services.RemoveAll<IDomainEventHandler<OrderShipping>>();
                 services.AddSingleton(evidence);
-                services.AddScoped<IDomainEventHandler<OrderShipping>, PublishBeforeTransientFailure>();
+                services.AddDomainEventHandler<OrderShipping, PublishBeforeTransientFailure>();
             },
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>()
         );
@@ -164,8 +164,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         public int Writes { get; set; }
     }
 
+#pragma warning disable HA015 // Registered by hand: the module would add it to the hosts of the other tests.
     private sealed class PublishBeforeTransientFailure(BridgeTestDbContext db, DirectPublishRetryEvidence evidence)
         : IDomainEventHandler<OrderShipping>
+#pragma warning restore HA015
     {
         public async ValueTask HandleAsync(
             EventContext<OrderShipping> context,
@@ -180,7 +182,11 @@ public sealed partial class OutboxBridgeIntegrationTests
                 var unitOfWork = db.UnitOfWork()
                     ?? throw new InvalidOperationException("The save pipeline must have bound a unit to the context.");
 
-                await unitOfWork.Outbox.PublishAsync(new OrderShipped(evidence.Key), cancellationToken);
+                await unitOfWork.Outbox.PublishAsync(
+                    OrderShipped.Topic,
+                    new OrderShipped(evidence.Key),
+                    cancellationToken
+                );
                 evidence.Writes++;
             }
             else if (evidence.FailNextOccurrence)

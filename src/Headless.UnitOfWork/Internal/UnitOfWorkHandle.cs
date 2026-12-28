@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork.Internal;
 
 namespace Headless.UnitOfWork;
@@ -23,6 +24,8 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
     public bool IsRetryPrevented => unit.IsRetryPrevented;
 
     public string? RetryPreventedReason => unit.RetryPreventedReason;
+
+    public Error? RollbackOnlyError => unit.RollbackOnlyError;
 
     public IDisposable OnCompleted(Func<ValueTask> work)
     {
@@ -71,6 +74,13 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
         unit.PreventRetry(reason);
     }
 
+    public void MarkRollbackOnly(Error error)
+    {
+        _ThrowIfDisposed();
+
+        unit.MarkRollbackOnly(error);
+    }
+
     public async ValueTask CompleteAsync(CancellationToken cancellationToken = default)
     {
         _ThrowIfDisposed();
@@ -90,11 +100,32 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
     // cannot turn a failed or still-running rollback into a successful RunAsync result.
     internal bool RollbackCompleted { get; private set; }
 
+    /// <summary>
+    /// Whether an inbox rehearsal opened this unit, so the consumer it is handed to runs again and nothing it does now
+    /// counts as consumed.
+    /// </summary>
+    internal bool IsRehearsal { get; set; }
+
     public async ValueTask RollbackAsync()
     {
         _ThrowIfDisposed();
 
-        if (await factory.RollbackAsync(unit).ConfigureAwait(false))
+        if (await factory.RollbackAsync(unit, UnitOfWorkFailureReason.RolledBack).ConfigureAwait(false))
+        {
+            RollbackCompleted = true;
+        }
+    }
+
+    /// <summary>
+    /// Rolls the unit back as <see cref="RollbackAsync" /> does, with
+    /// <see cref="UnitOfWorkFailureReason.Rehearsed" /> as the reason, so an <c>OnFailed</c> callback releases what the
+    /// pass reserved and can tell that the work did not fail.
+    /// </summary>
+    internal async ValueTask RollBackRehearsalAsync()
+    {
+        _ThrowIfDisposed();
+
+        if (await factory.RollbackAsync(unit, UnitOfWorkFailureReason.Rehearsed).ConfigureAwait(false))
         {
             RollbackCompleted = true;
         }

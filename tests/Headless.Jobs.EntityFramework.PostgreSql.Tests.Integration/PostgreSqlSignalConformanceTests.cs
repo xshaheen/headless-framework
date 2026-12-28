@@ -259,20 +259,19 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
             .CreateDbContextAsync(ct);
         var uowFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
-        // The unit begins inside the context's strategy, as an application that configures retries must.
-        await db
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
+        await uowFactory.RunAsync(
+            db,
+            async (unit, _) =>
             {
-                await using var unit = await uowFactory.BeginAsync(db, IsolationLevel.RepeatableRead, ct);
-
                 // First query fixes T1's REPEATABLE READ snapshot at 0 unmatched replies.
                 (await db.Set<JobSignalKeyEntity>().CountAsync(ct)).Should().Be(0);
 
                 // Competing transaction T2 commits an unmatched reply, filling the cap (1).
+#pragma warning disable HF2002 // The rival signal commits on its own on purpose, to make the snapshot of the unit stale.
                 (await host.Scheduler.SignalAsync(key, $"rr-1-{corr}", receipt, ct))
                     .Should()
                     .Be(JobSignalOutcome.Stored);
+#pragma warning restore HF2002
 
                 // T1 now tries to send a distinct occurrence under its stale REPEATABLE READ snapshot: the shared
                 // quota-bucket write must fence it with a retriable 40001 serialization conflict instead of admitting a
@@ -283,7 +282,13 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
                 pgEx.Should()
                     .NotBeNull("stale REPEATABLE READ snapshot must raise PostgreSQL 40001 serialization conflict");
                 pgEx!.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
-            });
+
+                // The snapshot is stale and the transaction aborted: there is nothing to commit.
+                await unit.RollbackAsync();
+            },
+            IsolationLevel.RepeatableRead,
+            ct
+        );
 
         // Confirm only 1 unmatched reply exists in the store.
         (await host.Persistence.GetUnmatchedSignalRepliesAsync(10, ct)).Should().ContainSingle();

@@ -19,8 +19,9 @@ public static class SetupHybridCacheMessaging
         /// <remarks>
         /// <para>
         /// Requires <c>AddHeadlessMessaging</c>, before or after <c>AddHeadlessCaching</c>, on a transport with
-        /// every-instance delivery. The message is published under <see cref="CacheInvalidationMessage.MessageName"/> at
-        /// contract version <c>1</c> with <c>DeliveryMode.Direct</c> as a system message, and the consumer's identity is
+        /// every-instance delivery; a host without it fails to start. The message is published under
+        /// <see cref="CacheInvalidationMessage.MessageName"/> at contract version <c>1</c> with
+        /// <c>DeliveryMode.Direct</c> as a system message, and the consumer's identity is
         /// <see cref="HybridCacheInvalidationConsumer.Identity"/>, so hosts on earlier versions and this one still
         /// invalidate each other.
         /// </para>
@@ -29,22 +30,17 @@ public static class SetupHybridCacheMessaging
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseMessagingBackplane()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterBackplane(static services =>
             {
                 services.Replace(ServiceDescriptor.Singleton<IHybridCacheBackplane, MessagingHybridCacheBackplane>());
 
                 // Messaging applies the contribution when it starts, so it may come before or after
-                // AddHeadlessMessaging. The message name is declared rather than convention-derived so every host
-                // agrees on the topic whatever naming conventions it configures for its own messages.
+                // AddHeadlessMessaging.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<CacheInvalidationMessage>(
-                        CacheInvalidationMessage.MessageName,
-                        MessageLanes.Bus,
-                        "1"
-                    );
-                    messaging.AddModule<Hybrid.Messaging.MessagingModule>();
+                    messaging.Message(HybridCacheTopics.Invalidated, MessageLanes.Bus, "1");
                 });
+                GeneratedConsumers.Record<Hybrid.Messaging.AppModule>(services);
             });
 
             return setup;

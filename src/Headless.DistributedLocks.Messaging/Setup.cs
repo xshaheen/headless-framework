@@ -19,31 +19,27 @@ public static class SetupDistributedLocksMessaging
         /// </summary>
         /// <remarks>
         /// Requires <c>AddHeadlessMessaging</c>, before or after <c>AddHeadlessDistributedLocks</c>: the lock
-        /// providers resolve <see cref="IBus"/> when they are first built. The message is published under
-        /// <see cref="DistributedLockReleased.MessageName"/> at contract version <c>1</c>, and the consumer's identity
-        /// is <c>headless.distributed-locks.release</c>. Replaces any release signal registered earlier.
+        /// providers resolve <see cref="IBus"/> when they are first built, and a host without it fails to start. The
+        /// message is published under <see cref="DistributedLockReleased.MessageName"/> at contract version <c>1</c>, and
+        /// the consumer's identity is <c>headless.distributed-locks.release</c>. Replaces any release signal registered
+        /// earlier, and a later <c>Use*ReleaseSignal</c> call replaces this one.
         /// </remarks>
         /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
         public HeadlessDistributedLocksSetupBuilder UseMessagingReleaseSignal()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterReleaseSignal(static services =>
             {
                 services.Replace(
                     ServiceDescriptor.Singleton<IDistributedLockReleaseSignal, MessagingDistributedLockReleaseSignal>()
                 );
 
                 // Messaging applies the contribution when it starts, so it may come before or after
-                // AddHeadlessMessaging. The message name is declared rather than convention-derived so every host
-                // agrees on the topic whatever naming conventions it configures for its own messages.
+                // AddHeadlessMessaging.
                 services.ConfigureMessaging(static messaging =>
                 {
-                    messaging.Message<DistributedLockReleased>(
-                        DistributedLockReleased.MessageName,
-                        MessageLanes.Bus,
-                        "1"
-                    );
-                    messaging.AddModule<Messaging.MessagingModule>();
+                    messaging.Message(DistributedLockTopics.Released, MessageLanes.Bus, "1");
                 });
+                GeneratedConsumers.Record<Messaging.AppModule>(services);
             });
 
             return setup;

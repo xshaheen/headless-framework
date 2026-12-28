@@ -77,14 +77,7 @@ public sealed class UnitOfWorkReplayTests : TestBase
         // A foreign IUnitOfWorkFactory has no host default to fall back on, but a per-call strategy still applies.
         var foreign = Substitute.For<IUnitOfWorkFactory>();
         var owned = new UnitOfWorkFactory();
-        foreign
-            .BeginAsync(
-                Arg.Any<Func<CancellationToken, ValueTask<IUnitOfWorkResource>>>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(call =>
-                owned.BeginAsync(call.Arg<Func<CancellationToken, ValueTask<IUnitOfWorkResource>>>(), AbortToken)
-            );
+        foreign.Enlist(Arg.Any<IUnitOfWorkResource>()).Returns(call => owned.Enlist(call.Arg<IUnitOfWorkResource>()));
         var run = new Run(foreign);
 
         var result = await run.ExecuteAsync(failFirstAttempts: 1, retry: _ReplayEverythingOnce(), AbortToken);
@@ -265,8 +258,7 @@ public sealed class UnitOfWorkReplayTests : TestBase
 
                     return ValueTask.FromResult(connection);
                 },
-                (connection, ct) =>
-                    factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(connection.Resource), ct),
+                (connection, ct) => ValueTask.FromResult(factory.Enlist(connection.Resource)),
                 (_, _, _) =>
                 {
                     Attempts++;

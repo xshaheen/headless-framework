@@ -22,15 +22,19 @@ public sealed class SqliteFencingEnlistedGrantTests(SqliteFencingFixture fixture
     {
         var (kind, resource) = _Create();
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var act = async () => await unit.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken);
 
-        var act = async () => await unit.Unit.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken);
-
-        (await act.Should().ThrowAsync<NotSupportedException>())
-            .Which.Message.Should()
-            .Contain("survives the unit's rollback");
-        unit.Unit.State.Should().Be(UnitOfWorkState.Active, "the refusal comes before the unit is touched");
-        await unit.CommitAsync(AbortToken);
+                (await act.Should().ThrowAsync<NotSupportedException>())
+                    .Which.Message.Should()
+                    .Contain("survives the unit's rollback");
+                unit.State.Should().Be(UnitOfWorkState.Active, "the refusal comes before the unit is touched");
+            },
+            AbortToken
+        );
         (await fixture.ReadLeaseAsync(new LeaseKey("", kind, resource), AbortToken)).Should().BeNull();
     }
 
@@ -40,16 +44,24 @@ public sealed class SqliteFencingEnlistedGrantTests(SqliteFencingFixture fixture
         var (kind, resource) = _Create();
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
         var granted = await host.Leases.GrantAsync(kind, resource, _ShortDuration, AbortToken);
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
-        await unit.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        // The transaction stays open: a clock frozen at transaction start would still call the lease live.
-        // real-wait: only real elapsed time on SQLite's own clock exposes a clock frozen at transaction start
-        await Task.Delay(_ShortDuration + TimeSpan.FromMilliseconds(500), AbortToken);
-        var late = async () => await unit.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+                // The transaction stays open: a clock frozen at transaction start would still call the lease live.
+                // real-wait: only real elapsed time on SQLite's own clock exposes a clock frozen at transaction start
+                await Task.Delay(_ShortDuration + TimeSpan.FromMilliseconds(500), AbortToken);
+                var late = async () => await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        (await late.Should().ThrowAsync<StaleLeaseException>()).Which.Reason.Should().Be(LeaseFenceStatus.Expired);
-        await unit.RollbackAsync();
+                (await late.Should().ThrowAsync<StaleLeaseException>())
+                    .Which.Reason.Should()
+                    .Be(LeaseFenceStatus.Expired);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -59,12 +71,15 @@ public sealed class SqliteFencingEnlistedGrantTests(SqliteFencingFixture fixture
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
         var lease = (await host.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken)).Lease!;
 
-        await using (var owned = await fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await owned.Unit.Leases.RenewAsync(lease, _LongDuration, AbortToken)).IsRenewed.Should().BeTrue();
-            owned.Unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the renewal");
-            await owned.CommitAsync(AbortToken);
-        }
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Leases.RenewAsync(lease, _LongDuration, AbortToken)).IsRenewed.Should().BeTrue();
+                unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the renewal");
+            },
+            AbortToken
+        );
 
         await using (var observed = await fixture.EnlistUnitAsync(host, AbortToken))
         {

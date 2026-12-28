@@ -102,6 +102,9 @@ internal sealed class SubscribeExecutor(
     // dictionary lookup repeated on every dispatch.
     private readonly MethodMatcherCache _methodMatcherCache = provider.GetRequiredService<MethodMatcherCache>();
 
+    // Decided once per host, so an attempt that does not rehearse pays one check.
+    private readonly bool _rehearses = InboxRehearsal.IsOn(provider);
+
     private readonly IConsumerHostOwnership? _hostOwnership = provider.GetService<IConsumerHostOwnership>();
     private readonly IRuntimeConsumerRegistry? _runtimeConsumers = provider.GetService<IRuntimeConsumerRegistry>();
 
@@ -590,8 +593,23 @@ internal sealed class SubscribeExecutor(
                     var transactionRunner = attemptServices.GetRequiredService<IInboxTransactionRunner>();
                     renewal = _StartLeaseRenewal(message, cancellationToken);
                     var leaseRenewal = renewal;
+                    var rehearsed = false;
                     try
                     {
+                        if (_rehearses && descriptor.Rehearse)
+                        {
+                            await _RehearseAsync(
+                                    message,
+                                    descriptor,
+                                    runtimeHandler,
+                                    dispatchServices,
+                                    resolvedCulture,
+                                    leaseRenewal
+                                )
+                                .ConfigureAwait(false);
+                            rehearsed = true;
+                        }
+
                         await transactionRunner
                             .ExecuteAsync(
                                 message,
@@ -630,6 +648,12 @@ internal sealed class SubscribeExecutor(
                         // Past the pre-entry bound (or a request, whose caller waits on its deadline) the fault is
                         // counted as it always was, so the consumer's fail rules see the fault itself.
                         ExceptionDispatchInfo.Throw(notStarted.Fault);
+                    }
+                    catch (Exception exception)
+                        when (rehearsed && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken))
+                    {
+                        logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
+                        throw;
                     }
 
                     executionState?.RecordLeaseTransition(affected: true, keepLease: false);
@@ -821,6 +845,44 @@ internal sealed class SubscribeExecutor(
                 await renewal.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Runs the consumer once in a scope of its own and rolls it back. A fault is the attempt's outcome, as if the
+    /// consumer had run only once. The caller's tenant and culture are ambient, so this pass sees them too.
+    /// </summary>
+    private async Task _RehearseAsync(
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
+        IServiceProvider dispatchServices,
+        ResolvedCulture resolvedCulture,
+        MessageLeaseRenewal leaseRenewal
+    )
+    {
+        await using var scope = dispatchServices.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+
+        await services
+            .GetRequiredService<IInboxTransactionRunner>()
+            .RehearseAsync(
+                message.StorageId,
+                async (unitOfWork, ct) =>
+                    _ = await _InvokeConsumerMethodAsync(
+                            message,
+                            descriptor,
+                            runtimeHandler,
+                            services,
+                            unitOfWork,
+                            resolvedCulture,
+                            ct
+                        )
+                        .ConfigureAwait(false),
+                leaseRenewal.AttemptToken
+            )
+            .ConfigureAwait(false);
+
+        leaseRenewal.ThrowIfLost();
     }
 
     private MessageLeaseRenewal _StartLeaseRenewal(MediumMessage message, CancellationToken cancellationToken)
@@ -1061,8 +1123,7 @@ internal sealed class SubscribeExecutor(
         );
 
         message.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
-        message.Origin.AddOrUpdateException(fault);
-        message.HasUnpersistedOriginChanges = true;
+        message.RecordReceiveFailure(fault);
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
         // The transactional branch stamped the success expiry before the attempt; a rescheduled row keeps a failure's.
@@ -1333,54 +1394,34 @@ internal sealed class SubscribeExecutor(
                 var callbackCausationId = message.Origin.Id;
                 var callbackSequence = message.Origin.GetCorrelationSequence() + 1;
 
-                if (unitOfWork is not null)
-                {
-                    // Transactional tier: publish through the unit the inbox transaction runner enlisted and handed
-                    // down, so the callback response joins the handler's transaction and is discarded when it
-                    // rolls back. The autonomous IBus would leave the response behind.
-                    await unitOfWork
-                        .Outbox.PublishAsync(
-                            ret.Result,
-                            new OutboxOptions
-                            {
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                // Chain the next hop: the published response carries this callback name so its
-                                // consumer can react and publish a further response.
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    // Non-transactional tier: no unit of work is bound here, and the bus publishes autonomously,
-                    // so the callback response is a standalone durable write that outlives the dispatch scope.
-                    await provider
-                        .GetRequiredService<IBus>()
-                        .PublishAsync(
-                            ret.Result,
-                            new PublishOptions
-                            {
-                                DeliveryMode = DeliveryMode.Durable,
-                                MessageName = ret.CallbackName,
-                                Headers = ret.CallbackHeader,
-                                MessageType = ret.ResultMessageType,
-                                CorrelationId = callbackCorrelationId,
-                                CausationId = callbackCausationId,
-                                CorrelationSequence = callbackSequence,
-                                CallbackName = ret.ResponseCallbackName,
-                            },
-                            CancellationToken.None
-                        )
-                        .ConfigureAwait(false);
-                }
+                var callbackOptions = unitOfWork is null
+                    ? (MessageOptions)new PublishOptions { DeliveryMode = DeliveryMode.Durable }
+                    : new OutboxOptions();
+
+                // Transactional tier: the response joins the unit the inbox transaction runner enlisted and handed down,
+                // so it is discarded when the handler's transaction rolls back. Non-transactional tier: no unit is bound
+                // here, so the response is a standalone durable write that outlives the dispatch scope.
+                await provider
+                    .GetRequiredService<MessagePublisher>()
+                    .PublishCallbackAsync(
+                        ret.CallbackName,
+                        ret.Result,
+                        callbackOptions with
+                        {
+                            Headers = ret.CallbackHeader,
+                            MessageType = ret.ResultMessageType,
+                            CorrelationId = callbackCorrelationId,
+                            CausationId = callbackCausationId,
+                            CorrelationSequence = callbackSequence,
+                            // Chain the next hop: the published response carries this callback name so its
+                            // consumer can react and publish a further response.
+                            CallbackName = ret.ResponseCallbackName,
+                        },
+                        unitOfWork,
+                        // callback response write must not be interrupted by shutdown — mirrors _SetSuccessfulState
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
             }
 
             var pendingReply = _ResolveReply(message, descriptor, ret, traceHandle);

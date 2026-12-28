@@ -369,6 +369,7 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
         // then
         await _bus.Received(1)
             .PublishAsync(
+                PermissionTopics.DefinitionsChanged,
                 Arg.Is<DynamicPermissionDefinitionsChanged>(message =>
                     message.Permissions.Count == 1 && message.Permissions.Contains(permissionName)
                 ),
@@ -412,6 +413,7 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
         _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([], [permission]);
         var announcements = new List<string[]>();
         _bus.PublishAsync(
+                PermissionTopics.DefinitionsChanged,
                 Arg.Any<DynamicPermissionDefinitionsChanged>(),
                 Arg.Any<PublishOptions>(),
                 Arg.Any<CancellationToken>()

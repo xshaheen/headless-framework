@@ -5,14 +5,72 @@ packages:
 
 # Publishing
 
-> Part of [Messaging](../messaging.md). How a publish is stored, enlisted, scheduled, expired, addressed, and stamped with a tenant.
+> Part of [Messaging](../messaging.md). How a topic is declared, and how a publish is stored, enlisted, scheduled, expired, addressed, and stamped with a tenant.
+
+## Topics
+
+A topic is one `static readonly` field per message type. It fixes the type, the name on the broker, and whether the message is saved with your transaction. Every publish, contract, request, and runtime subscription takes the field, and a consumer class finds it by its message type.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed record PriceChanged(string Sku);
+
+public static class ShopTopics
+{
+    // Saved with the order: only unit.Outbox takes it.
+    public static readonly CommittedTopic<OrderPlaced> OrderPlaced = new("orders.placed");
+
+    // Belongs to no transaction: IBus, IQueue, and IRequestClient take it.
+    public static readonly SignalTopic<PriceChanged> PriceChanged = new("prices.changed");
+}
+
+public sealed class Shop(IUnitOfWorkFactory unitOfWorkFactory, OrdersDb db, IBus bus)
+{
+    public Task PlaceAsync(Guid orderId, CancellationToken cancellationToken) =>
+        unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
+        {
+            // ... add the order to db and save it ...
+            await unit.Outbox.PublishAsync(ShopTopics.OrderPlaced, new OrderPlaced(orderId), ct);
+        }, cancellationToken);
+
+    public Task RefreshPriceAsync(string sku, CancellationToken cancellationToken) =>
+        bus.PublishAsync(ShopTopics.PriceChanged, new PriceChanged(sku), cancellationToken);
+}
+```
+
+### Committed or signal
+
+- **Choose `CommittedTopic<T>` for a fact your transaction records.** The row is written in the same transaction as your data, so the message goes out exactly when the work commits.
+- **Choose `SignalTopic<T>` for a message that belongs to no transaction,** such as a cache hint or a request someone waits for. A process that stops between its commit and the send loses the signal, and a signal sent before a rollback still arrives.
+- **A signal is not a `Direct` send.** By default `IBus` and `IQueue` store a signal in a row of its own, so a crash after the call returns does not lose it. Only `DeliveryMode.Direct` skips storage.
+- **The topic does not choose the lane.** `PublishAsync` broadcasts and `EnqueueAsync` queues, for both kinds.
+- **Code without a unit opens one.** `IUnitOfWorkFactory.RunAsync(db, ...)` gives it an outbox. Do not turn a committed topic into a signal to make `IBus` or `IQueue` accept it: the message can then be lost.
+- **An entity's integration event needs a `CommittedTopic<T>`.** The save finds the topic by the event's type. It throws `InvalidOperationException` when the type has no topic on this host or its topic is a signal.
+
+### Topic rules
+
+- **One topic per message type.** Two fail the build, in one project ([HA031](../diagnostics.md#ha031)) or in two projects of a host ([HA033](../diagnostics.md#ha033)). A contract that disagrees with the declared topic fails the start, which names both. When two destinations carry the same fields, declare two message types.
+- **Declare it where the type lives,** in a non-generic class that other files of the project can reach ([HA032](../diagnostics.md#ha032)). Make it `public` when another project publishes or consumes the message.
+- **The name is a constant.** It has at most 200 ASCII letters, digits, dots, hyphens, and underscores, with no dot at either end and no two dots together. An invalid name fails the build ([HF3005](../diagnostics.md#hf3005)), and so does a topic made outside a `static readonly` field ([HF3006](../diagnostics.md#hf3006)).
+- **The type is a concrete class or record.** A topic of an interface, an abstract class, or `object` fails the build ([HA030](../diagnostics.md#ha030)). A topic carries exactly its own type: publishing a derived message throws `ArgumentException`, because a consumer would lose what the derived type adds.
+- **Say when another host or service consumes the message.** Pass `consumedElsewhere: true`, as in `new("orders.placed", consumedElsewhere: true)`. Without it, the build of a host warns about a topic that nothing in the host consumes ([HA034](../diagnostics.md#ha034)).
+- **Use `FromRuntimeName` for a name that comes from data.** `SignalTopic.FromRuntimeName<T>(name)` and `CommittedTopic.FromRuntimeName<T>(name)` build a topic whose name a tenant, an administrator, or a test chooses. The build cannot register it, so a host that consumes the message declares `Message(topic, lanes)` for it.
+
+### Which topics a host knows
+
+`services.AddModule<Orders.AppModule>()` registers the topics that project declares, and no others. So add the module of every project whose messages the host publishes or consumes, a project that holds only contracts included. The build names a module you forgot ([HA021](../diagnostics.md#ha021)). A `Message(topic, ...)` contract registers its topic too.
+
+A host that publishes a message and has no consumer or contract for it creates no broker object for it: declare `Message(topic, lanes)` on that host, so `resources provision` creates the destination.
+
+**Verify:** run `describe`. The `messaging` section shows each consumer's message name, and each entry of `messages` shows `capture: committed` or `capture: signal`.
 
 ## Delivery Modes
 
 Two questions decide how a publish behaves, and two different things answer them:
 
 - **Durability** is `DeliveryMode`, an option. `Durable` (the default) stores the row first and the relay dispatches it. `Direct` sends straight to the transport and stores nothing.
-- **Enlistment** is the receiver you call, not an option. `IBus` and `IQueue` never enlist: their rows are standalone and survive the caller's rollback, whatever unit of work is open. `unit.Outbox` always enlists: its row is written inside that unit's transaction and discarded with it.
+- **Enlistment** is the receiver you call, not an option, and the topic fixes the receiver. `IBus` and `IQueue` take a `SignalTopic<T>` and never enlist: their rows are standalone and survive the caller's rollback, whatever unit of work is open. `unit.Outbox` takes a `CommittedTopic<T>` and always enlists: its row is written inside that unit's transaction and discarded with it.
 
 No per-call value, per-type policy, or host default moves a publish from one receiver to the other. The framework resolves the path before any effect and throws rather than grant a weaker guarantee. Every throw below happens before any storage or transport effect.
 
@@ -24,7 +82,7 @@ No per-call value, per-type policy, or host default moves a publish from one rec
 
 ### Choose the delivery mode
 
-- **Precedence.** The per-call `PublishOptions.DeliveryMode` or `QueueOptions.DeliveryMode` wins. Then the per-type, per-lane policy declared on the contract: `m.Message<T>(...).OnBus(b => b.WithDeliveryMode(...))` or `.OnQueue(q => q.WithDeliveryMode(...))`. Then `MessagingOptions.DefaultDeliveryMode` (`Durable`). An unset per-call mode inherits, including omitted, `null`, metadata-only, and fluent options.
+- **Precedence.** The per-call `PublishOptions.DeliveryMode` or `QueueOptions.DeliveryMode` wins. Then the per-type, per-lane policy declared on the contract: `m.Message(topic, ...).OnBus(b => b.WithDeliveryMode(...))` or `.OnQueue(q => q.WithDeliveryMode(...))`. Then `MessagingOptions.DefaultDeliveryMode` (`Durable`). An unset per-call mode inherits, including omitted, `null`, metadata-only, and fluent options.
 - **`Direct` rejects `Delay` and `ScheduledAt`**, because scheduling needs storage.
 - **The default costs one storage write.** A `Durable` publish pays a storage write and a relay hop per message. For high-rate events that may be lost, opt out per type and lane with `.OnBus(b => b.WithDeliveryMode(DeliveryMode.Direct))` (or `.OnQueue(...)`), or per host with `DefaultDeliveryMode = DeliveryMode.Direct`. `Direct` gives up durability and atomicity and returns a receipt with no `StorageId`.
 - **An enlisted publish consults none of these.** `OutboxOptions` carries no delivery mode, and `unit.Outbox` is `Durable` by construction. `Delay` and `ScheduledAt` still work on it.
@@ -35,10 +93,10 @@ No per-call value, per-type policy, or host default moves a publish from one rec
 Use `unit.Outbox` when the message must commit or roll back with the application's own writes:
 
 1. Install `Headless.Messaging.Storage.PostgreSql.EntityFramework` or `Headless.Messaging.Storage.SqlServer.EntityFramework`, and select `setup.UsePostgreSqlEntityFramework<TContext>()` or `setup.UseSqlServerEntityFramework<TContext>()`. The raw `UsePostgreSql(...)` and `UseSqlServer(...)` storages join a raw-ADO unit of work the same way.
-2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or a manual `BeginAsync` / `CompleteAsync` pair. Nothing opens it for you.
-3. Publish through that unit: `unit.Outbox.PublishAsync(...)` (Bus) or `unit.Outbox.EnqueueAsync(...)` (Queue).
+2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or the `RunAsync` overload of your provider. Only a consumer under the `Transactional` inbox guarantee already has one: `context.GetRequiredUnitOfWork()` (see [Publish from a consumer](storage.md#publish-from-a-consumer)).
+3. Publish a `CommittedTopic<T>` through that unit: `unit.Outbox.PublishAsync(topic, ...)` (Bus) or `unit.Outbox.EnqueueAsync(topic, ...)` (Queue).
 
-An `IBus.PublishAsync` inside the same block still writes a standalone row that survives a rollback. A `HeadlessDbContext` save pipeline enlists its own unit around each `SaveChangesAsync()` for domain and integration events; a plain `DbContext` gets no such wrapping. The outbox is an atomicity guarantee for the write, not exactly-once delivery: delivery stays at-least-once, so consumers deduplicate by business key or message id.
+An `IBus.PublishAsync` of a signal inside the same block still writes a standalone row that survives a rollback. A `HeadlessDbContext` save pipeline enlists its own unit around each `SaveChangesAsync()` for domain and integration events; a plain `DbContext` gets no such wrapping. The outbox is an atomicity guarantee for the write, not exactly-once delivery: delivery stays at-least-once, so consumers deduplicate by business key or message id.
 
 `unit.Outbox` is an extension property on `IUnitOfWork` in the `Headless.UnitOfWork` namespace. It throws `InvalidOperationException` naming `AddHeadlessMessaging` when the host registered no messaging, and a completed or rolled-back unit refuses it.
 
@@ -47,14 +105,14 @@ An `IBus.PublishAsync` inside the same block still writes a standalone row that 
 ### Which units a storage can join
 
 - **Relational storages** join only a unit whose live transaction is on the same database, judged by the same database-identity check the Jobs store uses (see [unit-of-work.md § Database identity](../unit-of-work.md#database-identity-and-several-databases)).
-- **In-memory storage** joins any active unit, including a resource-less one from `IUnitOfWorkFactory.BeginAsync()` (test hosts). The row waits on the unit and is stored only after the unit commits; a rollback publishes nothing.
+- **In-memory storage** joins any active unit, including a resource-less one from `IUnitOfWorkFactory.RunAsync(operation, ct)` (test hosts). The row waits on the unit and is stored only after the unit commits; a rollback publishes nothing.
 - **Additional outboxes.** `unit.Outbox` writes to the outbox whose database matches the unit; see [storage.md § Additional outboxes](storage.md#additional-outboxes).
 - **A refused enlistment throws** `Publishing 'OrderPlaced' cannot join the active unit of work ({Mismatch}): {detail}. {advice}`, for example when the unit exposes no relational resource for the messaging database, is on another database, has a completed transaction, or belongs to another provider. Only `unit.Outbox` can throw it: `IBus` and `IQueue` hand the storage no unit.
 - **There is no startup gate for enlistment.** `IUnitOfWorkFactory` is always registered: `AddHeadlessMessaging`, `AddHeadlessJobs`, `AddHeadlessDbContextServices`, and the `Headless.UnitOfWork.*` setups all call the idempotent `AddUnitOfWork()`.
 
 ### Guard against autonomous publishes
 
-No host-wide setting forbids an un-enlisted publish. Reading `unit.Outbox.PublishAsync(...)` at the call site proves enlistment. For a build-time guard, reference `Headless.UnitOfWork.Analyzers`: [HF2001](../unit-of-work.md#hf2001) reports an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope, and its code fix rewrites the call to `unit.Outbox`. It is a suggestion by default; set `dotnet_diagnostic.HF2001.severity = error` in `.editorconfig` to fail the build (see [Severity and suppression](../unit-of-work.md#severity-and-suppression)).
+A `CommittedTopic<T>` does not compile on `IBus` or `IQueue`, so a message declared as one is always enlisted. A signal inside a unit is the remaining mistake. The build fails with [HF2001](../diagnostics.md#hf2001) on an `IBus.PublishAsync` or `IQueue.EnqueueAsync` made while a unit of work is in scope. When the message belongs to the work, declare its topic as a `CommittedTopic<T>` and publish it through `unit.Outbox`. The build also fails with [HF2009](../diagnostics.md#hf2009) on an `IQueue.EnqueueAsync` after the block. To keep such a call, see [Severity and suppression](../unit-of-work.md#severity-and-suppression).
 
 HF2001 reports nothing where no unit is in scope. To forbid autonomous publishes in a whole assembly, ban the `IBus` and `IQueue` types with `Microsoft.CodeAnalysis.BannedApiAnalyzers` and a `BannedSymbols.txt` `AdditionalFiles` item that holds exactly:
 
@@ -91,15 +149,15 @@ Jobs follows the same rule: `unit.Jobs` enlists and the injected `IJobScheduler`
 Set `MessageOptions.DeliverWithin` when a message is worthless after a period, such as a price quote, a one-time-code notification, or a cache invalidation for a short-lived key. Past the deadline the message is dropped instead of delivered, visibly. `PublishOptions`, `QueueOptions`, and `OutboxOptions` all carry it, and the builders have `WithDeliverWithin(TimeSpan?)`.
 
 ```csharp
-await publisher.PublishAsync(message, new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(2) }, cancellationToken);
-await queue.EnqueueAsync(message, o => o.WithDeliverWithin(TimeSpan.FromSeconds(30)), cancellationToken);
+await publisher.PublishAsync(PriceTopics.Changed, price, new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(2) }, cancellationToken);
+await queue.EnqueueAsync(PriceTopics.Changed, price, o => o.WithDeliverWithin(TimeSpan.FromSeconds(30)), cancellationToken);
 ```
 
 When every publish of a message type needs a deadline, declare it once on the contract with `DeliverWithin(TimeSpan)`, so a call site that forgets the option still gets one:
 
 ```csharp
 services.ConfigureMessaging(messaging =>
-    messaging.Message<PriceChanged>("prices.changed", MessageLanes.Bus).DeliverWithin(TimeSpan.FromMinutes(2))
+    messaging.Message(PriceTopics.Changed, MessageLanes.Bus).DeliverWithin(TimeSpan.FromMinutes(2))
 );
 ```
 
@@ -144,7 +202,7 @@ Operators revoke or dispatch a scheduled row now, with an audit receipt, through
 `IBus.PublishAsync` and `IQueue.EnqueueAsync` return `Task<PublishReceipt>`. Await the task to read it:
 
 ```csharp
-var receipt = await publisher.PublishAsync(message, cancellationToken);
+var receipt = await publisher.PublishAsync(PriceTopics.Changed, price, cancellationToken);
 ```
 
 - `PublishReceipt.MessageId` is the resolved wire message id. `StorageId` is the durable row id, or `null` for `Direct` delivery.
@@ -157,12 +215,12 @@ var receipt = await publisher.PublishAsync(message, cancellationToken);
 Pass a `PublishOptions` or `QueueOptions` record before the cancellation token, or a builder callback:
 
 ```csharp
-public sealed class OrderEvents(IBus bus)
+public sealed class PriceAnnouncer(IBus bus)
 {
-    public Task PublishWithMetadataAsync(OrderPlaced message, string correlationId, CancellationToken cancellationToken)
+    public Task AnnounceAsync(PriceChanged price, string correlationId, CancellationToken cancellationToken)
     {
-        return bus.PublishAsync(message, options => options
-            .WithHeader("source", "checkout")
+        return bus.PublishAsync(PriceTopics.Changed, price, options => options
+            .WithHeader("source", "back-office")
             .WithCorrelationId(correlationId), cancellationToken);
     }
 }
@@ -183,18 +241,18 @@ A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row o
 The exceptions Messaging defines derive from `MessagingException`: catch it to handle a messaging failure without naming each type. The database, cancellation, and argument errors above and your handler's own exceptions do not derive from it.
 
 - **The exception does not tell you whether the row was written.** The database can commit the insert and then lose the reply. That publish throws the same exception type as a write that never reached the database, and its message is still delivered.
-- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"order-placed:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message. A recurring job takes the id from its occurrence: see [Publish a message from a recurring job](../jobs/recurring.md#publish-a-message-from-a-recurring-job).
+- **Retry with the same message id.** Set `MessageId` on `PublishOptions` or `QueueOptions` before the first attempt, from the business operation (for example `$"receipt-requested:{orderId}"`), and pass the same value on every retry. Without it, each attempt gets a fresh id, and nothing can tell the retry from a new message. A recurring job takes the id from its occurrence: see [Publish a message from a recurring job](../jobs/recurring.md#publish-a-message-from-a-recurring-job).
 - **The outbox stores a retry as a second row.** It does not deduplicate on the message id, so a retry after a lost reply sends the message twice.
 - **The consumer's inbox runs the handler once.** For a `[BusConsumer]` or `[QueueConsumer]` class on PostgreSQL or SQL Server storage, the second copy is admitted as a duplicate of the first, and the handler does not run again. This holds while the first copy's inbox row is retained: `InboxRetention`, 30 days by default (see [Tune](consumers.md#tune)).
 - **Make these handlers idempotent by business key.** The handler can run twice for a runtime subscription, an every-instance Bus consumer, in-memory storage after a restart, a retry that arrives after the inbox row expired, and a retry with a different message id.
 - **An enlisted publish fails with its unit.** `unit.Outbox` writes inside your transaction, so the exception comes from your own commit, and your writes share its unknown outcome. Retry the unit only when its writes are safe to repeat, and keep the message id.
 
 ```csharp
-var options = new QueueOptions { MessageId = $"order-placed:{message.OrderId}" };
+var options = new QueueOptions { MessageId = $"fulfil-order:{fulfil.OrderId}" };
 
 // A DbException does not say whether the row was written. Retrying with the same id is safe:
 // the consumer's inbox admits the second copy as a duplicate.
-await queue.EnqueueAsync(message, options, cancellationToken);
+await queue.EnqueueAsync(FulfilmentTopics.Fulfil, fulfil, options, cancellationToken);
 ```
 
 **Verify:** in an integration test, route the storage's connection through a proxy that drops the database's reply to the insert, retry the publish with the same `MessageId`, and assert that the consumer's handler ran once. The Published view of the dashboard shows both rows under one message id.
@@ -209,8 +267,8 @@ Every message carries framework headers: message id, message name, contract vers
 - **Never write `Headers.TenantId`, `Headers.Culture`, or `Headers.UICulture` directly.** Set `MessageOptions.TenantId`, `Culture`, or `UICulture` (or `.WithCulture(...)`), or rely on ambient propagation; see [Strict Publish Tenancy](#strict-publish-tenancy) and [Culture propagation](#culture-propagation).
 - **A header name** must be 1 to 255 printable ASCII characters (`!` through `~`) other than `:`, which every transport can carry. Any other name throws `InvalidOperationException` at the publish call, so an outbox row never fails on every retry later.
 - **Header values** reject control characters before publish, including explicit `MessageId`, `CorrelationId`, `CallbackName`, and `TenantId`.
-- **`PublishOptions.MessageName`** follows the same validator as registered message names.
-- **Contract version.** `Message<T>(name, lanes, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
+- **The message name comes from the topic.** No option and no publish middleware changes it.
+- **Contract version.** `Message(topic, lanes, version)` sets it (default `"1"`). `PublishOptions.ContractVersion` overrides it for one send. Consumers check it before deserialization and expose it as `ConsumeContext.ContractVersion`. A missing header reads as `"1"`, except on a `RawPayload()` lane, which fills in the contract's own version.
 
 ### Polymorphic payloads
 
@@ -279,12 +337,12 @@ A guarded publish resolves its tenant in this order:
 
 ```csharp
 // Option A: pass the tenant explicitly
-await publisher.PublishAsync(message, new PublishOptions { TenantId = tenantId }, cancellationToken);
+await publisher.PublishAsync(PriceTopics.Changed, price, new PublishOptions { TenantId = tenantId }, cancellationToken);
 
 // Option B: scope the AsyncLocal accessor before publishing
 using (currentTenant.Change(tenantId))
 {
-    await publisher.PublishAsync(message, cancellationToken);
+    await publisher.PublishAsync(PriceTopics.Changed, price, cancellationToken);
 }
 ```
 

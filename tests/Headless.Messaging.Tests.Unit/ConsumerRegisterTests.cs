@@ -2198,11 +2198,11 @@ public sealed class ConsumerRegisterTests : TestBase
                 {
                     if (contractVersion is not null)
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both, contractVersion);
+                        messaging.Message(BootstrapReadyMessage.Topic, MessageLanes.Both, contractVersion);
                     }
                     else
                     {
-                        messaging.Message<BootstrapReadyMessage>(_ReadyMessageName, MessageLanes.Both);
+                        messaging.Message(BootstrapReadyMessage.Topic, MessageLanes.Both);
                     }
                 });
                 services.AddSingleton<BootstrapReadyConsumer>();
@@ -2878,7 +2878,10 @@ public sealed class ConsumerRegisterTests : TestBase
         ) => ValueTask.CompletedTask;
     }
 
-    private sealed record BootstrapReadyMessage;
+    private sealed record BootstrapReadyMessage
+    {
+        public static readonly SignalTopic<BootstrapReadyMessage> Topic = new("ready-messageName");
+    }
 
     [QueueConsumer(Identity)]
     private sealed class PlainQueueConsumer : IConsume<BootstrapReadyMessage>
@@ -2905,11 +2908,15 @@ public sealed class ConsumerRegisterTests : TestBase
 
     private sealed class QueueResponderModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(BootstrapReadyMessage.Topic);
+
             catalog.AddQueueResponder<QueueResponder, BootstrapReadyMessage, BootstrapReadyReply>(
                 QueueResponder.Identity,
                 static (_, _, _) => ValueTask.CompletedTask
             );
+        }
     }
 
     private enum StartupBoundary

@@ -576,7 +576,7 @@ public sealed class HeadlessApiDefaultsTests : TestBase
                     () =>
                         throw kind switch
                         {
-                            "not_found" => Error.NotFound("Order", 7),
+                            "not_found" => Error.NotFound("order:not_found", "The order does not exist."),
                             "forbidden" => Error.Forbidden("Only owners can edit"),
                             "conflict" => Error.Conflict("order:closed", "The order is closed."),
                             "rate_limited" => Error.RateLimited(TimeSpan.FromSeconds(30)),

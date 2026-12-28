@@ -97,7 +97,7 @@ public sealed class CoreServiceRegistrationTests
         services.Should().ContainSingle(descriptor => descriptor.ServiceType == typeof(IErrorDescriptionLocalizer));
         provider
             .GetRequiredService<IErrorDescriptionLocalizer>()
-            .Localize(new Headless.Primitives.ErrorDescriptor("app:any", "Any."))
+            .Localize(new Headless.Primitives.ConflictError("app:any", "Any."))
             .Should()
             .BeNull();
         provider.GetRequiredService<IProblemDetailsCreator>().Should().NotBeNull();

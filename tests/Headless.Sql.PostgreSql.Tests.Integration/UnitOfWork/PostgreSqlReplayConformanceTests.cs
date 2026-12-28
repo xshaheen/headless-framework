@@ -168,6 +168,14 @@ public sealed class PostgreSqlReplayContext(
         return factory.RunAsync(connection, operation, isolation, cancellationToken);
     }
 
+    public Task<TResult> RunJoinedAsync<TResult>(
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync(connection, operation, cancellationToken);
+    }
+
     private NpgsqlTransaction _Transaction()
     {
         return (NpgsqlTransaction?)(unitOfWork.Resource as IRelationalUnitOfWorkResource)?.Transaction

@@ -25,7 +25,11 @@ public sealed class AlwaysAllowPermissionManagerTests : TestBase
         const string permissionName = "Any.Permission";
 
         // when
-        var result = await _sut.GetAsync(permissionName, _currentUser, cancellationToken: AbortToken);
+        var result = await _sut.GetAsync(
+            Permission.FromRuntimeName(permissionName),
+            _currentUser,
+            cancellationToken: AbortToken
+        );
 
         // then
         result.Name.Should().Be(permissionName);
@@ -37,9 +41,9 @@ public sealed class AlwaysAllowPermissionManagerTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission1 = group.AddChild("Permission1");
-        var permission2 = group.AddChild("Permission2");
-        var permission3 = group.AddChild("Permission3");
+        var permission1 = group.AddChild(Permission.FromRuntimeName("Permission1"));
+        var permission2 = group.AddChild(Permission.FromRuntimeName("Permission2"));
+        var permission3 = group.AddChild(Permission.FromRuntimeName("Permission3"));
 
         _definitionManager.GetPermissionsAsync(AbortToken).Returns([permission1, permission2, permission3]);
 

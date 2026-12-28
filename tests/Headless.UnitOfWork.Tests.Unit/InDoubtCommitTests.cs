@@ -73,7 +73,7 @@ public sealed class InDoubtCommitTests : TestBase
         var factory = new UnitOfWorkFactory(logger);
         var driverFault = new FakeDbException(isTransient: true, inner: new IOException("connection reset"));
         var resource = new FakeUnitOfWorkResource { CommitFault = driverFault };
-        var unit = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unit = factory.Enlist(resource);
         UnitOfWorkFailure? observed = null;
         var completed = false;
         unit.OnFailed(failure =>
@@ -112,7 +112,7 @@ public sealed class InDoubtCommitTests : TestBase
         var factory = new UnitOfWorkFactory(logger);
         var serverError = new FakeDbException(sqlState: "40001");
         var resource = new FakeUnitOfWorkResource { CommitFault = serverError };
-        var unit = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unit = factory.Enlist(resource);
 
         var act = () => unit.CompleteAsync(AbortToken).AsTask();
 
@@ -137,10 +137,7 @@ public sealed class InDoubtCommitTests : TestBase
         transaction.DisposeAsync().Returns(ValueTask.FromException(new InvalidOperationException("Dispose failed.")));
         var resource = new DbConnectionUnitOfWorkResource(connection, transaction, static _ => true, owned: true);
         var factory = new UnitOfWorkFactory();
-        await using var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            AbortToken
-        );
+        await using var unit = factory.Enlist(resource);
         var completed = false;
         unit.OnCompleted(() =>
         {
@@ -181,15 +178,13 @@ public sealed class InDoubtCommitTests : TestBase
                 factory,
                 _ => ValueTask.FromResult(new DisposableProbe()),
                 (_, ct) =>
-                    factory.BeginAsync(
-                        _ =>
-                            ValueTask.FromResult<IUnitOfWorkResource>(
-                                new FakeUnitOfWorkResource
-                                {
-                                    CommitFault = new FakeDbException(inner: new SocketException()),
-                                }
-                            ),
-                        ct
+                    ValueTask.FromResult(
+                        factory.Enlist(
+                            new FakeUnitOfWorkResource
+                            {
+                                CommitFault = new FakeDbException(inner: new SocketException()),
+                            }
+                        )
                     ),
                 (_, _, _) =>
                 {

@@ -117,7 +117,7 @@ internal sealed class StepUpAuthorizationHandler(
                 var error = context.User.IsImpersonating()
                     ? AuthenticationErrors.ImpersonationInactive()
                     : AuthenticationErrors.SessionInactive();
-                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description));
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message));
                 return;
             }
         }
@@ -156,9 +156,7 @@ internal sealed class StepUpAuthorizationHandler(
                     requirement.Requirement.RequiredMethods,
                     effectiveMaxAge
                 );
-                context.Fail(
-                    new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Description, denied)
-                );
+                context.Fail(new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Message, denied));
                 continue;
             }
 
@@ -186,7 +184,7 @@ internal sealed class StepUpAuthorizationHandler(
             else
             {
                 var error = AuthenticationErrors.StepUpRequired();
-                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description, decision));
+                context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message, decision));
             }
         }
     }

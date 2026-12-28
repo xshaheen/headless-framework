@@ -23,6 +23,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -50,6 +51,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -77,6 +79,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -106,6 +109,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -131,6 +135,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -158,6 +163,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -190,6 +196,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -220,6 +227,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -247,6 +255,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync(
+                "orders.placed",
                 new MiddlewarePayload("hi"),
                 MessageLane.Bus,
                 options: null,
@@ -277,6 +286,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -301,6 +311,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -332,6 +343,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OtherMiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -363,6 +375,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Queue,
             options: null,
@@ -398,6 +411,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OtherMiddlewarePayload("hi"),
             MessageLane.Queue,
             options: null,
@@ -472,6 +486,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync<object>(
+            "orders.placed",
             payload,
             MessageLane.Queue,
             new QueueOptions { MessageType = MessageTypeHandle.For<IDeclaredContract>() },
@@ -534,6 +549,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MiddlewarePayload("hi"),
             MessageLane.Bus,
             options: null,
@@ -591,6 +607,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
         where TDeclared : class
     {
         return pipeline.ExecuteAsync(
+            "orders.placed",
             content,
             MessageLane.Bus,
             new PublishOptions { MessageType = MessageTypeHandle.For<TDeclared>() },

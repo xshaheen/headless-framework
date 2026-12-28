@@ -179,8 +179,8 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
             {
                 context.Fail(
                     isImpersonating
-                        ? AuthenticationErrors.ImpersonationInactive().Description
-                        : AuthenticationErrors.SessionInactive().Description
+                        ? AuthenticationErrors.ImpersonationInactive().Message
+                        : AuthenticationErrors.SessionInactive().Message
                 );
                 return;
             }
@@ -203,8 +203,8 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
                 {
                     context.Fail(
                         isImpersonating
-                            ? AuthenticationErrors.ImpersonationInactive().Description
-                            : AuthenticationErrors.SessionInactive().Description
+                            ? AuthenticationErrors.ImpersonationInactive().Message
+                            : AuthenticationErrors.SessionInactive().Message
                     );
                 }
             }

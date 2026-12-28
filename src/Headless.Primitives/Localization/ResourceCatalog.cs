@@ -8,7 +8,7 @@ namespace Headless.Primitives;
 /// <summary>Identifies whether a resource catalog entry is an error code or a success/status message code.</summary>
 public enum ResourceCatalogKind
 {
-    /// <summary>An error code emitted in <see cref="ErrorDescriptor"/> and problem-details responses.</summary>
+    /// <summary>An error code carried by an <see cref="Error"/> and problem-details responses.</summary>
     Error = 0,
 
     /// <summary>A message code emitted in <see cref="MessageDescriptor"/> and message envelopes.</summary>

@@ -61,7 +61,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -104,7 +105,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -155,7 +157,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -214,7 +217,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
 
         foreach (var lane in new[] { MessageLane.Bus, MessageLane.Queue })
         {
-            var request = factory.Create(new CoordinatorMessage(lane.ToString()), lane: lane);
+            var request = factory.Create(CoordinatorMessage.Topic, new CoordinatorMessage(lane.ToString()), lane: lane);
             var decision = DeliveryDecisionResolver.Resolve(
                 lane,
                 DeliveryMode.Durable,
@@ -268,7 +271,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -340,7 +344,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -394,7 +399,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             _clock,
             options: options
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -447,7 +453,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _clock
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -500,7 +507,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         var serializer = new JsonUtf8Serializer(Options.Create(options));
         await using var dispatcher = new RecordingCommittedDispatcher();
         var writer = new OutboxMessageWriter(storage, dispatcher, serializer, _clock);
-        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatorMessage.Topic, new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -566,19 +574,19 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
 
     private MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(CoordinatorMessage), "coordinator.message");
-
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             _clock,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant()
         );
     }
 
-    private sealed record CoordinatorMessage(string Value);
+    private sealed record CoordinatorMessage(string Value)
+    {
+        public static readonly CommittedTopic<CoordinatorMessage> Topic = new("coordinator.message");
+    }
 
     private sealed class RecordingCommittedDispatcher
         : IDispatcher,

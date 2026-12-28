@@ -11,12 +11,28 @@ namespace DocsPrelude
 {
     public abstract partial class Ambient
     {
+        protected static readonly OrderStore orders = new();
+        protected static readonly Guid currentCustomerId = Guid.NewGuid();
+
         protected static IResult GetProduct(int id) => Results.Ok();
     }
 
     public sealed class ProductCatalog
     {
         public object? Find(int id) => null;
+    }
+
+    public sealed record Order(Guid Id, Guid CustomerId);
+
+    public sealed class OrderStore
+    {
+        public Task<Order?> FindAsync(Guid id, CancellationToken cancellationToken) => Task.FromResult<Order?>(null);
+    }
+
+    /// <summary>Stands in for the class the resource generator emits from the application's error catalog.</summary>
+    public static class OrderErrors
+    {
+        public static NotFoundError NotFound() => new("order:not_found", "The order was not found.");
     }
 
     /// <summary>Stands in for the application's own localization resource marker.</summary>
@@ -27,10 +43,5 @@ namespace DocsPrelude
         public string Reason { get; } = reason;
     }
 
-    public sealed record QuotaExceededError : CustomError
-    {
-        public override string Code => "billing:quota_exceeded";
-
-        public override string Message => "Quota exceeded.";
-    }
+    public sealed record QuotaExceededError() : CustomError("billing:quota_exceeded", "Quota exceeded.");
 }

@@ -29,24 +29,36 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // given
         await using var host = _CreateHost();
         await using var scope = host.Provider.CreateAsyncScope();
-        var unitOfWork = await scope
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    // when
+                    var receipt = await unitOfWork.Outbox.PublishAsync(
+                        Placed.Topic,
+                        new Placed("rolled-back"),
+                        AbortToken
+                    );
 
-        // when
-        var receipt = await unitOfWork.Outbox.PublishAsync(new Placed("rolled-back"), AbortToken);
+                    // then — captured on the unit, not written standalone: nothing is visible before the unit resolves
+                    receipt.StorageId.Should().NotBeNull();
+                    (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken))
+                        .Should()
+                        .BeNull();
 
-        // then — captured on the unit, not written standalone: nothing is visible before the unit resolves
-        receipt.StorageId.Should().NotBeNull();
-        (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken)).Should().BeNull();
+                    // when
+                    await unitOfWork.RollbackAsync();
 
-        // when
-        await unitOfWork.RollbackAsync();
-
-        // then — the row never lands and nothing is handed to the dispatcher
-        (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId.Value, AbortToken)).Should().BeNull();
-        (await _CountPublishedAsync(host)).Should().Be(0);
-        host.Dispatcher.CommittedMessages.Should().BeEmpty();
+                    // then — the row never lands and nothing is handed to the dispatcher
+                    (await host.Monitoring.GetPublishedMessageAsync(receipt.StorageId.Value, AbortToken))
+                        .Should()
+                        .BeNull();
+                    (await _CountPublishedAsync(host)).Should().Be(0);
+                    host.Dispatcher.CommittedMessages.Should().BeEmpty();
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -55,14 +67,23 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // given
         await using var host = _CreateHost();
         await using var scope = host.Provider.CreateAsyncScope();
-        var unitOfWork = await scope
-            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-        var receipt = await unitOfWork.Outbox.PublishAsync(new Placed("committed"), AbortToken);
-        host.Dispatcher.CommittedMessages.Should().BeEmpty("dispatch waits for the commit edge");
-
         // when
-        await unitOfWork.CompleteAsync(AbortToken);
+        var receipt = await scope
+            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    var published = await unitOfWork.Outbox.PublishAsync(
+                        Placed.Topic,
+                        new Placed("committed"),
+                        AbortToken
+                    );
+                    host.Dispatcher.CommittedMessages.Should().BeEmpty("dispatch waits for the commit edge");
+
+                    return published;
+                },
+                AbortToken
+            );
 
         // then
         (await _CountPublishedAsync(host)).Should().Be(1);
@@ -81,7 +102,7 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         await using var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>().Enlist(resource);
 
         // when
-        await unitOfWork.Outbox.PublishAsync(new Placed("relational"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("relational"), AbortToken);
 
         // then — nothing is visible before completion, one row after it
         (await _CountPublishedAsync(host)).Should().Be(0);
@@ -100,19 +121,23 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // reads as no unit at all. This is the refusal the coordinated path owes a caller who asked to enlist.
         await using var host = _CreateHost(removeCoordinationResolver: true);
         await using var scope = host.Provider.CreateAsyncScope();
-        var unitOfWork = await scope
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    // when
+                    var act = () => unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("unjoinable"), AbortToken);
 
-        // when
-        var act = () => unitOfWork.Outbox.PublishAsync(new Placed("unjoinable"), AbortToken);
-
-        // then
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should()
-            .Contain("requires an active unit of work");
-        (await _CountPublishedAsync(host)).Should().Be(0);
-        host.Dispatcher.CommittedMessages.Should().BeEmpty();
+                    // then
+                    (await act.Should().ThrowAsync<InvalidOperationException>())
+                        .Which.Message.Should()
+                        .Contain("requires an active unit of work");
+                    (await _CountPublishedAsync(host)).Should().Be(0);
+                    host.Dispatcher.CommittedMessages.Should().BeEmpty();
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -122,12 +147,11 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // given — a completed unit: nothing can enlist in it any more
         await using var host = _CreateHost();
         var factory = host.Provider.GetRequiredService<IUnitOfWorkFactory>();
-        var unitOfWork = await factory.BeginAsync(cancellationToken: AbortToken);
-        await unitOfWork.CompleteAsync(AbortToken);
+        var unitOfWork = await factory.RunAsync((unit, _) => Task.FromResult(unit), AbortToken);
         unitOfWork.State.Should().Be(UnitOfWorkState.Completed);
 
         // when
-        var act = () => unitOfWork.Outbox.PublishAsync(new Placed("dead-unit"), AbortToken);
+        var act = () => unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("dead-unit"), AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -141,12 +165,10 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // given — the binding is taken while the unit is live, then retained past its completion
         await using var host = _CreateHost();
         var factory = host.Provider.GetRequiredService<IUnitOfWorkFactory>();
-        var unitOfWork = await factory.BeginAsync(cancellationToken: AbortToken);
-        var outbox = unitOfWork.Outbox;
-        await unitOfWork.CompleteAsync(AbortToken);
+        var outbox = await factory.RunAsync((unit, _) => Task.FromResult(unit.Outbox), AbortToken);
 
         // when
-        var act = () => outbox.PublishAsync(new Placed("stale-binding"), AbortToken);
+        var act = () => outbox.PublishAsync(Placed.Topic, new Placed("stale-binding"), AbortToken);
 
         // then — liveness is a per-publish check, not a per-accessor one
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -163,8 +185,8 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         var second = await factory.BeginAsync(cancellationToken: AbortToken);
 
         // when
-        await first.Outbox.PublishAsync(new Placed("first"), AbortToken);
-        await second.Outbox.PublishAsync(new Placed("second"), AbortToken);
+        await first.Outbox.PublishAsync(Placed.Topic, new Placed("first"), AbortToken);
+        await second.Outbox.PublishAsync(Placed.Topic, new Placed("second"), AbortToken);
         await second.RollbackAsync();
 
         // then — the rolled-back unit's row is discarded; the other unit is untouched and still commits its own
@@ -183,16 +205,22 @@ public sealed class UnitOfWorkOutboxTests : TestBase
     {
         // given — the binding is unit-local state: one instance for the unit's lifetime, none per read.
         await using var host = _CreateHost();
-        await using var unitOfWork = await host
+        await host
             .Provider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                (unitOfWork, _) =>
+                {
+                    // when
+                    var first = unitOfWork.Outbox;
+                    var second = unitOfWork.Outbox;
 
-        // when
-        var first = unitOfWork.Outbox;
-        var second = unitOfWork.Outbox;
+                    // then
+                    second.Should().BeSameAs(first);
 
-        // then
-        second.Should().BeSameAs(first);
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -201,14 +229,20 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         // given
         await using var host = _CreateHost();
         await using var scope = host.Provider.CreateAsyncScope();
-        var unitOfWork = await scope
-            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
 
         // when
-        var published = await unitOfWork.Outbox.PublishAsync(new Placed("bus"), AbortToken);
-        var enqueued = await unitOfWork.Outbox.EnqueueAsync(new Placed("queue"), AbortToken);
-        await unitOfWork.CompleteAsync(AbortToken);
+        var (published, enqueued) = await scope
+            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    var bus = await unitOfWork.Outbox.PublishAsync(Placed.Topic, new Placed("bus"), AbortToken);
+                    var queue = await unitOfWork.Outbox.EnqueueAsync(Placed.Topic, new Placed("queue"), AbortToken);
+
+                    return (bus, queue);
+                },
+                AbortToken
+            );
 
         // then
         var busRow = await host.Monitoring.GetPublishedMessageAsync(published.StorageId!.Value, AbortToken);
@@ -226,15 +260,21 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         services.AddUnitOfWork();
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         await using var scope = provider.CreateAsyncScope();
-        await using var unitOfWork = await scope
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                (unitOfWork, _) =>
+                {
+                    // when
+                    var act = () => unitOfWork.Outbox;
 
-        // when
-        var act = () => unitOfWork.Outbox;
+                    // then
+                    act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessMessaging*");
 
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessMessaging*");
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -245,13 +285,14 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         var claimCheck = new FakeMessageClaimCheck();
         await using var host = _CreateHost(claimCheck: claimCheck);
         await using var scope = host.Provider.CreateAsyncScope();
-        var unitOfWork = await scope
-            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
 
         // when
-        var receipt = await unitOfWork.Outbox.PublishAsync(new Placed("claimed-in-a-unit"), AbortToken);
-        await unitOfWork.CompleteAsync(AbortToken);
+        var receipt = await scope
+            .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                (unit, ct) => unit.Outbox.PublishAsync(Placed.Topic, new Placed("claimed-in-a-unit"), ct),
+                AbortToken
+            );
 
         // then: the body went to the claim check before the row, and the row and its dispatch keep only the reference
         claimCheck.Stores.Should().ContainSingle();
@@ -289,16 +330,14 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         services.AddSingleton<IDispatcher>(dispatcher);
         if (claimCheck is null)
         {
-            services.ConfigureMessaging(messaging =>
-                messaging.Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
-            );
+            services.ConfigureMessaging(messaging => messaging.Message(Placed.Topic, MessageLanes.Both));
         }
         else
         {
             services.AddSingleton<IMessageClaimCheck>(claimCheck);
             services.ConfigureMessaging(messaging =>
                 messaging
-                    .Message<Placed>("tests.unit-of-work-outbox.placed", MessageLanes.Both)
+                    .Message(Placed.Topic, MessageLanes.Both)
                     .OnBus(static bus =>
                         ((IMessageProviderConfigBuilder<Placed>)bus).SetMessageProviderConfig(new TestClaimCheckLane(1))
                     )
@@ -321,7 +360,10 @@ public sealed class UnitOfWorkOutboxTests : TestBase
         return new OutboxHost(provider, dispatcher);
     }
 
-    private sealed record Placed(string Value);
+    private sealed record Placed(string Value)
+    {
+        public static readonly CommittedTopic<Placed> Topic = new("tests.unit-of-work-outbox.placed");
+    }
 
     private sealed class OutboxHost(ServiceProvider provider, RecordingCommittedDispatcher dispatcher)
         : IAsyncDisposable

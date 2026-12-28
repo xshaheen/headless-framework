@@ -247,7 +247,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         // current-transaction branch, but no unit of work owns it — dispatching the outbox here would be non-atomic
         // with the consumer's transaction. The pipeline FAILS LOUD before any dispatch rather than silently writing
         // the row on an autonomous connection. Atomic enlistment requires either the pipeline-owned save (no
-        // consumer transaction) or an explicit BeginAsync(db) / Enlist(db, tx) (see the enlisted_publish_* tests).
+        // consumer transaction) or a RunAsync(db, …) block / Enlist(db, tx) (see the enlisted_publish_* tests).
         const string marker = "evt-consumer-plain";
         await using var provider = await _BuildProviderAsync();
         await using var scope = provider.CreateAsyncScope();
@@ -261,7 +261,9 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         var act = async () => await db.SaveChangesAsync(AbortToken);
 
         // then — fails loud with an actionable wiring error and writes no outbox row.
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IUnitOfWorkFactory.RunAsync(db, …)*"
+        );
         await transaction.RollbackAsync(AbortToken);
         (await _CountPublishedContainingAsync(marker)).Should().Be(0);
     }
@@ -337,7 +339,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await using var unitOfWork = unitOfWorkFactory.Enlist(db, transaction);
 
         // when — publish enlists the row inside the transaction, then the consumer rolls back.
-        await unitOfWork.Outbox.PublishAsync(new OrderShipped($"{marker}-1"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped($"{marker}-1"), AbortToken);
 
         await transaction.RollbackAsync(AbortToken);
         await unitOfWork.RollbackAsync();
@@ -361,7 +363,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
         await using var unitOfWork = unitOfWorkFactory.Enlist(db, transaction);
 
-        await unitOfWork.Outbox.PublishAsync(new OrderShipped($"{marker}-1"), AbortToken);
+        await unitOfWork.Outbox.PublishAsync(OrderShipped.Topic, new OrderShipped($"{marker}-1"), AbortToken);
 
         // when — commit the enlisting transaction, then complete the unit so after-commit work drains.
         await transaction.CommitAsync(AbortToken);
@@ -786,7 +788,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
     #region Setup
 
-    // The project's generated MessagingModule declares the consumers, so a test drives one through the same descriptor
+    // The project's generated AppModule declares the consumers, so a test drives one through the same descriptor
     // the subscribe executor would receive, and the delivery runs the generated dispatch.
     private static ConsumerExecutorDescriptor _GetDescriptor<TConsumer>(IServiceProvider provider) =>
         provider
@@ -843,11 +845,11 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderShipped>("orders.shipped", MessageLanes.Bus, "2");
-            messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
-            messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
-            messaging.Message<TenantOrderCompleted>("orders.tenant-completed", MessageLanes.Bus, "1");
-            messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.MessagingModule>();
+            messaging.Message(OrderShipped.Topic, MessageLanes.Bus, "2");
+            messaging.Message(OrderInvoiced.Topic, MessageLanes.Bus, "3");
+            messaging.Message(ShipOrder.Topic, MessageLanes.Bus, "2");
+            messaging.Message(TenantOrderCompleted.Topic, MessageLanes.Bus, "1");
+            messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.AppModule>();
         });
 
         services.AddSingleton<EmissionEvidence>();
@@ -858,7 +860,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             new MessagingBuilder(services).AddTenantPropagationServices();
         }
 
-        services.AddScoped<IDomainEventHandler<OrderShipping>, DeriveShippingFacts>();
+        services.AddDomainEventHandler<OrderShipping, DeriveShippingFacts>();
         services.AddDbContext<BridgeTestDbContext>(options =>
         {
             options.UseNpgsql(fixture.ConnectionString);
@@ -1066,7 +1068,10 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         public IExecutionStrategy Create() => new RetryOnceStrategy(dependencies);
     }
 
-    internal sealed record ShipOrder(string Name);
+    internal sealed record ShipOrder(string Name)
+    {
+        public static readonly SignalTopic<ShipOrder> Topic = new("orders.ship");
+    }
 
     internal sealed record OrderShipping(OrderEntity Order);
 
@@ -1106,7 +1111,9 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         }
     }
 
+#pragma warning disable HA015 // Registered by hand, in the one host builder that every test here uses.
     private sealed class DeriveShippingFacts(EmissionEvidence evidence) : IDomainEventHandler<OrderShipping>
+#pragma warning restore HA015
     {
         public ValueTask HandleAsync(EventContext<OrderShipping> context, CancellationToken cancellationToken = default)
         {
@@ -1123,11 +1130,20 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         }
     }
 
-    internal sealed record OrderShipped(string UniqueId);
+    internal sealed record OrderShipped(string UniqueId)
+    {
+        public static readonly CommittedTopic<OrderShipped> Topic = new("orders.shipped");
+    }
 
-    private sealed record OrderInvoiced(string UniqueId);
+    internal sealed record OrderInvoiced(string UniqueId)
+    {
+        public static readonly CommittedTopic<OrderInvoiced> Topic = new("orders.invoiced");
+    }
 
-    internal sealed record TenantOrderCompleted(Guid OrderId, string UniqueId);
+    internal sealed record TenantOrderCompleted(Guid OrderId, string UniqueId)
+    {
+        public static readonly CommittedTopic<TenantOrderCompleted> Topic = new("orders.tenant-completed");
+    }
 
     internal sealed class TenantConsumeEvidence
     {

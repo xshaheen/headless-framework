@@ -130,7 +130,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RetriedPublishMessage>(_MessageName, MessageLanes.Queue);
+            messaging.Message(RetriedPublishMessage.Topic, MessageLanes.Queue);
             messaging.AddModule<RetriedPublishModule>();
         });
 
@@ -184,6 +184,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
         return await scope
             .ServiceProvider.GetRequiredService<IQueue>()
             .EnqueueAsync(
+                RetriedPublishMessage.Topic,
                 new RetriedPublishMessage(messageId),
                 new QueueOptions { MessageId = messageId, DeliveryMode = DeliveryMode.Durable },
                 AbortToken
@@ -262,7 +263,10 @@ public abstract class RetriedPublishConformanceTests : TestBase
         return admission.Disposition;
     }
 
-    public sealed record RetriedPublishMessage(string Id);
+    public sealed record RetriedPublishMessage(string Id)
+    {
+        public static readonly SignalTopic<RetriedPublishMessage> Topic = new("tests.retried-publish");
+    }
 
     public sealed class ConsumeState
     {
@@ -275,11 +279,15 @@ public abstract class RetriedPublishConformanceTests : TestBase
 
     public sealed class RetriedPublishModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(RetriedPublishMessage.Topic);
+
             catalog.AddQueueConsumer<RetriedPublishConsumer, RetriedPublishMessage>(
                 _ConsumerIdentity,
                 TestConsumerDispatch.FromServices<RetriedPublishConsumer, RetriedPublishMessage>()
             );
+        }
     }
 
     public sealed class RetriedPublishConsumer(ConsumeState state) : IConsume<RetriedPublishMessage>

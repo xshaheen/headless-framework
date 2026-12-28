@@ -12,7 +12,10 @@ namespace Tests;
 
 // ─── Message types ────────────────────────────────────────────────────────────
 
-public sealed record OrderCreatedEvent(string OrderId, decimal Amount);
+public sealed record OrderCreatedEvent(string OrderId, decimal Amount)
+{
+    public static readonly SignalTopic<OrderCreatedEvent> Topic = new("order-created");
+}
 
 public sealed class OrderCreatedConsumer : IConsume<OrderCreatedEvent>
 {
@@ -114,14 +117,18 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-001", 99.99m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-001", 99.99m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -152,14 +159,18 @@ public sealed class EndToEndTests : TestBase
                 setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-002", 50m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-002", 50m),
+            cancellationToken: AbortToken
+        );
         var faulted = await harness.WaitForFaultedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -187,7 +198,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                        messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                         messaging.AddModule<TestConsumerModule>();
                     });
                 });
@@ -196,10 +207,18 @@ public sealed class EndToEndTests : TestBase
         );
 
         // Publish a non-target message first
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("other", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("other", 1m),
+            cancellationToken: AbortToken
+        );
 
         // Publish the target message
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("target", 200m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("target", 200m),
+            cancellationToken: AbortToken
+        );
 
         // when — wait for specifically the "target" order
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(
@@ -244,7 +263,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -255,14 +274,18 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when — publish only in harness1
-        await harness1.Publisher.PublishAsync(new OrderCreatedEvent("H1-ORD", 10m), cancellationToken: AbortToken);
+        await harness1.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("H1-ORD", 10m),
+            cancellationToken: AbortToken
+        );
         await harness1.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — harness2 should be untouched
@@ -290,7 +313,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                        messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                         messaging.AddModule<NotifyingModule>();
                     });
                 });
@@ -299,7 +322,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-INJ", 75m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-INJ", 75m),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — the mock was invoked with the correct order ID
@@ -322,7 +349,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             },
@@ -343,16 +370,8 @@ public sealed class EndToEndTests : TestBase
         _GetInnerTransportName(harness.GetRequiredService<IQueueTransport>()).Should().Be("InMemoryQueueTransport");
 
         // when
-        await bus.PublishAsync(
-            new OrderCreatedEvent("same-payload", 10m),
-            new PublishOptions { MessageName = "order-created" },
-            AbortToken
-        );
-        await queue.EnqueueAsync(
-            new OrderCreatedEvent("same-payload", 10m),
-            new QueueOptions { MessageName = "order-created" },
-            AbortToken
-        );
+        await bus.PublishAsync(OrderCreatedEvent.Topic, new OrderCreatedEvent("same-payload", 10m), AbortToken);
+        await queue.EnqueueAsync(OrderCreatedEvent.Topic, new OrderCreatedEvent("same-payload", 10m), AbortToken);
 
         var busPublished = await harness.WaitForPublishedAsync<OrderCreatedEvent>(
             MessageLane.Bus,
@@ -399,7 +418,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("durable-order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<DurableLaneModule>();
                 });
             },
@@ -412,13 +431,15 @@ public sealed class EndToEndTests : TestBase
 
         // when
         await bus.PublishAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("durable-bus", 10m),
-            new PublishOptions { MessageName = "durable-order-created", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
         await queue.EnqueueAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("durable-queue", 20m),
-            new QueueOptions { MessageName = "durable-order-created", DeliveryMode = DeliveryMode.Durable },
+            new QueueOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -479,7 +500,7 @@ public sealed class EndToEndTests : TestBase
             options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<OrderCreatedModule>();
             });
         });
@@ -497,7 +518,11 @@ public sealed class EndToEndTests : TestBase
 
         // when
         var publisher = sp.GetRequiredService<IBus>();
-        await publisher.PublishAsync(new OrderCreatedEvent("HOSTED-1", 42m), cancellationToken: AbortToken);
+        await publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("HOSTED-1", 42m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — harness observes messages through the same container
@@ -520,7 +545,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.
@@ -535,7 +560,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-EXH", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-EXH", 1m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — observation captures the terminal message and its exception
@@ -564,7 +593,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 options.DefaultFailurePolicy(static policy =>
@@ -577,7 +606,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-RULE", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-RULE", 1m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — one attempt, recorded as the terminal-failure outcome.
@@ -600,7 +633,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.
@@ -617,7 +650,11 @@ public sealed class EndToEndTests : TestBase
         try
         {
             // when
-            await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-HANG", 1m), cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(
+                OrderCreatedEvent.Topic,
+                new OrderCreatedEvent("ORD-HANG", 1m),
+                cancellationToken: AbortToken
+            );
             var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
             // then — the observation arrived even though the user callback is still parked

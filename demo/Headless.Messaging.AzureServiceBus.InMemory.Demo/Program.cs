@@ -10,13 +10,11 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddLogging(l => l.AddConsole());
 
-builder.Services.ConfigureMessaging(messaging =>
-    messaging.Message<SampleMessage>("messaging.sample.tests", MessageLanes.Bus)
-);
+builder.Services.ConfigureMessaging(messaging => messaging.Message(SampleMessage.Topic, MessageLanes.Bus));
 
+builder.Services.AddModule<Headless.Messaging.AzureServiceBus.InMemory.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.AzureServiceBus.InMemory.Demo.MessagingModule>();
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     setup.UseInMemoryStorage();
     setup.UseAzureServiceBus(asb =>
@@ -55,8 +53,9 @@ app.MapGet("/entity-created-for-integration", async (IBus publisher) =>
 {
     var message = new EntityCreatedForIntegration(Guid.NewGuid());
     await publisher.PublishAsync(
+        EntityCreatedForIntegration.Topic,
         message,
-        new PublishOptions { MessageName = nameof(EntityCreatedForIntegration), DeliveryMode = DeliveryMode.Durable }
+        new PublishOptions { DeliveryMode = DeliveryMode.Durable }
     );
 });
 
@@ -64,8 +63,9 @@ app.MapGet("/entity-deleted-for-integration", async (IBus publisher) =>
 {
     var message = new EntityDeletedForIntegration(Guid.NewGuid());
     await publisher.PublishAsync(
+        EntityDeletedForIntegration.Topic,
         message,
-        new PublishOptions { MessageName = nameof(EntityDeletedForIntegration), DeliveryMode = DeliveryMode.Durable }
+        new PublishOptions { DeliveryMode = DeliveryMode.Durable }
     );
 });
 
@@ -73,8 +73,9 @@ app.MapGet("/entity-created", async (IBus publisher) =>
 {
     var message = new EntityCreated(Guid.NewGuid());
     await publisher.PublishAsync(
+        EntityCreated.Topic,
         message,
-        new PublishOptions { MessageName = nameof(EntityCreated), DeliveryMode = DeliveryMode.Durable }
+        new PublishOptions { DeliveryMode = DeliveryMode.Durable }
     );
 });
 
@@ -82,8 +83,9 @@ app.MapGet("/entity-deleted", async (IBus publisher) =>
 {
     var message = new EntityDeleted(Guid.NewGuid());
     await publisher.PublishAsync(
+        EntityDeleted.Topic,
         message,
-        new PublishOptions { MessageName = nameof(EntityDeleted), DeliveryMode = DeliveryMode.Durable }
+        new PublishOptions { DeliveryMode = DeliveryMode.Durable }
     );
 });
 

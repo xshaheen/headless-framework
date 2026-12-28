@@ -52,21 +52,6 @@ public static class SetupPermissions
         }
 
         /// <summary>
-        /// Registers <typeparamref name="T"/> as a permission definition provider. The provider is resolved as a
-        /// singleton and its <c>Define</c> method is called during the permissions initialization phase to populate
-        /// the static permission store.
-        /// </summary>
-        public IServiceCollection AddPermissionDefinitionProvider<T>()
-            where T : class, IPermissionDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<PermissionManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
-        /// <summary>
         /// Registers <typeparamref name="T"/> as an additional grant provider. The provider participates in
         /// AWS IAM-style resolution: every provider is asked, an explicit <c>Prohibited</c> from any of them denies,
         /// and otherwise a <c>Granted</c> from any of them grants. Registration order never decides the outcome; it only
@@ -152,21 +137,13 @@ public static class SetupPermissions
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcements' wire names are declared rather than convention-derived, so services sharing a
-        // broker agree on them whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<PermissionGrantChangedMessage>(
-                PermissionGrantChangedMessage.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
-            messaging.OptionalMessage<DynamicPermissionDefinitionsChanged>(
-                DynamicPermissionDefinitionsChanged.MessageName,
-                MessageLanes.Bus,
-                "1"
-            );
+            messaging.AddModule<AppModule>();
+            messaging.OptionalMessage(PermissionTopics.GrantChanged, MessageLanes.Bus, "1");
+            messaging.OptionalMessage(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
         });
 
         services.AddTransient<IGrantPermissionsSeedHelper, GrantPermissionsSeedHelper>();

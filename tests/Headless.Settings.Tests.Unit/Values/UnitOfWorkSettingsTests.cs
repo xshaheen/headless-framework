@@ -8,6 +8,8 @@ namespace Tests.Values;
 
 public sealed class UnitOfWorkSettingsTests : TestBase
 {
+    private static readonly Setting<string?> _Theme = Setting.FromRuntimeName<string?>("App.Theme");
+
     private readonly IUnitOfWorkSettings _feature = Substitute.For<IUnitOfWorkSettings>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
 
@@ -35,12 +37,34 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Locale"] = "ar" };
 
         // when
-        await settings.SetAsync("App.Theme", "dark", "Global", null, cancellationToken: AbortToken);
-        await settings.SetAsync("App.Count", 3, "Global", null, cancellationToken: AbortToken);
+        await settings.SetAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "dark",
+            "Global",
+            null,
+            cancellationToken: AbortToken
+        );
+        await settings.SetAsync(
+            Setting.FromRuntimeName<int>("App.Count"),
+            3,
+            "Global",
+            null,
+            cancellationToken: AbortToken
+        );
         await settings.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
-        await settings.SetGlobalAsync("App.Mode", "on", AbortToken);
-        await settings.SetForTenantAsync("App.Theme", "light", "t1", cancellationToken: AbortToken);
-        await settings.SetForUserAsync("App.Theme", "blue", "u1", cancellationToken: AbortToken);
+        await settings.SetGlobalAsync(Setting.FromRuntimeName<string>("App.Mode"), "on", AbortToken);
+        await settings.SetForTenantAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "light",
+            "t1",
+            cancellationToken: AbortToken
+        );
+        await settings.SetForUserAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "blue",
+            "u1",
+            cancellationToken: AbortToken
+        );
         await settings.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await settings.DeleteAsync("User", "u1", AbortToken);
 
@@ -84,6 +108,63 @@ public sealed class UnitOfWorkSettingsTests : TestBase
     }
 
     [Fact]
+    public async Task should_clear_one_value_and_write_a_batch_at_every_level()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkSettings>().Returns(_feature);
+        var settings = _unit.Settings;
+        var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Locale"] = "ar" };
+
+        // when
+        await settings.UnsetGlobalAsync(_Theme, AbortToken);
+        await settings.SetAllGlobalAsync(batch, AbortToken);
+        await settings.UnsetForTenantAsync(_Theme, "t1", AbortToken);
+        await settings.SetAllForTenantAsync(batch, "t1", AbortToken);
+        await settings.UnsetForUserAsync(_Theme, "u1", AbortToken);
+        await settings.SetAllForUserAsync(batch, "u1", AbortToken);
+
+        // then
+        (string Provider, string? Key)[] scopes =
+        [
+            (SettingValueProviderNames.Global, null),
+            (SettingValueProviderNames.Tenant, "t1"),
+            (SettingValueProviderNames.User, "u1"),
+        ];
+
+        foreach (var (provider, key) in scopes)
+        {
+            await _feature.Received(1).SetAsync(_unit, _One("App.Theme", null), provider, key, AbortToken);
+            await _feature.Received(1).SetAsync(_unit, batch, provider, key, AbortToken);
+        }
+    }
+
+    [Fact]
+    public async Task should_refuse_a_null_tenant_or_user_id()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkSettings>().Returns(_feature);
+        var settings = _unit.Settings;
+        var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Locale"] = "ar" };
+        Func<Task>[] writes =
+        [
+            () => settings.SetForTenantAsync(_Theme, "dark", null!, AbortToken),
+            () => settings.UnsetForTenantAsync(_Theme, null!, AbortToken),
+            () => settings.SetAllForTenantAsync(batch, null!, AbortToken),
+            () => settings.SetForUserAsync(_Theme, "dark", null!, AbortToken),
+            () => settings.UnsetForUserAsync(_Theme, null!, AbortToken),
+            () => settings.SetAllForUserAsync(batch, null!, AbortToken),
+        ];
+
+        // when & then
+        foreach (var write in writes)
+        {
+            await write.Should().ThrowAsync<ArgumentNullException>();
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
     public void should_name_the_registration_when_settings_are_not_registered()
     {
         // given
@@ -105,8 +186,8 @@ public sealed class UnitOfWorkSettingsTests : TestBase
 
         (Func<Task> Call, string ParamName)[] cases =
         [
-            (() => settings.SetForTenantAsync("App.Theme", "light", null!, AbortToken), "tenantId"),
-            (() => settings.SetForUserAsync("App.Theme", "blue", null!, AbortToken), "userId"),
+            (() => settings.SetForTenantAsync(_Theme, "light", null!, AbortToken), "tenantId"),
+            (() => settings.SetForUserAsync(_Theme, "blue", null!, AbortToken), "userId"),
             (() => settings.DeleteAsync("User", null!, AbortToken), "providerKey"),
         ];
 
@@ -119,7 +200,7 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         _feature.ReceivedCalls().Should().BeEmpty();
     }
 
-    private static IReadOnlyDictionary<string, string?> _One(string name, string value)
+    private static IReadOnlyDictionary<string, string?> _One(string name, string? value)
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>
             x.Count == 1 && x.ContainsKey(name) && x[name] == value

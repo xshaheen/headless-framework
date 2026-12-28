@@ -308,6 +308,66 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task rehearsed_block_delivers_its_signal_once()
+    {
+        // given an armed wait on a host that rehearses, as an application does in Test
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "sig-rehearsed",
+            // The test projects turn the rehearsal off for the whole process.
+            configureServices: static services =>
+                services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true),
+            configureJobs: static jobs => jobs.AddModule<SignalTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        var corr = Guid.NewGuid().ToString("N");
+        var occurrence = $"rehearsed-{corr}";
+        var receipt = new PaymentReceipt("rehearsed-tx", 100m);
+        var builder = JobWorkflow.Named("rehearsed-wait").Start(new SignalStepArgs(corr, "start"));
+        builder
+            .Root.Named("start")
+            .WaitFor(JobsSignalScenarios.PaymentKeyV1, occurrence, TimeSpan.FromMinutes(10))
+            .Named("wait");
+        var workflowId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+        var root = (await host.Persistence.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(
+            host.Persistence,
+            root,
+            host.Services.GetRequiredService<TimeProvider>(),
+            ct
+        );
+        var contexts = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        List<JobSignalOutcome> outcomes = [];
+
+        // when
+        await host
+            .Services.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (unit, innerCt) =>
+                    outcomes.Add(
+                        await unit.Jobs.SignalAsync(JobsSignalScenarios.PaymentKeyV1, occurrence, receipt, innerCt)
+                    ),
+                cancellationToken: ct
+            );
+
+        // then each pass found the wait still armed, so the first pass left no delivery behind
+        outcomes.Should().Equal(JobSignalOutcome.Delivered, JobSignalOutcome.Delivered);
+
+        // and the wait took the signal, so sending it again finds it delivered
+        var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, workflowId, ct);
+        steps
+            .Single(step => string.Equals(step.StepName, "wait", StringComparison.Ordinal))
+            .Status.Should()
+            .Be(JobStatus.Succeeded);
+        (await host.Scheduler.SignalAsync(JobsSignalScenarios.PaymentKeyV1, occurrence, receipt, ct))
+            .Should()
+            .Be(JobSignalOutcome.AlreadyDelivered);
+    }
+
+    [Fact]
     public virtual async Task ordinal_collation_distinguishes_occurrence_case()
     {
         var ct = AbortToken;

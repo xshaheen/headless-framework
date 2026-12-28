@@ -510,7 +510,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context.abstractions": {
         "type": "Project",
@@ -530,6 +533,9 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.1, )",
           "Polly.Core": "[8.9.1, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

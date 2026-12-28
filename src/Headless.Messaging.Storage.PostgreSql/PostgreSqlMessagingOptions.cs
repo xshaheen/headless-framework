@@ -41,7 +41,10 @@ public sealed class PostgreSqlMessagingOptions
     /// <remarks>
     /// When <see langword="false" />, the storage declares the <c>Durable</c> guarantee, durable consumers need
     /// <c>MessagingOptions.MinimumInboxGuarantee = InboxGuarantee.Durable</c> to start, and they run with no unit of
-    /// work. An attempt holds one pooled connection and an open transaction while its handler runs. An additional
+    /// work. When <see langword="true" />, a handler that calls <c>IUnitOfWorkFactory.RunAsync(db, …)</c> or saves a
+    /// <c>HeadlessDbContext</c> outside that transaction throws <see cref="InvalidOperationException" />, because the
+    /// write would commit apart from the inbox row; the EF Core storage commits both together.
+    /// An attempt holds one pooled connection and an open transaction while its handler runs. An additional
     /// outbox (<c>AddOutbox(name).UsePostgreSql(...)</c>) ignores this setting.
     /// </remarks>
     public bool EnableTransactionalInbox { get; set; } = true;

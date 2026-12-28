@@ -17,7 +17,7 @@ namespace Headless.Payments.Paymob.CashIn;
 /// </remarks>
 public sealed class CashInResult<T>
 {
-    internal CashInResult(PaymobCashInOutcome outcome, T? data, ErrorDescriptor? error, string? orderId)
+    internal CashInResult(PaymobCashInOutcome outcome, T? data, Error? error, string? orderId)
     {
         Outcome = outcome;
         Data = data;
@@ -47,8 +47,11 @@ public sealed class CashInResult<T>
     /// <summary>Gets the operation data. Set when <see cref="IsSucceeded"/> is <see langword="true"/>.</summary>
     public T? Data { get; }
 
-    /// <summary>Gets a localized, code-tagged error. Set when <see cref="IsSucceeded"/> is <see langword="false"/>.</summary>
-    public ErrorDescriptor? Error { get; }
+    /// <summary>
+    /// Gets why the request did not succeed. Set when <see cref="IsSucceeded"/> is <see langword="false"/>. Its kind
+    /// decides the HTTP status when a handler returns it.
+    /// </summary>
+    public Error? Error { get; }
 
     /// <summary>
     /// Gets the Paymob order the failed payment belongs to. Set on a rejected or unknown payment once its order
@@ -77,7 +80,7 @@ public static class CashInResult
     /// <param name="error">Why the request was rejected.</param>
     /// <param name="orderId">The Paymob order the payment belongs to, when one was created.</param>
     /// <returns>A rejected result.</returns>
-    public static CashInResult<T> Rejected<T>(ErrorDescriptor error, string? orderId = null)
+    public static CashInResult<T> Rejected<T>(Error error, string? orderId = null)
     {
         Argument.IsNotNull(error);
 
@@ -89,7 +92,7 @@ public static class CashInResult
     /// <param name="error">Why the outcome is unknown.</param>
     /// <param name="orderId">The Paymob order the payment belongs to, when one was created.</param>
     /// <returns>An unknown result.</returns>
-    public static CashInResult<T> Unknown<T>(ErrorDescriptor error, string? orderId = null)
+    public static CashInResult<T> Unknown<T>(Error error, string? orderId = null)
     {
         Argument.IsNotNull(error);
 

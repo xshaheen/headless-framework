@@ -361,8 +361,8 @@ Every storage records the rows it committed under the `Headless.AuditLog` meter 
 A row counts when its transaction commits, never when it is written, so a rollback adds nothing:
 
 - A write that commits on its own counts at once: `IAuditLogWriter<TContext>.WriteAsync`, a `MissingTransactionStrategy.Continue` fallback, and a save with no transaction open.
-- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)` and `BeginAsync(db)`, and the transaction a `HeadlessDbContext` save begins for itself.
-- A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, begin the transaction with `IUnitOfWorkFactory.BeginAsync(db)` or `RunAsync(db, …)` instead.
+- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)`, a unit from `Enlist(db, transaction)`, and the transaction a `HeadlessDbContext` save begins for itself.
+- A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, run the work in `IUnitOfWorkFactory.RunAsync(db, …)` instead.
 - With EF storage, a `LogAsync` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
 
 No measurement carries a user id, a tenant id, an action, or an entity key. For per-tenant or per-action numbers, query the table through `IReadAuditLog<TContext>`.

@@ -363,7 +363,10 @@ public sealed class ForwardingSequentialStateTests : TestBase
         return app;
     }
 
-    public sealed record LedgerPosted(string Account);
+    public sealed record LedgerPosted(string Account)
+    {
+        public static readonly SignalTopic<LedgerPosted> Topic = new("LedgerPosted");
+    }
 
     public sealed class LedgerConsumer : IConsume<LedgerPosted>
     {
@@ -391,6 +394,8 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(LedgerPosted.Topic);
+
             catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(Sequential, everyInstance: false, static (_, _, _) =>
                 ValueTask.CompletedTask
             );

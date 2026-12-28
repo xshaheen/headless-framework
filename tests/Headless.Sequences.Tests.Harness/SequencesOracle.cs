@@ -206,31 +206,34 @@ public static class SequencesDifferentialOracle
 
             if (step.InUnit)
             {
-                await using var unit = await fixture.BeginUnitAsync(host, cancellationToken).ConfigureAwait(false);
+                await fixture
+                    .RunUnitAsync(
+                        host,
+                        async unit =>
+                        {
+                            foreach (var increment in step.Increments)
+                            {
+                                actual.Add(
+                                    await store
+                                        .IncrementEnlistedAsync(
+                                            unit,
+                                            history.Keys[increment.Key],
+                                            increment.InsertValue,
+                                            increment.Delta,
+                                            cancellationToken
+                                        )
+                                        .ConfigureAwait(false)
+                                );
+                            }
 
-                foreach (var increment in step.Increments)
-                {
-                    actual.Add(
-                        await store
-                            .IncrementEnlistedAsync(
-                                unit.Unit,
-                                history.Keys[increment.Key],
-                                increment.InsertValue,
-                                increment.Delta,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false)
-                    );
-                }
-
-                if (step.Commits)
-                {
-                    await unit.CommitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await unit.RollbackAsync().ConfigureAwait(false);
-                }
+                            if (!step.Commits)
+                            {
+                                await unit.RollbackAsync().ConfigureAwait(false);
+                            }
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             }
             else
             {

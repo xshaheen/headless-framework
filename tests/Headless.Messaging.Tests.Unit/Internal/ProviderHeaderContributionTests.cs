@@ -21,7 +21,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(_ProviderHeader, static message => message.Key));
 
         // when
-        var prepared = factory.Create(new TestMessage("tenant-1"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         prepared.Message.Headers[_ProviderHeader].Should().Be("tenant-1");
@@ -37,7 +37,7 @@ public sealed class ProviderHeaderContributionTests
         );
 
         // when
-        var prepared = factory.Create(new TestMessage("tenant-1"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         prepared.Message.Headers[_ProviderHeader].Should().Be("tenant-1");
@@ -51,7 +51,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(Headers.MessageId, static message => message.Key));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*reserved header*headless-msg-id*");
@@ -64,7 +64,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig("x-provider\r\nkey", static message => message.Key));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*printable ASCII*");
@@ -77,7 +77,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(Headers.TenantId, static message => message.Key));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*reserved header*headless-tenant-id*");
@@ -90,7 +90,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(Headers.TraceParent, static message => message.Key));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*reserved header*traceparent*");
@@ -108,7 +108,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(header, static message => message.Key));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage($"*reserved header*{header}*");
@@ -121,7 +121,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory(new FakeProviderConfig(_ProviderHeader, static _ => "bad\r\nvalue"));
 
         // when
-        var act = () => factory.Create(new TestMessage("tenant-1"));
+        var act = () => factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*control characters*");
@@ -139,7 +139,7 @@ public sealed class ProviderHeaderContributionTests
             }));
 
         // when
-        var prepared = factory.Create<TestMessage>(null);
+        var prepared = factory.Create<TestMessage>(TestMessage.Topic, null);
 
         // then
         invoked.Should().BeFalse();
@@ -153,7 +153,7 @@ public sealed class ProviderHeaderContributionTests
         var factory = _CreateFactory();
 
         // when
-        var prepared = factory.Create(new TestMessage("tenant-1"));
+        var prepared = factory.Create(TestMessage.Topic, new TestMessage("tenant-1"));
 
         // then
         prepared.Message.Headers.Should().NotContainKey(_ProviderHeader);
@@ -180,7 +180,7 @@ public sealed class ProviderHeaderContributionTests
             new MessageRegistration(
                 typeof(TestMessage),
                 MessageLane.Bus,
-                null,
+                "test.message",
                 null,
                 providerConfigs.ToDictionary(static config => config.GetType(), static config => config),
                 []
@@ -190,20 +190,20 @@ public sealed class ProviderHeaderContributionTests
 
     private static MessagePublishRequestFactory _CreateFactory(MessageRegistration registration)
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "test.message");
-
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant(),
-            new MessageMetadataRegistry([registration], registry)
+            new MessageMetadataRegistry([registration], new ConsumerRegistry())
         );
     }
 
-    private sealed record TestMessage(string Key);
+    private sealed record TestMessage(string Key)
+    {
+        public static readonly CommittedTopic<TestMessage> Topic = new("test.message");
+    }
 
     private sealed class FakeProviderConfig(string headerName, Func<TestMessage, string?> selector)
         : IProviderHeaderContributions

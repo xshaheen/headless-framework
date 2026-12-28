@@ -196,7 +196,7 @@ public static class SetupRedisCache
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseRedisBackplane()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterBackplane(static services =>
             {
                 // The channel is built from the default Redis options, which a host whose remote tier is not Redis
                 // never registers a cache for; the host prefix must still reach it.

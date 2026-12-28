@@ -55,13 +55,13 @@ public sealed class InMemoryEveryInstanceHostTests : TestBase
         secondProbe.Recorded += (_, _) => CheckDelivered();
 
         // when
-        await bus.PublishAsync(new RateChanged("EUR"), cancellationToken: AbortToken);
-        await bus.PublishAsync(new RateChanged("USD"), cancellationToken: AbortToken);
+        await bus.PublishAsync(RateChanged.Topic, new RateChanged("EUR"), cancellationToken: AbortToken);
+        await bus.PublishAsync(RateChanged.Topic, new RateChanged("USD"), cancellationToken: AbortToken);
         await delivered.Task.Bounded();
 
         // A sentinel published after the rest reaches each consumer behind any extra copy of EUR or USD that is still
         // in flight, so waiting for it gives a duplicate the time to show up.
-        await bus.PublishAsync(new RateChanged(_Sentinel), cancellationToken: AbortToken);
+        await bus.PublishAsync(RateChanged.Topic, new RateChanged(_Sentinel), cancellationToken: AbortToken);
         await sentinelDelivered.Task.Bounded();
 
         // then
@@ -95,7 +95,10 @@ public sealed class InMemoryEveryInstanceHostTests : TestBase
     }
 }
 
-public sealed record RateChanged(string Currency);
+public sealed record RateChanged(string Currency)
+{
+    public static readonly SignalTopic<RateChanged> Topic = new("RateChanged");
+}
 
 public sealed class HostProbe
 {
@@ -141,6 +144,8 @@ public sealed class RatesModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(RateChanged.Topic);
+
         catalog.AddBusConsumer<RateCache, RateChanged>("rates.cache", everyInstance: true, _Dispatch<RateCache>());
         catalog.AddBusConsumer<RateProjection, RateChanged>(
             "rates.projection",

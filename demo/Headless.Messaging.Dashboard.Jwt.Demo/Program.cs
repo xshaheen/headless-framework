@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Demo;
 using Demo.Data;
 using Headless.Dashboard;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -46,9 +47,9 @@ builder.Services.AddAuthorizationBuilder().AddPolicy(dashboardPolicy, policy => 
 
 builder.Services.AddHttpClient();
 
+builder.Services.AddModule<Headless.Messaging.Dashboard.Jwt.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.Dashboard.Jwt.Demo.MessagingModule>();
     setup.Options.RetryPolicy.MaxPersistedRetries = 0;
     setup.Options.RetryPolicy.RetryStrategy = new RetryStrategyOptions
     {

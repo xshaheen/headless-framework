@@ -134,7 +134,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             configureSameOrigin: options =>
             {
                 options.RequiredHeaderName = "X-Requested-With";
-                options.RejectionError = static () => new ErrorDescriptor("custom:csrf", "Custom CSRF failure.");
+                options.RejectionError = static () => new ForbiddenError("custom:csrf", "Custom CSRF failure.");
             },
             registerProblemDetailsCreator: false
         );
@@ -181,7 +181,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             var body = await response.Content.ReadAsStringAsync(AbortToken);
             using var doc = JsonDocument.Parse(body);
             doc.RootElement.GetProperty("detail").GetString().Should().Be(localizedDetail);
-            doc.RootElement.GetProperty("error").GetProperty("description").GetString().Should().Be(localizedDetail);
+            doc.RootElement.GetProperty("error").GetProperty("message").GetString().Should().Be(localizedDetail);
         }
     }
 
@@ -871,7 +871,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
     private sealed class FixedErrorDescriptionLocalizer(string code, string localizedDescription)
         : IErrorDescriptionLocalizer
     {
-        public string? Localize(ErrorDescriptor error) =>
+        public string? Localize(Error error) =>
             string.Equals(error.Code, code, StringComparison.Ordinal) ? localizedDescription : null;
     }
 }

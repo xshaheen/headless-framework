@@ -1,19 +1,30 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Data.Common;
 using Headless.Analyzers;
 using Headless.Api;
+using Headless.Caching;
+using Headless.DistributedLocks;
 using Headless.Emails;
+using Headless.Features;
+using Headless.Mediator;
+using Headless.Messaging;
+using Headless.Permissions;
 using Headless.Primitives;
 using Headless.PushNotifications;
+using Headless.Settings;
 using Headless.Sms;
-using Mediator;
+using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.Data.Sqlite;
 
 namespace Tests;
 
@@ -25,10 +36,16 @@ internal static class AnalyzerHarness
         using System.Collections.Generic;
         using System.Threading;
         using System.Threading.Tasks;
+        using Headless.Caching;
         using Headless.Checks;
+        using Headless.DistributedLocks;
         using Headless.Emails;
+        using Headless.Features;
+        using Headless.Messaging;
+        using Headless.Permissions;
         using Headless.Primitives;
         using Headless.PushNotifications;
+        using Headless.Settings;
         using Headless.Sms;
         using NSubstitute;
 
@@ -38,13 +55,33 @@ internal static class AnalyzerHarness
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(Result).Assembly,
             typeof(Headless.Checks.Argument).Assembly,
+            typeof(Headless.Generator.Primitives.IPrimitive<>).Assembly,
+            typeof(ICache).Assembly,
+            typeof(IDistributedLock).Assembly,
+            typeof(DistributedLockExtensions).Assembly,
+            typeof(Headless.DistributedLocks.SqlServer.SqlServerDistributedLock).Assembly,
+            typeof(Microsoft.Data.SqlClient.SqlTransaction).Assembly,
+            typeof(Headless.UnitOfWork.IUnitOfWork).Assembly,
             typeof(IEmailSender).Assembly,
             typeof(ISmsSender).Assembly,
             typeof(IPushNotificationService).Assembly,
             typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
             typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
+            typeof(Permission).Assembly,
+            typeof(Setting).Assembly,
+            typeof(Feature).Assembly,
+            typeof(SignalTopic).Assembly,
             typeof(NSubstitute.Substitute).Assembly,
+            typeof(IUnitOfWork).Assembly,
+            typeof(UnitOfWorkFactorySqliteExtensions).Assembly,
+            typeof(SqliteConnection).Assembly,
+            typeof(DbConnection).Assembly,
             typeof(ApiErrorHttpResult).Assembly,
+            typeof(ApiActionResult).Assembly,
+            typeof(IResult).Assembly,
+            typeof(Ok).Assembly,
+            typeof(IActionResult).Assembly,
+            typeof(ActionResult).Assembly,
             typeof(ISender).Assembly,
             typeof(IEndpointRouteBuilder).Assembly,
             typeof(IEndpointConventionBuilder).Assembly,
@@ -100,11 +137,23 @@ internal static class AnalyzerHarness
 
     public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        DiagnosticAnalyzer? analyzer = null
     )
     {
         var diagnostics = await Compile(source, cancellationToken)
-            .WithAnalyzers([new IgnoredResultAnalyzer(), new RawResultEndpointAnalyzer()])
+            .WithAnalyzers(
+                analyzer is null
+                    ?
+                    [
+                        new IgnoredResultAnalyzer(),
+                        new HiddenBlockFailureAnalyzer(),
+                        new RawResultEndpointAnalyzer(),
+                        new TypedKeyAnalyzer(),
+                        new LoneValidationRuleAnalyzer(),
+                    ]
+                    : [analyzer]
+            )
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];

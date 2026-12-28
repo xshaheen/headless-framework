@@ -49,7 +49,10 @@ internal sealed class TabularImportPipeline(
         Argument.CanRead(request.Content);
 
         // Verify a handler is registered for this import type before uploading bytes.
-        _ = handlers.GetRequired(request.ImportType);
+        if (!handlers.Contains(request.ImportType))
+        {
+            throw new TabularException(TabularImportsErrors.TabularImportHandlerNotFound(request.ImportType));
+        }
 
         var options = resolver.CurrentOptions;
         var tenantId = resolver.ResolveTenantId();
@@ -208,7 +211,7 @@ internal sealed class TabularImportPipeline(
     {
         var key = resolver.ResolveKey(importId);
         var stored = await store.GetWithOptionsAsync(key, cancellationToken).ConfigureAwait(false)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(importId));
+            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var run = stored.Run;
         if (run.Status == TabularImportStatus.Expired)
@@ -416,6 +419,7 @@ internal sealed class TabularImportPipeline(
                 {
                     receipt = await unitOfWork
                         .Outbox.EnqueueAsync(
+                            TabularImportTopics.Confirm,
                             args,
                             new OutboxOptions
                             {
@@ -431,6 +435,7 @@ internal sealed class TabularImportPipeline(
                     var resolvedQueue = queue ?? _ResolveQueue();
                     receipt = await resolvedQueue
                         .EnqueueAsync(
+                            TabularImportTopics.Confirm,
                             args,
                             new QueueOptions
                             {
@@ -645,8 +650,8 @@ internal sealed class TabularImportPipeline(
             "TabularConfirmMode.Job requires Headless.Jobs (AddHeadlessJobs and tabular.UseJobsConfirm())."
         );
 
-    private IQueue _ResolveQueue() =>
-        serviceProvider.GetService<IQueue>()
+    private ICommittedQueue _ResolveQueue() =>
+        serviceProvider.GetService<ICommittedQueue>()
         ?? throw new InvalidOperationException(
             "TabularConfirmMode.Outbox requires Headless.Messaging (AddHeadlessMessaging and tabular.UseOutboxConfirm())."
         );

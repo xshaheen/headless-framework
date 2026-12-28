@@ -35,6 +35,7 @@ public readonly partial struct LongValue : global::System.IEquatable<LongValue>
         , global::System.Numerics.IDivisionOperators<LongValue, LongValue, LongValue>
         , global::System.Numerics.IModulusOperators<LongValue, LongValue, LongValue>
         , global::System.Numerics.IComparisonOperators<LongValue, LongValue, bool>
+        , global::System.ISpanFormattable
         , global::System.ISpanParsable<LongValue>
         , global::System.IConvertible
         , global::System.Xml.Serialization.IXmlSerializable
@@ -204,6 +205,21 @@ public readonly partial struct LongValue : global::System.IEquatable<LongValue>
 
     /// <inheritdoc/>
     public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out LongValue result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+
+    #endregion
+
+    #region IFormattable Implementation
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public string ToString([global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]string? format, global::System.IFormatProvider? formatProvider) => _valueOrThrow.ToString(format, formatProvider);
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool TryFormat(global::System.Span<char> destination, out int charsWritten, [global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]global::System.ReadOnlySpan<char> format, global::System.IFormatProvider? provider)
+    {
+        return ((global::System.ISpanFormattable)_valueOrThrow).TryFormat(destination, out charsWritten, format, provider);
+    }
 
     #endregion
 

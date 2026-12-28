@@ -13,8 +13,8 @@ A host has exactly one primary storage. Zero or several fail startup.
 
 | Storage | Use when | Inbox guarantee | Schema |
 | --- | --- | --- | --- |
-| `UsePostgreSqlEntityFramework<TContext>()` / `UseSqlServerEntityFramework<TContext>()` | The app uses EF Core and handlers write through the `DbContext` | `Transactional` | Schema runner steps |
-| `UsePostgreSql(...)` / `UseSqlServer(...)` | No EF Core, or handlers write with ADO.NET or Dapper | `Transactional` (default), or `Durable` with `EnableTransactionalInbox = false` | Schema runner steps |
+| `UsePostgreSqlEntityFramework<TContext>()` / `UseSqlServerEntityFramework<TContext>()` | The app uses EF Core, and handlers save the `DbContext` or call commands that do | `Transactional` | Schema runner steps |
+| `UsePostgreSql(...)` / `UseSqlServer(...)` | No EF Core, or every handler writes with ADO.NET or Dapper on the attempt's connection | `Transactional` (default), or `Durable` with `EnableTransactionalInbox = false` | Schema runner steps |
 | `UseInMemoryStorage()` | Development and tests only | `ProcessLocal` | None; lost on restart |
 
 `MessagingOptions.MinimumInboxGuarantee` (default `Transactional`) is what durable consumers require from the storage. The guarantees are ordered `ProcessLocal` < `Durable` < `Transactional`. A storage that declares a weaker guarantee fails startup before any subscription starts. Lowering the requirement is an explicit opt-down: `Durable` lets duplicate suppression commit separately from application state, and `ProcessLocal` is only for in-memory development storage.
@@ -25,9 +25,9 @@ Under the `Transactional` guarantee, each consume attempt runs in one database t
 
 - **One scope per attempt.** The inbox runner, consume middleware, and handler share one DI scope. A later attempt, an immediate retry included, gets a fresh scope.
 - **EF storages** keep the scoped `TContext` alive through commit or rollback. The runner saves tracked changes after the handler returns, and explicit handler saves roll back if the inbox completion rejects the attempt.
-- **Raw storages** open one connection per attempt; the handler writes through the unit. See [Raw storage handlers](#raw-storage-handlers).
+- **Raw storages** open one connection per attempt; the handler writes through the unit. A command that would commit a `DbContext` on another connection is refused. See [Raw storage handlers](#raw-storage-handlers).
 - **Size the connection pool** for the consumer's parallelism: each attempt holds one pooled connection and an open transaction while its handler runs. Add 8 for a host that publishes: it marks up to that many sent messages at once, each on its own connection. With `EnablePublishParallelSend`, add `PublishBatchSize` instead.
-- **It does not make everything exactly once.** Handler entry, `Direct` publishes, and writes outside the unit can still repeat.
+- **It does not make everything exactly once.** Handler entry, `Direct` publishes, and writes outside the unit can still repeat. In `Development` and `Test` they do repeat, on every attempt: see [Rehearsal of a consumer](#rehearsal-of-a-consumer).
 
 ### Publish from a consumer
 
@@ -41,7 +41,11 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
     {
         var unit = context.GetRequiredUnitOfWork();
 
-        await unit.Outbox.PublishAsync(new OrderChanged(context.Message.OrderId), cancellationToken);
+        await unit.Outbox.PublishAsync(
+            OrderTopics.Changed,
+            new OrderChanged(context.Message.OrderId),
+            cancellationToken
+        );
     }
 }
 ```
@@ -50,6 +54,109 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 - `ConsumeContext.GetRequiredUnitOfWork()` returns the unit on every attempt of a durable consumer under the `Transactional` guarantee. Otherwise it throws `InvalidOperationException` naming the setting that removed the unit, so a consumer that depends on atomic publishing fails on its first message.
 - `ConsumeContext.UnitOfWork` is `null` under a weaker guarantee and for an every-instance consumer. A handler that needs an atomic publish there opens its own unit of work.
 - Jobs enlist the same way: `context.GetRequiredUnitOfWork().Jobs.ScheduleAsync(...)`. A consumer that also holds the inbox's `DbContext` reaches the unit as `db.UnitOfWork()`.
+
+### Run a command from a consumer
+
+Both kinds of storage declare the `Transactional` guarantee, but they do not treat a command on a `DbContext` the same way:
+
+| The handler calls | EF storage over that `DbContext` type | Raw storage |
+| --- | --- | --- |
+| A command that wraps its work in `IUnitOfWorkFactory.RunAsync(db, ...)` | Joins the attempt. The command's rows, its messages, and the inbox record commit together | Throws `InvalidOperationException` before the command's block runs |
+| `SaveChanges` or `SaveChangesAsync` on a `HeadlessDbContext` | Commits with the inbox record | Throws `InvalidOperationException` before it writes, also when nothing changed |
+| A write through the attempt's unit | Commits with the inbox record | Commits with the inbox record |
+
+A raw storage holds the inbox record on its own connection, so a command on a `DbContext` would commit in a second transaction, and a redelivered message would run it again. When you hit the refusal, choose one:
+
+- **Commit both in one transaction.** Store messages with `UsePostgreSqlEntityFramework<TContext>()` or `UseSqlServerEntityFramework<TContext>()`, where `TContext` is the context the command uses. This is the default choice for an app on EF Core.
+- **Write through the attempt's unit** instead of the `DbContext`. See [Raw storage handlers](#raw-storage-handlers).
+- **Accept two commits.** Set `EnableTransactionalInbox = false` on the storage and `MinimumInboxGuarantee = InboxGuarantee.Durable`. A message whose handler committed but whose inbox record did not is handled again, so make the command idempotent.
+
+On an EF storage, the attempt's transaction covers only the scoped `TContext` that the handler and its services inject, and contexts built over its connection. On a raw storage, it covers only writes on the attempt's connection and transaction. These writes commit on their own on both kinds of storage, and nothing refuses them:
+
+- A save on a plain `DbContext` that does not derive from a Headless context, when it is not the storage's scoped context.
+- `ExecuteUpdate`, `ExecuteDelete`, and raw SQL outside the attempt's transaction, a transaction the handler opens itself (with `Database.BeginTransactionAsync`), and `RunAsync(connection, ...)` or `RunAsync(dataSource, ...)` on another connection.
+- On an EF storage, a command on another `DbContext` type or on a context from `IDbContextFactory<TContext>`.
+- Framework stores that commit alone: a job scheduled through the injected `IJobScheduler`, an `IBus` or `IQueue` publish, a setting, feature, or permission value written without the unit, and an entry written through `IAuditLogWriter<TContext>`. Schedule and publish through the attempt's unit to commit with the message.
+
+On a raw storage, work the handler starts without awaiting it is refused while the attempt runs, and is not refused after the attempt ended.
+
+**A command that returns an error fails the whole attempt on an EF storage.** The command joined the attempt, so its failed `Result` rolls everything back, a rejection event included. A handler that must commit a rejection event checks the business rule before it calls the command:
+
+```csharp
+using Headless.Primitives;
+using Microsoft.EntityFrameworkCore;
+
+public sealed class StockItem
+{
+    public Guid Id { get; init; }
+
+    public int Available { get; set; }
+}
+
+public sealed record StockRequested(Guid ItemId, int Quantity);
+
+public sealed record StockRefused(Guid ItemId);
+
+public static class StockTopics
+{
+    public static readonly CommittedTopic<StockRequested> Requested = new("stock.requested");
+
+    // Committed: the refusal goes out only when the attempt that decided it commits.
+    public static readonly CommittedTopic<StockRefused> Refused = new("stock.refused");
+}
+
+public sealed class StockDb(DbContextOptions<StockDb> options) : DbContext(options)
+{
+    public DbSet<StockItem> Items => Set<StockItem>();
+}
+
+public interface IReserveStock
+{
+    // Runs in IUnitOfWorkFactory.RunAsync(db, ...) and returns an error when the stock is too low.
+    Task<Result> ExecuteAsync(Guid itemId, int quantity, CancellationToken cancellationToken);
+}
+
+[QueueConsumer("stock.reservation")]
+public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveStock) : IConsume<StockRequested>
+{
+    public async ValueTask ConsumeAsync(ConsumeContext<StockRequested> context, CancellationToken cancellationToken)
+    {
+        var (itemId, quantity) = context.Message;
+
+        if (!await db.Items.AnyAsync(item => item.Id == itemId && item.Available >= quantity, cancellationToken))
+        {
+            // No command failed, so the refusal commits with the inbox record.
+            await context
+                .GetRequiredUnitOfWork()
+                .Outbox.PublishAsync(StockTopics.Refused, new StockRefused(itemId), cancellationToken);
+
+            return;
+        }
+
+        // An error here already fails the attempt and rolls it back, so the result needs no check.
+        _ = await reserveStock.ExecuteAsync(itemId, quantity, cancellationToken);
+    }
+}
+```
+
+Another transaction can still take the stock between the check and the command. The command then returns its error, and the message follows [Consumer failure policy](retries.md#consumer-failure-policy). Lock the row in the check when that must not happen.
+
+**Verify:** in an integration test on the real storage, make the handler throw after the command returned. The command's rows are absent, and after the retry they exist once.
+
+### Rehearsal of a consumer
+
+A redelivery or a retry makes production run a consumer again. In a host whose environment is `Development` or `Test`, each attempt of a consumer under the `Transactional` guarantee therefore runs the consumer twice. The first pass runs in a DI scope of its own and rolls back. The second pass runs in a new scope and commits the handler's writes, its `unit.Outbox` messages, and the inbox record. Production runs the consumer once per attempt.
+
+- **Single and batch consumers** are both rehearsed, with their middleware. A batch runs twice as a whole.
+- **One set of effects inside the transaction.** A message published through the attempt's unit is sent once. An `IBus` publish, an email, or an HTTP call happens twice, which shows you that a retry in production would repeat it.
+- **Do not change the message you receive.** Both passes, like an attempt and its immediate retry, can get the same message object.
+- **The second pass fails.** The attempt fails with the consumer's own exception and follows its [failure policy](retries.md#consumer-failure-policy). EventId 4167 `ConsumerFailedAfterRehearsal` logs an error that names the consumer and the ways to fix it. A batch consumer that calls `Fail` for a message only in the second pass logs it too. A lost lease, a failed commit, a transient database fault, a timeout, and a cancellation are not logged.
+- **The first pass fails.** That is the attempt's outcome, as if the consumer had run once. The retry is rehearsed again.
+- **Traces and metrics count both passes.** Each attempt emits two consume spans and two sets of consumer measurements.
+- **To opt one consumer out,** tune it: `setup.Tune("payments.capture", c => c.Rehearse(false))`, or set `Headless:Messaging:Consumers:{identity}:Rehearse` to `false`. Do this for a consumer whose repeated effect costs something on a developer's machine, and make the effect idempotent all the same. `PreventRetry` on the attempt's unit does not opt out.
+- **To turn it off for the host,** set `UnitOfWorkRehearsalOptions.Enabled` to `false`. The same option governs `RunAsync` blocks; see [unit-of-work.md](../unit-of-work.md#rehearsal-in-development-and-test).
+
+These consumers run once, because no transaction could undo a first pass: a consumer under the `Durable` guarantee (every consumer on the in-memory storage, and any host with `EnableTransactionalInbox = false`), an every-instance consumer, and a [runtime subscription](consumers.md#runtime-subscriptions). A batch also runs once, with the warning EventId 4165 `ConsumeBatchNotRehearsed`, when a message body cannot be read a second time.
 
 ### Failures around the transaction
 
@@ -83,14 +190,20 @@ public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
         command.Parameters.Add(orderId);
         await command.ExecuteNonQueryAsync(cancellationToken);
 
-        await unitOfWork.Outbox.PublishAsync(context.Message, cancellationToken);
+        await unitOfWork.Outbox.PublishAsync(
+            OrderTopics.Changed,
+            new OrderChanged(context.Message.OrderId),
+            cancellationToken
+        );
     }
 }
 ```
 
 - **Dapper** works the same way: pass `transaction.Connection` and `transaction` to the call.
 - **Code handed only the connection** reaches the attempt's unit with `connection.UnitOfWork()`. The attempt's connection is not registered as a service.
-- **A write through any other connection**, such as a repository that opens its own, commits on its own. A retried attempt writes it again.
+- **A `DbContext`** opens its own connection, so `RunAsync(db, ...)` and a `HeadlessDbContext` save throw `InvalidOperationException`. To run commands that write with EF Core, change to the EF storage. See [Run a command from a consumer](#run-a-command-from-a-consumer).
+- **A `DbContext` placed on the attempt's transaction** can save, and its writes commit with the inbox row. Before its first query, call `db.Database.SetDbConnection(transaction.Connection)` and `await db.Database.UseTransactionAsync(transaction, cancellationToken)`. The connection alone is not enough. `RunAsync(db, ...)` on such a context still throws.
+- **Any other write on another connection**, such as a repository that opens its own, is not refused. It commits on its own, and a retried attempt writes it again.
 - **Turn the transactional inbox off** with `PostgreSqlMessagingOptions.EnableTransactionalInbox` or `SqlServerMessagingOptions.EnableTransactionalInbox = false` (default `true`, bindable from configuration) when handlers never write through the unit and should not hold a connection while they run. The storage then declares `InboxGuarantee.Durable`, consumers get a `null` `ConsumeContext.UnitOfWork`, and durable consumers need `MinimumInboxGuarantee = InboxGuarantee.Durable` to start. An additional outbox ignores the switch.
 
 ## Storage schema
@@ -275,7 +388,7 @@ dotnet add package Headless.Messaging.Storage.PostgreSql.EntityFramework
 ```
 
 - **Connection.** When the context holds an Npgsql data source (passed to `UseNpgsql`, registered in DI, or built by EF for `ConfigureDataSource` or a plugin such as NetTopologySuite), the storage shares it, with its password provider. Otherwise it uses the context's connection string. A context not on Npgsql fails at startup.
-- **Unit of work.** Nothing opens a unit for you; see [publishing.md § Publish atomically with your data](publishing.md#publish-atomically-with-your-data).
+- **Unit of work.** A consumer gets one unit per attempt. Everywhere else you open it; see [publishing.md § Publish atomically with your data](publishing.md#publish-atomically-with-your-data).
 - **Transactional inbox.** See [Transactional inbox](#transactional-inbox). `setup.UsePostgreSqlEntityFramework<TContext>(o => o.EnableTransactionalInbox = false)` (default `true`) turns it off, with the same consequences as on the raw storage. It does not change `unit.Outbox`.
 
 **Verify:** the `messaging-storage-postgresql-default` readiness check reports `Healthy`, and a test that publishes through `unit.Outbox` then rolls back records no message.

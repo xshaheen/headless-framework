@@ -192,12 +192,12 @@ To fix a `MissingTenantContextException` in a background worker or `IHostedServi
 
 ```csharp
 // Option A: explicit per-publish tenant
-await publisher.PublishAsync(message, new PublishOptions { TenantId = tenantId }, cancellationToken);
+await publisher.PublishAsync(topic, message, new PublishOptions { TenantId = tenantId }, cancellationToken);
 
 // Option B: ambient scope around the publish
 using (currentTenant.Change(tenantId))
 {
-    await publisher.PublishAsync(message, cancellationToken);
+    await publisher.PublishAsync(topic, message, cancellationToken);
 }
 ```
 

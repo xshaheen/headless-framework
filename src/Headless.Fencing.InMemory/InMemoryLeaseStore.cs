@@ -55,7 +55,8 @@ internal sealed class InMemoryLeaseStore(
             throw new InvalidOperationException(
                 "The unit of work runs on a database transaction, but Headless.Fencing.InMemory keeps leases in "
                     + "process memory, which cannot commit or roll back with it. Call enlisted lease methods on a "
-                    + "resource-less unit (IUnitOfWorkFactory.BeginAsync()), or use IFencedLeases for autonomous calls."
+                    + "resource-less unit (IUnitOfWorkFactory.RunAsync with no database), or use IFencedLeases for "
+                    + "autonomous calls."
             );
         }
     }

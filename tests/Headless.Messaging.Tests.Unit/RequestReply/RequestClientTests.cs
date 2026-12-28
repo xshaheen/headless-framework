@@ -39,7 +39,11 @@ public sealed class RequestClientTests : TestBase
 
         // when
         var quote = await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
 
         // then
         quote.Should().Be(new PriceQuote(42m));
@@ -67,6 +71,7 @@ public sealed class RequestClientTests : TestBase
         // when
         var reply = await _Client(provider)
             .GetReplyAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 cancellationToken: AbortToken
             );
@@ -88,7 +93,7 @@ public sealed class RequestClientTests : TestBase
     )
     {
         // given — the host's own responder half answers under the declared abstract base, as a responder host does
-        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        await using var provider = await _StartHostAsync();
         PriceLookup answer = found ? new PriceFound(42m) : new PriceNotFound("sku-1");
         _responder.OnRequest = request =>
             provider
@@ -104,6 +109,7 @@ public sealed class RequestClientTests : TestBase
         // when
         var lookup = await _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 cancellationToken: AbortToken
             );
@@ -116,7 +122,7 @@ public sealed class RequestClientTests : TestBase
     public async Task should_fault_the_call_as_response_not_sent_when_the_responder_returns_an_unlisted_subtype()
     {
         // given — the responder answers with a subtype its own base does not list, which it cannot serialize
-        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        await using var provider = await _StartHostAsync();
         _responder.OnRequest = request =>
             provider
                 .GetRequiredService<ResponderReplies>()
@@ -132,6 +138,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -145,7 +152,7 @@ public sealed class RequestClientTests : TestBase
     public async Task should_fail_the_call_as_unreadable_when_the_reply_names_a_subtype_the_caller_does_not_know()
     {
         // given — a responder on a newer contract answers with a discriminator this caller's base does not list
-        await using var provider = await _StartHostAsync(configureServices: _DeclarePriceLookup);
+        await using var provider = await _StartHostAsync();
         _responder.OnRequest = request => new ValueTask(
             Replies.SendOkAsync(
                 provider,
@@ -157,8 +164,8 @@ public sealed class RequestClientTests : TestBase
                 },
                 headers =>
                 {
-                    headers[Headers.MessageName] = PriceLookupContract.Name;
-                    headers[Headers.ContractVersion] = PriceLookupContract.Version;
+                    headers[Headers.MessageName] = nameof(PriceLookup);
+                    headers[Headers.ContractVersion] = "1";
                 }
             )
         );
@@ -167,6 +174,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceLookup>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -186,6 +194,7 @@ public sealed class RequestClientTests : TestBase
         // when
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(7) },
                 AbortToken
@@ -215,11 +224,19 @@ public sealed class RequestClientTests : TestBase
             {
                 if (useInlineSingleLane)
                 {
-                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Bus, "1");
+                    messaging.Message(
+                        SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                        MessageLanes.Bus,
+                        "1"
+                    );
                 }
                 else
                 {
-                    messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                    messaging.Message(
+                        SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                        MessageLanes.Both,
+                        "1"
+                    );
                     messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Bus);
                 }
             })
@@ -229,6 +246,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     new RequestOptions { Timeout = TimeSpan.FromMinutes(1) },
                     AbortToken
@@ -255,11 +273,19 @@ public sealed class RequestClientTests : TestBase
                 {
                     if (useInlineSingleLane)
                     {
-                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Queue, "1");
+                        messaging.Message(
+                            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                            MessageLanes.Queue,
+                            "1"
+                        );
                     }
                     else
                     {
-                        messaging.Message<PriceQuoteRequest>("pricing.quote-request", MessageLanes.Both, "1");
+                        messaging.Message(
+                            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                            MessageLanes.Both,
+                            "1"
+                        );
                         messaging.RestrictTo<PriceQuoteRequest>(MessageLane.Queue);
                         messaging.RestrictTo<PriceQuote>(MessageLane.Bus);
                     }
@@ -280,6 +306,7 @@ public sealed class RequestClientTests : TestBase
         var mismatched = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -299,7 +326,11 @@ public sealed class RequestClientTests : TestBase
 
         // when
         var quote = await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-2"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-2"),
+                cancellationToken: AbortToken
+            );
 
         // then
         quote.Should().Be(new PriceQuote(99m));
@@ -313,6 +344,7 @@ public sealed class RequestClientTests : TestBase
         using var measurements = new RequestReplyMeasurements();
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout },
                 AbortToken
@@ -339,6 +371,7 @@ public sealed class RequestClientTests : TestBase
         await using var provider = await _StartHostAsync();
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout },
                 AbortToken
@@ -362,6 +395,7 @@ public sealed class RequestClientTests : TestBase
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 cancellationToken: cancellation.Token
             );
@@ -387,6 +421,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -409,6 +444,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -435,6 +471,7 @@ public sealed class RequestClientTests : TestBase
         _responder.StallAfterSend = true;
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout },
                 AbortToken
@@ -460,6 +497,7 @@ public sealed class RequestClientTests : TestBase
         _responder.StallAfterSend = true;
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout },
                 AbortToken
@@ -491,6 +529,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -509,6 +548,7 @@ public sealed class RequestClientTests : TestBase
         using var measurements = new RequestReplyMeasurements();
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout, TenantId = "tenant-a" },
                 AbortToken
@@ -546,6 +586,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -575,6 +616,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -593,7 +635,11 @@ public sealed class RequestClientTests : TestBase
         await using var provider = _BuildHost();
         _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(5m)));
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
         call.IsCompleted.Should().BeFalse();
 
         // when
@@ -610,6 +656,7 @@ public sealed class RequestClientTests : TestBase
         await using var provider = _BuildHost();
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = _Timeout },
                 AbortToken
@@ -630,10 +677,12 @@ public sealed class RequestClientTests : TestBase
         await using var provider = await _StartHostAsync();
         var client = _Client(provider);
         var first = client.RequestAsync<PriceQuoteRequest, PriceQuote>(
+            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
             new PriceQuoteRequest("sku-1"),
             cancellationToken: AbortToken
         );
         var second = client.RequestAsync<PriceQuoteRequest, PriceQuote>(
+            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
             new PriceQuoteRequest("sku-2"),
             cancellationToken: AbortToken
         );
@@ -648,6 +697,7 @@ public sealed class RequestClientTests : TestBase
         await second.Awaiting(x => x).Should().ThrowExactlyAsync<RequestAbortedException>();
         var late = () =>
             client.RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-3"),
                 cancellationToken: AbortToken
             );
@@ -668,7 +718,11 @@ public sealed class RequestClientTests : TestBase
         var confirm = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _responder.Confirm = () => confirm.Task;
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
         var request = await _responder.NextRequestAsync(AbortToken);
 
         // when
@@ -704,7 +758,11 @@ public sealed class RequestClientTests : TestBase
         var confirm = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _responder.Confirm = () => confirm.Task;
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
         var request = await _responder.NextRequestAsync(AbortToken);
         _Pending(provider).TryGet(request.Headers[Headers.RequestId]!, out var entry).Should().BeTrue();
         var outcome = entry!.Call!.Outcome;
@@ -731,7 +789,11 @@ public sealed class RequestClientTests : TestBase
 
         // when
         var quote = await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
 
         // then
         quote.Should().Be(new PriceQuote(3m));
@@ -753,6 +815,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -776,7 +839,12 @@ public sealed class RequestClientTests : TestBase
         // when
         var act = () =>
             _Client(provider)
-                .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), options, AbortToken);
+                .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                    new PriceQuoteRequest("sku-1"),
+                    options,
+                    AbortToken
+                );
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -801,6 +869,7 @@ public sealed class RequestClientTests : TestBase
         {
             quote = await _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -824,6 +893,7 @@ public sealed class RequestClientTests : TestBase
         {
             await _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -860,7 +930,11 @@ public sealed class RequestClientTests : TestBase
 
         // when
         await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
 
         // then
         var traceParent = _responder.Sent.Should().ContainSingle().Subject.Headers[Headers.TraceParent];
@@ -895,6 +969,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -915,7 +990,11 @@ public sealed class RequestClientTests : TestBase
 
         // when
         var quote = await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
 
         // then
         quote.Should().Be(new PriceQuote(2m));
@@ -942,7 +1021,12 @@ public sealed class RequestClientTests : TestBase
 
         // when
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), options, AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                options,
+                AbortToken
+            );
         var sent = await _responder.NextRequestAsync(AbortToken);
         var expectedTimeout = TimeSpan.FromSeconds(expectedSeconds);
         _time.Advance(expectedTimeout);
@@ -969,6 +1053,7 @@ public sealed class RequestClientTests : TestBase
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-1"),
                     cancellationToken: AbortToken
                 );
@@ -998,6 +1083,7 @@ public sealed class RequestClientTests : TestBase
         // when
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
                 AbortToken
@@ -1027,6 +1113,7 @@ public sealed class RequestClientTests : TestBase
         // when
         var call = _Client(provider)
             .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                 new PriceQuoteRequest("sku-1"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
                 AbortToken
@@ -1078,13 +1165,18 @@ public sealed class RequestClientTests : TestBase
             requests.MaxPendingRequests = 1
         );
         var waiting = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
         var held = await _responder.NextRequestAsync(AbortToken);
 
         // when
         var act = () =>
             _Client(provider)
                 .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                    SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
                     new PriceQuoteRequest("sku-2"),
                     cancellationToken: AbortToken
                 );
@@ -1102,7 +1194,11 @@ public sealed class RequestClientTests : TestBase
         _Pending(provider).PendingCount.Should().Be(0);
         _responder.OnRequest = request => new ValueTask(Replies.SendOkAsync(provider, request, new PriceQuote(2m)));
         var next = await _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-3"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-3"),
+                cancellationToken: AbortToken
+            );
         next.Should().Be(new PriceQuote(2m));
     }
 
@@ -1121,7 +1217,11 @@ public sealed class RequestClientTests : TestBase
             requests.DefaultTimeout = TimeSpan.FromMinutes(10)
         );
         var call = _Client(provider)
-            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(
+                SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
+                new PriceQuoteRequest("sku-1"),
+                cancellationToken: AbortToken
+            );
         await _responder.NextRequestAsync(AbortToken);
 
         // when
@@ -1143,11 +1243,13 @@ public sealed class RequestClientTests : TestBase
 
         // when
         await client.RequestAsync<PriceQuoteRequest, PriceQuote>(
+            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
             new PriceQuoteRequest("sku-1"),
             cancellationToken: AbortToken
         );
         _responder.OnRequest = null;
         var unanswered = client.RequestAsync<PriceQuoteRequest, PriceQuote>(
+            SignalTopic.FromRuntimeName<PriceQuoteRequest>("pricing.quote-request"),
             new PriceQuoteRequest("sku-2"),
             new RequestOptions { Timeout = _Timeout },
             AbortToken
@@ -1182,9 +1284,7 @@ public sealed class RequestClientTests : TestBase
         services.AddLogging();
         services.AddSingleton<TimeProvider>(_time);
         services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, _time);
-        services.ConfigureMessaging(m =>
-            m.Message<PriceQuote>(PriceQuoteContract.Name, priceQuoteLanes, PriceQuoteContract.Version)
-        );
+        services.ConfigureMessaging(m => m.Message(PriceQuote.Topic, priceQuoteLanes, PriceQuoteContract.Version));
         configureServices?.Invoke(services);
 
         var messaging = services.AddHeadlessMessaging(setup =>
@@ -1230,11 +1330,6 @@ public sealed class RequestClientTests : TestBase
     }
 
     private static IRequestClient _Client(IServiceProvider provider) => provider.GetRequiredService<IRequestClient>();
-
-    private static void _DeclarePriceLookup(IServiceCollection services) =>
-        services.ConfigureMessaging(m =>
-            m.Message<PriceLookup>(PriceLookupContract.Name, MessageLanes.Queue, PriceLookupContract.Version)
-        );
 
     private static PendingRequests _Pending(IServiceProvider provider) =>
         provider.GetRequiredService<PendingRequests>();

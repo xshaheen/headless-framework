@@ -14,6 +14,8 @@ namespace Tests.Consume;
 public sealed record IsolatedPipelineOrder(string Id)
 {
     public const string Name = "tests.pipeline.isolated-order";
+
+    public static readonly SignalTopic<IsolatedPipelineOrder> Topic = new(Name);
 }
 
 /// <summary>Hands every <see cref="IsolatedPipelineOrder"/> to the test's <see cref="PipelineProbe"/>.</summary>
@@ -289,9 +291,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
     private static void _ConfigureServices(IServiceCollection services)
     {
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<IsolatedPipelineOrder>(IsolatedPipelineOrder.Name, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(IsolatedPipelineOrder.Topic, MessageLanes.Both));
     }
 
     // The keeper of a queued row passes on this tick, so one pickup per tick gives it every pass it counts to a renewal.
@@ -363,7 +363,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new IsolatedPipelineOrder(id), AbortToken);
+            .EnqueueAsync(IsolatedPipelineOrder.Topic, new IsolatedPipelineOrder(id), AbortToken);
     }
 
     private static async Task<IReadOnlyList<MessageView>> _RowsAsync(SimulationHost host)

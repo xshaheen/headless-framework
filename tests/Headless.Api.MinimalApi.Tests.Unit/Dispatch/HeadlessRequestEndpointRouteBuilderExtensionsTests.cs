@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -135,7 +135,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
     }
 
     [Fact]
-    public async Task should_answer_204_for_unit_requests_on_every_verb()
+    public async Task should_answer_204_for_requests_without_a_value_on_every_verb()
     {
         // given
         await using var services = _CreateServices();

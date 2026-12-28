@@ -116,7 +116,7 @@ public sealed class NatsSubjectResolver
     /// Returns the subject this host publishes <typeparamref name="TMessage"/> to on <paramref name="lane"/>, using the
     /// message name the messaging configuration assigns the contract, <c>MessageNamePrefix</c> included.
     /// </summary>
-    /// <typeparam name="TMessage">The message contract declared with <c>Message&lt;TMessage&gt;(...)</c>.</typeparam>
+    /// <typeparam name="TMessage">The message type of a contract declared with <c>Message(topic, lanes)</c>.</typeparam>
     /// <param name="lane">The lane the contract is declared on.</param>
     /// <returns>The subject the transport publishes the contract to.</returns>
     /// <exception cref="InvalidEnumArgumentException"><paramref name="lane"/> is not a defined lane.</exception>
@@ -139,7 +139,7 @@ public sealed class NatsSubjectResolver
             1 => Subject(lane, names[0]),
             0 => throw new InvalidOperationException(
                 $"Message type {typeof(TMessage).FullName} is not declared on the {lane} lane, so it has no NATS subject. "
-                    + "Declare it with ConfigureMessaging(m => m.Message<T>(...)), or pass its message name."
+                    + "Declare it with ConfigureMessaging(m => m.Message(topic, lanes)), or pass its message name."
             ),
             _ => throw new InvalidOperationException(
                 $"Message type {typeof(TMessage).FullName} is declared on the {lane} lane under more than one name "

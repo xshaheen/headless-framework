@@ -3,9 +3,9 @@
 using System.Globalization;
 using System.Reflection;
 using FluentValidation;
+using Headless.Mediator;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -177,9 +177,9 @@ public sealed class RequireValidatorsTests : TestBase
 
     internal sealed record CreateOrder(string Name) : IRequest<Guid>;
 
-    internal sealed record RenameOrder(string Name) : ICommand<Guid>;
+    internal sealed record RenameOrder(string Name) : IRequest;
 
-    internal sealed record FindOrder(string Name) : IQuery<Guid>;
+    internal sealed record FindOrder(string Name) : IRequest<Guid>;
 
     // Its only property is inherited.
     internal sealed record ArchiveOrder : OrderRequest;
@@ -198,7 +198,7 @@ public sealed class RequireValidatorsTests : TestBase
         public override string ToString() => Zone ?? "UTC";
     }
 
-    // Mediator cannot name either type, so neither can have a handler.
+    // Generated code cannot name either type, so neither can have a handler.
     private sealed record Hidden(string Name) : IRequest<Guid>;
 
     private static class Outer
@@ -218,9 +218,7 @@ public sealed class RequireValidatorsTests : TestBase
 
     private sealed record Import<T>(T Item) : IRequest<Guid>;
 
-    private sealed record OrderCreated(Guid Id) : INotification;
-
-    private sealed record ListOrders(string Name) : IStreamRequest<Guid>;
+    internal sealed record NoRequest(string Name);
 
     private sealed class CreateOrderValidator : AbstractValidator<CreateOrder>;
 

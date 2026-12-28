@@ -4,54 +4,66 @@ using Headless.Primitives;
 
 namespace Headless.Settings.Resources;
 
-/// <summary>Describes localised error descriptors for settings management failures.</summary>
+/// <summary>Describes localised errors for settings management failures.</summary>
 public interface ISettingErrorsDescriptor
 {
-    /// <summary>Returns an error descriptor for a setting that is not defined.</summary>
+    /// <summary>Returns the error for a setting that is not defined.</summary>
     /// <param name="settingName">The name of the undefined setting.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor NotDefined(string settingName);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError NotDefined(string settingName);
 
-    /// <summary>Returns an error descriptor when a requested setting value provider is not registered.</summary>
+    /// <summary>Returns the error when a requested setting value provider is not registered.</summary>
     /// <param name="providerName">The name of the missing provider.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor ProviderNotFound(string providerName);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError ProviderNotFound(string providerName);
 
-    /// <summary>Returns an error descriptor when a setting value provider does not support write operations.</summary>
+    /// <summary>Returns the error when a setting value provider does not support write operations.</summary>
     /// <param name="providerKey">The key identifying the read-only provider.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor ProviderIsReadonly(string providerKey);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError ProviderIsReadonly(string providerKey);
 
-    /// <summary>Returns an error descriptor when the current user is not available in the current scope.</summary>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor CurrentUserNotAvailable();
+    /// <summary>Returns the error when the current user is not available in the current scope.</summary>
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError CurrentUserNotAvailable();
 
-    /// <summary>Returns an error descriptor when the current tenant is not available in the current scope.</summary>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor CurrentTenantNotAvailable();
+    /// <summary>Returns the error when the current tenant is not available in the current scope.</summary>
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError CurrentTenantNotAvailable();
 
-    /// <summary>Returns an error descriptor when decryption of an encrypted setting value fails.</summary>
+    /// <summary>Returns the error when decryption of an encrypted setting value fails.</summary>
     /// <param name="settingName">The name of the setting whose value could not be decrypted.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
-    ErrorDescriptor DecryptionFailed(string settingName);
+    /// <returns>The error, which answers HTTP 409.</returns>
+    ConflictError DecryptionFailed(string settingName);
 
     /// <summary>
-    /// Returns an error descriptor when a write names a provider that the setting's
+    /// Returns the error when a write names a provider that the setting's
     /// <see cref="Headless.Settings.SettingDefinition.Providers"/> list does not include.
     /// </summary>
     /// <param name="settingName">The name of the setting.</param>
     /// <param name="providerName">The name of the provider the setting does not allow.</param>
-    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
+    /// <returns>The error, which answers HTTP 409.</returns>
     /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
-    ErrorDescriptor ProviderNotAllowed(string settingName, string providerName) =>
+    ConflictError ProviderNotAllowed(string settingName, string providerName) =>
         DefaultSettingErrorsDescriptor.CreateProviderNotAllowed(settingName, providerName);
+
+    /// <summary>
+    /// Returns the error when a write puts a value at a level narrower than the setting's
+    /// <see cref="Headless.Settings.SettingDefinition.Scope"/>.
+    /// </summary>
+    /// <param name="settingName">The name of the setting.</param>
+    /// <param name="settingScope">The narrowest level the setting allows.</param>
+    /// <param name="providerScope">The level of the provider the write named.</param>
+    /// <returns>The error, which answers HTTP 409.</returns>
+    /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
+    ConflictError ScopeNotAllowed(string settingName, SettingScope settingScope, SettingScope providerScope) =>
+        DefaultSettingErrorsDescriptor.CreateScopeNotAllowed(settingName, settingScope, providerScope);
 
     /// <summary>
     /// Returns the error for a versioned write whose settings changed after the caller read their version.
     /// </summary>
     /// <param name="providerName">The provider name of the scope the write targeted.</param>
     /// <returns>An error with the code <c>g:setting_version_mismatch</c>.</returns>
-    ErrorDescriptor VersionMismatch(string providerName) =>
+    ConflictError VersionMismatch(string providerName) =>
         DefaultSettingErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
@@ -59,37 +71,53 @@ public interface ISettingErrorsDescriptor
 internal sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 {
     /// <inheritdoc/>
-    public ErrorDescriptor NotDefined(string settingName) =>
+    public ConflictError NotDefined(string settingName) =>
         SettingErrors.SettingNotDefined(settingName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderNotFound(string providerName) =>
+    public ConflictError ProviderNotFound(string providerName) =>
         SettingErrors.SettingProviderNotFound(providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderIsReadonly(string providerKey) =>
+    public ConflictError ProviderIsReadonly(string providerKey) =>
         SettingErrors.SettingProviderReadonly(providerKey, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor CurrentUserNotAvailable() => SettingErrors.SettingUserNotAvailable();
+    public ConflictError CurrentUserNotAvailable() => SettingErrors.SettingUserNotAvailable();
 
     /// <inheritdoc/>
-    public ErrorDescriptor CurrentTenantNotAvailable() => SettingErrors.SettingTenantNotAvailable();
+    public ConflictError CurrentTenantNotAvailable() => SettingErrors.SettingTenantNotAvailable();
 
     /// <inheritdoc/>
-    public ErrorDescriptor ProviderNotAllowed(string settingName, string providerName) =>
+    public ConflictError ProviderNotAllowed(string settingName, string providerName) =>
         CreateProviderNotAllowed(settingName, providerName);
 
-    internal static ErrorDescriptor CreateProviderNotAllowed(string settingName, string providerName) =>
+    internal static ConflictError CreateProviderNotAllowed(string settingName, string providerName) =>
         SettingErrors.SettingProviderNotAllowed(settingName, providerName, formatCulture: CultureInfo.InvariantCulture);
 
     /// <inheritdoc/>
-    public ErrorDescriptor VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
+    public ConflictError ScopeNotAllowed(string settingName, SettingScope settingScope, SettingScope providerScope) =>
+        CreateScopeNotAllowed(settingName, settingScope, providerScope);
 
-    internal static ErrorDescriptor CreateVersionMismatch(string providerName) =>
+    internal static ConflictError CreateScopeNotAllowed(
+        string settingName,
+        SettingScope settingScope,
+        SettingScope providerScope
+    ) =>
+        SettingErrors.SettingScopeNotAllowed(
+            settingName,
+            settingScope.ToString(),
+            providerScope.ToString(),
+            formatCulture: CultureInfo.InvariantCulture
+        );
+
+    /// <inheritdoc/>
+    public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
+
+    internal static ConflictError CreateVersionMismatch(string providerName) =>
         SettingErrors.SettingVersionMismatch().WithParam("providerName", providerName);
 
     /// <inheritdoc/>
-    public ErrorDescriptor DecryptionFailed(string settingName) =>
+    public ConflictError DecryptionFailed(string settingName) =>
         SettingErrors.SettingDecryptionFailed(settingName, formatCulture: CultureInfo.InvariantCulture);
 }

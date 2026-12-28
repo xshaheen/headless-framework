@@ -353,16 +353,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         await using var harness = _CreateHarness(registrations: [_Registration(MessageLane.Bus, DeliveryMode.Direct)]);
         object content = new DeliveryMessage("callback-response");
 
-        await harness.Publisher.PublishAsync(
-            MessageLane.Bus,
+        await harness.Publisher.PublishCallbackAsync(
+            DeliveryMessage.Topic.Name,
             content,
-            new PublishOptions
-            {
-                MessageType = MessageTypeHandle.For<DeliveryMessage>(),
-                MessageName = "delivery.message",
-            },
+            new PublishOptions { MessageType = MessageTypeHandle.For<DeliveryMessage>() },
             unitOfWork: null,
-            requireCoordination: false,
             AbortToken
         );
 
@@ -377,12 +372,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         object content = new DeliveryMessage("no-policy");
 
         // Same runtime type, but the declared type is object and the Queue lane has no policy: both take Durable.
-        await harness.Publisher.PublishAsync(
-            MessageLane.Bus,
+        await harness.Publisher.PublishCallbackAsync(
+            DeliveryMessage.Topic.Name,
             content,
-            new PublishOptions { MessageName = "delivery.message" },
+            new PublishOptions(),
             unitOfWork: null,
-            requireCoordination: false,
             AbortToken
         );
         await harness.PublishAsync(MessageLane.Queue, "queue");
@@ -590,16 +584,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             }
         );
 
-        await harness.PublishAsync(
-            lane,
-            "payload",
-            _LaneOptions(lane, DeliveryMode.Direct, "delivery.message", "order-42")
-        );
-        await harness.PublishAsync(
-            lane,
-            "payload",
-            _LaneOptions(lane, DeliveryMode.Durable, "delivery.message", "order-42")
-        );
+        await harness.PublishAsync(lane, "payload", _LaneOptions(lane, DeliveryMode.Direct, "order-42"));
+        await harness.PublishAsync(lane, "payload", _LaneOptions(lane, DeliveryMode.Durable, "order-42"));
 
         var sent = harness.TransportMessages.Should().ContainSingle().Subject;
         var committed = harness.Dispatcher.CommittedMessages.Should().ContainSingle().Subject;
@@ -935,22 +921,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
     private static MessageOptions _LaneOptions(
         MessageLane lane,
         DeliveryMode mode,
-        string? messageName = null,
         string? routingAffinityKey = null
     ) =>
         lane == MessageLane.Bus
-            ? new PublishOptions
-            {
-                DeliveryMode = mode,
-                MessageName = messageName,
-                RoutingAffinityKey = routingAffinityKey,
-            }
-            : new QueueOptions
-            {
-                DeliveryMode = mode,
-                MessageName = messageName,
-                RoutingAffinityKey = routingAffinityKey,
-            };
+            ? new PublishOptions { DeliveryMode = mode, RoutingAffinityKey = routingAffinityKey }
+            : new QueueOptions { DeliveryMode = mode, RoutingAffinityKey = routingAffinityKey };
 
     private static Headless.Messaging.MessageRegistration _Registration(MessageLane lane, DeliveryMode deliveryMode) =>
         new(
@@ -987,8 +962,6 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         var dispatcher = new RecordingCommittedDispatcher();
 
         var options = Options.Create(new MessagingOptions());
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(DeliveryMessage), "delivery.message");
         var capabilities = MessagingCapabilityModel.Compose([
             MessagingProviderCapabilities.Transport(
                 "TestTransport",
@@ -1011,7 +984,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             timeProvider,
             options,
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant(),
             new MessageMetadataRegistry([
                 new(
@@ -1229,7 +1202,10 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         }
     }
 
-    private sealed record DeliveryMessage(string Value);
+    private sealed record DeliveryMessage(string Value)
+    {
+        public static readonly SignalTopic<DeliveryMessage> Topic = new("delivery.message");
+    }
 
     private sealed class IncompatibleCoordinationResolver : IDeliveryCoordinationResolver
     {
@@ -1393,6 +1369,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         ) =>
             Publisher.PublishAsync(
                 lane,
+                DeliveryMessage.Topic,
                 new DeliveryMessage(payload),
                 options,
                 unitOfWork,
@@ -1405,7 +1382,16 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             string payload,
             MessageOptions? options,
             CancellationToken cancellationToken
-        ) => Publisher.PublishAsync(lane, new DeliveryMessage(payload), options, null, false, cancellationToken);
+        ) =>
+            Publisher.PublishAsync(
+                lane,
+                DeliveryMessage.Topic,
+                new DeliveryMessage(payload),
+                options,
+                null,
+                false,
+                cancellationToken
+            );
 
         public Task<PublishReceipt> PublishViaFacadeAsync(
             MessageLane lane,
@@ -1423,11 +1409,21 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             var message = new DeliveryMessage(payload);
             return lane == MessageLane.Bus
                 ? explicitEmptyOptions
-                    ? ((IBus)new Bus(Publisher)).PublishAsync(message, new PublishOptions(), cancellationToken)
-                    : ((IBus)new Bus(Publisher)).PublishAsync(message, cancellationToken)
+                    ? ((IBus)new Bus(Publisher)).PublishAsync(
+                        DeliveryMessage.Topic,
+                        message,
+                        new PublishOptions(),
+                        cancellationToken
+                    )
+                    : ((IBus)new Bus(Publisher)).PublishAsync(DeliveryMessage.Topic, message, cancellationToken)
                 : explicitEmptyOptions
-                    ? ((IQueue)new Queue(Publisher)).EnqueueAsync(message, new QueueOptions(), cancellationToken)
-                    : ((IQueue)new Queue(Publisher)).EnqueueAsync(message, cancellationToken);
+                    ? ((IQueue)new Queue(Publisher)).EnqueueAsync(
+                        DeliveryMessage.Topic,
+                        message,
+                        new QueueOptions(),
+                        cancellationToken
+                    )
+                    : ((IQueue)new Queue(Publisher)).EnqueueAsync(DeliveryMessage.Topic, message, cancellationToken);
         }
 
         public Task<PublishReceipt> PublishViaFacadeAsync(
@@ -1445,8 +1441,18 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         {
             var message = new DeliveryMessage(payload);
             return lane == MessageLane.Bus
-                ? ((IBus)new Bus(Publisher)).PublishAsync(message, options.Apply, cancellationToken)
-                : ((IQueue)new Queue(Publisher)).EnqueueAsync(message, options.Apply, cancellationToken);
+                ? ((IBus)new Bus(Publisher)).PublishAsync(
+                    DeliveryMessage.Topic,
+                    message,
+                    options.Apply,
+                    cancellationToken
+                )
+                : ((IQueue)new Queue(Publisher)).EnqueueAsync(
+                    DeliveryMessage.Topic,
+                    message,
+                    options.Apply,
+                    cancellationToken
+                );
         }
 
         public async Task AssertStoredWithTransactionAsync(System.Data.Common.DbTransaction? transaction) =>
@@ -1502,7 +1508,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
         });
-        services.ConfigureMessaging(m => m.Message<DeliveryMessage>("delivery.timeout", MessageLanes.Bus));
+        services.ConfigureMessaging(m => m.Message(DeliveryMessage.Topic, MessageLanes.Bus));
         services.AddSingleton(transport);
         services.Configure<MessagingOptions>(o => o.TransportPublishTimeout = TimeSpan.FromSeconds(5));
 
@@ -1511,6 +1517,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
 
         // when
         var publishTask = bus.PublishAsync(
+            DeliveryMessage.Topic,
             new DeliveryMessage("direct-timeout"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             AbortToken

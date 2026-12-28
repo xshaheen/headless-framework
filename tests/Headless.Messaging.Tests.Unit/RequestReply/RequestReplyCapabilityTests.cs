@@ -100,7 +100,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
     {
         // given
         await using var provider = _CreateProvider(transport: null, declare: static messaging =>
-            messaging.Message<GetQuote>("headless.reply.quotes", MessageLanes.Queue)
+            messaging.Message(SignalTopic.FromRuntimeName<GetQuote>("headless.reply.quotes"), MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -140,7 +140,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
     {
         // given
         await using var provider = _CreateProvider(transport: null, declare: static messaging =>
-            messaging.Message<GetQuote>("headless.replyish.quotes", MessageLanes.Queue)
+            messaging.Message(SignalTopic.FromRuntimeName<GetQuote>("headless.replyish.quotes"), MessageLanes.Queue)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -214,13 +214,18 @@ public sealed class RequestReplyCapabilityTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(GetQuote.Topic);
+
             catalog.AddQueueResponder<GetQuoteResponder, GetQuote, Quote>(_ResponderIdentity, static (_, _, _) =>
                 ValueTask.CompletedTask
             );
         }
     }
 
-    private sealed record GetQuote(string Sku);
+    private sealed record GetQuote(string Sku)
+    {
+        public static readonly SignalTopic<GetQuote> Topic = new("GetQuote");
+    }
 
     private sealed record Quote(decimal Price);
 

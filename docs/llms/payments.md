@@ -485,7 +485,7 @@ public sealed class PayoutService(ICashOutService cashOut)
 
         if (result.IsRejected)
         {
-            throw new InvalidOperationException(result.Error.Description);
+            throw new InvalidOperationException(result.Error.Message);
         }
     }
 }
@@ -508,11 +508,11 @@ No options of its own. `PaymobCashInFeesCalculator` takes the fee rates in its c
   - `Expiration` is a `TimeSpan`: how long the payment key stays valid, from the request's `ExpirationSeconds`.
   - `StartAsync(CashInCreateIntentionRequest)` passes through to the broker.
   - `RefundAsync(PaymobRefundRequest)` and `VoidAsync(PaymobVoidRequest)`.
-- **Cash-in result.** `CashInResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data`, `Error` (an `ErrorDescriptor`), and `OrderId`. A failure while creating the order or the payment key is `Rejected` with `cash_in:provider_connection_failed` (carrying `OrderId` once the order exists): no money moved, so start again with a new merchant order id. Once the pay call is sent, a declined payment is `Rejected` with `cash_in:declined`, and an unknown one is `Unknown` with `cash_in:outcome_unknown` and the Paymob order in `OrderId`. A wallet or kiosk payment that Paymob accepted without a redirect URL or a bill reference is also `Unknown`, because the payment exists.
+- **Cash-in result.** `CashInResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data`, `Error` (an `Error`), and `OrderId`. A failure while creating the order or the payment key is `Rejected` with `cash_in:provider_connection_failed` (carrying `OrderId` once the order exists): no money moved, so start again with a new merchant order id. Once the pay call is sent, a declined payment is `Rejected` with `cash_in:declined`, and an unknown one is `Unknown` with `cash_in:outcome_unknown` and the Paymob order in `OrderId`. A wallet or kiosk payment that Paymob accepted without a redirect URL or a bill reference is also `Unknown`, because the payment exists.
 - **Amounts.** The service takes decimal EGP and converts to cents. It rounds a fraction of a cent up on a charge and down on a refund, so partial refunds of one charge never add up to more than it: three refunds of `100m / 3` ask for 9,999 cents of a 10,000-cent charge. As a result, a full refund of a charge with a fraction of a cent, such as `10.005m`, returns one cent less than was charged (1,000 of 1,001 cents). Charge whole cents to avoid it.
 - **Invalid amounts.** A zero, negative, or overflowing (above `long.MaxValue` cents) charge or refund, or a refund under one cent, throws `ArgumentOutOfRangeException` before any call to Paymob.
 - **Cash-out service.** `ICashOutService.DisburseAsync` takes `VodafoneCashOutRequest`, `EtisalatCashOutRequest`, `OrangeCashOutRequest`, `BankWalletCashOutRequest`, `BankAccountCashOutRequest`, or `KioskCashOutRequest`, and returns `CashOutResult<T>`. A kiosk payout's data includes the `BillingReference`.
-- **Cash-out result.** `CashOutResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data` (set on success), `Error` (an `ErrorDescriptor`, set otherwise), and `Response` (the raw JSON, when Paymob answered). A pending payout counts as `Succeeded`. An unknown payout has the code `cash_out:outcome_unknown`; an accepted payout missing `transaction_id`, or a kiosk payout accepted without a billing reference, is also `Unknown`.
+- **Cash-out result.** `CashOutResult<T>` has `Outcome`, `IsSucceeded`, `IsRejected`, `IsUnknown`, `Data` (set on success), `Error` (an `Error`, set otherwise), and `Response` (the raw JSON, when Paymob answered). A pending payout counts as `Succeeded`. An unknown payout has the code `cash_out:outcome_unknown`; an accepted payout missing `transaction_id`, or a kiosk payout accepted without a billing reference, is also `Unknown`.
 - **Fees.** `IPaymobCashInFeesCalculator` does arithmetic only, with no network call:
   - `CalculateDeductFees(amount)`: the total fee Paymob deducts.
   - `CalculateDeductFeesAndTax(amount)`: the fee and the VAT on it.

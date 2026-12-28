@@ -52,15 +52,9 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
             return;
         }
 
-        foreach (var requiresFeatureAttribute in requirements.Required)
+        foreach (var (requiresAll, features) in requirements.Required)
         {
-            await featureManager
-                .EnsureEnabledAsync(
-                    requiresFeatureAttribute.IsAnd,
-                    requiresFeatureAttribute.Features,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            await featureManager.EnsureEnabledAsync(requiresAll, features, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -116,7 +110,15 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
             attributes = attributes.Union(requiresFeatureAttributes);
         }
 
-        return new FeatureRequirements(IsCheckDisabled: false, Required: [.. attributes]);
+        return new FeatureRequirements(
+            IsCheckDisabled: false,
+            Required:
+            [
+                .. attributes.Select(attribute =>
+                    (attribute.IsAnd, attribute.Features.Select(Feature.FromRuntimeName<bool>).ToArray())
+                ),
+            ]
+        );
     }
 
     private static IEnumerable<MethodInfo> _EnumerateMethodOverrideChain(MethodInfo methodInfo)
@@ -160,5 +162,8 @@ internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager feat
         }
     }
 
-    private readonly record struct FeatureRequirements(bool IsCheckDisabled, RequiresFeatureAttribute[] Required);
+    private readonly record struct FeatureRequirements(
+        bool IsCheckDisabled,
+        (bool RequiresAll, Feature<bool>[] Features)[] Required
+    );
 }

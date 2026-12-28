@@ -8,8 +8,4 @@ namespace Headless.Primitives;
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 public class ConflictException(ConflictError error, string? message = null, Exception? innerException = null)
-    : ErrorException(error, message, innerException)
-{
-    /// <summary>The descriptors describing all conflicting conditions, from the thrown <see cref="ConflictError"/>.</summary>
-    public IReadOnlyList<ErrorDescriptor> Errors => ((ConflictError)Error).Errors;
-}
+    : ErrorException(error, message, innerException);

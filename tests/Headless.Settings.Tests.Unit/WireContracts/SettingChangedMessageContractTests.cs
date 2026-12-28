@@ -15,7 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyMessagingModule = Headless.Settings.Tests.Unit.MessagingModule;
+using TestAssemblyModule = Headless.Settings.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 
@@ -43,7 +43,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
                         conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
-                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
             },
             AbortToken
         );
@@ -55,7 +55,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         };
 
         // when
-        await harness.Publisher.PublishAsync(message, cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(SettingTopics.Changed, message, cancellationToken: AbortToken);
 
         // then
         var published = await harness.WaitForPublishedAsync<SettingChangedMessage>(cancellationToken: AbortToken);
@@ -134,7 +134,9 @@ public sealed class SettingChangedMessageContractTests : TestBase
             .Select(static x => x.GetProperty("name").GetString())
             .ToArray();
 
-        await provider.GetRequiredService<ISettingManager>().SetGlobalAsync("App.Theme", "dark", AbortToken);
+        await provider
+            .GetRequiredService<ISettingManager>()
+            .SetGlobalAndCommitAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         var unit = Substitute.For<IUnitOfWork>();
         await provider
@@ -152,7 +154,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         describedNames.Should().NotContain(SettingChangedMessage.MessageName);
         await spyBus
             .DidNotReceiveWithAnyArgs()
-            .PublishAsync(default(SettingChangedMessage), default, CancellationToken.None);
+            .PublishAsync(SettingTopics.Changed, default, default, CancellationToken.None);
         unit.DidNotReceiveWithAnyArgs().OnCompleted(default!);
     }
 
@@ -167,7 +169,9 @@ public sealed class SettingChangedMessageContractTests : TestBase
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessSettings(static setup => setup.UseEntityFramework<ContractTestDbContext>());
         services.AddSettingsSnapshot<SnapshotPolicy>(static snapshot =>
-            snapshot.Names("App.Theme").Bind(static values => new SnapshotPolicy(values["App.Theme"] ?? "light"))
+            snapshot
+                .Settings(Setting.FromRuntimeName<string?>("App.Theme"))
+                .Bind(static values => new SnapshotPolicy(values["App.Theme"] ?? "light"))
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -197,7 +201,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessSettings(static setup => setup.UseEntityFramework<ContractTestDbContext>());
         services.ConfigureMessaging(static messaging =>
-            messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+            messaging.Message(SettingTopics.Changed, MessageLanes.Bus, "1")
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -237,12 +241,15 @@ public sealed class SettingChangedMessageContractTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await provider.GetRequiredService<ISettingManager>().SetGlobalAsync("App.Theme", "dark", AbortToken);
+        await provider
+            .GetRequiredService<ISettingManager>()
+            .SetGlobalAndCommitAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         // then
         await spyBus
             .Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(static m => m.SettingNames.SequenceEqual(new[] { "App.Theme" })),
                 Arg.Any<PublishOptions>(),
                 CancellationToken.None
@@ -323,7 +330,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
     private sealed class ContractSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) =>
-            context.Add(new() { Name = "App.Theme", DefaultValue = "light" });
+            context.Add(Setting.FromRuntimeName<string?>("App.Theme"), "light");
     }
 
     private sealed class RecordingProvisioner : ITransportTopologyProvisioner

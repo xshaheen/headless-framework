@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Context;
@@ -20,6 +19,7 @@ internal interface IMessagePublishRequestFactory
     PreparedPublishMessage Create(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options,
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
@@ -30,6 +30,7 @@ internal interface IMessagePublishRequestFactory
     PreparedPublishMessage Create(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
         MessageLane lane = MessageLane.Bus,
@@ -37,12 +38,14 @@ internal interface IMessagePublishRequestFactory
     );
 
     PreparedPublishMessage Create<T>(
+        Topic<T> topic,
         T? contentObj,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
         MessageLane lane = MessageLane.Bus,
         IMessageCapabilityGate? capabilityGate = null
-    );
+    )
+        where T : class;
 
     /// <summary>
     /// Creates a Queue request that carries <paramref name="request"/>'s protocol headers. They are stamped after the
@@ -55,27 +58,35 @@ internal interface IMessagePublishRequestFactory
     PreparedPublishMessage CreateRequest(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options,
         RequestStamp request
     );
 
     /// <summary>
-    /// Checks whether this host's lane restriction policy allows sending <paramref name="declaredMessageType"/> (and any
-    /// destination name already available from explicit options, mappings, or conventions) on <paramref name="lane"/>.
-    /// Does not throw when an unrestricted call has no initial destination name yet, allowing publish middleware to
-    /// supply one.
+    /// Checks whether this host's lane restriction policy allows sending <paramref name="declaredMessageType"/> under
+    /// <paramref name="topicName"/> on <paramref name="lane"/>.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// The declared type or available destination name is excluded on <paramref name="lane"/>.
+    /// The declared type or the name is excluded on <paramref name="lane"/>.
     /// </exception>
-    void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options);
+    void EnsureLaneAllowed(Type declaredMessageType, string topicName, MessageLane lane, MessageOptions? options);
+
+    /// <summary>
+    /// Returns the name of the committed topic this host knows for <paramref name="messageType"/>, for a caller that knows
+    /// its message only as an object.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The host knows no topic for the type, or knows a signal, which cannot join a transaction.
+    /// </exception>
+    string ResolveCommittedName(Type messageType);
 
     /// <summary>
     /// Resolves the reply schema name and contract version for <paramref name="responseType"/> independently of
     /// messaging lanes, applying the host's message-name prefix once and preserving fallback lookup for undeclared
     /// schemas.
     /// </summary>
-    /// <exception cref="InvalidOperationException">No contract, name mapping, or convention names the type.</exception>
+    /// <exception cref="InvalidOperationException">No contract, topic, or convention names the type.</exception>
     (string MessageName, string ContractVersion) ResolveReplyContract(Type responseType);
 }
 
@@ -152,7 +163,8 @@ internal sealed class MessagePublishRequestFactory(
         Headers.TraceParent,
     };
 
-    private readonly ConditionalWeakTable<Type, ConcurrentDictionary<MessageLane, string>> _messageNameCache = [];
+    // Joining the host's prefix and a topic's name allocates, so the first name of each message type is kept joined.
+    private readonly ConditionalWeakTable<Type, PrefixedName> _prefixedNames = [];
     private readonly MessagingOptions _options = optionsAccessor.Value;
     private readonly IMessageCapabilityGate? _capabilityGate = capabilityGate;
 
@@ -163,7 +175,9 @@ internal sealed class MessagePublishRequestFactory(
         static contract => contract.MessageType
     ) ?? [];
 
-    public void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options)
+    private readonly ConsumerRegistry? _hostRegistry = hostRegistry;
+
+    public void EnsureLaneAllowed(Type declaredMessageType, string topicName, MessageLane lane, MessageOptions? options)
     {
         Argument.IsNotNull(declaredMessageType);
 
@@ -180,26 +194,61 @@ internal sealed class MessagePublishRequestFactory(
             _lanePolicy.EnsureTypeAllowed(optionMessageType, lane, verb);
         }
 
-        if (_TryResolveAvailableMessageName(declaredMessageType, lane, options?.MessageName, out var effectiveName))
+        _lanePolicy.EnsureMessageNameAllowed(_ApplyPrefix(declaredMessageType, topicName), lane, verb);
+    }
+
+    public string ResolveCommittedName(Type messageType)
+    {
+        Argument.IsNotNull(messageType);
+
+        if (_hostRegistry?.TryGetTopic(messageType, out var topic) != true)
         {
-            _lanePolicy.EnsureMessageNameAllowed(effectiveName, lane, verb);
+            throw new InvalidOperationException(
+                $"{messageType.FullName ?? messageType.Name} was raised as an integration event, but this host knows no "
+                    + "topic for it, so it has no name. "
+                    + MissingTopic.DescribeFix(messageType)
+            );
         }
+
+        if (topic!.Capture is not TopicCapture.Committed)
+        {
+            throw new InvalidOperationException(
+                $"{messageType.FullName ?? messageType.Name} was raised as an integration event, which is saved with the "
+                    + $"entity, but its topic is a signal: {topic.Describe()}. Declare it as a CommittedTopic, or send it "
+                    + "with IBus instead of raising it."
+            );
+        }
+
+        return topic.Name;
     }
 
     public PreparedPublishMessage Create<T>(
+        Topic<T> topic,
         T? contentObj,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
         MessageLane lane = MessageLane.Bus,
         IMessageCapabilityGate? capabilityGate = null
     )
+        where T : class
     {
-        return Create(contentObj, options?.MessageType?.Type ?? typeof(T), options, delayTime, lane, capabilityGate);
+        Argument.IsNotNull(topic);
+
+        return Create(
+            contentObj,
+            options?.MessageType?.Type ?? typeof(T),
+            topic.Name,
+            options,
+            delayTime,
+            lane,
+            capabilityGate
+        );
     }
 
     public PreparedPublishMessage Create(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
         MessageLane lane = MessageLane.Bus,
@@ -210,6 +259,7 @@ internal sealed class MessagePublishRequestFactory(
         return _Create(
             contentObj,
             declaredMessageType,
+            topicName,
             options,
             delayTime,
             publishAt,
@@ -221,6 +271,7 @@ internal sealed class MessagePublishRequestFactory(
     public PreparedPublishMessage Create(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options,
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
@@ -231,6 +282,7 @@ internal sealed class MessagePublishRequestFactory(
         return _Create(
             contentObj,
             declaredMessageType,
+            topicName,
             options,
             delayTime,
             publishAt,
@@ -242,6 +294,7 @@ internal sealed class MessagePublishRequestFactory(
     public PreparedPublishMessage CreateRequest(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options,
         RequestStamp request
     )
@@ -251,6 +304,7 @@ internal sealed class MessagePublishRequestFactory(
         return _Create(
             contentObj,
             declaredMessageType,
+            topicName,
             options,
             delayTime: null,
             timeProvider.GetUtcNow(),
@@ -268,8 +322,12 @@ internal sealed class MessagePublishRequestFactory(
             return (_options.ApplyMessageNamePrefix(contract.Name), contract.Version);
         }
 
-        // Undeclared replies retain the request protocol's existing mapping and convention lookup.
-        var messageName = _ResolveMessageName(responseType, MessageLane.Queue, explicitMessageName: null);
+        // Both ends of a response are in one call, so a response type needs no topic: the convention names it.
+        var messageName = _options.ApplyMessageNamePrefix(
+            consumerRegistry.TryGetRawMessageName(responseType, out var topicName)
+                ? topicName
+                : _options.Conventions.GetMessageName(responseType)
+        );
         MessageMetadata? metadata = null;
         metadataRegistry?.TryGet(new MessageRouteKey(responseType, messageName, MessageLane.Queue), out metadata);
         return (messageName, metadata?.ContractVersion ?? MessageOptions.InitialContractVersion);
@@ -278,6 +336,7 @@ internal sealed class MessagePublishRequestFactory(
     private PreparedPublishMessage _Create(
         object? contentObj,
         Type declaredMessageType,
+        string topicName,
         MessageOptions? options,
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
@@ -305,7 +364,7 @@ internal sealed class MessagePublishRequestFactory(
             }
         }
 
-        var messageName = _ResolveMessageName(declaredMessageType, lane, options?.MessageName);
+        var messageName = _ApplyPrefix(declaredMessageType, topicName);
         if (!_lanePolicy.IsEmpty)
         {
             _lanePolicy.EnsureMessageNameAllowed(messageName, lane, _VerbFor(lane));
@@ -963,64 +1022,30 @@ internal sealed class MessagePublishRequestFactory(
         return deliverBy;
     }
 
-    private bool _TryResolveAvailableMessageName(
-        Type messageType,
-        MessageLane lane,
-        string? explicitMessageName,
-        [NotNullWhen(true)] out string? messageName
-    )
+    private string _ApplyPrefix(Type messageType, string topicName)
     {
-        if (!string.IsNullOrWhiteSpace(explicitMessageName))
+        if (string.IsNullOrWhiteSpace(_options.MessageNamePrefix))
         {
-            messageName = _options.ApplyMessageNamePrefix(explicitMessageName);
-            return true;
+            return topicName;
         }
 
-        var namesByLane = _messageNameCache.GetValue(messageType, static _ => []);
-        if (namesByLane.TryGetValue(lane, out var cachedName))
+        if (_prefixedNames.TryGetValue(messageType, out var known))
         {
-            messageName = cachedName;
-            return true;
+            // A type has one topic. Only a name made at run time can differ, and it is joined on every call.
+            return string.Equals(known.TopicName, topicName, StringComparison.Ordinal)
+                ? known.Name
+                : _options.ApplyMessageNamePrefix(topicName);
         }
 
-        if (consumerRegistry.TryGetRawMessageName(messageType, lane, out var mappedName))
-        {
-            messageName = _options.ApplyMessageNamePrefix(mappedName);
-            namesByLane[lane] = messageName;
-            return true;
-        }
+        var name = _options.ApplyMessageNamePrefix(topicName);
+        _prefixedNames.TryAdd(messageType, new PrefixedName(topicName, name));
 
-        if (_options.Conventions?.GetMessageName(messageType) is { } conventionName)
-        {
-            messageName = _options.ApplyMessageNamePrefix(conventionName);
-            namesByLane[lane] = messageName;
-            return true;
-        }
-
-        messageName = null;
-        return false;
+        return name;
     }
 
     private static string _VerbFor(MessageLane lane) => lane == MessageLane.Queue ? "enqueue" : "publish";
 
-    private string _ResolveMessageName(Type messageType, MessageLane lane, string? explicitMessageName)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitMessageName))
-        {
-            MessagingOptions.ValidateMessageName(explicitMessageName);
-        }
-
-        if (_TryResolveAvailableMessageName(messageType, lane, explicitMessageName, out var messageName))
-        {
-            return messageName;
-        }
-
-        throw new InvalidOperationException(
-            $"No message name mapping found for message type '{messageType.Name}'. "
-                + $"Register a message name mapping using WithMessageNameMapping<{messageType.Name}>(\"message-name\") "
-                + "or set the MessageName property on your publish options explicitly."
-        );
-    }
+    private sealed record PrefixedName(string TopicName, string Name);
 }
 
 internal sealed class PreparedPublishMessage

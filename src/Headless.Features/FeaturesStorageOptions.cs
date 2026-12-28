@@ -165,6 +165,13 @@ internal static class FeaturesStorageOptionsRules
     /// </summary>
     private const int _ColumnMaxLength = 4000;
 
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(FeaturesStorageOptions)}.{nameof(FeaturesStorageOptions.FeatureValuesProviderNameMaxLength)}",
+        $"{nameof(FeaturesStorageOptions)}.{nameof(FeaturesStorageOptions.FeatureValuesProviderKeyMaxLength)}",
+    ];
+
     public static void AddColumnLengthRules(this AbstractValidator<FeaturesStorageOptions> validator)
     {
         validator.RuleFor(x => x.FeatureValuesNameMaxLength).InclusiveBetween(1, _ColumnMaxLength);

@@ -47,6 +47,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - `ResetDatabaseAsync()` clears database rows only. Reset distributed caches, singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
+- Expect a `RunAsync` block and a transactional-inbox consumer to run twice in a `Development` or `Test` host. Assert what was committed, not how many times a fake was called. See [Rehearsed blocks and consumers](#rehearsed-blocks-and-consumers).
 - For tenant isolation, use `TenantWorld`, `TenantIsolationDbAssertions`, and `TenantIsolationHttpAssertions`. Do not hand-roll a forged-claim test: tenant resolution already rejects a principal whose tenant claim disagrees with the resolved tenant.
 - Use `Headless.Testing.Testcontainers` only in integration tests. It needs a running Docker engine.
 - To assert the SQL or plan SQL Server ran, read the test database's Query Store with `SqlServerQueryStore`. Do not query `sys.dm_exec_query_stats`, `sys.dm_exec_sql_text`, or `sys.dm_exec_query_plan`: they scan every database on the server, and on a shared container they fail while another test process's database goes offline or is dropped.
@@ -106,7 +107,7 @@ public sealed class OrderServiceTests : TestBase
 | `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, exact raw `BodyBytes`, and decoded text `Body` with UTF-8 fallback for unknown charsets, without making non-seekable `StreamContent` replayable across retries) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Honors cancellation, sets `response.RequestMessage`, and exposes `CallCount`, `Requests`, and `Clear()`. |
-| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(Error.NotFound("Order", id))`. Errors compare by kind, codes, and messages, never by a descriptor's params. Assert a returned error with `error.Should().Be(...)`. |
+| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(OrderErrors.NotFound())`. Errors compare by kind, codes, and messages, never by `Params`. Assert a returned error with `error.Should().Be(...)`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
 | `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
@@ -184,7 +185,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 ```
 
 - The response must answer `statusCode` with content type `application/problem+json`.
-- The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- The code counts wherever the framework puts one: the single `error` that answers such as 401, 403, 404, 409, and 428 carry, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
 - `field` names a key of the 422 `errors` map. Every validation failure is keyed by its camelCase property path, such as `name` or `address.street`. That includes an `Error.Validation(...)`, returned or thrown: a field written as `nameof(request.Name)` answers under `name`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
@@ -395,7 +396,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
-| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every Mediator message without a validator. See [Endpoint checks](#endpoint-checks). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator and every error code an endpoint answers but does not declare. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -545,7 +546,11 @@ public void should_map_only_valid_endpoints()
 {
     EndpointAssertions.ShouldBeValid(
         App.Services,
-        options => options.RequireValidators(typeof(CreateOrder).Assembly).AllowWithoutValidator(typeof(GetOrder))
+        options =>
+            options
+                .RequireValidators(typeof(CreateOrder).Assembly)
+                .AllowWithoutValidator(typeof(GetOrder))
+                .RequireErrorCodes(typeof(Program).Assembly, typeof(CreateOrder).Assembly)
     );
 }
 ```
@@ -554,7 +559,8 @@ public void should_map_only_valid_endpoints()
 | --- | --- | --- |
 | [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
 | [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
-| [A Mediator message has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [A mediator request has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [An endpoint answers an error code it does not declare, or declares one it cannot answer](#undeclared-error-codes) | An answer the OpenAPI document and the generated clients do not know | With `RequireErrorCodes`, MVC actions included |
 
 **Verify:** map one route twice, and expect the test to fail naming both endpoints.
 
@@ -572,12 +578,57 @@ public void should_map_only_valid_endpoints()
 
 ### Messages without a validator
 
-`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, messages without such a property, and abstract, open generic, private nested, or file-local types are left out.
+`RequireValidators(assemblies)` names each mediator request (`IRequest` or `IRequest<TResponse>`) of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the requests. Requests without such a property, and abstract, open generic, private nested, or file-local types are left out.
 
 - Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
-- An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
-- An open generic validator, registered as `typeof(IValidator<>)`, counts for every message, also for one that its type constraints exclude.
+- An allowed type that has a validator now, has no properties, or is no request of the named assemblies fails the test. Remove it.
+- An open generic validator, registered as `typeof(IValidator<>)`, counts for every request, also for one that its type constraints exclude.
 - The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
+
+### Undeclared error codes
+
+`RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCode(...)` or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
+
+```text
+POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.Closed).
+```
+
+From an endpoint or an MVC action it follows calls, lambdas, async methods, and iterators. It also follows an interface to the type the host registers, a sent request to its handler and to the application's `IRequestBehavior` types, and a created domain event to its handlers.
+
+- **The application declares what its own code creates.** A code counts when an assembly you passed calls a catalog method, an `Error` factory, or an error constructor, also with a code of a Headless package.
+- **Codes the framework answers itself are never reported:** authorization, `If-Match`, idempotency, rate limits, and any other Headless package. Common codes such as `g:not_found` and validation codes are left out too. Statuses are not compared.
+- **A declared code that no code creates is reported,** except a common code or one from a Headless package's catalog.
+
+| Failure | Do this |
+| --- | --- |
+| Can answer but does not declare | Add the declaration the line ends with. When no client ever gets the code, such as one a caller catches, use `AllowUndeclared("POST /orders", OrderErrors.Codes.Closed, "<why>")` |
+| Declares but no code creates | Remove the declaration. When a middleware or filter answers the code, use `AllowUnreachable(endpoint, code, "<what answers it>")` |
+| A call the check cannot follow | Declare the codes behind the call, and pass the method or endpoint the line starts with to `AllowUnseenCalls("OrderImport.Run", "<which codes>")`. An endpoint that reaches the call gets no "declares but no code creates" report |
+| An assembly that was not passed | Pass it to `RequireErrorCodes`. The check names one that followed code calls directly and that references `Headless.Primitives`, itself or through another assembly |
+| An allowance that excuses nothing | Remove it, or write the endpoint and the method exactly as the failure does |
+
+An allowance without a reason throws `ArgumentException`.
+
+The check fails on a call it cannot follow: a member invoked through reflection, `dynamic`, a function pointer, an interface without an implementation, a request without a handler, a request known only as `IRequest`, a code that is no constant, and a delegate that an endpoint takes from the services, from the code that maps it, or from a field no followed code fills with such a type.
+
+It passes in silence over these, so declare their codes yourself and cover them with a request:
+
+- Middleware, Minimal API endpoint filters, MVC filters, MVC model binders, authorization handlers, and what the host maps with `MapException` or `MapError`.
+- Razor Pages, SignalR hubs, and gRPC services.
+- A message or job that is enqueued, because its errors do not reach this response.
+- A registered type that only the framework calls, such as a `DelegatingHandler` or an EF Core interceptor, and an application object that a method passes to the framework without creating it.
+- A stored delegate when followed code creates another delegate of the same type.
+- A domain event the framework raises itself, such as `EntityCreatedEventData<T>`.
+- The constructor of a service that code asks for by a `Type` value, such as `GetRequiredService(type)`.
+- A service that the tests replace with a double. Run the assertion on a host with the application's own registrations.
+
+It reports more than a client gets where only running the code would tell:
+
+- A code that a caller catches, replaces, or only compares still counts.
+- Each keyed registration of a service counts, whichever key the code asks for. So does each type of the application that implements a service the host cannot create outside a request.
+- A type that followed code creates counts wherever an interface it implements is called. Inside a decorator, each implementation of the decorated interface counts.
+
+**Verify:** remove one `.ProducesErrorCode(...)`, and expect the test to fail naming the endpoint, the code, and the path to it.
 
 ### Request binding
 
@@ -933,6 +984,40 @@ finally
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
 - When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
 - `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
+
+## Rehearsed blocks and consumers
+
+A test host runs as `Development` or `Test`, so it [rehearses](unit-of-work.md#rehearsal-in-development-and-test): an `IUnitOfWorkFactory.RunAsync` block that owns its transaction, and a [consumer on the transactional inbox](messaging/storage.md#rehearsal-of-a-consumer), run twice. The first pass rolls back and the second commits. This is on by default, and it is how your suite proves that a retry in production is safe.
+
+What a test sees:
+
+- **The database:** one set of rows, one outbox row per publish through the unit, and one inbox record. Generated keys can have gaps.
+- **A fake or a substitute that the code calls:** two calls. A test that asserts one call to a fake email sender fails, and production would send that second email on its first retry. Move the call after the commit or behind `unit.Outbox`, and keep the assertion.
+- **An entity the block adds but did not create:** the second pass adds it with the key of the first. SQL Server refuses an explicit key for an `IDENTITY` column. [Create it inside the block](unit-of-work.md#rehearsal-in-development-and-test).
+- **An interceptor or a command recorder:** the commands of both passes.
+- **`OnCompleted`:** one run. **`OnFailed`:** one run with the reason `Rehearsed`, although the call succeeds.
+- **A failure in the second pass only:** the block's or the consumer's own exception, and an error in the test's log that starts with `A RunAsync block succeeded in its rehearsal` (event 15) or `Consumer '…' succeeded in its rehearsal` (event 4167).
+- **`MessagingTestHarness`:** one `Consumed` record, from the second pass; see [its rules](messaging/test-harness.md#rules-and-behavior).
+
+A host on in-memory stores, a resource-less block, and a block on your own connection run once.
+
+Keep the rehearsal on for the suite. Turn it off only where a test must count passes, such as a test of a retry policy, and only for that host:
+
+```csharp
+services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = false);
+```
+
+To turn it off for a whole test project, add the runtime switch to its project file. A host that sets `Enabled` itself still decides for itself:
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption Include="Headless.UnitOfWork.Rehearsal" Value="false" />
+</ItemGroup>
+```
+
+**Verify:** in a test, run a block that increments a variable declared outside it. The variable is 2 with the rehearsal on and 1 with it off.
+
+---
 
 ## Tenant isolation
 

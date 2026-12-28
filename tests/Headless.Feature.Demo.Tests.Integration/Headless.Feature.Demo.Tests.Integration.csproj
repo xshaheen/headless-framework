@@ -1,0 +1,21 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <!-- The test projects turn the second run of a unit's block off. This suite proves the feature with it on. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Update="Headless.UnitOfWork.Rehearsal" Value="true" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\demo\Headless.Feature.Demo\Headless.Feature.Demo.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.Testing\Headless.Messaging.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Testing\Headless.Permissions.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing.AspNetCore\Headless.Testing.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+</Project>

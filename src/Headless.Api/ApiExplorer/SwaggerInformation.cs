@@ -65,7 +65,11 @@ public static class SwaggerInformation
           "instance": "/api/example",
           "version": "1.0.0",
           "timestamp": "2020-12-05T04:04:24.5016592Z",
-          "traceId": "00-5ccef78897b44c4e83cf650d878c4873-905457454dd84943-00"
+          "traceId": "00-5ccef78897b44c4e83cf650d878c4873-905457454dd84943-00",
+          "error": {
+            "code": "g:not_found",
+            "message": "The requested endpoint '/api/example' was not found."
+          }
         }
         ```
 
@@ -76,14 +80,14 @@ public static class SwaggerInformation
           "type": "/errors/entity-not-found",
           "title": "entity-not-found",
           "status": 404,
-          "detail": "The requested entity does not exist. There is no entity matches 'Id:1234'.",
+          "detail": "The requested resource was not found.",
           "instance": "/api/items/1234",
           "version": "1.0.0",
           "traceId": "00-b4ed7c81dfa056409712080bf8326114-dc891f34aca58540-00",
           "timestamp": "2020-12-05T04:30:30.4789974Z",
-          "params": {
-             "entity": "User",
-             "key": "example@example.com"
+          "error": {
+            "code": "g:not_found",
+            "message": "The requested resource was not found."
           }
         }
         ```
@@ -111,7 +115,7 @@ public static class SwaggerInformation
             "password": [
               {
                 "code": "g:minimum_length",
-                "description": "The length of 'Password' must be at least 8 characters. You entered 1 characters.",
+                "message": "The length of 'Password' must be at least 8 characters. You entered 1 characters.",
                 "params": {
                   "minLength": 8,
                   "maxLength": -1,
@@ -138,17 +142,15 @@ public static class SwaggerInformation
           "type": "/errors/conflict-request",
           "title": "conflict-request",
           "status": 409,
-          "detail": "Conflict request.",
+          "detail": "Require two factor authentication.",
           "instance": "/items",
           "version": "1.0.0",
           "timestamp": "2020-12-05T04:04:24.5016592Z",
           "traceId": "00-5ccef78897b44c4e83cf650d878c4873-905457454dd84943-00",
-          "errors": [
-            {
-              "code": "auth:sign_in_requires_two_factor",
-              "description": "Require two factor authentication."
-            }
-          ]
+          "error": {
+            "code": "auth:sign_in_requires_two_factor",
+            "message": "Require two factor authentication."
+          }
         }
         ```
 
@@ -179,9 +181,26 @@ public static class SwaggerInformation
         <details>
         <summary>401 Unauthorized</summary>
 
-        - Access token is messing or invalid.
+        - Access token is missing or invalid.
         - [rfc2068#section-10.4.2](https://tools.ietf.org/html/rfc2068#section-10.4.2)
-        - No body content
+        - Response body example:
+
+        ```json
+        {
+          "type": "/errors/unauthorized",
+          "title": "unauthorized",
+          "status": 401,
+          "detail": "You must be authenticated to access this resource.",
+          "instance": "/api/items",
+          "version": "1.0.0",
+          "timestamp": "2020-12-05T04:34:18.4905013Z",
+          "traceId": "00-cab22f03e1c1ee48b7282e9d89472179-3657eeaaf6f37142-00",
+          "error": {
+            "code": "g:unauthenticated",
+            "message": "You must be authenticated to access this resource."
+          }
+        }
+        ```
 
         </details>
 
@@ -190,6 +209,24 @@ public static class SwaggerInformation
 
         - The server understood the request, but is refusing to fulfill it.
         - [rfc2068#section-10.4.4](https://tools.ietf.org/html/rfc2068#section-10.4.4)
+        - Response body example:
+
+        ```json
+        {
+          "type": "/errors/forbidden",
+          "title": "forbidden",
+          "status": 403,
+          "detail": "You do not have permission to access this resource.",
+          "instance": "/api/items",
+          "version": "1.0.0",
+          "timestamp": "2020-12-05T04:34:18.4905013Z",
+          "traceId": "00-cab22f03e1c1ee48b7282e9d89472179-3657eeaaf6f37142-00",
+          "error": {
+            "code": "g:forbidden",
+            "message": "You do not have permission to access this resource."
+          }
+        }
+        ```
 
         </details>
 

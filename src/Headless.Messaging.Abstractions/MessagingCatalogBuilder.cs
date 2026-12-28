@@ -1,15 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Reliability;
 
 namespace Headless.Messaging;
 
 /// <summary>
-/// Collects one host's generated consumer declarations while its consumer registry is built. Each generated
-/// <see cref="IMessagingModule"/> writes its <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/>
-/// consumers here, one entry per consumed message or answered request.
+/// Collects one host's generated topic and consumer declarations while its consumer registry is built. Each generated
+/// <see cref="IMessagingModule"/> writes the topics its project declares or references here, and its
+/// <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/> consumers, one entry per consumed message
+/// or answered request.
 /// </summary>
 /// <remarks>
 /// Generated code is the only intended caller, which is why the type is hidden from IntelliSense: no fluent call
@@ -27,11 +30,43 @@ public sealed class MessagingCatalogBuilder
     private const string _FrameworkSource = "Headless.Messaging";
 
     private readonly List<MessagingConsumerDeclaration> _consumers = [];
+    private readonly List<MessageTopicDeclaration> _topics = [];
     private string _source = _FrameworkSource;
 
     internal MessagingCatalogBuilder() { }
 
     internal IReadOnlyList<MessagingConsumerDeclaration> Consumers => _consumers;
+
+    internal IReadOnlyList<MessageTopicDeclaration> Topics => _topics;
+
+    /// <summary>
+    /// Adds one topic, so that the consumers of <typeparamref name="TMessage"/> subscribe to the name its publishers use.
+    /// </summary>
+    /// <remarks>
+    /// Several modules may add the same topic. The host refuses to start when two different topics carry one message type.
+    /// A topic alone creates nothing on the broker: a consumer or a message contract does.
+    /// </remarks>
+    /// <typeparam name="TMessage">The message type.</typeparam>
+    /// <param name="topic">The field that holds the topic.</param>
+    /// <param name="declaration">The field's name, which the compiler fills in for conflict messages.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="topic"/> is <see langword="null"/>.</exception>
+    public void AddTopic<TMessage>(
+        Topic<TMessage> topic,
+        [CallerArgumentExpression(nameof(topic))] string declaration = ""
+    )
+        where TMessage : class
+    {
+        Argument.IsNotNull(topic);
+
+        _topics.Add(
+            new MessageTopicDeclaration(
+                typeof(TMessage),
+                topic.Name,
+                topic.Capture,
+                declaration.Replace("global::", "", StringComparison.Ordinal)
+            )
+        );
+    }
 
     /// <summary>Adds one message handled by a <see cref="BusConsumerAttribute"/> consumer.</summary>
     /// <typeparam name="TConsumer">The consumer class.</typeparam>
@@ -74,6 +109,37 @@ public sealed class MessagingCatalogBuilder
         );
     }
 
+    /// <summary>
+    /// Adds one message handled by a <see cref="BusConsumerAttribute"/> consumer that needs no dispatch of its own: the class
+    /// has one public constructor, consumes this message alone, implements no hook, and has nothing to dispose.
+    /// </summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">The one message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="everyInstance">Whether every process receives every message.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>, or
+    /// an every-instance consumer declares a <paramref name="failurePolicy"/>.
+    /// </exception>
+    public void AddBusConsumer<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TConsumer,
+        TMessage
+    >(string identity, bool everyInstance, Func<FailurePolicy>? failurePolicy = null)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class
+    {
+        AddBusConsumer<TConsumer, TMessage>(
+            identity,
+            everyInstance,
+            dispatch: ConsumerDispatch<TConsumer, TMessage>.RunAsync,
+            onSubscriptionEstablished: null,
+            failurePolicy
+        );
+    }
+
     /// <summary>Adds one message handled by a <see cref="QueueConsumerAttribute"/> consumer.</summary>
     /// <typeparam name="TConsumer">The consumer class.</typeparam>
     /// <typeparam name="TMessage">One message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
@@ -102,6 +168,33 @@ public sealed class MessagingCatalogBuilder
             everyInstance: false,
             dispatch,
             onSubscriptionEstablished: null,
+            failurePolicy
+        );
+    }
+
+    /// <summary>
+    /// Adds one message handled by a <see cref="QueueConsumerAttribute"/> consumer that needs no dispatch of its own: the
+    /// class has one public constructor, consumes this message alone, implements no hook, and has nothing to dispose.
+    /// </summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">The one message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>.
+    /// </exception>
+    public void AddQueueConsumer<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TConsumer,
+        TMessage
+    >(string identity, Func<FailurePolicy>? failurePolicy = null)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class
+    {
+        AddQueueConsumer<TConsumer, TMessage>(
+            identity,
+            dispatch: ConsumerDispatch<TConsumer, TMessage>.RunAsync,
             failurePolicy
         );
     }
@@ -293,7 +386,8 @@ public sealed class MessagingCatalogBuilder
 }
 
 /// <summary>
-/// Runs one attribute-declared consumer for one delivery. The Messaging source generator emits one per consumer class:
+/// Runs one attribute-declared consumer for one delivery. The build generates one per consumer class, and leaves it to
+/// Messaging for a class that has nothing around its call:
 /// it builds the class from the delivery's service scope, switches on the message type of <paramref name="context"/>, and
 /// calls the matching <see cref="IConsume{TMessage}.ConsumeAsync"/> with the typed context. For a request the class
 /// answers, it calls <see cref="IRespond{TRequest, TResponse}.RespondAsync"/> instead and records the returned value on
@@ -311,7 +405,7 @@ public delegate ValueTask MessageConsumerDispatch(
 );
 
 /// <summary>
-/// Runs one attribute-declared batch consumer for one batch. The Messaging source generator emits one per consumer class
+/// Runs one attribute-declared batch consumer for one batch. The build generates one per consumer class
 /// that implements <see cref="IConsumeBatch{TMessage}"/>: it builds the class from the batch's service scope, switches on
 /// the message type of <paramref name="context"/>, and calls the matching
 /// <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/> with the typed batch context.
@@ -329,7 +423,7 @@ public delegate ValueTask MessageConsumerBatchDispatch(
 
 /// <summary>
 /// Runs <see cref="IOnSubscriptionEstablished.OnSubscriptionEstablishedAsync"/> on one attribute-declared every-instance
-/// consumer. The Messaging source generator emits one per consumer class that implements the hook: it builds the class
+/// consumer. The build generates one per consumer class that implements the hook: it builds the class
 /// the same way its <see cref="MessageConsumerDispatch"/> does, calls the hook, and releases the instance it created.
 /// </summary>
 /// <param name="services">The service provider of the hook's scope.</param>

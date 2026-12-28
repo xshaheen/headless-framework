@@ -96,13 +96,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
         // then
         var body = _AssertProblemResult<ConflictObjectResult>(actionResult.Result, StatusCodes.Status409Conflict);
-        body.Extensions["errors"]
-            .Should()
-            .BeAssignableTo<IReadOnlyCollection<ErrorDescriptor>>()
-            .Which.Should()
-            .ContainSingle()
-            .Which.Description.Should()
-            .Be("نفدت الكمية");
+        body.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Message.Should().Be("نفدت الكمية");
     }
 
     #endregion
@@ -207,7 +201,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
         // when
         var actionResult = Result<string>
-            .Failure(new NotFoundError { Entity = "Item", Key = "a1" })
+            .Failure(new NotFoundError("item:not_found", "The item does not exist."))
             .ToCreatedActionResult(_CreateController(), _CreateProblemDetailsCreator(), id =>
             {
                 locationCalls++;
@@ -290,6 +284,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
     [Theory]
     [InlineData("not-found", StatusCodes.Status404NotFound)]
+    [InlineData("invalid-request", StatusCodes.Status400BadRequest)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
     [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
@@ -322,8 +317,8 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var unavailableController = _CreateController();
 
         // when
-        _ = new RateLimitedError(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
-        _ = new UnavailableError(descriptor: null, TimeSpan.FromSeconds(5)).ToActionResult(
+        _ = Error.RateLimited(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
+        _ = (Error.Unavailable() with { RetryAfter = TimeSpan.FromSeconds(5) }).ToActionResult(
             unavailableController,
             creator
         );
@@ -342,50 +337,43 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = Error.Unauthenticated("Session expired").ToActionResult(_CreateController(), creator);
+        _ = Error.Unauthenticated().ToActionResult(_CreateController(), creator);
         _ = Error.Forbidden("Only owners can edit").ToActionResult(_CreateController(), creator);
         _ = Error.Conflict("Email already exists").ToActionResult(_CreateController(), creator);
 
         // then
-        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
-        creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Single().Code == "g:conflict"));
+        // An error with no reason of its own is left to the creator, which adds the same code in the request's language.
+        creator.Received(1).Unauthorized();
+        creator.Received(1).Forbidden(error: Arg.Is<Error>(e => e.Code == "g:forbidden"));
+        creator.Received(1).Conflict(error: Arg.Is<Error>(e => e.Code == "g:conflict"));
     }
 
     [Fact]
-    public void should_preserve_unauthenticated_descriptor_when_mapping_to_401()
+    public void should_preserve_unauthenticated_error_when_mapping_to_401()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
+        var error = new UnauthenticatedError("auth:expired", "Session expired");
 
         // when
-        _ = new UnauthenticatedError(descriptor).ToActionResult(_CreateController(), creator);
+        _ = error.ToActionResult(_CreateController(), creator);
 
         // then
-        creator.Received(1).Unauthorized(error: descriptor);
+        creator.Received(1).Unauthorized(error: error);
     }
 
     [Fact]
-    public void should_preserve_all_conflict_descriptors_when_mapping_to_409()
+    public void should_preserve_conflict_error_when_mapping_to_409()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var errors = new[]
-        {
-            new ErrorDescriptor("user:duplicate_email", "Email already exists").WithParam("email", "a@b.com"),
-            new ErrorDescriptor("user:duplicate_phone", "Phone already exists"),
-        };
+        var error = new ConflictError("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
 
         // when
-        _ = new ConflictError(errors).ToActionResult(_CreateController(), creator);
+        _ = error.ToActionResult(_CreateController(), creator);
 
         // then
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.SequenceEqual(errors)));
+        creator.Received(1).Conflict(error: error);
     }
 
     [Fact]
@@ -415,19 +403,9 @@ public sealed class ResultMvcExtensionsTests : TestBase
         problem.Detail.Should().Be("The quota is used up.");
     }
 
-    private sealed record UnmappedError : CustomError
-    {
-        public override string Code => "custom:error";
+    private sealed record UnmappedError() : CustomError("custom:error", "Custom error message");
 
-        public override string Message => "Custom error message";
-    }
-
-    private sealed record QuotaError : CustomError
-    {
-        public override string Code => "app:quota";
-
-        public override string Message => "The quota is used up.";
-    }
+    private sealed record QuotaError() : CustomError("app:quota", "The quota is used up.");
 
     #endregion
 
@@ -437,19 +415,23 @@ public sealed class ResultMvcExtensionsTests : TestBase
     {
         return errorCase switch
         {
-            "not-found" => (new NotFoundError { Entity = "User", Key = "123" }, typeof(NotFoundObjectResult)),
+            "not-found" => (
+                new NotFoundError("user:not_found", "The user does not exist."),
+                typeof(NotFoundObjectResult)
+            ),
+            "invalid-request" => (
+                new InvalidRequestError("import:unreadable_file", "The file cannot be read."),
+                typeof(BadRequestObjectResult)
+            ),
             "validation" => (
                 ValidationError.FromFields(("Name", "Name is required")),
                 typeof(UnprocessableEntityObjectResult)
             ),
-            "forbidden" => (
-                new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
-                typeof(ObjectResult)
-            ),
-            "unauthenticated" => (UnauthenticatedError.Instance, typeof(UnauthorizedObjectResult)),
-            "precondition-failed" => (PreconditionFailedError.Instance, typeof(ObjectResult)),
-            "rate-limited" => (new RateLimitedError(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
-            "unavailable" => (UnavailableError.Instance, typeof(ObjectResult)),
+            "forbidden" => (new ForbiddenError(CommonErrorCodes.Forbidden, "Access denied"), typeof(ObjectResult)),
+            "unauthenticated" => (Error.Unauthenticated(), typeof(UnauthorizedObjectResult)),
+            "precondition-failed" => (Error.PreconditionFailed(), typeof(ObjectResult)),
+            "rate-limited" => (Error.RateLimited(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
+            "unavailable" => (Error.Unavailable(), typeof(ObjectResult)),
             "conflict" => (new ConflictError("duplicate:email", "Email already exists"), typeof(ConflictObjectResult)),
             "unknown" => (new UnmappedError(), typeof(ConflictObjectResult)),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
@@ -469,11 +451,15 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var creator = Substitute.For<IProblemDetailsCreator>();
 
         creator
-            .EntityNotFound()
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(new ProblemDetails { Status = StatusCodes.Status400BadRequest, Title = "Bad Request" });
+
+        creator
+            .EntityNotFound(error: Arg.Any<Error?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status404NotFound, Title = "Entity Not Found" });
 
         creator
-            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>())
+            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status422UnprocessableEntity,
@@ -481,35 +467,29 @@ public sealed class ResultMvcExtensionsTests : TestBase
             });
 
         creator
-            .Forbidden(error: Arg.Any<ErrorDescriptor>())
+            .Forbidden(error: Arg.Any<Error>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status403Forbidden, Title = "Forbidden" });
 
         creator
-            .Unauthorized(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Unauthorized(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status401Unauthorized, Title = "Unauthorized" });
 
         creator
-            .PreconditionFailed(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .PreconditionFailed(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(
                 new ProblemDetails { Status = StatusCodes.Status412PreconditionFailed, Title = "precondition-failed" }
             );
 
         creator
-            .TooManyRequests(
-                Arg.Any<int>(),
-                Arg.Any<string?>(),
-                Arg.Any<ErrorDescriptor?>(),
-                Arg.Any<int?>(),
-                Arg.Any<int?>()
-            )
+            .TooManyRequests(Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<Error?>(), Arg.Any<int?>(), Arg.Any<int?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status429TooManyRequests, Title = "rate-limited" });
 
         creator
-            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status503ServiceUnavailable, Title = "unavailable" });
 
         creator
-            .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status409Conflict, Title = "Conflict" });
 
         return creator;
@@ -531,7 +511,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
     private sealed class OutOfStockLocalizer : IErrorDescriptionLocalizer
     {
-        public string? Localize(ErrorDescriptor error) =>
+        public string? Localize(Error error) =>
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 

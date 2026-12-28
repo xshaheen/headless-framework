@@ -1,507 +1,332 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless;
+using System.Collections;
 using Headless.Primitives;
 
 namespace Tests.Primitives;
 
 public sealed class ErrorTests
 {
-    [Fact]
-    public void should_create_not_found_error_with_correct_code()
-    {
-        // when
-        var error = new NotFoundError { Entity = "User", Key = "123" };
+    private const string _Code = "app:code";
+    private const string _Message = "Message.";
+    private static readonly TimeSpan _Wait = TimeSpan.FromSeconds(12);
 
-        // then
-        error.Code.Should().Be("notfound:user");
-        error.Message.Should().Be("User with key '123' was not found.");
-        error.Metadata.Should().ContainKey("entity").WhoseValue.Should().Be("User");
-        error.Metadata.Should().ContainKey("key").WhoseValue.Should().Be("123");
+    [Fact]
+    public void should_create_each_kind_from_its_factory()
+    {
+        Error.InvalidRequest(_Code, _Message).Should().Be(new InvalidRequestError(_Code, _Message));
+        Error.NotFound(_Code, _Message).Should().Be(new NotFoundError(_Code, _Message));
+        Error.Conflict(_Message).Should().Be(new ConflictError(CommonErrorCodes.Conflict, _Message));
+        Error.Conflict(_Code, _Message).Should().Be(new ConflictError(_Code, _Message));
+        Error.Forbidden(_Message).Should().Be(new ForbiddenError(CommonErrorCodes.Forbidden, _Message));
+        Error.Forbidden(_Code, _Message).Should().Be(new ForbiddenError(_Code, _Message));
+        Error.Unauthenticated(_Code, _Message).Should().Be(new UnauthenticatedError(_Code, _Message));
+        Error.PreconditionFailed(_Code, _Message).Should().Be(new PreconditionFailedError(_Code, _Message));
+        Error.RateLimited(_Code, _Message, _Wait).Should().Be(new RateLimitedError(_Code, _Message, _Wait));
+        Error.Unavailable(_Code, _Message).Should().Be(new UnavailableError(_Code, _Message));
     }
 
     [Fact]
-    public void should_create_conflict_error()
+    public void should_carry_the_code_and_message_it_was_created_with()
     {
-        // when
-        var error = new ConflictError("duplicate_email", "Email already exists");
+        var error = Error.NotFound("order:not_found", "The order was not found.");
 
-        // then
-        error.Code.Should().Be("duplicate_email");
-        error.Message.Should().Be("Email already exists");
+        error.Code.Should().Be("order:not_found");
+        error.Message.Should().Be("The order was not found.");
+        error.Params.Should().BeNull();
     }
 
     [Fact]
-    public void should_preserve_all_error_descriptors_when_creating_conflict_error()
+    public void should_share_one_instance_of_each_standard_error()
     {
-        // given
-        var errors = new[]
-        {
-            new ErrorDescriptor("user:duplicate_email", "Email already exists").WithParam("email", "a@b.com"),
-            new ErrorDescriptor("user:duplicate_phone", "Phone already exists"),
-        };
+        (Error First, Error Second, string Code)[] standard =
+        [
+            (Error.InvalidRequest(), Error.InvalidRequest(), "g:invalid_request"),
+            (Error.Unauthenticated(), Error.Unauthenticated(), "g:unauthenticated"),
+            (Error.PreconditionFailed(), Error.PreconditionFailed(), "g:precondition_failed"),
+            (Error.Unavailable(), Error.Unavailable(), "g:unavailable"),
+        ];
 
-        // when
-        var error = new ConflictError(errors);
-
-        // then
-        error.Errors.Should().Equal(errors);
-        error.Errors[0].Params.Should().ContainKey("email").WhoseValue.Should().Be("a@b.com");
+        standard
+            .Should()
+            .AllSatisfy(row =>
+            {
+                row.First.Should().BeSameAs(row.Second);
+                row.First.Code.Should().Be(row.Code);
+                row.First.Message.Should().NotBeNullOrWhiteSpace();
+            });
+        Error.RateLimited(_Wait).Code.Should().Be("g:rate_limited");
     }
 
     [Fact]
-    public void should_compare_descriptor_backed_errors_by_code_and_message()
+    public void should_compare_errors_by_kind_code_and_message()
     {
-        // given
-        var conflictA = new ConflictError("user:duplicate", "User already exists");
-        var conflictB = new ConflictError("user:duplicate", "User already exists");
-        var forbiddenA = new ForbiddenError(new ErrorDescriptor("permission:missing", "Permission is required"));
-        var forbiddenB = new ForbiddenError(new ErrorDescriptor("permission:missing", "Permission is required"));
-        var unauthenticatedA = new UnauthenticatedError(new ErrorDescriptor("auth:expired", "Session expired"));
-        var unauthenticatedB = new UnauthenticatedError(new ErrorDescriptor("auth:expired", "Session expired"));
+        Error error = Error.Conflict(_Code, _Message);
 
-        // then
-        conflictA.Should().Be(conflictB);
-        conflictA.GetHashCode().Should().Be(conflictB.GetHashCode());
-        forbiddenA.Should().Be(forbiddenB);
-        forbiddenA.GetHashCode().Should().Be(forbiddenB.GetHashCode());
-        unauthenticatedA.Should().Be(unauthenticatedB);
-        unauthenticatedA.GetHashCode().Should().Be(unauthenticatedB.GetHashCode());
+        error.Should().Be(Error.Conflict(_Code, _Message));
+        error.GetHashCode().Should().Be(Error.Conflict(_Code, _Message).GetHashCode());
+        error
+            .Should()
+            .Be(Error.Conflict(_Code, _Message).WithParam("id", 1), "the message already says what a param holds");
+        error.Should().NotBe(Error.Conflict("app:other", _Message));
+        error.Should().NotBe(Error.Conflict(_Code, "Other."));
+        error.Should().NotBe(Error.Forbidden(_Code, _Message));
+        error.Equals(null).Should().BeFalse();
     }
 
     [Fact]
-    public void should_distinguish_generic_unauthenticated_error_from_structured_descriptor()
+    public void should_compare_the_members_a_kind_adds()
     {
-        // given
-        var generic = UnauthenticatedError.Instance;
-        var structured = new UnauthenticatedError(
-            new ErrorDescriptor(CommonErrorCodes.Unauthenticated, "Authentication required.")
-        );
+        var limited = Error.RateLimited(_Code, _Message, _Wait) with { Limit = 5, WindowSeconds = 60 };
+        var unavailable = Error.Unavailable(_Code, _Message) with { RetryAfter = _Wait };
 
-        // then
-        generic.Should().NotBe(structured);
+        limited.Should().Be(Error.RateLimited(_Code, _Message, _Wait) with { Limit = 5, WindowSeconds = 60 });
+        limited.Should().NotBe(limited with { RetryAfter = TimeSpan.FromSeconds(13) });
+        limited.Should().NotBe(limited with { Limit = 6 });
+        limited.Should().NotBe(limited with { WindowSeconds = 61 });
+        unavailable.Should().Be(Error.Unavailable(_Code, _Message) with { RetryAfter = _Wait });
+        unavailable.Should().NotBe(Error.Unavailable(_Code, _Message));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void should_refuse_a_quota_that_is_not_positive(int value)
+    {
+        var limit = () => Error.RateLimited(_Wait) with { Limit = value };
+        var window = () => Error.RateLimited(_Wait) with { WindowSeconds = value };
+
+        limit.Should().Throw<ArgumentOutOfRangeException>();
+        window.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]
-    public void should_create_validation_error_from_fields()
+    public void should_refuse_a_null_code_or_message()
     {
-        // when
-        var error = ValidationError.FromFields(
+        var code = () => Error.Conflict(null!, _Message);
+        var message = () => Error.Conflict(_Code, null!);
+
+        code.Should().Throw<ArgumentNullException>();
+        message.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_group_the_messages_of_a_repeated_field()
+    {
+        var error = Error.Validation(
             ("email", "Email is required"),
             ("email", "Email is invalid"),
             ("name", "Name is required")
         );
 
-        // then
-        error.Code.Should().Be("validation:failed");
+        error.Code.Should().Be("g:validation_failed");
         error.Message.Should().Be("One or more validation errors occurred.");
         error.FieldErrors.Should().HaveCount(2);
-        error.FieldErrors["email"].Should().HaveCount(2);
-        error.FieldErrors["name"].Should().ContainSingle();
+        error.FieldErrors["email"].Should().Equal("Email is required", "Email is invalid");
+        error.Errors["name"].Should().ContainSingle().Which.Code.Should().Be(CommonErrorCodes.ValidationFailed);
     }
 
     [Fact]
-    public void should_create_validation_error_with_stable_general_codes_from_message_pairs()
-    {
-        // when
-        var error = ValidationError.FromFields(("Contact.Email", "Email is required"));
-
-        // then
-        error.Errors["Contact.Email"].Should().ContainSingle();
-        error.Errors["Contact.Email"][0].Code.Should().Be(CommonErrorCodes.ValidationFailed);
-    }
-
-    [Fact]
-    public void should_preserve_structured_validation_descriptors()
+    public void should_be_one_rule_until_a_field_is_named()
     {
         // given
-        var descriptor = new ErrorDescriptor("g:must_be_not_empty", "Email is required").WithParam(
-            "propertyPath",
-            "email"
-        );
+        var rule = new ValidationError("order:quantity_too_small", "Order at least 1.", ("minimum", 1));
 
         // when
-        var error = Error.Validation(
-            new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal) { ["email"] = [descriptor] }
-        );
+        var error = Error.Validation("quantity", rule);
 
         // then
-        error.Errors["email"].Should().ContainSingle().Which.Should().BeSameAs(descriptor);
-        error.Errors["email"][0].Params.Should().ContainKey("propertyPath");
+        rule.Errors.Should().BeEmpty();
+        rule.FieldErrors.Should().BeEmpty();
+        error.Errors.Should().ContainSingle().Which.Key.Should().Be("quantity");
+        error.Errors["quantity"].Should().ContainSingle().Which.Should().BeSameAs(rule);
+        error.Should().NotBe(rule);
     }
 
     [Fact]
-    public void should_create_forbidden_error()
+    public void should_refuse_a_validation_error_without_rules()
     {
-        // when
-        var error = new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "You cannot delete this"));
-
-        // then
-        error.Code.Should().Be(CommonErrorCodes.Forbidden);
-        error.Message.Should().Be("You cannot delete this");
-    }
-
-    [Fact]
-    public void should_preserve_structured_forbidden_and_unauthenticated_descriptors()
-    {
-        // given
-        var forbidden = new ErrorDescriptor("permission:missing", "Permission is required");
-        var unauthenticated = new ErrorDescriptor("auth:expired", "Session expired");
-
-        // when
-        var forbiddenError = new ForbiddenError(forbidden);
-        var unauthenticatedError = new UnauthenticatedError(unauthenticated);
-
-        // then
-        forbiddenError.Descriptor.Should().BeSameAs(forbidden);
-        forbiddenError.Code.Should().Be("permission:missing");
-        unauthenticatedError.Descriptor.Should().BeSameAs(unauthenticated);
-        unauthenticatedError.Code.Should().Be("auth:expired");
-    }
-
-    [Fact]
-    public void should_reuse_unauthenticated_error_instance()
-    {
-        // when
-        var error1 = UnauthenticatedError.Instance;
-        var error2 = UnauthenticatedError.Instance;
-
-        // then
-        error1.Should().BeSameAs(error2);
-        error1.Code.Should().Be(CommonErrorCodes.Unauthenticated);
-        error1.Message.Should().Be("Authentication required.");
-    }
-
-    [Fact]
-    public void should_create_and_compare_precondition_failed_rate_limited_and_unavailable_errors()
-    {
-        // given
-        var preconditionDescriptor = new ErrorDescriptor("app:stale", "The document changed.");
-        var rateDescriptor = new ErrorDescriptor("app:otp_limit", "Too many OTP attempts.");
-        var unavailableDescriptor = new ErrorDescriptor("app:redis_down", "Cache unavailable.");
-
-        // when
-        var preconditionDefault = PreconditionFailedError.Instance;
-        var preconditionStructured = new PreconditionFailedError(preconditionDescriptor);
-        var rateLimitedA = new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 60);
-        var rateLimitedB = new RateLimitedError(
-            TimeSpan.FromSeconds(30),
-            new ErrorDescriptor("app:otp_limit", "Too many OTP attempts."),
-            limit: 5,
-            windowSeconds: 60
-        );
-        var unavailableDefault = UnavailableError.Instance;
-        var unavailableStructured = new UnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(15));
-
-        // then
-        preconditionDefault.Code.Should().Be(CommonErrorCodes.PreconditionFailed);
-        preconditionDefault.Message.Should().Be("A precondition the request sent evaluated to false.");
-        preconditionDefault.Should().NotBe(preconditionStructured);
-        preconditionDefault.GetHashCode().Should().Be(PreconditionFailedError.Instance.GetHashCode());
-        preconditionDefault.Equals((PreconditionFailedError?)null).Should().BeFalse();
-        preconditionStructured
-            .Should()
-            .Be(new PreconditionFailedError(new ErrorDescriptor("app:stale", "The document changed.")));
-        preconditionStructured
-            .GetHashCode()
-            .Should()
-            .Be(new PreconditionFailedError(new ErrorDescriptor("app:stale", "The document changed.")).GetHashCode());
-        preconditionStructured
-            .Should()
-            .NotBe(new PreconditionFailedError(new ErrorDescriptor("app:other", "The document changed.")));
-        preconditionStructured.Should().NotBe(new PreconditionFailedError(new ErrorDescriptor("app:stale", "Other.")));
-        preconditionStructured.Code.Should().Be("app:stale");
-        preconditionStructured.Message.Should().Be("The document changed.");
-
-        rateLimitedA.Should().Be(rateLimitedB);
-        rateLimitedA.GetHashCode().Should().Be(rateLimitedB.GetHashCode());
-        rateLimitedA.Equals((RateLimitedError?)null).Should().BeFalse();
-        rateLimitedA
-            .Should()
-            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(31), rateDescriptor, limit: 5, windowSeconds: 60));
-        rateLimitedA
-            .Should()
-            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 6, windowSeconds: 60));
-        rateLimitedA
-            .Should()
-            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 61));
-        rateLimitedA
-            .Should()
-            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), descriptor: null, limit: 5, windowSeconds: 60));
-        rateLimitedA
-            .Should()
-            .NotBe(
-                new RateLimitedError(
-                    TimeSpan.FromSeconds(30),
-                    new ErrorDescriptor("app:other", "Too many OTP attempts."),
-                    limit: 5,
-                    windowSeconds: 60
-                )
-            );
-        rateLimitedA
-            .Should()
-            .NotBe(
-                new RateLimitedError(
-                    TimeSpan.FromSeconds(30),
-                    new ErrorDescriptor("app:otp_limit", "Other."),
-                    limit: 5,
-                    windowSeconds: 60
-                )
-            );
-        new RateLimitedError(TimeSpan.FromSeconds(10)).Code.Should().Be(CommonErrorCodes.RateLimited);
-        new RateLimitedError(TimeSpan.FromSeconds(10)).Message.Should().Be("Too many requests. Try again later.");
-        rateLimitedA.Code.Should().Be("app:otp_limit");
-        rateLimitedA.Limit.Should().Be(5);
-        rateLimitedA.WindowSeconds.Should().Be(60);
-
-        unavailableDefault.Code.Should().Be(CommonErrorCodes.Unavailable);
-        unavailableDefault.Message.Should().Be("The service is temporarily unavailable. Try again later.");
-        unavailableDefault.RetryAfter.Should().BeNull();
-        unavailableDefault.GetHashCode().Should().Be(UnavailableError.Instance.GetHashCode());
-        unavailableDefault.Equals((UnavailableError?)null).Should().BeFalse();
-        unavailableStructured
-            .Should()
-            .Be(
-                new UnavailableError(
-                    new ErrorDescriptor("app:redis_down", "Cache unavailable."),
-                    TimeSpan.FromSeconds(15)
-                )
-            );
-        unavailableStructured
-            .GetHashCode()
-            .Should()
-            .Be(
-                new UnavailableError(
-                    new ErrorDescriptor("app:redis_down", "Cache unavailable."),
-                    TimeSpan.FromSeconds(15)
-                ).GetHashCode()
-            );
-        unavailableStructured.Should().NotBe(new UnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(20)));
-        unavailableStructured.Should().NotBe(new UnavailableError(descriptor: null, TimeSpan.FromSeconds(15)));
-        unavailableStructured
-            .Should()
-            .NotBe(
-                new UnavailableError(new ErrorDescriptor("app:other", "Cache unavailable."), TimeSpan.FromSeconds(15))
-            );
-        unavailableStructured
-            .Should()
-            .NotBe(new UnavailableError(new ErrorDescriptor("app:redis_down", "Other."), TimeSpan.FromSeconds(15)));
-        unavailableStructured.Code.Should().Be("app:redis_down");
-        unavailableStructured.RetryAfter.Should().Be(TimeSpan.FromSeconds(15));
-        unavailableDefault.Should().NotBe(unavailableStructured);
-    }
-
-    [Theory]
-    [InlineData(0, 60, "limit")]
-    [InlineData(-1, 60, "limit")]
-    [InlineData(5, 0, "windowSeconds")]
-    [InlineData(5, -2, "windowSeconds")]
-    public void should_reject_non_positive_quota_metadata_on_rate_limited_error(
-        int limit,
-        int windowSeconds,
-        string expectedParam
-    )
-    {
-        var act = () => new RateLimitedError(TimeSpan.FromSeconds(10), limit: limit, windowSeconds: windowSeconds);
-
-        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(expectedParam);
-    }
-
-    [Fact]
-    public void should_snapshot_conflict_and_validation_collections()
-    {
-        // given
-        var first = new ErrorDescriptor("first", "First");
-        var conflictInput = new[] { first };
-        var validationInput = new[] { first };
-        var validationMap = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-        {
-            ["email"] = validationInput,
-        };
-        var conflict = new ConflictError(conflictInput);
-        var validation = Error.Validation(validationMap);
-
-        // when
-        conflictInput[0] = new ErrorDescriptor("changed", "Changed");
-        validationInput[0] = new ErrorDescriptor("changed", "Changed");
-        validationMap["email"] = [new ErrorDescriptor("replaced", "Replaced")];
-
-        // then
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(first);
-        validation.Errors["email"].Should().ContainSingle().Which.Should().BeSameAs(first);
-    }
-
-    [Fact]
-    public void should_stay_equal_after_reading_code_and_metadata_when_not_found_errors()
-    {
-        // given - two logically-equal errors
-        var a = new NotFoundError { Entity = "User", Key = "123" };
-        var b = new NotFoundError { Entity = "User", Key = "123" };
-
-        // when - reading the computed members on one (a `field`-backed cache here would poison record equality)
-        _ = a.Code;
-        _ = a.Metadata;
-
-        // then - record equality and hashing remain stable
-        a.Should().Be(b);
-        (a == b).Should().BeTrue();
-        a.GetHashCode().Should().Be(b.GetHashCode());
-    }
-
-    [Fact]
-    public void should_stay_equal_after_reading_metadata_when_validation_errors()
-    {
-        // given - two errors sharing the same FieldErrors instance, so they are logically equal
-        var fieldErrors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-        {
-            ["email"] = [new ErrorDescriptor(CommonErrorCodes.ValidationFailed, "Email is required")],
-        };
-        var a = new ValidationError { Errors = fieldErrors };
-        var b = a with { };
-
-        // when - reading Metadata on one (a `field`-backed cache here would poison record equality)
-        _ = a.Metadata;
-
-        // then - record equality and hashing remain stable
-        a.Should().Be(b);
-        (a == b).Should().BeTrue();
-        a.GetHashCode().Should().Be(b.GetHashCode());
-    }
-
-    [Fact]
-    public void should_compare_separately_created_validation_errors_by_field_code_and_message()
-    {
-        // given
-        var a = Error.Validation(
-            new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-            {
-                ["email"] = [new ErrorDescriptor("g:required", "Email is required")],
-            }
-        );
-        var b = Error.Validation(
-            new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-            {
-                ["email"] = [new ErrorDescriptor("g:required", "Email is required")],
-            }
-        );
-
-        // then
-        a.Should().Be(b);
-        a.GetHashCode().Should().Be(b.GetHashCode());
-    }
-
-    [Fact]
-    public void should_create_each_kind_from_its_factory()
-    {
-        var descriptor = new ErrorDescriptor("app:code", "Message.");
-        var second = new ErrorDescriptor("app:second", "Second.");
-        var retryAfter = TimeSpan.FromSeconds(12);
-
-        Error.NotFound("Order", 7).Should().Be(new NotFoundError { Entity = "Order", Key = "7" });
-        Error.Conflict("Taken.").Should().Be(new ConflictError(CommonErrorCodes.Conflict, "Taken."));
-        Error.Conflict("app:code", "Message.").Should().Be(new ConflictError(descriptor));
-        Error.Conflict(descriptor).Errors.Should().ContainSingle().Which.Should().BeSameAs(descriptor);
-        Error.Conflict(descriptor, second).Errors.Should().Equal(descriptor, second);
-        Error.Validation(("email", "Required.")).Should().Be(ValidationError.FromFields(("email", "Required.")));
-        Error.Forbidden("No.").Code.Should().Be(CommonErrorCodes.Forbidden);
-        Error.Forbidden(descriptor).Descriptor.Should().BeSameAs(descriptor);
-        Error.Unauthenticated().Should().BeSameAs(UnauthenticatedError.Instance);
-        Error.Unauthenticated("Expired.").Code.Should().Be(CommonErrorCodes.Unauthenticated);
-        Error.Unauthenticated("Expired.", "auth:expired").Code.Should().Be("auth:expired");
-        Error.Unauthenticated(descriptor).Descriptor.Should().BeSameAs(descriptor);
-        Error.PreconditionFailed().Should().BeSameAs(PreconditionFailedError.Instance);
-        Error.PreconditionFailed("Changed.").Code.Should().Be(CommonErrorCodes.PreconditionFailed);
-        Error.PreconditionFailed("Changed.", "app:stale").Code.Should().Be("app:stale");
-        Error.PreconditionFailed(descriptor).Descriptor.Should().BeSameAs(descriptor);
-        Error
-            .RateLimited(retryAfter, descriptor, limit: 3, windowSeconds: 60)
-            .Should()
-            .Be(new RateLimitedError(retryAfter, descriptor, limit: 3, windowSeconds: 60));
-        Error.Unavailable().Should().BeSameAs(UnavailableError.Instance);
-        Error.Unavailable(descriptor, retryAfter).Should().Be(new UnavailableError(descriptor, retryAfter));
-    }
-
-    [Fact]
-    public void should_write_a_not_found_key_with_the_invariant_culture()
-    {
-        using var _ = CultureHelper.Use("ar-EG");
-
-        Error.NotFound("Rate", 1234.5m).Key.Should().Be("1234.5");
-        Error.NotFound("Order", new MoneyAmount(1234.5m)).Key.Should().Be("1234.5");
-        Error.NotFound("Order", new Uri("urn:a")).Key.Should().Be("urn:a");
-    }
-
-    [Fact]
-    public void should_refuse_a_null_not_found_key()
-    {
-        var act = () => Error.NotFound("User", (UserId)null!);
-
-        act.Should().Throw<ArgumentNullException>().WithParameterName("key");
-    }
-
-    [Fact]
-    public void should_find_the_descriptor_inside_a_conflict_or_a_validation_error()
-    {
-        var first = new ErrorDescriptor("user:taken", "Taken.", ValidationSeverity.Warning, ("field", "email"));
-        var other = new ErrorDescriptor("user:required", "Required.");
-        var validation = Error.Validation(
-            new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
-            {
-                ["name"] = [other],
-                ["email"] = [other, first],
-            }
-        );
-        var conflict = Error.Conflict(other, first);
-
-        validation.FindDescriptor(first.Code).Should().BeSameAs(first);
-        conflict.FindDescriptor(first.Code).Should().BeSameAs(first);
-        validation.FindDescriptor("user:TAKEN").Should().BeNull();
-        validation.FindDescriptor(validation.Code).Should().BeNull();
-        conflict.FindDescriptor(conflict.Code).Should().BeNull();
-    }
-
-    [Fact]
-    public void should_keep_the_original_descriptor_on_single_errors()
-    {
-        var descriptor = new ErrorDescriptor("app:locked", "Locked.", ValidationSeverity.Warning, ("id", 17));
-        Error[] errors =
+        Action[] acts =
         [
-            Error.Forbidden(descriptor),
-            Error.Unauthenticated(descriptor),
-            Error.PreconditionFailed(descriptor),
-            Error.RateLimited(TimeSpan.FromSeconds(5), descriptor),
-            Error.Unavailable(descriptor),
+            () => Error.Validation(),
+            () => Error.Validation("quantity"),
+            () => Error.Validation(_Fields()),
+            () => Error.Validation(_Fields(("quantity", []))),
+            () => Error.Validation(_Fields(("quantity", [null!]))),
         ];
 
-        foreach (var error in errors)
-        {
-            error.FindDescriptor(descriptor.Code).Should().BeSameAs(descriptor);
-            error.FindDescriptor("app:missing").Should().BeNull();
-        }
+        acts.Should().AllSatisfy(act => act.Should().Throw<ArgumentException>());
     }
 
     [Fact]
-    public void should_describe_an_error_that_carries_no_descriptor_by_its_code_message_and_metadata()
+    public void should_refuse_fields_inside_a_field()
     {
-        Error[] errors =
-        [
-            Error.NotFound("User", 1),
-            Error.Unauthenticated(),
-            Error.PreconditionFailed(),
-            Error.RateLimited(TimeSpan.FromSeconds(5)),
-            Error.Unavailable(),
-            new AppError(),
-        ];
+        var act = () => Error.Validation("lines", Error.Validation(("quantity", "Too small.")));
 
-        foreach (var error in errors)
-        {
-            var match = error.FindDescriptor(error.Code);
+        act.Should().Throw<ArgumentException>().WithMessage("*reports fields itself*");
+    }
 
-            match.Should().NotBeNull();
-            match.Code.Should().Be(error.Code);
-            match.Description.Should().Be(error.Message);
-            match.Params.Should().BeEquivalentTo(error.Metadata);
-        }
+    [Fact]
+    public void should_snapshot_the_rules_of_each_field()
+    {
+        // given
+        var first = new ValidationError("app:first", "First");
+        ValidationError[] rules = [first];
+        var fields = _Fields(("email", rules));
+        var error = Error.Validation(fields);
+
+        // when
+        rules[0] = new ValidationError("app:changed", "Changed");
+        fields["email"] = [new ValidationError("app:replaced", "Replaced")];
+
+        // then
+        error.Errors["email"].Should().ContainSingle().Which.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public void should_compare_validation_errors_by_their_fields_and_rules()
+    {
+        var error = Error.Validation(("email", "Required."), ("name", "Too long."));
+
+        error.Should().Be(Error.Validation(("name", "Too long."), ("email", "Required.")));
+        error.GetHashCode().Should().Be(Error.Validation(("name", "Too long."), ("email", "Required.")).GetHashCode());
+        error.Should().NotBe(Error.Validation(("email", "Required.")));
+        error.Should().NotBe(Error.Validation(("email", "Other."), ("name", "Too long.")));
+        error.Should().NotBe(Error.Validation(("mail", "Required."), ("name", "Too long.")));
+        new ValidationError(_Code, _Message).Should().Be(new ValidationError(_Code, _Message));
+        new ValidationError(_Code, _Message).Should().NotBe(new ValidationError("app:other", _Message));
+    }
+
+    [Fact]
+    public void should_find_an_error_by_its_code()
+    {
+        // given
+        var taken = new ValidationError("user:taken", "Taken.", ("field", "email"));
+        var required = new ValidationError("user:required", "Required.");
+        var fields = Error.Validation(_Fields(("name", [required]), ("email", [required, taken])));
+        Error conflict = Error.Conflict(_Code, _Message);
+
+        // then
+        fields.Find("user:taken").Should().BeSameAs(taken);
+        fields.Find("user:TAKEN").Should().BeNull();
+        fields.Find(fields.Code).Should().BeNull();
+        taken.Find("user:taken").Should().BeSameAs(taken);
+        conflict.Find(_Code).Should().BeSameAs(conflict);
+        conflict.Find("app:missing").Should().BeNull();
+    }
+
+    [Fact]
+    public void should_keep_the_kind_when_a_parameter_is_added()
+    {
+        // when: the variables' declared types are the proof that the kind survives
+        ConflictError conflict = Error.Conflict(_Code, _Message).WithParam("OrderId", 10);
+        RateLimitedError limited = (Error.RateLimited(_Code, _Message, _Wait) with { Limit = 5 }).WithParam("a", 1);
+        AppError custom = new AppError(2).WithParam("extra", true);
+
+        // then
+        conflict.Params.Should().Equal(new Dictionary<string, object?>(StringComparer.Ordinal) { ["orderId"] = 10 });
+        limited.RetryAfter.Should().Be(_Wait);
+        limited.Limit.Should().Be(5);
+        custom.Count.Should().Be(2);
+        custom.Params!.Keys.Should().BeEquivalentTo("count", "extra");
+
+        // and a kind known only as Error keeps its runtime kind
+        Error unknown = conflict;
+        unknown.WithParam("more", 1).Should().BeOfType<ConflictError>();
+    }
+
+    [Fact]
+    public void should_not_change_the_error_a_parameter_is_added_to()
+    {
+        // given
+        var original = Error.Conflict("order:cancelled", "Order is cancelled.");
+
+        // when
+        var one = original.WithParam("orderId", 10);
+        var two = one.WithParams(
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["OrderId"] = 20, ["Reason"] = "timeout" }
+        );
+
+        // then
+        original.Params.Should().BeNull();
+        one.Params!["orderId"].Should().Be(10);
+        two.Params.Should().HaveCount(2);
+        two.Params!["orderId"].Should().Be(20);
+        two.Params!["reason"].Should().Be("timeout");
+        two.WithParams(new Dictionary<string, object?>(StringComparer.Ordinal)).Should().BeSameAs(two);
+    }
+
+    [Fact]
+    public void should_name_params_in_camel_case_from_every_entry_point()
+    {
+        // given
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal) { ["MinLength"] = 8 };
+
+        // when
+        var fromTuples = new ConflictError(_Code, _Message, ("MinLength", 8), ("MINLENGTH", 9));
+        var fromInit = Error.Conflict(_Code, _Message) with { Params = values };
+        var fromWith = Error.Conflict(_Code, _Message).WithParams(values);
+
+        // then
+        fromTuples.Params.Should().ContainSingle();
+        fromInit.Params.Should().ContainKey("minLength").WhoseValue.Should().Be(8);
+        fromWith.Params!["MINLENGTH"].Should().Be(8, "lookups ignore case");
+        (fromInit with { Params = null }).Params.Should().BeNull();
+        (fromInit with { Params = new Dictionary<string, object?>(StringComparer.Ordinal) }).Params.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_give_no_caller_a_way_to_change_shared_params()
+    {
+        // given
+        var source = new Dictionary<string, object?>(StringComparer.Ordinal) { ["id"] = 1 };
+        var error = Error.Conflict(_Code, _Message) with { Params = source };
+
+        // when
+        source["id"] = 2;
+        var write = () => ((IDictionary<string, object?>)error.Params!)["id"] = 3;
+        var clear = () => ((IDictionary)error.Params!).Clear();
+
+        // then
+        write.Should().Throw<NotSupportedException>();
+        clear.Should().Throw<NotSupportedException>();
+        error.Params.Should().NotBeAssignableTo<Dictionary<string, object?>>();
+        error.Params!["id"].Should().Be(1);
+    }
+
+    [Fact]
+    public void should_convert_a_kind_to_a_result_with_and_without_a_value()
+    {
+        // given
+        var missing = Error.NotFound("order:not_found", "The order was not found.");
+
+        // when
+        Result plain = missing;
+        Result<int> valued = missing;
+
+        // then
+        plain.TryGetError(out var plainError).Should().BeTrue();
+        plainError.Should().BeSameAs(missing);
+        valued.TryGetError(out var valuedError).Should().BeTrue();
+        valuedError.Should().BeSameAs(missing);
+    }
+
+    [Fact]
+    public void should_throw_a_new_exception_each_time_one_shared_error_is_thrown()
+    {
+        // given
+        var shared = Error.Unauthenticated();
+        Action act = () => throw shared;
+
+        // when
+        var first = act.Should().Throw<UnauthenticatedException>().Which;
+        first.Data["request"] = "first";
+        var second = act.Should().Throw<UnauthenticatedException>().Which;
+
+        // then
+        second.Should().NotBeSameAs(first);
+        second.Data.Count.Should().Be(0);
+        second.Error.Should().BeSameAs(first.Error).And.BeSameAs(shared);
     }
 
     [Fact]
@@ -511,6 +336,7 @@ public sealed class ErrorTests
         static int status(Error error) =>
             error switch
             {
+                InvalidRequestError => 400,
                 NotFoundError => 404,
                 UnauthenticatedError => 401,
                 ForbiddenError => 403,
@@ -519,20 +345,19 @@ public sealed class ErrorTests
                 ValidationError => 422,
                 RateLimitedError => 429,
                 UnavailableError => 503,
-                CustomError => 400,
+                CustomError => 402,
             };
 
         status(Error.Conflict("Taken.")).Should().Be(409);
-        status(new AppError()).Should().Be(400);
+        status(new AppError(2)).Should().Be(402);
     }
 
-    private sealed record AppError : CustomError
+    private static Dictionary<string, IReadOnlyList<ValidationError>> _Fields(
+        params (string Field, IReadOnlyList<ValidationError> Rules)[] fields
+    )
     {
-        public override string Code => "app:custom";
-
-        public override string Message => "Custom failure.";
-
-        public override IReadOnlyDictionary<string, object?> Metadata =>
-            new Dictionary<string, object?>(StringComparer.Ordinal) { ["count"] = 2 };
+        return fields.ToDictionary(field => field.Field, field => field.Rules, StringComparer.Ordinal);
     }
+
+    private sealed record AppError(int Count) : CustomError("app:custom", "Custom failure.", ("count", Count));
 }

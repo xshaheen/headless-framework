@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Mediator.Benchmarks;
@@ -30,11 +30,11 @@ internal sealed class MediatorWorkload : IAsyncDisposable
     public static MediatorWorkload Create(int behaviors)
     {
         var services = new ServiceCollection();
-        services.AddMediator(options => options.ServiceLifetime = ServiceLifetime.Scoped);
+        services.AddModule<AppModule>();
 
         for (var i = 0; i < behaviors; i++)
         {
-            services.AddScoped(typeof(IPipelineBehavior<,>), typeof(PassThroughBehavior<,>));
+            services.AddScoped<IRequestBehavior, PassThroughBehavior>();
         }
 
         return new MediatorWorkload(services.BuildServiceProvider());
@@ -52,17 +52,7 @@ internal sealed class MediatorWorkload : IAsyncDisposable
 
     public ValueTask SendWithoutResponseAsync()
     {
-        var send = _sender.Send(_ArchiveOrder, CancellationToken.None);
-
-        // Not an async method: a state machine here would be measured as part of the send.
-        if (!send.IsCompletedSuccessfully)
-        {
-            return new ValueTask(send.AsTask());
-        }
-
-        _ = send.Result;
-
-        return ValueTask.CompletedTask;
+        return _sender.Send(_ArchiveOrder, CancellationToken.None);
     }
 
     public async ValueTask DisposeAsync()
@@ -98,21 +88,21 @@ internal sealed class CountOrdersHandler : IRequestHandler<CountOrders, Result<i
 
 internal sealed class ArchiveOrderHandler : IRequestHandler<ArchiveOrder>
 {
-    public ValueTask<Unit> Handle(ArchiveOrder request, CancellationToken cancellationToken)
+    public ValueTask Handle(ArchiveOrder request, CancellationToken cancellationToken)
     {
-        return Unit.ValueTask;
+        return ValueTask.CompletedTask;
     }
 }
 
-internal sealed class PassThroughBehavior<TMessage, TResponse> : IPipelineBehavior<TMessage, TResponse>
-    where TMessage : IMessage
+internal sealed class PassThroughBehavior : IRequestBehavior
 {
-    public ValueTask<TResponse> Handle(
-        TMessage message,
-        MessageHandlerDelegate<TMessage, TResponse> next,
+    public ValueTask<TResponse> Handle<TRequest, TResponse>(
+        TRequest request,
+        RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken
     )
+        where TRequest : IBaseRequest
     {
-        return next(message, cancellationToken);
+        return next.Invoke(request, cancellationToken);
     }
 }

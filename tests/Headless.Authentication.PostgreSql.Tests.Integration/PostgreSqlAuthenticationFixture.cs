@@ -25,6 +25,16 @@ public sealed class PostgreSqlAuthenticationFixture
         await CreateDatabaseAsync(DerivedDatabaseName("other"), CancellationToken.None);
     }
 
+    public async Task RunUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await factory.RunAsync(connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>
         _BeginUnitAsync(factory, ConnectionString, cancellationToken);
 

@@ -70,7 +70,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<RawJson>(scope.MessageName, MessageLanes.Queue)
+                .Message(SignalTopic.FromRuntimeName<RawJson>(scope.MessageName), MessageLanes.Queue)
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
@@ -120,7 +120,11 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         await _PublishNativeAsync(scope.Subject("t1", "r1"), """{"value":"foreign"}""");
         await host
             .Services.GetRequiredService<IQueue>()
-            .EnqueueAsync(new ExternalRun("headless", "t2", "r2"), AbortToken);
+            .EnqueueAsync(
+                SignalTopic.FromRuntimeName<ExternalRun>(scope.MessageName),
+                new ExternalRun("headless", "t2", "r2"),
+                AbortToken
+            );
 
         // then
         await host.Consumer.WaitForCountAsync(2, _Wait, AbortToken);
@@ -161,7 +165,11 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         // when
         await host
             .Services.GetRequiredService<IQueue>()
-            .EnqueueAsync(new ExternalRun("published", "t7", "r3"), AbortToken);
+            .EnqueueAsync(
+                SignalTopic.FromRuntimeName<ExternalRun>(scope.MessageName),
+                new ExternalRun("published", "t7", "r3"),
+                AbortToken
+            );
 
         // then
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
@@ -188,7 +196,12 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         var act = () =>
             host
                 .Services.GetRequiredService<IQueue>()
-                .EnqueueAsync<ExternalRun>(null, new QueueOptions { DeliveryMode = DeliveryMode.Durable }, AbortToken);
+                .EnqueueAsync<ExternalRun>(
+                    SignalTopic.FromRuntimeName<ExternalRun>(scope.MessageName),
+                    null,
+                    new QueueOptions { DeliveryMode = DeliveryMode.Durable },
+                    AbortToken
+                );
 
         // then
         await act.Should()
@@ -253,7 +266,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             if (useInlineSingleLane)
             {
                 messaging
-                    .Message<RawJson>(messageName, MessageLanes.Queue)
+                    .Message(SignalTopic.FromRuntimeName<RawJson>(messageName), MessageLanes.Queue)
                     .OnQueue(queue =>
                         queue
                             .RawPayload()
@@ -263,7 +276,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
             else
             {
                 messaging
-                    .Message<RawJson>(messageName, MessageLanes.Both)
+                    .Message(SignalTopic.FromRuntimeName<RawJson>(messageName), MessageLanes.Both)
                     .OnQueue(queue =>
                         queue
                             .RawPayload()
@@ -451,7 +464,10 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<RawJson>(messageName, restrictWorkerToQueue ? MessageLanes.Queue : MessageLanes.Both)
+                .Message(
+                    SignalTopic.FromRuntimeName<RawJson>(messageName),
+                    restrictWorkerToQueue ? MessageLanes.Queue : MessageLanes.Both
+                )
                 .OnQueue(queue =>
                     queue
                         .RawPayload()
@@ -460,7 +476,10 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
             if (addSiblingBusRoute)
             {
-                messaging.Message<SiblingBusEvent>($"{key}.events.audit", MessageLanes.Bus);
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<SiblingBusEvent>($"{key}.events.audit"),
+                    MessageLanes.Bus
+                );
             }
 
             messaging.AddModule<RawRunModule>();
@@ -526,7 +545,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             messaging
-                .Message<ExternalRun>(scope.MessageName, MessageLanes.Queue, "1")
+                .Message(SignalTopic.FromRuntimeName<ExternalRun>(scope.MessageName), MessageLanes.Queue, "1")
                 .OnQueue(queue =>
                     queue
                         .RawPayload()

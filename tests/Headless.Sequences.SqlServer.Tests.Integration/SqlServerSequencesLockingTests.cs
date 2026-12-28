@@ -34,12 +34,15 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
                         async () =>
                         {
                             await using var connection = await _OpenWithXactAbortAsync();
-                            await using var unit = await host.Factory.BeginAsync(
+                            long value = 0;
+                            await host.Factory.RunAsync(
                                 connection,
-                                cancellationToken: AbortToken
+                                async (unit, _) =>
+                                {
+                                    value = await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+                                },
+                                AbortToken
                             );
-                            var value = await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-                            await unit.CompleteAsync(AbortToken);
 
                             return value;
                         },
@@ -58,13 +61,19 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
         var name = $"xact-{Guid.NewGuid():N}";
         await using var host = await _CreateGapFreeHostAsync(name);
         await using var connection = await _OpenWithXactAbortAsync();
-        await using var unit = await host.Factory.BeginAsync(connection, AbortToken);
+        IUnitOfWork observed = null!;
+        await host.Factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                observed = unit;
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
+            },
+            AbortToken
+        );
 
-        (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(1);
-        (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(2);
-        await unit.CompleteAsync(AbortToken);
-
-        unit.State.Should().Be(UnitOfWorkState.Completed);
+        observed.State.Should().Be(UnitOfWorkState.Completed);
         (await fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(2);
     }
 
@@ -80,22 +89,29 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
 
         using (host.CurrentTenant.Change(tenant))
         {
-            await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
-            (await unit.Unit.Sequences.NextAsync(gapFreeName, cancellationToken: AbortToken)).Should().Be(1);
+            Task<long> pending = null!;
+            await fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    (await unit.Sequences.NextAsync(gapFreeName, cancellationToken: AbortToken)).Should().Be(1);
 
-            var pending = Task.Run(
-                async () => await host.Generator.NextAsync(fastName, cancellationToken: AbortToken),
+                    pending = Task.Run(
+                        async () => await host.Generator.NextAsync(fastName, cancellationToken: AbortToken),
+                        AbortToken
+                    );
+                    var first = await Task.WhenAny(
+                        pending,
+                        // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                        Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                    );
+
+                    first
+                        .Should()
+                        .NotBeSameAs(pending, "first use of a key in a range-locked gap waits for the lock holder");
+                },
                 AbortToken
             );
-            var first = await Task.WhenAny(
-                pending,
-                // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-                Task.Delay(SequencesFixtureExtensions.BlockedObservationWindow, AbortToken)
-            );
-
-            first.Should().NotBeSameAs(pending, "first use of a key in a range-locked gap waits for the lock holder");
-
-            await unit.CommitAsync(AbortToken);
 
             (await pending.WaitAsync(SequencesFixtureExtensions.ReleaseTimeout, AbortToken)).Should().Be(1);
         }

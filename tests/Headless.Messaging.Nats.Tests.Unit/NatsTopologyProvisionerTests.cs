@@ -440,23 +440,23 @@ public sealed class NatsTopologyProvisionerTests : TestBase
             if (useInlineSingleLanes)
             {
                 messaging
-                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Queue)
+                    .Message(QueueOnlyWorker.Topic, MessageLanes.Queue)
                     .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
 
-                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Bus);
+                messaging.Message(BusOnlyPublisherEvent.Topic, MessageLanes.Bus);
             }
             else
             {
                 messaging
-                    .Message<QueueOnlyWorker>("acme.worker", MessageLanes.Both)
+                    .Message(QueueOnlyWorker.Topic, MessageLanes.Both)
                     .OnQueue(queue => queue.RawPayload().UseNats(nats => nats.ExternalSubject("acme.*.runs.*.result")));
                 messaging.RestrictTo<QueueOnlyWorker>(MessageLane.Queue);
 
-                messaging.Message<BusOnlyPublisherEvent>("events.announced", MessageLanes.Both);
+                messaging.Message(BusOnlyPublisherEvent.Topic, MessageLanes.Both);
                 messaging.RestrictTo<BusOnlyPublisherEvent>(MessageLane.Bus);
             }
 
-            messaging.Message<UnrestrictedOrder>("orders.placed", MessageLanes.Both);
+            messaging.Message(UnrestrictedOrder.Topic, MessageLanes.Both);
         });
 
         using var provider = services.BuildServiceProvider();
@@ -486,11 +486,20 @@ public sealed class NatsTopologyProvisionerTests : TestBase
             .And.Contain("headless.queue.orders.>");
     }
 
-    private sealed record QueueOnlyWorker(string Id);
+    private sealed record QueueOnlyWorker(string Id)
+    {
+        public static readonly SignalTopic<QueueOnlyWorker> Topic = new("acme.worker");
+    }
 
-    private sealed record BusOnlyPublisherEvent(string Id);
+    private sealed record BusOnlyPublisherEvent(string Id)
+    {
+        public static readonly SignalTopic<BusOnlyPublisherEvent> Topic = new("events.announced");
+    }
 
-    private sealed record UnrestrictedOrder(string Id);
+    private sealed record UnrestrictedOrder(string Id)
+    {
+        public static readonly SignalTopic<UnrestrictedOrder> Topic = new("orders.placed");
+    }
 
     private List<string> _WriteCalls() =>
         [.. _broker.Context.ReceivedCalls().Select(c => c.GetMethodInfo().Name).Where(_Writes.Contains)];

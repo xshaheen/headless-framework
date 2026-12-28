@@ -29,7 +29,7 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 services.RemoveAll<IDomainEventHandler<OrderShipping>>();
                 services.AddSingleton(evidence);
-                services.AddScoped<IDomainEventHandler<OrderShipping>, ScheduleLocalDeadline>();
+                services.AddDomainEventHandler<OrderShipping, ScheduleLocalDeadline>();
                 _AddFaultingDispatcher(services, fault);
             },
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>(),
@@ -90,8 +90,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         public int Writes { get; set; }
     }
 
+#pragma warning disable HA015 // Registered by hand: the module would add it to the hosts of the other tests.
     private sealed class ScheduleLocalDeadline(BridgeTestDbContext db, CoordinatedRetryEvidence evidence)
         : IDomainEventHandler<OrderShipping>
+#pragma warning restore HA015
     {
         public async ValueTask HandleAsync(
             EventContext<OrderShipping> context,

@@ -41,16 +41,18 @@ internal sealed class FeatureManager(
     private readonly ILogger _logger = logger ?? NullLogger<FeatureManager>.Instance;
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
-    public async Task<FeatureValue> GetAsync(
-        string name,
+    /// <exception cref="ArgumentNullException"><paramref name="feature"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature is not defined.</exception>
+    public async Task<FeatureValue> GetValueAsync(
+        Feature feature,
         string? providerName = null,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(feature);
+
         if (!fallback)
         {
             Argument.IsNotNull(providerName);
@@ -61,26 +63,26 @@ internal sealed class FeatureManager(
                 .ConfigureAwait(false)
         )
         {
-            return await _CoreGetOrDefaultAsync(name, providerName, providerKey, fallback, cancellationToken)
+            return await _CoreGetOrDefaultAsync(feature.Name, providerName, providerKey, fallback, cancellationToken)
                 .ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc/>
     public async Task<Dictionary<string, FeatureValue>> GetAllAsync(
-        IReadOnlyCollection<string> featureNames,
+        IReadOnlyCollection<Feature> features,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(featureNames);
+        Argument.IsNotNull(features);
 
-        if (featureNames.Count == 0)
+        if (features.Count == 0)
         {
             return [with(StringComparer.Ordinal)];
         }
 
         // Matching against an ordinal set keeps the definition filter linear and folds duplicate names.
-        var requestedNames = featureNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(features).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var result = new Dictionary<string, FeatureValue>(requestedNames.Count, StringComparer.Ordinal);
 
         // One definition read for the whole set instead of a FindAsync per name.
@@ -170,24 +172,24 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="features"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     public async Task<IReadOnlyList<FeatureValue>> GetAllAsync(
-        IReadOnlyCollection<string> featureNames,
+        IReadOnlyCollection<Feature> features,
         string providerName,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(featureNames);
+        Argument.IsNotNull(features);
         Argument.IsNotNull(providerName);
 
-        if (featureNames.Count == 0)
+        if (features.Count == 0)
         {
             return [];
         }
 
-        var requestedNames = featureNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(features).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var allDefinitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
         var definitions = allDefinitions.Where(d => requestedNames.Contains(d.Name)).ToList();
 
@@ -322,27 +324,9 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
-    public Task SetAsync(
-        string name,
-        string? value,
-        string providerName,
-        string? providerKey,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(name);
-
-        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = value };
-
-        return SetAsync(values, providerName, providerKey, cancellationToken);
-    }
-
-    /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
-    public Task SetAsync(
+    public Task SetAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -361,28 +345,28 @@ internal sealed class FeatureManager(
 
     /// <inheritdoc/>
     public async Task<VersionedFeatureValues> GetVersionedAsync(
-        IReadOnlyCollection<string> names,
+        IReadOnlyCollection<Feature> features,
         string providerName,
         string? providerKey = null,
         bool fallback = false,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNullOrEmpty(features);
         Argument.IsNotNull(providerName);
 
-        var features = new List<FeatureDefinition>(names.Count);
+        var definitions = new List<FeatureDefinition>(features.Count);
 
         // Ordinal, like the version: a duplicate in any other comparison is a different feature.
-        foreach (var name in names.Distinct(StringComparer.Ordinal))
+        foreach (var name in Argument.HasNoNulls(features).Select(x => x.Name).Distinct(StringComparer.Ordinal))
         {
-            features.Add(await _FindWritableAsync(name, providerName, cancellationToken).ConfigureAwait(false));
+            definitions.Add(await _FindWritableAsync(name, providerName, cancellationToken).ConfigureAwait(false));
         }
 
         var providers = _ProvidersFrom(providerName);
         var provider = _VersionedProvider(providerName, _WriteProviders(providerName, providers));
         var stored = await provider
-            .GetAllVersionedAsync(features, providerKey, cancellationToken)
+            .GetAllVersionedAsync(definitions, providerKey, cancellationToken)
             .ConfigureAwait(false);
         var storedByName = new Dictionary<string, string?>(stored.Values.Count, StringComparer.Ordinal);
 
@@ -391,10 +375,10 @@ internal sealed class FeatureManager(
             storedByName[storedValue.Name] = storedValue.Value;
         }
 
-        var resolved = new Dictionary<string, FeatureValue>(features.Count, StringComparer.Ordinal);
+        var resolved = new Dictionary<string, FeatureValue>(definitions.Count, StringComparer.Ordinal);
         var inheriting = new List<FeatureDefinition>();
 
-        foreach (var feature in features)
+        foreach (var feature in definitions)
         {
             if (storedByName.GetValueOrDefault(feature.Name) is { } storedValue)
             {
@@ -436,7 +420,7 @@ internal sealed class FeatureManager(
             }
         }
 
-        var values = features.ConvertAll(feature =>
+        var values = definitions.ConvertAll(feature =>
             resolved.TryGetValue(feature.Name, out var value) ? value : new FeatureValue(feature.Name, Value: null)
         );
 
@@ -444,18 +428,18 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    public Task<string> SetVersionedAsync(
+    public Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(values);
-        Argument.IsNotNullOrWhiteSpace(version);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
 
-        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, version, cancellationToken);
+        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, expectedVersion, cancellationToken);
     }
 
     /// <summary>Returns the definition of <paramref name="name"/> when it may be written through the provider.</summary>
@@ -468,13 +452,13 @@ internal sealed class FeatureManager(
         Argument.IsNotNull(name);
 
         var feature = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw errorsDescriptor.FeatureIsNotDefined(name);
 
         // A feature that names its providers (for example only "Edition") must not take a value from another one: a
         // tenant value would otherwise override what the plan grants.
         if (!_AllowsProvider(feature, providerName))
         {
-            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(name, providerName));
+            throw errorsDescriptor.ProviderNotAllowed(name, providerName);
         }
 
         return feature;
@@ -487,7 +471,7 @@ internal sealed class FeatureManager(
             .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
+        return providers.Count == 0 ? throw errorsDescriptor.ProviderNotFound(providerName) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -502,8 +486,7 @@ internal sealed class FeatureManager(
             // Rejected before anything is written: a read-only provider found half-way through the write loop would
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
-                provider as IFeatureValueProvider
-                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
+                provider as IFeatureValueProvider ?? throw errorsDescriptor.ProviderIsReadonly(providerName)
             );
         }
 
@@ -642,7 +625,7 @@ internal sealed class FeatureManager(
                 catch (DBConcurrencyException exception)
                 {
                     throw new VersionMismatchException(
-                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        errorsDescriptor.VersionMismatch(providerName),
                         innerException: exception
                     );
                 }
@@ -701,7 +684,7 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -858,7 +841,8 @@ internal sealed class FeatureManager(
         try
         {
             // The change is committed, so a caller that stops waiting must not keep peers serving the old value.
-            await bus.PublishAsync(message, _ChangedPublishOptions, CancellationToken.None).ConfigureAwait(false);
+            await bus.PublishAsync(FeatureTopics.Changed, message, _ChangedPublishOptions, CancellationToken.None)
+                .ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // The commit is durable; a lost announcement is logged, and peers refresh on expiry.
         catch (Exception ex)
@@ -884,7 +868,7 @@ internal sealed class FeatureManager(
         }
 
         var definition = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw errorsDescriptor.FeatureIsNotDefined(name);
 
         return await _CoreGetOrDefaultAsync(definition, providerName, providerKey, fallback, cancellationToken)
             .ConfigureAwait(false);
@@ -900,23 +884,11 @@ internal sealed class FeatureManager(
     )
     {
         var name = definition.Name;
-        IEnumerable<IFeatureValueReadProvider> providers = valueProviderManager.ValueProviders;
-
-        if (providerName is not null)
-        {
-            providers = providers.SkipWhile(c => !string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        if (!fallback)
-        {
-            providers = providers.TakeWhile(c => string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        var chain = providers.Where(provider => _AllowsProvider(definition, provider.Name)).ToArray();
+        var chain = _GetChain(definition, valueProviderManager.ValueProviders, providerName, fallback);
         var cached = await _ReadCachedChainAsync(chain, [definition], providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             var provider = chain[i];
             var pk = string.Equals(provider.Name, providerName, StringComparison.Ordinal) ? providerKey : null;
@@ -937,6 +909,58 @@ internal sealed class FeatureManager(
     }
 
     /// <summary>
+    /// The providers a read of <paramref name="definition"/> asks, in order: from the one the caller names, or from the
+    /// first, leaving out those the definition does not accept.
+    /// </summary>
+    /// <remarks>
+    /// Returns <paramref name="providers"/> itself when the read uses all of them, which is the usual read and so the one
+    /// that must not copy. The result is not kept per definition, because a definition's rules can change in place.
+    /// </remarks>
+    private static IReadOnlyList<IFeatureValueReadProvider> _GetChain(
+        FeatureDefinition definition,
+        IReadOnlyList<IFeatureValueReadProvider> providers,
+        string? providerName,
+        bool fallback
+    )
+    {
+        var start = 0;
+
+        if (providerName is not null)
+        {
+            while (
+                start < providers.Count && !string.Equals(providers[start].Name, providerName, StringComparison.Ordinal)
+            )
+            {
+                start++;
+            }
+        }
+
+        if (start == 0 && fallback && definition.Providers.Count == 0)
+        {
+            return providers;
+        }
+
+        var chain = new List<IFeatureValueReadProvider>(providers.Count - start);
+
+        for (var i = start; i < providers.Count; i++)
+        {
+            var name = providers[i].Name;
+
+            if (!fallback && !string.Equals(name, providerName, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (_AllowsProvider(definition, name))
+            {
+                chain.Add(providers[i]);
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>
     /// Reads the cached entries of every built-in store provider in <paramref name="chain"/> for
     /// <paramref name="features"/> in one cache call, indexed like the chain and keyed by feature name;
     /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
@@ -949,7 +973,7 @@ internal sealed class FeatureManager(
     /// order and results and calls a provider only for a miss.
     /// </remarks>
     private static async Task<PrefetchedProvider?[]?> _ReadCachedChainAsync(
-        IFeatureValueReadProvider[] chain,
+        IReadOnlyList<IFeatureValueReadProvider> chain,
         List<FeatureDefinition> features,
         string? providerName,
         string? providerKey,
@@ -966,7 +990,7 @@ internal sealed class FeatureManager(
         bool[]? prefetched = null;
         var count = 0;
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (
                 chain[i] is not (TenantFeatureValueProvider or EditionFeatureValueProvider)
@@ -1007,8 +1031,8 @@ internal sealed class FeatureManager(
             }
 
             sharedStore = store;
-            providerKeys ??= new string?[chain.Length];
-            prefetched ??= new bool[chain.Length];
+            providerKeys ??= new string?[chain.Count];
+            prefetched ??= new bool[chain.Count];
             providerKeys[i] = resolvedKey;
             prefetched[i] = true;
             count++;
@@ -1020,10 +1044,10 @@ internal sealed class FeatureManager(
         }
 
         // Flat, indexed (provider index * feature count + feature index).
-        var cacheKeys = new string[chain.Length * features.Count];
+        var cacheKeys = new string[chain.Count * features.Count];
         var allKeys = new List<string>(count * features.Count);
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (!prefetched[i])
             {
@@ -1043,9 +1067,9 @@ internal sealed class FeatureManager(
         }
 
         var entries = await sharedStore.GetCachedAsync(allKeys, cancellationToken).ConfigureAwait(false);
-        var result = new PrefetchedProvider?[chain.Length];
+        var result = new PrefetchedProvider?[chain.Count];
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (!prefetched[i])
             {

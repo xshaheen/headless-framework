@@ -1,36 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Context;
+using Headless.Hosting;
 using Headless.Mediator;
 using Headless.Mediator.Behaviors;
-using Mediator;
+using Headless.Mediator.Internal;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
 
 namespace Tests;
 
-public sealed class MediatorSetupTests
+public sealed class MediatorSetupTests : TestBase
 {
-    [Fact]
-    public void should_register_validation_request_pre_processor_idempotently()
-    {
-        // given
-        var services = new ServiceCollection();
-
-        // when
-        services.AddMediatorValidationRequestBehavior();
-        services.AddMediatorValidationRequestBehavior();
-
-        // then
-        services
-            .Where(_IsValidationRequestPreProcessorDescriptor)
-            .Should()
-            .ContainSingle()
-            .Subject.Lifetime.Should()
-            .Be(ServiceLifetime.Scoped);
-    }
-
     [Fact]
     public void should_register_mediator_logging_behaviors_idempotently()
     {
@@ -41,25 +23,17 @@ public sealed class MediatorSetupTests
         services.AddMediatorLoggingBehaviors();
         services.AddMediatorLoggingBehaviors();
 
-        // then
-        services
-            .Where(_IsRequestLoggingBehaviorDescriptor)
+        // then the outermost is the first one registered
+        var behaviors = services.Where(descriptor => descriptor.ServiceType == typeof(IRequestBehavior)).ToList();
+        behaviors
+            .Select(descriptor => descriptor.ImplementationType)
             .Should()
-            .ContainSingle()
-            .Subject.Lifetime.Should()
-            .Be(ServiceLifetime.Scoped);
-        services
-            .Where(_IsResponseLoggingBehaviorDescriptor)
-            .Should()
-            .ContainSingle()
-            .Subject.Lifetime.Should()
-            .Be(ServiceLifetime.Scoped);
-        services
-            .Where(_IsCriticalRequestLoggingBehaviorDescriptor)
-            .Should()
-            .ContainSingle()
-            .Subject.Lifetime.Should()
-            .Be(ServiceLifetime.Scoped);
+            .Equal(
+                typeof(RequestLoggingBehavior),
+                typeof(ResponseLoggingBehavior),
+                typeof(CriticalRequestLoggingBehavior)
+            );
+        behaviors.Should().OnlyContain(descriptor => descriptor.Lifetime == ServiceLifetime.Singleton);
     }
 
     [Theory]
@@ -79,7 +53,7 @@ public sealed class MediatorSetupTests
 
         // when: several registrations share one setting
         services.AddMediatorLoggingBehaviors();
-        services.AddMediatorValidationRequestBehavior();
+        services.AddRequestHandler<Rename, RenameHandler>();
 
         // then
         services.Where(d => d.ServiceType == typeof(MediatorPayloadLogging)).Should().ContainSingle();
@@ -94,82 +68,163 @@ public sealed class MediatorSetupTests
         IServiceCollection? services = null;
 
         // when
-        var validationAction = () => services!.AddMediatorValidationRequestBehavior();
+        var handlerAction = () => services!.AddRequestHandler<Rename, RenameHandler>();
+        var responseHandlerAction = () => services!.AddRequestHandler<Find, string, FindHandler>();
         var loggingAction = () => services!.AddMediatorLoggingBehaviors();
 
         // then
-        validationAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName(nameof(services));
+        handlerAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName(nameof(services));
+        responseHandlerAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName(nameof(services));
         loggingAction.Should().ThrowExactly<ArgumentNullException>().WithParameterName(nameof(services));
     }
 
     [Fact]
-    public void should_resolve_validation_request_pre_processor_from_service_provider()
+    public void should_resolve_mediator_logging_behaviors_when_the_host_registers_no_current_user()
     {
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-
-        // when
-        services.AddMediatorValidationRequestBehavior();
-
-        using var serviceProvider = services.BuildServiceProvider();
-        var behaviors = serviceProvider.GetServices<IPipelineBehavior<TestRequest, TestResponse>>();
-
-        // then
-        behaviors
-            .Should()
-            .ContainSingle()
-            .Which.Should()
-            .BeOfType<ValidationRequestPreProcessor<TestRequest, TestResponse>>();
-    }
-
-    [Fact]
-    public void should_resolve_mediator_logging_behaviors_from_service_provider()
-    {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<ICurrentUser, NullCurrentUser>();
 
         // when
         services.AddMediatorLoggingBehaviors();
 
-        using var serviceProvider = services.BuildServiceProvider();
-        var behaviors = serviceProvider.GetServices<IPipelineBehavior<TestRequest, TestResponse>>().ToList();
+        // then
+        using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+        provider.GetServices<IRequestBehavior>().Should().HaveCount(3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_name_the_request_when_the_host_has_no_handler_at_all(bool onlySlowRequests)
+    {
+        // given a host that forgot the module of its handlers
+        var services = new ServiceCollection();
+        services.AddLogging();
+        _ = onlySlowRequests
+            ? services.AddMediatorSlowRequestsLoggingBehaviors()
+            : services.AddMediatorRequestResponseLoggingBehaviors();
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sender = scope.ServiceProvider.GetRequiredService<ISender>();
+
+        // when
+        var send = async () => await sender.Send(new Rename(), AbortToken);
 
         // then
-        behaviors.Should().ContainSingle(behavior => behavior is RequestLoggingBehavior<TestRequest, TestResponse>);
-        behaviors.Should().ContainSingle(behavior => behavior is ResponseLoggingBehavior<TestRequest, TestResponse>);
-        behaviors
+        await send.Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage($"*'{typeof(Rename)}'*AddModule<AppModule>()*");
+    }
+
+    [Fact]
+    public void should_register_a_handler_and_the_sender_as_scoped_once()
+    {
+        // given
+        var services = new ServiceCollection();
+
+        // when a module is added twice
+        services.AddRequestHandler<Rename, RenameHandler>();
+        services.AddRequestHandler<Rename, RenameHandler>();
+        services.AddRequestHandler<Find, string, FindHandler>();
+
+        // then
+        services
+            .Where(d => d.ServiceType == typeof(IRequestHandler<Rename>))
             .Should()
-            .ContainSingle(behavior => behavior is CriticalRequestLoggingBehavior<TestRequest, TestResponse>);
+            .ContainSingle()
+            .Which.Lifetime.Should()
+            .Be(ServiceLifetime.Scoped);
+        services
+            .Where(d => d.ServiceType == typeof(ISender))
+            .Should()
+            .ContainSingle()
+            .Which.Lifetime.Should()
+            .Be(ServiceLifetime.Scoped);
+        services.Where(d => d.ServiceType == typeof(RequestRoute)).Should().HaveCount(2);
     }
 
-    private static bool _IsValidationRequestPreProcessorDescriptor(ServiceDescriptor descriptor)
+    [Fact]
+    public void should_refuse_a_second_handler_of_one_request_and_name_both()
     {
-        return descriptor.ServiceType == typeof(IPipelineBehavior<,>)
-            && descriptor.ImplementationType == typeof(ValidationRequestPreProcessor<,>);
+        // given the handler of one module
+        var services = new ServiceCollection();
+        services.AddRequestHandler<Rename, RenameHandler>();
+        services.AddRequestHandler<Find, string, FindHandler>();
+
+        // when another module has one too
+        var second = () => services.AddRequestHandler<Rename, OtherRenameHandler>();
+        var secondWithResponse = () => services.AddRequestHandler<Find, string, OtherFindHandler>();
+
+        // then
+        second
+            .Should()
+            .ThrowExactly<InvalidOperationException>()
+            .WithMessage($"*'{typeof(Rename)}'*'{typeof(RenameHandler)}'*'{typeof(OtherRenameHandler)}'*");
+        secondWithResponse
+            .Should()
+            .ThrowExactly<InvalidOperationException>()
+            .WithMessage($"*'{typeof(FindHandler)}'*'{typeof(OtherFindHandler)}'*");
     }
 
-    private static bool _IsRequestLoggingBehaviorDescriptor(ServiceDescriptor descriptor)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_send_to_the_handler_a_test_registers_in_place_of_the_real_one(bool before)
     {
-        return descriptor.ServiceType == typeof(IPipelineBehavior<,>)
-            && descriptor.ImplementationType == typeof(RequestLoggingBehavior<,>);
+        // given
+        var services = new ServiceCollection();
+
+        if (before)
+        {
+            services.AddScoped<IRequestHandler<Find, string>, OtherFindHandler>();
+        }
+
+        services.AddRequestHandler<Find, string, FindHandler>();
+
+        if (!before)
+        {
+            services.AddScoped<IRequestHandler<Find, string>, OtherFindHandler>();
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        var response = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new Find(), AbortToken);
+
+        // then
+        response.Should().Be("other");
     }
 
-    private static bool _IsResponseLoggingBehaviorDescriptor(ServiceDescriptor descriptor)
+    private sealed record Rename : IRequest;
+
+    private sealed record Find : IRequest<string>;
+
+    // Private and registered by hand: the module generated for this project must not find them.
+#pragma warning disable HA005 // These classes are for the tests of hand registration only.
+    private sealed class RenameHandler : IRequestHandler<Rename>
     {
-        return descriptor.ServiceType == typeof(IPipelineBehavior<,>)
-            && descriptor.ImplementationType == typeof(ResponseLoggingBehavior<,>);
+        public ValueTask Handle(Rename request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 
-    private static bool _IsCriticalRequestLoggingBehaviorDescriptor(ServiceDescriptor descriptor)
+    private sealed class OtherRenameHandler : IRequestHandler<Rename>
     {
-        return descriptor.ServiceType == typeof(IPipelineBehavior<,>)
-            && descriptor.ImplementationType == typeof(CriticalRequestLoggingBehavior<,>);
+        public ValueTask Handle(Rename request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
     }
 
-    private sealed record TestRequest : IRequest<TestResponse>;
+    private sealed class FindHandler : IRequestHandler<Find, string>
+    {
+        public ValueTask<string> Handle(Find request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult("real");
+    }
 
-    private sealed record TestResponse;
+    private sealed class OtherFindHandler : IRequestHandler<Find, string>
+    {
+        public ValueTask<string> Handle(Find request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult("other");
+    }
+#pragma warning restore HA005
 }

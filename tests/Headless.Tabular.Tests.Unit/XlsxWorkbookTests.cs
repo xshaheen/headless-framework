@@ -603,8 +603,8 @@ public sealed class XlsxWorkbookTests : TestBase
             var arEg = TabularErrors.TabularInvalidEncoding();
 
             en.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
-            ar.Description.Should().NotBe(en.Description);
-            arEg.Description.Should().NotBe(ar.Description);
+            ar.Message.Should().NotBe(en.Message);
+            arEg.Message.Should().NotBe(ar.Message);
         }
         finally
         {

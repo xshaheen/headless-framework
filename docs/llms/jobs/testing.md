@@ -211,24 +211,27 @@ public static class ProcessOrderJobTest
 Call `options.DisableBackgroundServices()` so the host registers the scheduler facade and managers but never claims or runs a job. Assert on the stored rows instead.
 
 ```csharp
+using Headless.Hosting;
+
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<MyApp.JobsModule>();
     options.DisableBackgroundServices();
     options.DisableStartupInitialization(); // also skip store access at startup
 });
 ```
 
-- **`DisableStartupInitialization()`** skips the startup catalog checks, the cron fingerprint drain, and, on the durable store, node registration before start. It requires `DisableBackgroundServices()`. `AddHeadlessJobs` throws otherwise. A startup validator still builds the job catalog and validates scheduling policies, so a missing module, a bad `Tune`, or a job with no failure policy still fails the host.
+- **`DisableStartupInitialization()`** skips the startup catalog checks, the cron fingerprint drain, and, on the durable store, node registration before start. It requires `DisableBackgroundServices()`. `AddHeadlessJobs` throws otherwise. A startup validator still builds the job catalog and validates scheduling policies, so a bad `Tune` or a job with no failure policy still fails the host.
 - **Durable store.** A durable-store test host also disables the membership heartbeat, so the node neither registers nor beats. Do not remove hosted services from the collection instead.
 
   ```csharp
+  using Headless.Hosting;
   using Microsoft.EntityFrameworkCore;
 
   builder.Services.AddDbContext<AppDbContext>(db => db.UseNpgsql(connectionString));
+  builder.Services.AddModule<MyApp.AppModule>();
   builder.Services.AddHeadlessJobs(options =>
   {
-      options.AddModule<MyApp.JobsModule>();
       options.UsePostgreSql<AppDbContext>(coordination => coordination.DisableMembershipHeartbeat());
       options.DisableBackgroundServices();
       options.DisableStartupInitialization();

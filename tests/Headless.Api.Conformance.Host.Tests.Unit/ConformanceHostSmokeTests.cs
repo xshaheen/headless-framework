@@ -403,7 +403,6 @@ public sealed class ConformanceHostSmokeTests : TestBase
     {
         var body = await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken);
 
-        // A problem names one failure in error.code, or several in errors[].code.
-        return (string?)body?["error"]?["code"] ?? (string?)body?["errors"]?.AsArray().FirstOrDefault()?["code"];
+        return (string?)body?["error"]?["code"];
     }
 }

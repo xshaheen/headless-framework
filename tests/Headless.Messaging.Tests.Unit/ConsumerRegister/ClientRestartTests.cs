@@ -416,8 +416,8 @@ public sealed class ClientRestartTests : TestBase
         services.AddSingleton<IConsumerClientFactory>(factory);
         services.ConfigureMessaging(static m =>
         {
-            m.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Queue);
-            m.Message<PipelineRefund>(PipelineRefund.Name, MessageLanes.Both);
+            m.Message(PipelineOrder.Topic, MessageLanes.Queue);
+            m.Message(PipelineRefund.Topic, MessageLanes.Both);
         });
 
         await using var provider = services.BuildServiceProvider();
@@ -463,7 +463,7 @@ public sealed class ClientRestartTests : TestBase
             setup.UseProcessLocalInMemoryStorage();
         });
         services.AddSingleton<IConsumerClientFactory>(new ControlledClientFactory(broker));
-        services.ConfigureMessaging(static m => m.Message<PipelineRefund>(PipelineRefund.Name, MessageLanes.Both));
+        services.ConfigureMessaging(static m => m.Message(PipelineRefund.Topic, MessageLanes.Both));
 
         await using var provider = services.BuildServiceProvider();
         var register = provider.GetRequiredService<IConsumerRegister>();
@@ -543,17 +543,13 @@ public sealed class ClientRestartTests : TestBase
     {
         return host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineRefund>(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_AuditMessage),
                 (context, _, _) =>
                 {
                     received.TrySetResult(context.Message.Id);
                     return ValueTask.CompletedTask;
                 },
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = _AuditMessage,
-                    Identity = _AuditMessage,
-                    HandlerId = _AuditMessage,
-                },
+                new RuntimeSubscriptionOptions { Identity = _AuditMessage, HandlerId = _AuditMessage },
                 AbortToken
             )
             .AsTask();
@@ -564,7 +560,11 @@ public sealed class ClientRestartTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IBus>()
-            .PublishAsync(new PipelineRefund(id), new PublishOptions { MessageName = _AuditMessage }, AbortToken);
+            .PublishAsync(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_AuditMessage),
+                new PipelineRefund(id),
+                AbortToken
+            );
     }
 
     private static void _OpenOnFirstFailure(MessagingSetupBuilder setup)

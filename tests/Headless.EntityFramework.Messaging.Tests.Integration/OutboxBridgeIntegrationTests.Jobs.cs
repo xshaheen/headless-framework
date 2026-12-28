@@ -36,6 +36,8 @@ public sealed partial class OutboxBridgeIntegrationTests
         await scope
             .ServiceProvider.GetRequiredService<IBus>()
             .PublishAsync(
+                // The test needs a stored message outside any unit, which IBus sends only under a signal topic.
+                SignalTopic.FromRuntimeName<OrderShipped>(OrderShipped.Topic.Name),
                 new OrderShipped(marker),
                 new PublishOptions
                 {

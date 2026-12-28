@@ -36,6 +36,16 @@ public class InMemoryLeasesFixture : ILeasesFixture, IDisposable
         throw _NoDatabase();
     }
 
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NoDatabase();
+    }
+
     public ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

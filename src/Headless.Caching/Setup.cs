@@ -113,6 +113,8 @@ public static class SetupCachingCore
             action(services);
         }
 
+        setup.Backplane?.Invoke(services);
+
         foreach (var action in setup.CrossCuttingExtensions)
         {
             action(services);

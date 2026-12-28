@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -124,6 +125,97 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
 
         // then
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
+        (await ReadPublishedAsync(billing.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    [Guarantee("MSG-PUB-01")]
+    public async Task should_leave_and_deliver_one_message_when_the_block_is_rehearsed()
+    {
+        // given a host that rehearses, as an application does in Test, and a message that names the pass it came from
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(
+            orders,
+            billing,
+            // The consumer runs on the primary storage's inbox, so it would be rehearsed too and count each delivery twice.
+            setup => setup.Tune("tests.additional-outbox.consumer", consumer => consumer.Rehearse(false)),
+            rehearses: true
+        );
+        await _StartAsync(host);
+        var marker = $"rehearsed-{Guid.NewGuid():N}";
+        var passes = 0;
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BillingOutboxDbContext>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        // when
+        await factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                passes++;
+                await unit.Outbox.PublishAsync(
+                    OutboxProbe.Topic,
+                    new OutboxProbe($"{marker}-pass-{passes}"),
+                    cancellationToken: ct
+                );
+            },
+            cancellationToken: AbortToken
+        );
+
+        // then only the pass that committed left a row, and the relay delivered that row once
+        passes.Should().Be(2);
+        var inbox = host.Services.GetRequiredService<ProbeInbox>();
+        await inbox.WaitAsync($"{marker}-pass-2", _DeliveryTimeout, AbortToken);
+        await _WaitForStatusAsync(billing.ConnectionString, marker, "Succeeded");
+        (await ReadPublishedAsync(billing.ConnectionString))
+            .Where(row => row.Contains(marker))
+            .Should()
+            .ContainSingle()
+            .Which.Contains($"{marker}-pass-2")
+            .Should()
+            .BeTrue();
+        (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        inbox.Count($"{marker}-pass-1").Should().Be(0);
+        inbox.Count($"{marker}-pass-2").Should().Be(1);
+        await host.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Guarantee("MSG-PUB-01")]
+    public async Task should_leave_no_row_in_any_database_when_a_block_returns_an_error(bool joined)
+    {
+        // given
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
+        await _StartAsync(host);
+        var marker = $"refused-{Guid.NewGuid():N}";
+        Error refused = new ConflictError("test:refused", "The block refused.");
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BillingOutboxDbContext>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        // when: the block that published returns the error, or the block it joined does
+        var result = await factory.RunAsync<Result>(
+            db,
+            async (unit, ct) =>
+            {
+                await unit.Outbox.PublishAsync(OutboxProbe.Topic, new OutboxProbe(marker), cancellationToken: ct);
+
+                return joined
+                    ? await factory.RunAsync<Result>(db, (_, _) => Task.FromResult<Result>(refused), ct)
+                    : refused;
+            },
+            AbortToken
+        );
+
+        // then
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeSameAs(refused);
         (await ReadPublishedAsync(billing.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         await host.StopAsync(AbortToken);
@@ -612,7 +704,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         TestDatabase billing,
         Action<MessagingSetupBuilder>? configureAdditional = null,
         string? shippingConnectionString = null,
-        bool setupResources = true
+        bool setupResources = true,
+        bool rehearses = false
     )
     {
         var builder = Host.CreateApplicationBuilder(
@@ -624,6 +717,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         if (setupResources)
         {
             services.AddDeployStepsOnStartup(o => o.Seed = false);
+        }
+
+        if (rehearses)
+        {
+            // The test projects turn the rehearsal off for the whole process.
+            services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
         }
 
         services.AddSingleton<ProbeInbox>();
@@ -642,9 +741,7 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             configureAdditional?.Invoke(setup);
             setup.AddModule<AdditionalOutboxTestsModule>();
         });
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<OutboxProbe>("tests.additional-outbox.probe", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(OutboxProbe.Topic, MessageLanes.Bus));
 
         return builder.Build();
     }
@@ -709,7 +806,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             db,
             async (unit, ct) =>
             {
-                await unit.Outbox.PublishAsync(new OutboxProbe(marker), new OutboxOptions { Delay = delay }, ct);
+                await unit.Outbox.PublishAsync(
+                    OutboxProbe.Topic,
+                    new OutboxProbe(marker),
+                    new OutboxOptions { Delay = delay },
+                    ct
+                );
                 afterPublish?.Invoke();
             },
             cancellationToken: AbortToken
@@ -802,7 +904,10 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         public bool Contains(string marker) => Content?.Contains(marker, StringComparison.Ordinal) is true;
     }
 
-    public sealed record OutboxProbe(string Marker);
+    public sealed record OutboxProbe(string Marker)
+    {
+        public static readonly CommittedTopic<OutboxProbe> Topic = new("tests.additional-outbox.probe");
+    }
 
     public sealed class OutboxProbeConsumer(ProbeInbox inbox) : IConsume<OutboxProbe>
     {
@@ -853,6 +958,8 @@ public sealed class AdditionalOutboxTestsModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(AdditionalOutboxConformanceTests.OutboxProbe.Topic);
+
         catalog.AddBusConsumer<
             AdditionalOutboxConformanceTests.OutboxProbeConsumer,
             AdditionalOutboxConformanceTests.OutboxProbe

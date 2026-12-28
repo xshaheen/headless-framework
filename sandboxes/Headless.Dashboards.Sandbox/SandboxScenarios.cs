@@ -199,6 +199,7 @@ public static class SandboxScenarios
             [
                 _Id(
                     await bus.PublishAsync(
+                        SandboxOrderPlaced.Topic,
                         new SandboxOrderPlaced(OrderId: 999, ShouldFail: false),
                         new PublishOptions { Delay = TimeSpan.FromMinutes(10) },
                         cancellationToken
@@ -218,6 +219,7 @@ public static class SandboxScenarios
             [
                 _Id(
                     await bus.PublishAsync(
+                        SandboxOrderPlaced.Topic,
                         new SandboxOrderPlaced(OrderId: 9404, ShouldFail: false),
                         // The shortest deadline there is: it has passed by the time the stored row is dispatched, so
                         // the row ends Failed without a send. The in-memory transport never fails a send on its own.
@@ -521,6 +523,7 @@ public static class SandboxScenarios
         foreach (var (documentId, length) in new[] { (1, 4096), (2, 64 * 1024), (3, 64) })
         {
             var receipt = await bus.PublishAsync(
+                SandboxDocumentAttached.Topic,
                 new SandboxDocumentAttached(documentId, new string('x', length)),
                 cancellationToken
             );
@@ -536,6 +539,7 @@ public static class SandboxScenarios
         for (var orderId = 1; orderId <= 10; orderId++)
         {
             var receipt = await bus.PublishAsync(
+                SandboxOrderPlaced.Topic,
                 new SandboxOrderPlaced(orderId, ShouldFail: orderId % 5 == 0),
                 cancellationToken
             );
@@ -556,13 +560,13 @@ public static class SandboxScenarios
         foreach (var orderId in new[] { 7101, 7102, 7135, 7240 })
         {
             var message = new SandboxOrderPlaced(orderId, ShouldFail: true, "payment was declined");
-            receipts.Add(_Id(await bus.PublishAsync(message, cancellationToken)));
+            receipts.Add(_Id(await bus.PublishAsync(SandboxOrderPlaced.Topic, message, cancellationToken)));
         }
 
         foreach (var orderId in new[] { 8301, 8317, 8452 })
         {
             var message = new SandboxOrderPlaced(orderId, ShouldFail: true, SandboxOrderPlaced.StockTimeoutCause);
-            receipts.Add(_Id(await bus.PublishAsync(message, cancellationToken)));
+            receipts.Add(_Id(await bus.PublishAsync(SandboxOrderPlaced.Topic, message, cancellationToken)));
         }
 
         return receipts;
@@ -576,20 +580,34 @@ public static class SandboxScenarios
     {
         return
         [
-            _Id(await bus.PublishAsync(new SandboxOrderPlaced(OrderId: 2001, ShouldFail: false), cancellationToken)),
             _Id(
                 await bus.PublishAsync(
+                    SandboxOrderPlaced.Topic,
+                    new SandboxOrderPlaced(OrderId: 2001, ShouldFail: false),
+                    cancellationToken
+                )
+            ),
+            _Id(
+                await bus.PublishAsync(
+                    SandboxPaymentCaptured.Topic,
                     new SandboxPaymentCaptured(PaymentId: 2002, ShouldFail: false),
                     cancellationToken
                 )
             ),
             _Id(
                 await queue.EnqueueAsync(
+                    SandboxShipmentRequested.Topic,
                     new SandboxShipmentRequested(ShipmentId: 2003, ShouldFail: false),
                     cancellationToken
                 )
             ),
-            _Id(await queue.EnqueueAsync(new SandboxStockCounted(Sku: 2004, CountSeconds: 0), cancellationToken)),
+            _Id(
+                await queue.EnqueueAsync(
+                    SandboxStockCounted.Topic,
+                    new SandboxStockCounted(Sku: 2004, CountSeconds: 0),
+                    cancellationToken
+                )
+            ),
         ];
     }
 
@@ -602,7 +620,7 @@ public static class SandboxScenarios
         foreach (var shipmentId in new[] { 3101, 3102, 3107 })
         {
             var message = new SandboxShipmentRequested(shipmentId, ShouldFail: true);
-            receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
+            receipts.Add(_Id(await queue.EnqueueAsync(SandboxShipmentRequested.Topic, message, cancellationToken)));
         }
 
         return receipts;
@@ -614,7 +632,7 @@ public static class SandboxScenarios
     )
     {
         var order = new SandboxOrderPlaced(OrderId: 6001, ShouldFail: false);
-        var receipt = await services.Bus.PublishAsync(order, cancellationToken);
+        var receipt = await services.Bus.PublishAsync(SandboxOrderPlaced.Topic, order, cancellationToken);
         var generation = await _WaitUntilConsumedAsync(services, receipt, cancellationToken);
         var inbox = services.Storage.GetInboxOperationsApi();
         await _ApplyAsync(
@@ -637,7 +655,7 @@ public static class SandboxScenarios
         var inbox = services.Storage.GetInboxOperationsApi();
 
         var failing = new SandboxOrderPlaced(OrderId: 6101, ShouldFail: true, "was rejected by the fraud check");
-        var failed = await services.Bus.PublishAsync(failing, cancellationToken);
+        var failed = await services.Bus.PublishAsync(SandboxOrderPlaced.Topic, failing, cancellationToken);
         var failedGeneration = await _WaitUntilConsumedAsync(services, failed, cancellationToken);
         await _ApplyAsync(
             inbox.ForceReprocessAsync,
@@ -647,6 +665,7 @@ public static class SandboxScenarios
         );
 
         var consumed = await services.Bus.PublishAsync(
+            SandboxOrderPlaced.Topic,
             new SandboxOrderPlaced(OrderId: 6102, ShouldFail: false),
             cancellationToken
         );
@@ -678,7 +697,7 @@ public static class SandboxScenarios
         foreach (var paymentId in new[] { 5201, 5202 })
         {
             var message = new SandboxPaymentCaptured(paymentId, ShouldFail: true);
-            receipts.Add(_Id(await bus.PublishAsync(message, cancellationToken)));
+            receipts.Add(_Id(await bus.PublishAsync(SandboxPaymentCaptured.Topic, message, cancellationToken)));
         }
 
         return receipts;
@@ -694,7 +713,7 @@ public static class SandboxScenarios
         for (var index = 0; index < 5; index++)
         {
             var message = new SandboxStockCounted(Sku: 4001 + index, CountSeconds: 45 + (30 * index));
-            receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
+            receipts.Add(_Id(await queue.EnqueueAsync(SandboxStockCounted.Topic, message, cancellationToken)));
         }
 
         return receipts;
@@ -711,7 +730,7 @@ public static class SandboxScenarios
         for (var index = 0; index < 6; index++)
         {
             var message = new SandboxQuoteRequested(QuoteId: 5001 + index);
-            receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
+            receipts.Add(_Id(await queue.EnqueueAsync(SandboxQuoteRequested.Topic, message, cancellationToken)));
         }
 
         return receipts;
@@ -727,7 +746,7 @@ public static class SandboxScenarios
         for (var index = 0; index < 1_100; index++)
         {
             var message = new SandboxStockMoved(MovementId: 6001 + index, Quantity: 1 + (index % 5));
-            receipts.Add(_Id(await queue.EnqueueAsync(message, cancellationToken)));
+            receipts.Add(_Id(await queue.EnqueueAsync(SandboxStockMoved.Topic, message, cancellationToken)));
         }
 
         return receipts;

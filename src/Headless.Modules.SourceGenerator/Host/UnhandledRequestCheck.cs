@@ -1,0 +1,48 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Immutable;
+using Headless.Modules.SourceGenerator.RequestHandlers;
+using Microsoft.CodeAnalysis;
+
+namespace Headless.Modules.SourceGenerator.Host;
+
+/// <summary>Reports a request that a project sends and no project handles, so the send throws.</summary>
+/// <remarks>
+/// A handler counts even when nobody adds the module that registers it: the module is then the one mistake to report, or
+/// the host left it out on purpose.
+/// </remarks>
+internal sealed class UnhandledRequestCheck : HostCheck
+{
+    public override DiagnosticDescriptor Rule => HostDiagnosticDescriptors.UnhandledRequest;
+
+    public override ImmutableArray<string> FactKinds =>
+        [HostFactKinds.RequestSent, HostFactKinds.RequestHandled, RequestHandlerSection.FactKind];
+
+    public override IEnumerable<HostFinding> Run(HostModel host)
+    {
+        // A handler may be in the part that this build cannot read.
+        if (host.IsPartlyOutOfSight)
+        {
+            return [];
+        }
+
+        var handled = new HashSet<HostType>(
+            host.FactsOf(RequestHandlerSection.FactKind)
+                .Select(stated => stated.Fact.RelatedArgument)
+                .Concat(host.FactsOf(HostFactKinds.RequestHandled).Select(stated => stated.Fact.Subject))
+                .OfType<HostType>()
+        );
+
+        return host.FactsOf(HostFactKinds.RequestSent)
+            .Where(stated => host.Calls(stated.Project) && !handled.Contains(stated.Fact.Subject))
+            .GroupBy(stated => stated.Fact.Subject, stated => stated.Project.Name)
+            .OrderBy(sent => sent.Key.Name, StringComparer.Ordinal)
+            .Select(sent =>
+                HostFinding.Create(
+                    HostSubject.Of(sent.Key),
+                    sent.Key.Name,
+                    string.Join(" and ", sent.Select(project => $"'{project}'"))
+                )
+            );
+    }
+}

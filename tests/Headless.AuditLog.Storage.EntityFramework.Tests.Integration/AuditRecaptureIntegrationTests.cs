@@ -140,7 +140,7 @@ public sealed class AuditRecaptureIntegrationTests : TestBase
             configureServices: services =>
             {
                 services.AddHeadlessDomainEventDispatcher();
-                services.AddScoped<IDomainEventHandler<NotePublished>, NotePublishedHandler>();
+                services.AddDomainEventHandler<NotePublished, NotePublishedHandler>();
             },
             registration: AuditContextRegistration.Headless
         );

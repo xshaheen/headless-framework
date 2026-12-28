@@ -320,7 +320,7 @@ The storage preset skips unknown members, so during a rolling deploy an older no
 
 Every preset refuses duplicate properties, because parsers disagree on which copy wins and a proxy could vet a different payload than the app binds. Every preset accepts the `$type` discriminator after ordinary properties, because PostgreSQL `jsonb` reorders keys.
 
-The web preset writes string dictionary keys as given, because they are data, not member names. A response that wants camelCase keys names them itself: validation errors key each field by its camelCase path, and `ErrorDescriptor.Params` stores its keys camelCase (`minLength`). Without an [enum naming](#enum-naming), the web preset writes enums under their member names, so a value a client copies from a response or the OpenAPI document binds back in a route, query, or header without a rewrite. A reference cycle in a response throws `JsonException`; return a DTO, not an entity graph.
+The web preset writes string dictionary keys as given, because they are data, not member names. A response that wants camelCase keys names them itself: validation errors key each field by its camelCase path, and `Error.Params` stores its keys camelCase (`minLength`). Without an [enum naming](#enum-naming), the web preset writes enums under their member names, so a value a client copies from a response or the OpenAPI document binds back in a route, query, or header without a rewrite. A reference cycle in a response throws `JsonException`; return a DTO, not an entity graph.
 
 #### `SystemJsonSerializer`
 

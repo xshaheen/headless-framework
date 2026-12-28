@@ -274,7 +274,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (!_entries.TryGetValue(key, out var entry))
             {
-                throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                throw new TabularException(TabularImportsErrors.TabularImportNotFound());
             }
 
             if (entry.Run.Status == TabularImportStatus.Expired || entry.Run.ExpiresAt <= now)
@@ -332,7 +332,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (!_entries.TryGetValue(key, out var entry))
             {
-                throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                throw new TabularException(TabularImportsErrors.TabularImportNotFound());
             }
 
             var run = entry.Run;
@@ -414,7 +414,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (!_entries.TryGetValue(key, out var entry))
             {
-                throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                throw new TabularException(TabularImportsErrors.TabularImportNotFound());
             }
 
             var run = entry.Run;
@@ -612,7 +612,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (!_entries.TryGetValue(key, out var entry))
             {
-                throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                throw new TabularException(TabularImportsErrors.TabularImportNotFound());
             }
 
             var settled = RowLeaseRules.Settle(entry.Lease, leaseGeneration, now);
@@ -651,7 +651,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             if (!_entries.TryGetValue(key, out var entry))
             {
-                throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                throw new TabularException(TabularImportsErrors.TabularImportNotFound());
             }
 
             var settled = RowLeaseRules.Settle(entry.Lease, leaseGeneration, now);

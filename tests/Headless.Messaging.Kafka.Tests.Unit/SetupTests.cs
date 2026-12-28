@@ -36,7 +36,7 @@ public sealed class SetupTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
             messaging
-                .Message<KafkaBusContract>("orders", MessageLanes.Queue)
+                .Message(SignalTopic.FromRuntimeName<KafkaBusContract>("orders"), MessageLanes.Queue)
                 .OnQueue(queue => queue.RequireRoutingAffinity())
         );
         services.AddSingleton<IKafkaProducerProvider>(_ =>
@@ -74,7 +74,7 @@ public sealed class SetupTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both);
+            messaging.Message(SignalTopic.FromRuntimeName<KafkaBusContract>("orders.changed"), MessageLanes.Both);
             messaging.AddModule<KafkaBusConsumerModule>();
         });
         services.AddMessagingProviderCapabilities(
@@ -110,7 +110,7 @@ public sealed class SetupTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both, "v1")
+            messaging.Message(SignalTopic.FromRuntimeName<KafkaBusContract>("orders.changed"), MessageLanes.Both, "v1")
         );
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Storage(
@@ -143,7 +143,7 @@ public sealed class SetupTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Bus, "v1")
+            messaging.Message(SignalTopic.FromRuntimeName<KafkaBusContract>("orders.changed"), MessageLanes.Bus, "v1")
         );
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Storage(
@@ -176,8 +176,12 @@ public sealed class SetupTests : TestBase
         services.AddLogging();
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
-            messaging.Message<KafkaQueueContract>("orders.process", MessageLanes.Queue, "v1");
+            messaging.OptionalMessage(
+                SignalTopic.FromRuntimeName<KafkaBusContract>("framework.optional.changed"),
+                MessageLanes.Bus,
+                "v1"
+            );
+            messaging.Message(KafkaQueueContract.Topic, MessageLanes.Queue, "v1");
         });
         services.AddHeadlessMessaging(static options => options.UseKafka("localhost:9092"));
         services.AddMessagingProviderCapabilities(
@@ -242,8 +246,16 @@ public sealed class SetupTests : TestBase
         services.AddHeadlessMessaging(static options => options.UseKafka("localhost:9092"));
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
-            messaging.Message<KafkaBusContract>("framework.optional.changed", MessageLanes.Bus, "v1");
+            messaging.OptionalMessage(
+                SignalTopic.FromRuntimeName<KafkaBusContract>("framework.optional.changed"),
+                MessageLanes.Bus,
+                "v1"
+            );
+            messaging.Message(
+                SignalTopic.FromRuntimeName<KafkaBusContract>("framework.optional.changed"),
+                MessageLanes.Bus,
+                "v1"
+            );
         });
         services.AddMessagingProviderCapabilities(
             MessagingProviderCapabilities.Storage(
@@ -391,7 +403,10 @@ public sealed class SetupTests : TestBase
 
     private sealed record KafkaBusContract;
 
-    private sealed record KafkaQueueContract;
+    private sealed record KafkaQueueContract
+    {
+        public static readonly SignalTopic<KafkaQueueContract> Topic = new("orders.process");
+    }
 
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.
     private sealed class KafkaBusConsumer : IConsume<KafkaBusContract>

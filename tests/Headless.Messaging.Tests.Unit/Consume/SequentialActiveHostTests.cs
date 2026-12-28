@@ -338,9 +338,7 @@ public sealed class SequentialActiveHostTests : TestBase
                 consumer.Concurrency(4).Sequential().Transport("partner")
             );
         });
-        services.ConfigureMessaging(static m =>
-            m.Message<NamedSequentialOrder>(NamedSequentialOrder.Name, MessageLanes.Queue)
-        );
+        services.ConfigureMessaging(static m => m.Message(NamedSequentialOrder.Topic, MessageLanes.Queue));
         services.AddSingleton<NamedSequentialConsumer>();
 
         TransportCapabilityOverrides.Replace(
@@ -379,6 +377,8 @@ public sealed class SequentialActiveHostTests : TestBase
     private sealed record NamedSequentialOrder(string Id)
     {
         public const string Name = "tests.named.sequential.order";
+
+        public static readonly SignalTopic<NamedSequentialOrder> Topic = new(Name);
     }
 
     [QueueConsumer(Identity)]

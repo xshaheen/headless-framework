@@ -54,9 +54,7 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<PipelineTestMessage>("test.pipeline.messageName", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(PipelineTestMessage.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<PipelineTestConsumer>();
@@ -152,9 +150,7 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<PipelineTestMessage>("test.pipeline.messageName", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(PipelineTestMessage.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<PipelineTestConsumer>();
@@ -297,7 +293,10 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
     }
 }
 
-public sealed record PipelineTestMessage(string Id);
+public sealed record PipelineTestMessage(string Id)
+{
+    public static readonly SignalTopic<PipelineTestMessage> Topic = new("test.pipeline.messageName");
+}
 
 [BusConsumer("tests.telemetry-pipeline")]
 public sealed class PipelineTestConsumer : IConsume<PipelineTestMessage>

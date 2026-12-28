@@ -30,32 +30,26 @@ public sealed class PermissionsRequirementTests : TestBase
     public void should_drop_duplicate_permission_names_keeping_first_order()
     {
         var requirement = new PermissionsRequirement(
-            ["Orders.Edit", "Orders.Create", "Orders.Edit"],
+            [
+                Permission.FromRuntimeName("Orders.Edit"),
+                Permission.FromRuntimeName("Orders.Create"),
+                Permission.FromRuntimeName("Orders.Edit"),
+            ],
             requiresAll: true
         );
 
-        requirement.PermissionNames.Should().Equal("Orders.Edit", "Orders.Create");
+        requirement.Permissions.Select(permission => permission.Name).Should().Equal("Orders.Edit", "Orders.Create");
         requirement.RequiresAll.Should().BeTrue();
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void should_reject_null_or_whitespace_permission_names(string? badName)
+    [Fact]
+    public void should_reject_null_permissions()
     {
-        var single = () => new PermissionRequirement(badName!);
-        var multi = () => new PermissionsRequirement(["Orders.Edit", badName!], requiresAll: false);
+        var single = static () => new PermissionRequirement(null!);
+        var multi = static () =>
+            new PermissionsRequirement([Permission.FromRuntimeName("Orders.Edit"), null!], requiresAll: false);
 
-        if (badName is null)
-        {
-            single.Should().Throw<ArgumentNullException>();
-            multi.Should().Throw<ArgumentNullException>();
-        }
-        else
-        {
-            single.Should().Throw<ArgumentException>();
-            multi.Should().Throw<ArgumentException>();
-        }
+        single.Should().Throw<ArgumentNullException>();
+        multi.Should().Throw<ArgumentException>();
     }
 }

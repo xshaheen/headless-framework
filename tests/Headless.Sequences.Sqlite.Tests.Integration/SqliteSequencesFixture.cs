@@ -58,6 +58,16 @@ public sealed class SqliteSequencesFixture
         return new SqliteConnection(_other.ConnectionString);
     }
 
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqliteConnection)connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

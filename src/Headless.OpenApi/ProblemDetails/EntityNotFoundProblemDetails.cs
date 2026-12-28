@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -13,8 +13,8 @@ namespace Headless.OpenApi;
 public sealed class EntityNotFoundProblemDetails : HeadlessProblemDetails
 {
     /// <summary>
-    /// The stable descriptor identifying what was not found, when one was supplied. It carries a code and
-    /// description only — never the entity key, per the disclosure note above.
+    /// The stable error identifying what was not found, <c>g:not_found</c> unless the failure named its own. It never
+    /// carries the entity key, per the disclosure note above.
     /// </summary>
-    public ErrorDescriptor? Error { get; init; }
+    public required ProblemDetailsError Error { get; init; }
 }

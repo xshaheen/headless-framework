@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,12 +77,9 @@ public sealed class GeneratedJobInvocationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<GeneratedFixture.DiscoveryProbe>();
-        services.AddSingleton<GeneratedFixture.DiscoveryScheduleMiddleware>();
-        services.AddHeadlessJobs(options =>
-        {
-            options.DisableBackgroundServices();
-            options.AddModule<GeneratedFixture.JobsModule>();
-        });
+        // The module brings the schedule middleware that the job names, so nothing here registers it.
+        services.AddModule<GeneratedFixture.AppModule>();
+        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         return services.BuildServiceProvider();
     }
 

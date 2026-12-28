@@ -176,7 +176,7 @@ public sealed class BootstrapperTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
         });
-        services.ConfigureMessaging(static x => x.Message<PipelineOrder>(PipelineOrder.Name, MessageLanes.Queue));
+        services.ConfigureMessaging(static x => x.Message(PipelineOrder.Topic, MessageLanes.Queue));
         services.AddSingleton(factory);
         await using var provider = services.BuildServiceProvider();
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();

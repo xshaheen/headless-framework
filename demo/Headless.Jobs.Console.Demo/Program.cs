@@ -20,11 +20,13 @@ var host = Host.CreateDefaultBuilder(args)
             // provider must be registered before AddHeadlessJobs (the durable path fails fast otherwise).
             services.AddHeadlessCoordination(setup => setup.UsePostgreSql(connectionString));
 
+            // Registers everything this project declares, its [Job] classes included; add one line per project that
+            // declares any.
+            services.AddModule<Headless.Jobs.Console.Demo.AppModule>();
+
             // Configure Jobs with a PostgreSQL operational store.
             services.AddHeadlessJobs(options =>
             {
-                // Registers this project's [Job] classes; add one module per assembly that declares jobs.
-                options.AddModule<Headless.Jobs.Console.Demo.JobsModule>();
                 options.UseEntityFramework(efOptions =>
                 {
                     efOptions

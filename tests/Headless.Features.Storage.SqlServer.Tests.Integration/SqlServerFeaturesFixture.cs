@@ -128,6 +128,16 @@ public sealed class SqlServerFeaturesFixture
         return new SqlConnection(connectionString);
     }
 
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
@@ -157,6 +167,16 @@ public sealed class SqlServerFeaturesFixture
             INSERT INTO {counterTable} SELECT 1 FROM inserted UNION ALL SELECT 1 FROM deleted
             """,
         ];
+    }
+
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, work, cancellationToken);
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

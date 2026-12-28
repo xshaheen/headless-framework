@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -147,6 +149,13 @@ public sealed class NotificationCallbackTokenTests : TestBase
             builder.Services.AddSingleton(processor);
         }
 
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
         builder.Services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();

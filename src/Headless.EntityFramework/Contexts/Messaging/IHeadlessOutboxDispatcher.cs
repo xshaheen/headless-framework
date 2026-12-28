@@ -13,7 +13,7 @@ namespace Headless.EntityFramework;
 /// across persistence retries. The Messaging bridge uses the occurrence EventId as the logical MessageId.
 /// Invoked after entities persist but before the EF transaction commits, and may be retried by the EF
 /// execution strategy. The save pipeline hands over the unit of work that owns the save's transaction — its
-/// own, or the caller's begun with <c>IUnitOfWorkFactory.BeginAsync(db)</c> / <c>RunAsync(db, …)</c>; publish
+/// own, or the caller's from <c>IUnitOfWorkFactory.RunAsync(db, …)</c> / <c>Enlist(db, transaction)</c>; publish
 /// each event through that unit's <c>Outbox</c> so its outbox rows join the transaction — dispatched
 /// post-commit and discarded on rollback. <c>IBus</c> publishes autonomously even with durable delivery, so
 /// its rows would survive a rollback. Implementations MUST NOT perform non-transactional external broker

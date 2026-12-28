@@ -39,13 +39,14 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         using var host = fixture.CreateHost(_Schema);
         var current = host.Services.GetRequiredService<SchemaContribution>();
-        var ordinalNamesStep = current.Steps[^1];
+        var ordinalNamesStep = current.Steps.Single(static s => s.Version == "5");
+        var definitionScopeStep = current.Steps.Single(static s => s.Version == "6");
         var earlier = new SchemaContribution(
             current.Feature,
             current.Dialect,
             current.CreateConnection,
             current.Schema,
-            [.. current.Steps.Take(current.Steps.Count - 1)],
+            [.. current.Steps.TakeWhile(static s => s.Version != "5")],
             hostStateTables: current.HostStateTables,
             objects: current.Objects
         );
@@ -56,27 +57,35 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
 
         var upperSetting = new SettingValueRecord(Guid.NewGuid(), "App.Theme", "upper", "Plan", "t1");
         var upperNullKey = new SettingValueRecord(Guid.NewGuid(), "App.Theme", "upper-null", "Global", null);
-        var upperDef = new SettingDefinitionRecord(
-            Guid.NewGuid(),
-            "App.Theme",
-            "Theme",
-            null,
-            null,
-            null,
-            false,
-            true,
-            false
-        );
 
         await values.InsertAsync(upperSetting, AbortToken);
         await values.InsertAsync(upperNullKey, AbortToken);
-        await definitions.SaveAsync([upperDef], [], [], AbortToken);
+
+        // Pre-step-5 definitions table does not yet have the Scope column added by step 6.
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var insertCmd = new SqlCommand(
+                $$"""
+                INSERT INTO [{{_Schema}}].[SettingDefinitions]
+                    ([Id], [Name], [DisplayName], [Description], [DefaultValue], [IsVisibleToClients], [IsInherited], [IsEncrypted], [Providers], [ExtraProperties])
+                VALUES
+                    (@Id, N'App.Theme', N'Theme', NULL, NULL, 0, 1, 0, NULL, N'{}')
+                """,
+                connection
+            );
+            insertCmd.Parameters.AddWithValue("@Id", Guid.NewGuid());
+            await insertCmd.ExecuteNonQueryAsync(AbortToken);
+        }
 
         var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
         provisioned.Mismatches.Should().BeEmpty();
         provisioned
             .AppliedSteps.Should()
-            .Equal(new SchemaAppliedStep(_Schema, current.Feature, ordinalNamesStep.Version));
+            .Equal(
+                new SchemaAppliedStep(_Schema, current.Feature, ordinalNamesStep.Version),
+                new SchemaAppliedStep(_Schema, current.Feature, definitionScopeStep.Version)
+            );
 
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -97,7 +106,8 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
 
         // when

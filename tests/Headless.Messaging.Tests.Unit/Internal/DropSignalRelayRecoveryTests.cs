@@ -55,7 +55,8 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
         );
 
         // Stores the durable row in-transaction and buffers the accelerator dispatch on the unit of work.
-        var request = _CreatePublishRequestFactory().Create(new RelayMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(RelayMessage.Topic, new RelayMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -92,23 +93,24 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
 
     private static MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(RelayMessage), "relay.message");
-
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant()
         );
     }
 
-    private sealed record RelayMessage(string Value);
+    private sealed record RelayMessage(string Value)
+    {
+        public static readonly CommittedTopic<RelayMessage> Topic = new("relay.message");
+    }
 
     private sealed class NoopPublishMiddlewarePipeline : IPublishMiddlewarePipeline
     {
         public Task ExecuteAsync<T>(
+            string messageName,
             T? contentObj,
             MessageLane lane,
             MessageOptions? messageOptions,
@@ -116,16 +118,19 @@ public sealed class DropSignalRelayRecoveryTests : TestBase
             Func<MessageOptions?, CancellationToken, Task> innerPublish,
             CancellationToken cancellationToken = default
         )
+            where T : class
         {
             return innerPublish(messageOptions, cancellationToken);
         }
 
         public ValueTask<bool> HasBatchUnsafeMiddlewareAsync<T>(
+            string messageName,
             T? content,
             MessageLane lane,
             MessageOptions? options,
             DeliveryDecision decision
-        ) => ValueTask.FromResult(false);
+        )
+            where T : class => ValueTask.FromResult(false);
     }
 
     private sealed class TestDbTransaction : DbTransaction

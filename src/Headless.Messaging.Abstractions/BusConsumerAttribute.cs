@@ -3,8 +3,8 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Declares a Bus consumer that the Messaging source generator registers in the assembly's generated
-/// <c>MessagingModule</c>. The consumer receives messages published on the Bus lane.
+/// Declares a Bus consumer, which the build registers in the project's generated <c>AppModule</c>. The consumer receives
+/// messages published on the Bus lane.
 /// </summary>
 /// <remarks>
 /// Apply it to a non-abstract, non-generic <see langword="public"/> or <see langword="internal"/> class that implements

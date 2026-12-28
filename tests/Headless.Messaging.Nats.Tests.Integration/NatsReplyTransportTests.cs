@@ -174,8 +174,14 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
         services.ConfigureMessaging(messaging =>
         {
             // A stream key of its own, so no stream another test provisioned on the shared server matches it.
-            messaging.Message<UncapturedRequest>($"uncaptured-{run}.request", MessageLanes.Queue);
-            messaging.Message<UncapturedResponse>($"uncaptured-{run}.response", MessageLanes.Queue);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<UncapturedRequest>($"uncaptured-{run}.request"),
+                MessageLanes.Queue
+            );
+            messaging.Message(
+                SignalTopic.FromRuntimeName<UncapturedResponse>($"uncaptured-{run}.response"),
+                MessageLanes.Queue
+            );
         });
         services.AddHeadlessMessaging(setup =>
         {
@@ -196,6 +202,7 @@ public sealed class NatsReplyTransportTests(NatsFixture fixture) : TestBase
                         caller
                             .GetRequiredService<IRequestClient>()
                             .RequestAsync<UncapturedRequest, UncapturedResponse>(
+                                SignalTopic.FromRuntimeName<UncapturedRequest>($"uncaptured-{run}.request"),
                                 new UncapturedRequest("sku-1"),
                                 new RequestOptions { Timeout = timeout },
                                 AbortToken

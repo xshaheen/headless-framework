@@ -141,4 +141,93 @@ public static class JobSchedulerExtensions
             return scheduler.ScheduleAfterAsync<TJob>(delay, builder.Build(), cancellationToken);
         }
     }
+    extension(UnitOfWorkJobs jobs)
+    {
+        /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
+        [Obsolete(
+            "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset.",
+            error: true
+        )]
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public Task<Guid> ScheduleAsync<TArgs>(
+            TArgs request,
+            DateTime scheduledAt,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        ) =>
+            throw new NotSupportedException(
+                "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
+            );
+
+        /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
+        [Obsolete(
+            "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset.",
+            error: true
+        )]
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public Task<Guid> ScheduleAsync<TJob>(
+            DateTime scheduledAt,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        )
+            where TJob : IJob =>
+            throw new NotSupportedException(
+                "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
+            );
+
+        /// <summary>Enqueues a typed job in the unit with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> EnqueueAsync<TArgs>(
+            TArgs request,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        ) => Argument.IsNotNull(jobs).Scheduler.EnqueueAsync<TArgs>(request, configure, cancellationToken);
+
+        /// <summary>Enqueues a job that takes no arguments in the unit with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> EnqueueAsync<TJob>(
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        )
+            where TJob : IJob => Argument.IsNotNull(jobs).Scheduler.EnqueueAsync<TJob>(configure, cancellationToken);
+
+        /// <summary>Schedules a typed job in the unit at the supplied instant with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> ScheduleAsync<TArgs>(
+            TArgs request,
+            DateTimeOffset scheduledAt,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        ) =>
+            Argument.IsNotNull(jobs).Scheduler.ScheduleAsync<TArgs>(request, scheduledAt, configure, cancellationToken);
+
+        /// <summary>Schedules a job that takes no arguments in the unit at the supplied instant with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> ScheduleAsync<TJob>(
+            DateTimeOffset scheduledAt,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        )
+            where TJob : IJob =>
+            Argument.IsNotNull(jobs).Scheduler.ScheduleAsync<TJob>(scheduledAt, configure, cancellationToken);
+
+        /// <summary>Schedules a typed job in the unit, due the delay after the store's clock at write time, with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> ScheduleAfterAsync<TArgs>(
+            TArgs request,
+            TimeSpan delay,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        ) => Argument.IsNotNull(jobs).Scheduler.ScheduleAfterAsync<TArgs>(request, delay, configure, cancellationToken);
+
+        /// <summary>Schedules a job that takes no arguments in the unit, due the delay after the store's clock at write time, with a freshly built options snapshot.</summary>
+        /// <exception cref="ArgumentNullException">The unit-bound scheduler or configuration callback is null.</exception>
+        public Task<Guid> ScheduleAfterAsync<TJob>(
+            TimeSpan delay,
+            Action<JobOptionsBuilder> configure,
+            CancellationToken cancellationToken = default
+        )
+            where TJob : IJob =>
+            Argument.IsNotNull(jobs).Scheduler.ScheduleAfterAsync<TJob>(delay, configure, cancellationToken);
+    }
 }

@@ -12,8 +12,9 @@ public interface IRuntimeSubscriber
     /// Attaches a runtime handler for the specified message type.
     /// </summary>
     /// <typeparam name="TMessage">The message type handled by the runtime delegate.</typeparam>
+    /// <param name="topic">The topic to subscribe to, committed or signal.</param>
     /// <param name="handler">The runtime delegate to execute for matching messages.</param>
-    /// <param name="options">Optional overrides for message name, identity, concurrency, handler identity, and duplicate behavior.</param>
+    /// <param name="options">Optional overrides for identity, concurrency, handler identity, and duplicate behavior.</param>
     /// <param name="cancellationToken">The cancellation token for the registration operation.</param>
     /// <returns>A handle that can be disposed to detach the runtime subscription.</returns>
     /// <remarks>
@@ -26,6 +27,7 @@ public interface IRuntimeSubscriber
     /// In-flight handler executions continue to completion with their existing scoped services.
     /// </remarks>
     ValueTask<RuntimeSubscriptionHandle> SubscribeAsync<TMessage>(
+        Topic<TMessage> topic,
         RuntimeConsumeHandler<TMessage> handler,
         RuntimeSubscriptionOptions? options = null,
         CancellationToken cancellationToken = default
@@ -88,13 +90,6 @@ public enum RuntimeSubscriptionDuplicateBehavior
 /// </summary>
 public sealed class RuntimeSubscriptionOptions
 {
-    /// <summary>
-    /// Gets or sets the explicit message name to subscribe to: an exact name that follows the message name rules;
-    /// patterns such as <c>orders.*</c> are refused.
-    /// When omitted, the message name is resolved from configured mappings or deterministic conventions for the message type.
-    /// </summary>
-    public string? MessageName { get; init; }
-
     /// <summary>
     /// Gets or sets the subscription's consumer identity, which is also its Bus subscription name: runtime subscriptions
     /// with the same identity compete for each message, in whatever process attaches them.

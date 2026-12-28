@@ -17,7 +17,7 @@ namespace Headless.MultiTenancy;
 /// <param name="innerException">The exception that caused this one, if any.</param>
 public sealed class CrossTenantWriteException(string entityType, string operation, Exception? innerException = null)
     : ConflictException(
-        Error.Conflict(TenancyErrors.CrossTenantWrite()),
+        TenancyErrors.CrossTenantWrite(),
         $"Tenant-owned {operation} write for entity type '{entityType}' does not match the current tenant context.",
         innerException
     )

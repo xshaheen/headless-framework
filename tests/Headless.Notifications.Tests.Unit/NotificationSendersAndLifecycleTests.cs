@@ -446,7 +446,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         using var cancelDuringRender = new CancellationTokenSource();
         var services1 = new ServiceCollection();
         services1.AddLogging();
-        services1.AddSingleton(Substitute.For<IQueue>());
+        services1.AddSingleton(Substitute.For<ICommittedQueue>());
         services1.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
@@ -501,7 +501,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
 
         var services2 = new ServiceCollection();
         services2.AddLogging();
-        services2.AddSingleton(Substitute.For<IQueue>());
+        services2.AddSingleton(Substitute.For<ICommittedQueue>());
         services2.AddSingleton(throwingObserver);
         services2.AddHeadlessNotifications(setup =>
         {
@@ -706,7 +706,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(Substitute.For<IQueue>());
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();

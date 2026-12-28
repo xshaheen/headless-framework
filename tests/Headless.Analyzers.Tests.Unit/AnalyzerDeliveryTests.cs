@@ -10,20 +10,37 @@ using Headless.Testing.Tests;
 namespace Tests;
 
 /// <summary>
-/// Proves which projects get the analyzers, with the packages a consumer restores and with the project references this
+/// Proves which projects get the analyzers and the module generator, with the packages a consumer restores and with the project references this
 /// repository builds with. The two paths share no MSBuild code, so neither proves the other.
 /// </summary>
-public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed)
-    : TestBase,
-        IClassFixture<AnalyzerDeliveryTests.PackageFeed>
+[Collection<PackageFeedCollection>]
+public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed) : TestBase
 {
-    private const string _AnalyzerFileName = "Headless.Analyzers.dll";
+    private const string _GeneratorFileName = "Headless.Modules.SourceGenerator.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
+    private const string _DocsProject = "src/Headless.Docs/Headless.Docs.csproj";
     private const string _EmailProject = "src/Headless.Emails.Abstractions/Headless.Emails.Abstractions.csproj";
     private const string _PrimitivesProject = "src/Headless.Primitives/Headless.Primitives.csproj";
     private const string _PrimitivesAbstractionsProject =
         "src/Headless.Generator.Primitives.Abstractions/Headless.Generator.Primitives.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
+
+    // What every project gets, whether or not it asks for a module.
+    private static readonly string[] _AnalyzerFileNames =
+    [
+        "Headless.Analyzers.dll",
+        "Headless.UnitOfWork.Analyzers.dll",
+        "Headless.UnitOfWork.Analyzers.CodeFixes.dll",
+    ];
+
+    // The jobs contracts and every package they bring.
+    private static readonly string[] _JobsProjects =
+    [
+        "src/Headless.UnitOfWork.Abstractions/Headless.UnitOfWork.Abstractions.csproj",
+        "src/Headless.Reliability.Abstractions/Headless.Reliability.Abstractions.csproj",
+        "src/Headless.Fencing.Abstractions/Headless.Fencing.Abstractions.csproj",
+        "src/Headless.Jobs.Abstractions/Headless.Jobs.Abstractions.csproj",
+    ];
 
     // The configuration this test was built in is the one whose build output exists to pack and resolve.
     private static readonly string _Configuration = typeof(AnalyzerDeliveryTests)
@@ -31,16 +48,22 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         .Configuration;
 
     [Fact]
-    public void should_pack_the_analyzer_outside_the_folder_nuget_loads_by_itself()
+    public void should_pack_the_analyzers_outside_the_folder_nuget_loads_by_itself()
     {
         using var package = ZipFile.OpenRead(feed.PackagePath("Headless.Checks"));
         var entries = package.Entries.Select(entry => entry.FullName).ToList();
 
-        entries.Should().Contain("buildTransitive/Headless.Checks.targets");
         entries
-            .Where(name => name.EndsWith(_AnalyzerFileName, StringComparison.Ordinal))
             .Should()
-            .Equal($"tools/roslyn/{_AnalyzerFileName}");
+            .Contain(["buildTransitive/Headless.Checks.targets", "buildTransitive/Headless.AppMap.targets"]);
+        entries
+            .Where(name => name.StartsWith("tools/", StringComparison.Ordinal))
+            .Should()
+            .BeEquivalentTo([
+                .. _AnalyzerFileNames.Append(_GeneratorFileName).Select(name => $"tools/roslyn/{name}"),
+                "tools/app-map/Headless.AppMap.Generator.dll",
+                "tools/app-map/Headless.AppMap.Generator.runtimeconfig.json",
+            ]);
         entries.Should().NotContain(name => name.StartsWith("analyzers/", StringComparison.Ordinal));
     }
 
@@ -48,14 +71,16 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     [InlineData("Relay")] // only through a library that references only the email abstractions
     [InlineData("Relay;Headless.Emails.Abstractions;Headless.Sms.Abstractions;Headless.Checks")] // by several paths
     [InlineData("Headless.Checks")] // directly
-    public async Task should_give_a_package_consumer_the_analyzer_once(string packages)
+    public async Task should_give_a_package_consumer_each_analyzer_once(string packages)
     {
         var project = await feed.WriteProjectAsync("Consumer", packages.Split(';'), "", AbortToken);
 
-        var restore = await _RunDotNetAsync(["restore", project], AbortToken);
+        var restore = await RunDotNetAsync(["restore", project], AbortToken);
         restore.ExitCode.Should().Be(0, restore.Output.ToString());
 
-        (await _GetAnalyzersAsync(project, "ResolveLockFileAnalyzers", AbortToken)).Should().Equal(_AnalyzerFileName);
+        (await _GetAnalyzersAsync(project, "ResolveLockFileAnalyzers", AbortToken))
+            .Should()
+            .BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
     }
 
     [Fact]
@@ -75,7 +100,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             """;
         var project = await feed.WriteProjectAsync("Consumer", ["Relay"], source, AbortToken);
 
-        var build = await _RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+        var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
 
         build.ExitCode.Should().NotBe(0);
         build.Output.ToString().Should().Contain("error HF3001").And.Contain("check Success or FailureError");
@@ -121,7 +146,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         var consumerProject = await feed.WriteProjectAsync("PackedConsumer", ["PackedLib"], consumerSource, AbortToken);
 
-        var build = await _RunDotNetAsync(["build", consumerProject, "-nologo"], AbortToken);
+        var build = await RunDotNetAsync(["build", consumerProject, "-nologo"], AbortToken);
 
         build.ExitCode.Should().NotBe(0);
         build
@@ -130,6 +155,29 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             .Contain("error HF3001")
             .And.Contain("inspect Status before continuing")
             .And.Contain("use the computed token");
+    }
+
+    [Fact]
+    public async Task should_fail_the_build_of_a_consumer_that_cancels_a_job_on_its_own_inside_a_unit()
+    {
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+
+            public sealed class CancelOrder(IJobScheduler scheduler)
+            {
+                public Task HandleAsync(IUnitOfWork unit, Guid reminderId) => scheduler.CancelAsync(reminderId);
+            }
+            """;
+        var project = await feed.WriteProjectAsync("Consumer", ["Headless.Jobs.Abstractions"], source, AbortToken);
+
+        // A plain build with no .editorconfig, and no warning about the assembly that holds only code fixes.
+        var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        build.ExitCode.Should().NotBe(0);
+        build.Output.ToString().Should().Contain("error HF2008").And.NotContain("warning ");
     }
 
     [Fact]
@@ -154,7 +202,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         );
 
         // 'dotnet build' prints every error again in a summary, which would hide a rule that ran twice.
-        var build = await _RunDotNetAsync(["msbuild", project, "-restore", "-nologo", "-clp:NoSummary"], AbortToken);
+        var build = await RunDotNetAsync(["msbuild", project, "-restore", "-nologo", "-clp:NoSummary"], AbortToken);
 
         build.ExitCode.Should().NotBe(0);
         build
@@ -164,6 +212,170 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             .ContainSingle(build.Output.ToString())
             .Which.Should()
             .Contain("error HE004");
+    }
+
+    [Theory]
+    [InlineData("", null)] // a consumer gets its module with no setup
+    [InlineData("<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>", null)] // named by its own project
+    [InlineData("<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>", "error CS0234")]
+    [InlineData("<GenerateHeadlessAppModule>private</GenerateHeadlessAppModule>", "error HA007")]
+    public async Task should_generate_the_module_of_a_consumer_as_its_project_asks(string properties, string? error)
+    {
+        // given a project that adds its own module, beside stand-ins for the endpoint package and ASP.NET Core
+        const string source = """
+            using Headless.Hosting;
+
+            public sealed class Orders : Headless.Api.IEndpointGroup
+            {
+                public static void Map(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints) { }
+            }
+
+            public static class Host
+            {
+                public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>
+                    services.AddModule<Consumer.AppModule>();
+            }
+
+            namespace Consumer { public sealed class Marker; }
+
+            namespace Microsoft.AspNetCore.Routing { public interface IEndpointRouteBuilder; }
+
+            namespace Headless.Api
+            {
+                using Microsoft.AspNetCore.Routing;
+                using Microsoft.Extensions.DependencyInjection;
+
+                public interface IEndpointGroup { static abstract void Map(IEndpointRouteBuilder endpoints); }
+
+                public static class GeneratedEndpointGroups
+                {
+                    public static void Record<T>(IServiceCollection services, params System.Type[] groups) { }
+
+                    public static void MapUnlessMapped<T>(IEndpointRouteBuilder endpoints) where T : IEndpointGroup { }
+                }
+            }
+            """;
+        var project = await feed.WriteProjectAsync("Consumer", ["Relay"], source, AbortToken, properties: properties);
+
+        // when
+        var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        // then
+        if (error is null)
+        {
+            build.ExitCode.Should().Be(0, build.Output.ToString());
+        }
+        else
+        {
+            build.ExitCode.Should().NotBe(0);
+            build.Output.ToString().Should().Contain(error).And.Contain("AppModule");
+        }
+    }
+
+    [Fact]
+    public async Task should_build_the_module_of_a_project_with_jobs_that_references_only_the_jobs_abstractions()
+    {
+        // given a recurring job, whose cron expression the generator parses inside the compiler
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Hosting;
+            using Headless.Jobs;
+
+            [Job("consumer.sweep", Cron = "0 */5 * * * *")]
+            public sealed class Sweep : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            }
+
+            public static class Host
+            {
+                public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>
+                    services.AddModule<Consumer.AppModule>();
+
+                public static void Registers<T>() where T : IJobsModule { }
+
+                public static void Prove() => Registers<Consumer.AppModule>();
+            }
+            """;
+        var project = await feed.WriteProjectAsync(
+            "Consumer",
+            ["Headless.Jobs.Abstractions"],
+            source,
+            AbortToken,
+            properties: "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+        );
+
+        // when
+        var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        // then
+        build.ExitCode.Should().Be(0, build.Output.ToString());
+    }
+
+    [Theory]
+    [InlineData("", "", "error HA021")]
+    [InlineData("<IsTestProject>true</IsTestProject>", "", null)]
+    [InlineData("<IsTestingPlatformApplication>true</IsTestingPlatformApplication>", "", null)]
+    [InlineData(
+        "",
+        """[assembly: Headless.Hosting.HostCheckExemption("HA021", typeof(Orders.AppModule), "Another host runs it.")]""",
+        null
+    )]
+    public async Task should_check_in_the_build_of_a_host_what_its_projects_declare(
+        string properties,
+        string exemption,
+        string? error
+    )
+    {
+        // given a project with a job, and a host that adds its own module only
+        const string job = """
+            [Headless.Jobs.Job("PROJECT.sweep")]
+            public sealed class Sweep : Headless.Jobs.IJob
+            {
+                public System.Threading.Tasks.ValueTask ExecuteAsync(
+                    Headless.Jobs.JobContext context,
+                    System.Threading.CancellationToken cancellationToken
+                ) => default;
+            }
+            """;
+        var library = await feed.WriteProjectAsync(
+            "Orders",
+            ["Headless.Jobs.Abstractions"],
+            "namespace Orders;\n" + job.Replace("PROJECT", "orders", StringComparison.Ordinal),
+            AbortToken
+        );
+        var host = await feed.WriteProjectAsync(
+            "Consumer",
+            ["Headless.Jobs.Abstractions"],
+            $$"""
+            using Headless.Hosting;
+            {{exemption}}
+
+            Microsoft.Extensions.DependencyInjection.IServiceCollection services = null!;
+            services.AddModule<Consumer.AppModule>();
+
+            {{job.Replace("PROJECT", "consumer", StringComparison.Ordinal)}}
+            """,
+            AbortToken,
+            $"""<ProjectReference Include="{library}" />""",
+            $"<OutputType>Exe</OutputType>{properties}"
+        );
+
+        // when
+        var build = await RunDotNetAsync(["build", host, "-nologo"], AbortToken);
+
+        // then
+        if (error is null)
+        {
+            build.ExitCode.Should().Be(0, build.Output.ToString());
+            build.Output.ToString().Should().NotContain("HA0");
+        }
+        else
+        {
+            build.ExitCode.Should().NotBe(0);
+            build.Output.ToString().Should().Contain(error).And.Contain("services.AddModule<Orders.AppModule>()");
+        }
     }
 
     [Theory]
@@ -178,13 +390,13 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             "-p:BuildProjectReferences=false"
         );
 
-        analyzers.Should().Equal(_AnalyzerFileName);
+        analyzers.Should().BeEquivalentTo(_AnalyzerFileNames);
     }
 
     [Fact]
     public async Task should_find_the_analyzer_when_the_carrier_is_packed_for_one_framework()
     {
-        var result = await _RunDotNetAsync(
+        var result = await RunDotNetAsync(
             [
                 "msbuild",
                 RepositoryFiles.FullPath(_CarrierProject),
@@ -200,6 +412,26 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         result.Output.ToString().Should().Contain("netstandard2.0").And.NotContain("net11.0");
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("internal")]
+    [InlineData("false")] // the build of a host reads what the project adds
+    [InlineData("private")] // the generator reports a value that means nothing
+    public async Task should_give_a_project_of_this_repository_the_generator_when_it_says_which_module_it_wants(
+        string property
+    )
+    {
+        var analyzers = await _GetAnalyzersAsync(
+            RepositoryFiles.FullPath(_EmailProject),
+            "_AddHeadlessAnalyzers",
+            AbortToken,
+            "-p:BuildProjectReferences=false",
+            $"-p:GenerateHeadlessAppModule={property}"
+        );
+
+        analyzers.Should().BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
+    }
+
     private static async Task<IReadOnlyList<string>> _GetAnalyzersAsync(
         string project,
         string target,
@@ -207,7 +439,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         params string[] properties
     )
     {
-        var result = await _RunDotNetAsync(
+        var result = await RunDotNetAsync(
             [
                 "msbuild",
                 project,
@@ -237,7 +469,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         ];
     }
 
-    private static Task<ProcessResult> _RunDotNetAsync(
+    internal static Task<ProcessResult> RunDotNetAsync(
         IEnumerable<string> arguments,
         CancellationToken cancellationToken
     )
@@ -245,7 +477,18 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         var arg = arguments.ToList();
 
         // The project's folder decides which global.json and nuget.config apply.
-        return ProcessHelper.RunAsTaskAsync("dotnet", arg, Path.GetDirectoryName(arg[1]), cancellationToken);
+        var start = new ProcessStartInfo("dotnet", arg)
+        {
+            WorkingDirectory = Path.GetDirectoryName(arg[1]),
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
+
+        // MSBuild reads a variable as a property, so the one that CI sets would choose the configuration of the build.
+        start.Environment.Remove("CONFIGURATION");
+
+        return start.RunAsTaskAsync(cancellationToken);
     }
 
     /// <summary>A folder outside the repository with the packages under test as its only package source.</summary>
@@ -254,7 +497,11 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         // Never published, so a restore that reached another source could not satisfy it.
         private const string _Version = "0.0.1-delivery";
 
-        private readonly string _root = Path.Combine(Path.GetTempPath(), $"headless-analyzers-{Guid.NewGuid():N}");
+        // A shell would replace the name of a variable in a path that a build step does not protect.
+        private readonly string _root = Path.Combine(
+            Path.GetTempPath(),
+            $"headless-analyzers-$HOME-{Guid.NewGuid():N}"
+        );
         private int _projects;
 
         private string Feed => Path.Combine(_root, "feed");
@@ -277,10 +524,12 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             string[] projects =
             [
                 _CarrierProject,
+                _DocsProject,
                 _EmailProject,
                 _PrimitivesAbstractionsProject,
                 _PrimitivesProject,
                 _SmsProject,
+                .. _JobsProjects,
             ];
 
             foreach (var project in projects)
@@ -321,7 +570,8 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             IEnumerable<string> packages,
             string source,
             CancellationToken cancellationToken,
-            string items = ""
+            string items = "",
+            string properties = ""
         )
         {
             var folder = Directory.CreateDirectory(Path.Combine(_root, $"{name}{++_projects}")).FullName;
@@ -335,7 +585,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 project,
                 $"""
                 <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework>{properties}</PropertyGroup>
                   <ItemGroup>{string.Concat(references)}{items}</ItemGroup>
                 </Project>
                 """,
@@ -353,7 +603,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         private async Task _PackAsync(string project, CancellationToken cancellationToken, params string[] options)
         {
-            var pack = await _RunDotNetAsync(
+            var pack = await RunDotNetAsync(
                 ["pack", project, "-c", _Configuration, "-o", Feed, "-nologo", .. options],
                 cancellationToken
             );

@@ -115,21 +115,27 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         var written = _RecordCacheWrites(key);
 
         // when a unit inserts
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await Repository.InsertManyEnlistedAsync(unit, [grant], AbortToken);
-            _cache.ReceivedCalls().Should().BeEmpty();
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await Repository.InsertManyEnlistedAsync(unit, [grant], AbortToken);
+                _cache.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         var afterInsert = await Repository.GetListAsync("Role", "admin", AbortToken);
 
         // and a second unit deletes
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await Repository.DeleteManyEnlistedAsync(unit, [grant], AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await Repository.DeleteManyEnlistedAsync(unit, [grant], AbortToken);
+            },
+            AbortToken
+        );
 
         // then each commit stores the committed status (undefined for the delete) instead of removing the entry
         afterInsert.Should().ContainSingle();
@@ -149,11 +155,15 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         _cache.ClearReceivedCalls();
         var written = _RecordCacheWrites(PermissionGrantCacheItem.CalculateCacheKey(name, provider, role));
         var store = _Store();
-        await using var unit = await Factory.BeginAsync(owner, AbortToken);
-
-        await store.RevokeEnlistedAsync(unit, [name], provider, role, AbortToken);
-        written.Should().BeEmpty();
-        await unit.CompleteAsync(AbortToken);
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await store.RevokeEnlistedAsync(unit, [name], provider, role, AbortToken);
+                written.Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         written.Should().Equal(false);
     }
@@ -178,12 +188,16 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
             .Do(call => written.Add(call.Arg<IDictionary<string, PermissionGrantCacheItem>>()[key].IsGranted));
         var store = _Store();
         await using var owner = await CreateOwnerAsync();
-        await using var unit = await Factory.BeginAsync(owner, AbortToken);
-        // This callback runs after the insert committed and before the earlier write refreshes its cache.
-        using var revoke = unit.OnCompleted(() => new ValueTask(store.RevokeAsync(name, provider, role, AbortToken)));
-        await Repository.InsertManyEnlistedAsync(unit, [_Grant(name)], AbortToken);
-
-        await unit.CompleteAsync(AbortToken);
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                // This callback runs after the insert committed and before the earlier write refreshes its cache.
+                unit.OnCompleted(() => new ValueTask(store.RevokeAsync(name, provider, role, AbortToken)));
+                await Repository.InsertManyEnlistedAsync(unit, [_Grant(name)], AbortToken);
+            },
+            AbortToken
+        );
 
         var rows = await Repository.GetListAsync([name], provider, role, AbortToken);
         rows.Should().ContainSingle().Which.IsGranted.Should().BeFalse();
@@ -322,15 +336,18 @@ public sealed class EfPermissionGrantRepositoryUnitOfWorkTests
         var version = await _VersionAsync(names);
         var values = names.ToDictionary(name => name, _ => (bool?)null, StringComparer.Ordinal);
         values["App.Absent0"] = true;
-        string saved;
+        string saved = default!;
 
         // when
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            saved = await _Store().SetVersionedEnlistedAsync(unit, values, "Role", "admin", version, AbortToken);
-            _cache.ReceivedCalls().Should().BeEmpty();
-            await unit.CompleteAsync(AbortToken);
-        }
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                saved = await _Store().SetVersionedEnlistedAsync(unit, values, "Role", "admin", version, AbortToken);
+                _cache.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
 
         // then only the requested change is stored, and the rows that held the absent names are gone
         (await Repository.GetListAsync("Role", "admin", AbortToken))

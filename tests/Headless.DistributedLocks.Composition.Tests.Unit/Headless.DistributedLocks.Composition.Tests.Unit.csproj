@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\ExtensionMembers.cs" Link="ExtensionMembers.cs" />
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
   </ItemGroup>
   <ItemGroup>
