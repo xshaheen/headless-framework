@@ -525,56 +525,6 @@ public sealed class RateLimitingResetTests : TestBase
         _log.Entries.Should().ContainSingle().Which.Done.Should().Be(1);
     }
 
-    [Fact]
-    public async Task should_parse_whole_number_quota_arguments_in_decimal_or_scientific_json_notation()
-    {
-        // given - declared purpose with 5 attempts and custom purpose with 1 attempt
-        await using var app = await RateLimitingHost.StartAsync(_time, _log, AbortToken);
-        await _AcquireAsync(app, 5);
-        var limiter = app.Services.GetRequiredService<IAttemptLimiter>();
-        await limiter.AcquireAsync(_CustomPurpose, _Subject, _CustomQuota, AbortToken);
-        using var client = RateLimitingHost.Client(app);
-        var cookie = await RateLimitingHost.SignInAsync(client, "ops", AbortToken);
-
-        // when - declared purpose receives mismatched quota written as 3.0 / 60.0
-        var declaredId = _Id(app, RateLimitingHost.Purpose, _Subject);
-        using var mismatchedContent = new StringContent(
-            $$"""{"ids":["{{declaredId}}"],"arguments":{"subject":"{{_Subject}}","limit":3.0,"windowSeconds":60.0},"reason":"{{_Reason}}","confirmed":true}""",
-            Encoding.UTF8,
-            "application/json"
-        );
-        using var mismatchedResponse = await RateLimitingHost.PostAsync(
-            client,
-            _Reset,
-            mismatchedContent,
-            cookie,
-            AbortToken
-        );
-
-        // then - must be refused with 409 and leave counter intact
-        mismatchedResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await _PeekAsync(app)).Count.Should().Be(5);
-
-        // when - undeclared purpose receives valid whole-number quota written as 3.0 / 6e2
-        var customId = _Id(app, _CustomPurpose, _Subject);
-        using var scientificContent = new StringContent(
-            $$"""{"ids":["{{customId}}"],"arguments":{"subject":"{{_Subject}}","limit":3.0,"windowSeconds":6e2},"reason":"{{_Reason}}","confirmed":true}""",
-            Encoding.UTF8,
-            "application/json"
-        );
-        using var scientificResponse = await RateLimitingHost.PostAsync(
-            client,
-            _Reset,
-            scientificContent,
-            cookie,
-            AbortToken
-        );
-
-        // then - must succeed and clear the counter
-        scientificResponse.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await limiter.PeekAsync(_CustomPurpose, _Subject, _CustomQuota, AbortToken)).Count.Should().Be(0);
-    }
-
     private static string _Id(WebApplication app, string purpose, string subject) =>
         purpose + ":" + app.Services.GetRequiredService<AttemptSubjectFingerprinter>().Compute(purpose, subject);
 

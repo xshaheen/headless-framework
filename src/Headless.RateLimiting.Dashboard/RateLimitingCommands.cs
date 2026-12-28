@@ -216,33 +216,11 @@ internal sealed class RateLimitingCommands(
         $"The attempt limiter for '{purpose}' failed, so the reset's outcome is unknown: the store may have removed the "
         + "counter. Look the subject up again before you retry.";
 
-    // Match ArgumentSchemaValidator's WholeNumber check (TryGetDecimal + Truncate) so JSON whole numbers written in
-    // decimal or scientific notation (e.g. 3.0, 6e2) are read consistently instead of silently dropped as null.
     private static int? _ReadInt32(DashboardCommandRequest request, string name) =>
-        _TryReadWholeNumber(request, name, out var whole) && whole is >= int.MinValue and <= int.MaxValue
-            ? (int)whole
-            : null;
+        request.Arguments.TryGetValue(name, out var value) && value.TryGetInt32(out var number) ? number : null;
 
     private static long? _ReadInt64(DashboardCommandRequest request, string name) =>
-        _TryReadWholeNumber(request, name, out var whole) && whole is >= long.MinValue and <= long.MaxValue
-            ? (long)whole
-            : null;
-
-    private static bool _TryReadWholeNumber(DashboardCommandRequest request, string name, out decimal whole)
-    {
-        if (
-            request.Arguments.TryGetValue(name, out var value)
-            && value.ValueKind == JsonValueKind.Number
-            && value.TryGetDecimal(out whole)
-            && decimal.Truncate(whole) == whole
-        )
-        {
-            return true;
-        }
-
-        whole = 0;
-        return false;
-    }
+        request.Arguments.TryGetValue(name, out var value) && value.TryGetInt64(out var number) ? number : null;
 
     private static DashboardCommandResult _Refuse(string id, string refusal) =>
         new()
