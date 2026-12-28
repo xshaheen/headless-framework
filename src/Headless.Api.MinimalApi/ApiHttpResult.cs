@@ -24,6 +24,9 @@ public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusC
     // A success carries nothing, so every request shares it.
     internal static readonly ApiHttpResult NoContent = new();
 
+    // A missing body error carries only the singleton error descriptor, so every request shares it.
+    internal static readonly ApiHttpResult MalformedRequest = new(MalformedRequestError.Instance);
+
     private readonly Error? _error;
 
     private ApiHttpResult() { }

@@ -1,10 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Primitives;
 using Headless.Serializer;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.MiddlewareAnalysis;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Setup;
@@ -58,6 +61,41 @@ public sealed class CoreServiceRegistrationTests
 
         // then
         provider.GetRequiredService<IJsonOptionsProvider>().Should().BeSameAs(custom);
+    }
+
+    [Fact]
+    public async Task should_run_customize_problem_details_only_once_when_add_headless_problem_details_is_called_repeatedly()
+    {
+        // given: AddHeadlessProblemDetails() called multiple times (as when AddHeadless() + AddHeadlessProblemDetails(cfg) both run)
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        IServiceCollection services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpContextAccessor();
+        services.AddSingleton(Substitute.For<Headless.Context.IBuildInformationAccessor>());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(localizer);
+
+        services.AddHeadlessProblemDetails().AddHeadlessProblemDetails(_ => { }).AddHeadlessProblemDetails();
+
+        await using var provider = services.BuildServiceProvider();
+        var service = provider.GetRequiredService<IProblemDetailsService>();
+        var httpContext = new DefaultHttpContext
+        {
+            RequestServices = provider,
+            Response = { Body = new MemoryStream() },
+        };
+        httpContext.Request.Headers.Accept = "application/problem+json";
+        var problem = new ProblemDetails
+        {
+            Status = StatusCodes.Status400BadRequest,
+            Extensions = { ["error"] = new ErrorDescriptor("app:test", "Test.") },
+        };
+
+        // when
+        await service.TryWriteAsync(new ProblemDetailsContext { HttpContext = httpContext, ProblemDetails = problem });
+
+        // then
+        localizer.Received(1).Localize(Arg.Any<ErrorDescriptor>());
     }
 
     [Fact]

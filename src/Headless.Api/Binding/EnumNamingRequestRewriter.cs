@@ -104,6 +104,8 @@ internal sealed class EnumNamingRequestRewriter
         var values = request.RouteValues;
         string? name = null;
         string? text = null;
+        string? written = null;
+        Type? writtenEnumType = null;
 
         foreach (var bound in _route)
         {
@@ -111,6 +113,8 @@ internal sealed class EnumNamingRequestRewriter
             {
                 name = bound.Value.Name;
                 text = values.TryGetValue(name, out var raw) ? raw as string : null;
+                written = null;
+                writtenEnumType = null;
             }
 
             if (text is not null)
@@ -120,7 +124,18 @@ internal sealed class EnumNamingRequestRewriter
                     return bound.Value.Name;
                 }
 
-                values[bound.Value.Name] = rewritten.ToString();
+                var rewrittenText = rewritten.ToString();
+
+                if (written is null)
+                {
+                    values[bound.Value.Name] = rewrittenText;
+                    written = rewrittenText;
+                    writtenEnumType = bound.Value.EnumType;
+                }
+                else if (!string.Equals(written, rewrittenText, StringComparison.Ordinal))
+                {
+                    throw _ConflictingRewrite("route", bound.Value.Name, writtenEnumType!, bound.Value.EnumType);
+                }
             }
         }
 
@@ -214,9 +229,21 @@ internal sealed class EnumNamingRequestRewriter
     {
         var query = context.Request.Query;
         ReplacedQueryFeature? replaced = null;
+        string? name = null;
+        var hasWritten = false;
+        StringValues written = default;
+        Type? writtenEnumType = null;
 
         foreach (var bound in _query)
         {
+            if (!string.Equals(bound.Value.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                name = bound.Value.Name;
+                hasWritten = false;
+                written = default;
+                writtenEnumType = null;
+            }
+
             if (!query.TryGetValue(bound.Value.Name, out var raw))
             {
                 continue;
@@ -227,8 +254,18 @@ internal sealed class EnumNamingRequestRewriter
                 return bound.Value.Name;
             }
 
-            replaced ??= new(context.Features.GetRequiredFeature<IQueryFeature>(), query);
-            replaced.Replace(bound.Value.Name, rewritten);
+            if (!hasWritten)
+            {
+                replaced ??= new(context.Features.GetRequiredFeature<IQueryFeature>(), query);
+                replaced.Replace(bound.Value.Name, rewritten);
+                hasWritten = true;
+                written = rewritten;
+                writtenEnumType = bound.Value.EnumType;
+            }
+            else if (!_ValuesMatch(written, rewritten))
+            {
+                throw _ConflictingRewrite("query", bound.Value.Name, writtenEnumType!, bound.Value.EnumType);
+            }
         }
 
         if (replaced is not null)
@@ -264,6 +301,10 @@ internal sealed class EnumNamingRequestRewriter
         var name = "";
         StringValues sent = default;
         StringValues items = default;
+        var hasWritten = false;
+        var writtenIsCollection = false;
+        StringValues written = default;
+        Type? writtenEnumType = null;
 
         foreach (var bound in _headers)
         {
@@ -271,6 +312,10 @@ internal sealed class EnumNamingRequestRewriter
             {
                 name = bound.Value.Name;
                 sent = headers[name];
+                hasWritten = false;
+                writtenIsCollection = false;
+                written = default;
+                writtenEnumType = null;
 
                 if (sentHeaders is not null && sentHeaders.TryGet(name, sent, out var original))
                 {
@@ -291,14 +336,36 @@ internal sealed class EnumNamingRequestRewriter
                 return name;
             }
 
-            if (bound.Value.IsCollection)
+            if (!hasWritten)
             {
-                // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
-                headers.SetCommaSeparatedValues(name, rewritten.ToArray()!);
+                if (bound.Value.IsCollection)
+                {
+                    // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
+                    headers.SetCommaSeparatedValues(name, rewritten.ToArray()!);
+                }
+                else
+                {
+                    headers[name] = rewritten;
+                }
+
+                hasWritten = true;
+                writtenIsCollection = bound.Value.IsCollection;
+                written = rewritten;
+                writtenEnumType = bound.Value.EnumType;
             }
-            else
+            else if (
+                !_ValuesMatch(written, rewritten)
+                && !(
+                    writtenIsCollection
+                    && !bound.Value.IsCollection
+                    && (
+                        string.Equals(headers[name].ToString(), rewritten.ToString(), StringComparison.Ordinal)
+                        || (headers[name].Count == 0 && rewritten.Count == 1 && string.IsNullOrWhiteSpace(rewritten[0]))
+                    )
+                )
+            )
             {
-                headers[name] = rewritten;
+                throw _ConflictingRewrite("header", name, writtenEnumType!, bound.Value.EnumType);
             }
 
             if (sentHeaders is not null || !bound.Names.ReadsEveryMemberName)
@@ -322,8 +389,21 @@ internal sealed class EnumNamingRequestRewriter
 
         if (_hasPlainFormNames)
         {
+            string? name = null;
+            var hasWritten = false;
+            StringValues written = default;
+            Type? writtenEnumType = null;
+
             foreach (var bound in _form)
             {
+                if (!string.Equals(bound.Value.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    name = bound.Value.Name;
+                    hasWritten = false;
+                    written = default;
+                    writtenEnumType = null;
+                }
+
                 // A field sent blank, once or repeated, may be dropped before it binds: TreatBlankFormValuesAsMissing().
                 if (form.TryGetValue(bound.Value.Name, out var raw) && !RequestForm.IsBlank(raw))
                 {
@@ -332,8 +412,18 @@ internal sealed class EnumNamingRequestRewriter
                         return bound.Value.Name;
                     }
 
-                    changed ??= new(form);
-                    changed.Replace(bound.Value.Name, rewritten);
+                    if (!hasWritten)
+                    {
+                        changed ??= new(form);
+                        changed.Replace(bound.Value.Name, rewritten);
+                        hasWritten = true;
+                        written = rewritten;
+                        writtenEnumType = bound.Value.EnumType;
+                    }
+                    else if (!_ValuesMatch(written, rewritten))
+                    {
+                        throw _ConflictingRewrite("form", bound.Value.Name, writtenEnumType!, bound.Value.EnumType);
+                    }
                 }
             }
         }
@@ -341,18 +431,50 @@ internal sealed class EnumNamingRequestRewriter
         {
             foreach (var (key, raw) in form)
             {
-                if (RequestForm.IsBlank(raw) || _FindForm(_WithoutIndexes(key)) is not { } bound)
+                if (RequestForm.IsBlank(raw))
                 {
                     continue;
                 }
 
-                if (!_TryRewrite(bound, raw, out var rewritten))
+                var startIndex = _FindFormIndex(_WithoutIndexes(key));
+
+                if (startIndex < 0)
                 {
-                    return key;
+                    continue;
                 }
 
-                changed ??= new(form);
-                changed.Replace(key, rewritten);
+                var matchName = _form[startIndex].Value.Name;
+                var hasWritten = false;
+                StringValues written = default;
+                Type? writtenEnumType = null;
+
+                for (var i = startIndex; i < _form.Length; i++)
+                {
+                    var bound = _form[i];
+
+                    if (!string.Equals(bound.Value.Name, matchName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+
+                    if (!_TryRewrite(bound, raw, out var rewritten))
+                    {
+                        return key;
+                    }
+
+                    if (!hasWritten)
+                    {
+                        changed ??= new(form);
+                        changed.Replace(key, rewritten);
+                        hasWritten = true;
+                        written = rewritten;
+                        writtenEnumType = bound.Value.EnumType;
+                    }
+                    else if (!_ValuesMatch(written, rewritten))
+                    {
+                        throw _ConflictingRewrite("form", key, writtenEnumType!, bound.Value.EnumType);
+                    }
+                }
             }
         }
 
@@ -364,27 +486,28 @@ internal sealed class EnumNamingRequestRewriter
         return null;
     }
 
-    private BoundEnum? _FindForm(string name)
+    private int _FindFormIndex(string name)
     {
         for (var depth = 0; depth <= _MaxFormDepth; depth++)
         {
-            if (
-                Array.Find(_form, x => string.Equals(x.Value.Name, name, StringComparison.OrdinalIgnoreCase)) is
-                { } bound
-            )
+            var index = Array.FindIndex(_form, x =>
+                string.Equals(x.Value.Name, name, StringComparison.OrdinalIgnoreCase)
+            );
+
+            if (index >= 0)
             {
-                return bound;
+                return index;
             }
 
             if (_formLoops.Select(x => x.Unwind(name)).FirstOrDefault(x => x is not null) is not { } outer)
             {
-                return null;
+                return -1;
             }
 
             name = outer;
         }
 
-        return null;
+        return -1;
     }
 
     private static bool _TryRewrite(BoundEnum bound, StringValues raw, out StringValues rewritten)
@@ -462,6 +585,35 @@ internal sealed class EnumNamingRequestRewriter
 
         return name.ToString();
     }
+
+    private static bool _ValuesMatch(StringValues left, StringValues right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static InvalidOperationException _ConflictingRewrite(
+        string source,
+        string name,
+        Type firstEnum,
+        Type secondEnum
+    ) =>
+        new(
+            $"The {source} parameter '{name}' binds both {firstEnum.Name} and {secondEnum.Name}, which rewrite the "
+                + "same wire value to different C# member names."
+        );
 
     private sealed class BoundEnum(RequestEnumValue value, EnumNaming naming)
     {

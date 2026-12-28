@@ -36,7 +36,7 @@ internal sealed class TenantIdentifierMismatchFeature : IStatusCodeRejectionFeat
 
     public async Task<bool> TryWriteResponseAsync(HttpContext context)
     {
-        context.Response.Clear();
+        TenantCatalogRejectionWriter.ClearResponsePreservingNegotiationHeaders(context.Response);
 
         // RejectMismatchAsync also stamps Cache-Control: no-store — the same rejection path
         // TenantResolutionMiddleware's claim-vs-feature fast path takes, so both mismatch rewrites stay

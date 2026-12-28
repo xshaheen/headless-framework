@@ -2,7 +2,6 @@
 
 using FluentValidation;
 using Headless.Api.Resources;
-using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -69,28 +68,29 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         // Manual scan instead of OfType().FirstOrDefault(predicate): avoids two iterator allocations
         // and a closure on every validated request. Exact-type match (not subtype) is intentional.
         TRequest? request = default;
+        var found = false;
 
         foreach (var argument in context.Arguments)
         {
             if (argument is TRequest candidate && candidate.GetType() == requestType)
             {
                 request = candidate;
+                found = true;
                 break;
             }
         }
 
-        if (request is null)
+        if (!found)
         {
             var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
 
             var error = GeneralErrors.InvalidRequestType();
 
-            // The body is not at fault here, so the generic bad-request detail would contradict the error.
-            return TypedResults.Problem(creator.BadRequest(detail: error.Description, error: error));
+            return TypedResults.Problem(creator.BadRequest(error: error));
         }
 
         var failures = await ArgumentValidation
-            .CollectFailuresAsync(validatorList, request, failures: null, context.HttpContext.RequestAborted)
+            .CollectFailuresAsync(validatorList, request!, failures: null, context.HttpContext.RequestAborted)
             .ConfigureAwait(false);
 
         return failures is null

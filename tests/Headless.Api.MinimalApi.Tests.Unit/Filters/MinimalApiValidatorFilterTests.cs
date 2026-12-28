@@ -358,10 +358,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         result.Should().BeAssignableTo<IResult>();
         creator
             .Received(1)
-            .BadRequest(
-                detail: Arg.Is<string?>(d => !string.IsNullOrEmpty(d)),
-                error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type")
-            );
+            .BadRequest(detail: null, error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type"));
     }
 
     #endregion
@@ -385,10 +382,7 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
         result.Should().BeAssignableTo<IResult>();
         creator
             .Received(1)
-            .BadRequest(
-                detail: Arg.Is<string?>(d => !string.IsNullOrEmpty(d)),
-                error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type")
-            );
+            .BadRequest(detail: null, error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type"));
     }
 
     [Fact]
@@ -469,6 +463,70 @@ public sealed class MinimalApiValidatorFilterTests : TestBase
                     d.ContainsKey("firstName") && d["firstName"].Count == 1
                 )
             );
+    }
+
+    [Fact]
+    public async Task should_return_400_when_value_type_request_is_absent_from_arguments()
+    {
+        // given
+        var creator = _CreateProblemDetailsCreator();
+        var filter = _CreateFilter<ValidatorFilterStructRequest>();
+        var validator = new ValidatorFilterStructRequestValidator();
+        var context = _CreateContextWithMismatchedRequest(validator, creator);
+        var next = _CreateNext();
+
+        // when
+        var result = await filter.InvokeAsync(context, next);
+
+        // then
+        result.Should().BeAssignableTo<IResult>();
+        creator
+            .Received(1)
+            .BadRequest(
+                detail: Arg.Any<string?>(),
+                error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type")
+            );
+        creator.DidNotReceiveWithAnyArgs().UnprocessableEntity(default!);
+    }
+
+    [Fact]
+    public async Task should_localize_problem_detail_when_request_type_mismatch_uses_custom_localizer()
+    {
+        // given
+        var localizer = Substitute.For<IErrorDescriptionLocalizer>();
+        localizer
+            .Localize(Arg.Is<ErrorDescriptor>(e => e.Code == "g:invalid_request_type"))
+            .Returns("Localized invalid request type.");
+        await using var services = MinimalApiTestHost.CreateServices(collection =>
+        {
+            collection.AddSingleton(localizer);
+            collection.AddSingleton<IValidator<ValidatorFilterTestRequest>, ValidatorFilterTestRequestValidator>();
+        });
+        var httpContext = MinimalApiTestHost.CreateHttpContext(services);
+        var context = Substitute.For<EndpointFilterInvocationContext>();
+        context.HttpContext.Returns(httpContext);
+        context.Arguments.Returns(new object[] { "wrong type" });
+        var filter = _CreateFilter<ValidatorFilterTestRequest>();
+
+        // when
+        var result = (IResult)(await filter.InvokeAsync(context, _CreateNext()))!;
+        await result.ExecuteAsync(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
+        body.GetProperty("detail").GetString().Should().Be("Localized invalid request type.");
+        body.GetProperty("error").GetProperty("description").GetString().Should().Be("Localized invalid request type.");
+    }
+
+    public readonly record struct ValidatorFilterStructRequest(string Name);
+
+    public sealed class ValidatorFilterStructRequestValidator : AbstractValidator<ValidatorFilterStructRequest>
+    {
+        public ValidatorFilterStructRequestValidator()
+        {
+            RuleFor(x => x.Name).NotEmpty();
+        }
     }
 
     #endregion
