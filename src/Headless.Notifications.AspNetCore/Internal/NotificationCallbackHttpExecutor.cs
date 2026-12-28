@@ -18,6 +18,8 @@ namespace Headless.Notifications.Internal;
 /// </summary>
 internal static class NotificationCallbackHttpExecutor
 {
+    public static readonly object RawBodyMaxBytesItemKey = new();
+
     public readonly record struct ExecutionOutcome(int StatusCode, NotificationCallbackResult? Result);
 
     public static async Task<ExecutionOutcome> ExecuteAsync(
@@ -32,6 +34,11 @@ internal static class NotificationCallbackHttpExecutor
         Argument.IsNotNull(httpContext);
         Argument.IsNotNull(options);
         Argument.IsPositive(options.MaxBodyBytes, paramName: nameof(options));
+
+        var effectiveMaxBodyBytes =
+            httpContext.Items.TryGetValue(RawBodyMaxBytesItemKey, out var attrMaxObj) && attrMaxObj is int attrMaxBytes
+                ? Math.Min(options.MaxBodyBytes, attrMaxBytes)
+                : options.MaxBodyBytes;
 
         var channel = fixedChannel ?? _ReadRouteString(httpContext, options.ChannelRouteParameter);
         var provider = fixedProvider ?? _ReadRouteString(httpContext, options.ProviderRouteParameter);
@@ -48,7 +55,7 @@ internal static class NotificationCallbackHttpExecutor
             );
         }
 
-        if (httpContext.Request.ContentLength is { } declaredLength && declaredLength > options.MaxBodyBytes)
+        if (httpContext.Request.ContentLength is { } declaredLength && declaredLength > effectiveMaxBodyBytes)
         {
             return new ExecutionOutcome(StatusCodes.Status413PayloadTooLarge, Result: null);
         }
@@ -60,7 +67,7 @@ internal static class NotificationCallbackHttpExecutor
 
         var (tooLarge, rawBody) = await _ReadBoundedBodyAsync(
                 httpContext.Request.Body,
-                options.MaxBodyBytes,
+                effectiveMaxBodyBytes,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -120,10 +127,25 @@ internal static class NotificationCallbackHttpExecutor
         {
             // MVC's FormValueProviderFactory consumes unbuffered form bodies into Request.Form before the action
             // executes unless [NotificationCallbackRawBody] is applied. Fall back to Request.Form while still
-            // enforcing MaxBodyBytes against the parsed form fields.
-            var form = await httpContext.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+            // enforcing effectiveMaxBodyBytes against the parsed form fields. Malformed or empty multipart bodies
+            // leave formParameters null so the verifier can return 401/400 instead of 500.
+            IFormCollection? form;
 
-            if (form.Count > 0)
+            try
+            {
+                form = await httpContext.Request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                return new ExecutionOutcome(StatusCodes.Status413PayloadTooLarge, Result: null);
+            }
+            catch (Exception ex)
+                when (ex is InvalidDataException or IOException && !cancellationToken.IsCancellationRequested)
+            {
+                form = null;
+            }
+
+            if (form is { Count: > 0 })
             {
                 long estimatedBytes = 0;
                 formParameters = [with(StringComparer.Ordinal)];
@@ -133,7 +155,7 @@ internal static class NotificationCallbackHttpExecutor
                     var val = pair.Value.ToString();
                     estimatedBytes += Encoding.UTF8.GetByteCount(pair.Key) + Encoding.UTF8.GetByteCount(val) + 2;
 
-                    if (estimatedBytes > options.MaxBodyBytes)
+                    if (estimatedBytes > effectiveMaxBodyBytes)
                     {
                         return new ExecutionOutcome(StatusCodes.Status413PayloadTooLarge, Result: null);
                     }
@@ -214,38 +236,45 @@ internal static class NotificationCallbackHttpExecutor
         CancellationToken cancellationToken
     )
     {
-        using var stream = new MemoryStream(rawBody, writable: false);
-        var reader = new MultipartReader(boundary, stream);
-        Dictionary<string, string>? fields = null;
-
-        while (await reader.ReadNextSectionAsync(cancellationToken).ConfigureAwait(false) is { } section)
+        try
         {
-            if (
-                !ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)
-                || !disposition.IsFormDisposition()
-            )
+            using var stream = new MemoryStream(rawBody, writable: false);
+            var reader = new MultipartReader(boundary, stream);
+            Dictionary<string, string>? fields = null;
+
+            while (await reader.ReadNextSectionAsync(cancellationToken).ConfigureAwait(false) is { } section)
             {
-                continue;
+                if (
+                    !ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition)
+                    || !disposition.IsFormDisposition()
+                )
+                {
+                    continue;
+                }
+
+                var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
+
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                using var valueReader = new StreamReader(
+                    section.Body,
+                    Encoding.UTF8,
+                    detectEncodingFromByteOrderMarks: true
+                );
+                var value = await valueReader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+                fields ??= [with(StringComparer.Ordinal)];
+                fields[name] = value;
             }
 
-            var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
-
-            if (string.IsNullOrEmpty(name))
-            {
-                continue;
-            }
-
-            using var valueReader = new StreamReader(
-                section.Body,
-                Encoding.UTF8,
-                detectEncodingFromByteOrderMarks: true
-            );
-            var value = await valueReader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-            fields ??= [with(StringComparer.Ordinal)];
-            fields[name] = value;
+            return fields;
         }
-
-        return fields;
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            return null;
+        }
     }
 
     private static async Task<(bool TooLarge, byte[] Body)> _ReadBoundedBodyAsync(
@@ -263,7 +292,10 @@ internal static class NotificationCallbackHttpExecutor
 
             while (true)
             {
-                var read = await stream.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false);
+                // Cap each read to one byte past maxBytes so FileBufferingReadStream never reads past its
+                // MaxBodyBytes + 1 bufferLimit when detecting an oversized body.
+                var maxRead = (int)Math.Min(chunk.Length, (long)maxBytes - total + 1);
+                var read = await stream.ReadAsync(chunk.AsMemory(0, maxRead), cancellationToken).ConfigureAwait(false);
 
                 if (read == 0)
                 {
@@ -281,6 +313,10 @@ internal static class NotificationCallbackHttpExecutor
             }
 
             return (TooLarge: false, buffer.ToArray());
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            return (TooLarge: true, []);
         }
         finally
         {

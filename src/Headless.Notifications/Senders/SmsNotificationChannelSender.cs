@@ -45,6 +45,16 @@ internal sealed class SmsNotificationChannelSender(
             );
         }
 
+        if (rendered.Sms.Destination is null)
+        {
+            return NotificationChannelSendResult.Fail("InvalidPayload", "SMS request destination must not be null.");
+        }
+
+        if (string.IsNullOrEmpty(rendered.Sms.Text))
+        {
+            return NotificationChannelSendResult.Fail("InvalidPayload", "SMS request text must not be null or empty.");
+        }
+
         // Stamp the callback token onto MessageId when unset so SMS providers such as Twilio automatically append it
         // to their configured StatusCallbackUrl query parameter.
         var smsRequest =

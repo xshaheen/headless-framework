@@ -403,16 +403,17 @@ internal sealed class MailkitEmailSender(
             return EmailFailureKind.QuotaExceeded;
         }
 
-        if (exception.ErrorCode == SmtpErrorCode.RecipientNotAccepted)
-        {
-            return EmailFailureKind.InvalidRecipient;
-        }
-
         var code = (int)exception.StatusCode;
 
+        // RFC 5321 4xx replies (such as 450 greylisting or 451 local errors on RCPT TO) are temporary deferrals.
         if (code is >= 400 and < 500)
         {
             return EmailFailureKind.Transient;
+        }
+
+        if (exception.ErrorCode == SmtpErrorCode.RecipientNotAccepted)
+        {
+            return EmailFailureKind.InvalidRecipient;
         }
 
         if (

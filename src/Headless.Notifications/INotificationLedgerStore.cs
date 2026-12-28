@@ -21,6 +21,12 @@ internal interface INotificationLedgerStore
     );
 
     /// <summary>
+    /// Compensates a failed autonomous enqueue by removing the row only when it is still <c>Pending</c>,
+    /// unleased (<c>Idle</c>), and has zero attempts. Returns <see langword="true"/> when the row was deleted.
+    /// </summary>
+    ValueTask<bool> TryDeleteUnclaimedPendingAsync(Guid sendId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Claims a <c>Pending</c> or <c>Retrying</c> row with a <c>FencedRows</c> (<c>LeaseTakeover.AfterSweep</c>)
     /// lease and increments <c>AttemptCount</c> before the provider call begins.
     /// </summary>

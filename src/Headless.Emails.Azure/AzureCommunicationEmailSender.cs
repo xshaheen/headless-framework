@@ -131,19 +131,28 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             return null;
         }
 
-        if (response.Headers.TryGetValue("Retry-After", out var retryAfter))
+        if (
+            response.Headers.TryGetValue("Retry-After", out var retryAfter)
+            && EmailRetryAfterParser.ParseHeaderValue(retryAfter) is { } parsedRetryAfter
+        )
         {
-            return EmailRetryAfterParser.ParseHeaderValue(retryAfter);
+            return parsedRetryAfter;
         }
 
-        if (response.Headers.TryGetValue("retry-after-ms", out var retryAfterMs))
+        if (
+            response.Headers.TryGetValue("retry-after-ms", out var retryAfterMs)
+            && EmailRetryAfterParser.ParseMilliseconds(retryAfterMs) is { } parsedRetryAfterMs
+        )
         {
-            return EmailRetryAfterParser.ParseMilliseconds(retryAfterMs);
+            return parsedRetryAfterMs;
         }
 
-        if (response.Headers.TryGetValue("x-ms-retry-after-ms", out var msRetryAfterMs))
+        if (
+            response.Headers.TryGetValue("x-ms-retry-after-ms", out var msRetryAfterMs)
+            && EmailRetryAfterParser.ParseMilliseconds(msRetryAfterMs) is { } parsedMsRetryAfterMs
+        )
         {
-            return EmailRetryAfterParser.ParseMilliseconds(msRetryAfterMs);
+            return parsedMsRetryAfterMs;
         }
 
         return null;

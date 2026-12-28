@@ -17,7 +17,11 @@ internal static class AzureCommunicationEmailMessageMapper
 {
     public static EmailMessage ToEmailMessage(SendSingleEmailRequest request)
     {
-        var content = new EmailContent(request.Subject) { PlainText = request.MessageText, Html = request.MessageHtml };
+        var content = new EmailContent(request.Subject)
+        {
+            PlainText = string.IsNullOrWhiteSpace(request.MessageText) ? null : request.MessageText,
+            Html = string.IsNullOrWhiteSpace(request.MessageHtml) ? null : request.MessageHtml,
+        };
 
         var recipients = new EmailRecipients(request.Destination.ToAddresses.Select(_ToEmailAddress).ToList());
 

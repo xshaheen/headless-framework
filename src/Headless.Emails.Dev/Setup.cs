@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Context;
 using Headless.Emails.Dev;
+using Headless.Emails.Dev.Internal;
 using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -303,6 +304,7 @@ internal sealed record DevEmailRegistration(string? Name)
         });
 
         services.TryAddSingleton<IEmailCaptureStore>(static sp => sp.GetRequiredService<EmailCaptureStore>());
+        services.TryAddSingleton<DevEmailFileWriteLocks>();
 
         if (name is null)
         {
@@ -340,7 +342,8 @@ internal sealed record DevEmailRegistration(string? Name)
             sp.GetRequiredService<IOptionsMonitor<DevEmailOptions>>().Get(name),
             sp.GetRequiredService<EmailCaptureStore>(),
             name ?? string.Empty,
-            sp.GetService<ICorrelationIdProvider>()
+            sp.GetService<ICorrelationIdProvider>(),
+            sp.GetRequiredService<DevEmailFileWriteLocks>()
         );
     }
 

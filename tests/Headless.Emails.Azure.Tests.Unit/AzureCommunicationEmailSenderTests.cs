@@ -194,6 +194,41 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
         response.RetryAfter.Should().Be(TimeSpan.FromMilliseconds(expectedMilliseconds));
     }
 
+    [Fact]
+    public async Task should_fall_back_to_remaining_retry_after_headers_when_primary_is_unparseable()
+    {
+        using var raw1 = new FakeAzureResponse(
+            429,
+            "Too Many Requests",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Retry-After"] = "not-a-delay",
+                ["retry-after-ms"] = "2500",
+            }
+        );
+        var sender1 = new AzureCommunicationEmailSender(
+            new FakeEmailClient(_ => throw new RequestFailedException(raw1)),
+            _logger
+        );
+        (await sender1.SendAsync(_Request(), AbortToken)).RetryAfter.Should().Be(TimeSpan.FromMilliseconds(2500));
+
+        using var raw2 = new FakeAzureResponse(
+            429,
+            "Too Many Requests",
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Retry-After"] = "",
+                ["retry-after-ms"] = "bad",
+                ["x-ms-retry-after-ms"] = "1500",
+            }
+        );
+        var sender2 = new AzureCommunicationEmailSender(
+            new FakeEmailClient(_ => throw new RequestFailedException(raw2)),
+            _logger
+        );
+        (await sender2.SendAsync(_Request(), AbortToken)).RetryAfter.Should().Be(TimeSpan.FromMilliseconds(1500));
+    }
+
     private sealed class FakeAzureResponse(int status, string reasonPhrase, Dictionary<string, string> headers)
         : Response
     {

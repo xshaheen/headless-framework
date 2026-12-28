@@ -109,6 +109,72 @@ public sealed class ResendWebhookVerifierTests : TestBase
             .Be(expectedValid);
     }
 
+    [Fact]
+    public void should_verify_exact_second_match_with_zero_tolerance_when_clock_has_subsecond_ticks()
+    {
+        const string payload = """{"type":"email.sent"}""";
+        const string svixId = "msg_zero_tol";
+        var subSecondClock = new FixedTimeProvider(new DateTimeOffset(2026, 12, 21, 16, 0, 0, 250, TimeSpan.Zero));
+        var exactSecond = subSecondClock.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        var signature = ResendWebhookVerifier.ComputeSignature(payload, svixId, exactSecond, _PrefixedSecret);
+
+        ResendWebhookVerifier
+            .Verify(
+                payload,
+                svixId,
+                exactSecond,
+                signature,
+                _PrefixedSecret,
+                tolerance: TimeSpan.Zero,
+                timeProvider: subSecondClock
+            )
+            .Should()
+            .BeTrue();
+
+        var oneSecondOff = (subSecondClock.GetUtcNow().ToUnixTimeSeconds() - 1).ToString(CultureInfo.InvariantCulture);
+        var offSignature = ResendWebhookVerifier.ComputeSignature(payload, svixId, oneSecondOff, _PrefixedSecret);
+
+        ResendWebhookVerifier
+            .Verify(
+                payload,
+                svixId,
+                oneSecondOff,
+                offSignature,
+                _PrefixedSecret,
+                tolerance: TimeSpan.Zero,
+                timeProvider: subSecondClock
+            )
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
+    [InlineData(
+        """{"type":"email.sent","created_at":"2026-12-21T16:00:00Z","data":{"created_at":"2026-12-21T16:00:00Z","email_id":"e-1","from":"a@example.com","subject":"Hi"}}"""
+    )]
+    [InlineData(
+        """{"type":"email.sent","created_at":"2026-12-21T16:00:00Z","data":{"created_at":"2026-12-21T16:00:00Z","email_id":"e-1","from":"a@example.com","to":null,"subject":"Hi"}}"""
+    )]
+    public void should_yield_empty_to_list_when_to_is_omitted_or_null(string payload)
+    {
+        var ts = _FixedNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        var sig = ResendWebhookVerifier.ComputeSignature(payload, "msg_no_to", ts, _PrefixedSecret);
+
+        var ok = ResendWebhookVerifier.TryVerifyAndDeserialize(
+            payload,
+            "msg_no_to",
+            ts,
+            sig,
+            _PrefixedSecret,
+            out var evt,
+            timeProvider: _FixedClock
+        );
+
+        ok.Should().BeTrue();
+        evt.Should().NotBeNull();
+        evt!.Data.To.Should().NotBeNull().And.BeEmpty();
+    }
+
     [Theory]
     [InlineData("not-a-number")]
     [InlineData("999999999999999999")]

@@ -252,6 +252,19 @@ public sealed class CidImageInlinerTests : TestBase
         html.Should().Be($"""<img src="{_PngUri}"><img src="{_PngUri}">""");
     }
 
+    [Theory]
+    [InlineData("image/png\" data-x=\"1")]
+    [InlineData("image/png) ; background: red")]
+    [InlineData("image/x-untrusted")]
+    public void should_refuse_malformed_or_unallowlisted_image_content_types_for_cid_inlining(string contentType)
+    {
+        const string html = """<img src="cid:logo"><div style="background: url(cid:logo)"></div>""";
+
+        var result = CidImageInliner.Inline(html, [_Kept("logo.png", contentType, contentId: "logo")]);
+
+        result.Should().Be(html);
+    }
+
     private static CapturedEmailAttachment _Kept(string fileName, string? contentType, string? contentId = null) =>
         new()
         {

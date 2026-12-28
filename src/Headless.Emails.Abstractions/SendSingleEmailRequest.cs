@@ -93,9 +93,9 @@ public sealed record SendSingleEmailRequest
     /// contain only white space.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// A header, tag, <see cref="IdempotencyKey"/>, or attachment <see cref="EmailRequestAttachment.ContentId"/>
-    /// is empty/whitespace or contains prohibited control characters (<c>\r</c>, <c>\n</c>, or <c>:</c> in a
-    /// header name).
+    /// A header name contains non-RFC-5322 characters (outside printable US-ASCII <c>0x21..0x7E</c> or <c>:</c>), or a
+    /// header value, tag, <see cref="IdempotencyKey"/>, or attachment <see cref="EmailRequestAttachment.ContentId"/>
+    /// is empty/whitespace or contains prohibited line-break characters (<c>\r</c>, <c>\n</c>).
     /// </exception>
     public void Validate()
     {
@@ -115,10 +115,10 @@ public sealed record SendSingleEmailRequest
                     throw new ArgumentException("Email header name must not be null or white space.", nameof(request));
                 }
 
-                if (_ContainsLineBreak(name) || name.Contains(':', StringComparison.Ordinal))
+                if (!IsValidHeaderName(name))
                 {
                     throw new ArgumentException(
-                        $"Email header name '{name}' must not contain CR, LF, or ':' characters.",
+                        $"Email header name '{name}' must contain only printable US-ASCII characters (excluding ':').",
                         nameof(request)
                     );
                 }
@@ -229,6 +229,24 @@ public sealed record SendSingleEmailRequest
                 }
             }
         }
+    }
+
+    internal static bool IsValidHeaderName(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        foreach (var c in name)
+        {
+            if (c is < '!' or > '~' or ':')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static void ValidateIdempotencyKey(string idempotencyKey)

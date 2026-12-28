@@ -122,7 +122,10 @@ internal static class EmailToMimeMessageConverter
 
                 if (isInline)
                 {
-                    entity.ContentDisposition = new ContentDisposition(ContentDisposition.Inline);
+                    entity.ContentDisposition = new ContentDisposition(ContentDisposition.Inline)
+                    {
+                        FileName = requestAttachment.Name,
+                    };
                     entity.ContentId = normalizedContentId;
                 }
 

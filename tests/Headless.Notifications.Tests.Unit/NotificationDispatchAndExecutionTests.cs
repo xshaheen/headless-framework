@@ -7,6 +7,7 @@ using Headless.Notifications.Testing;
 using Headless.PushNotifications;
 using Headless.Sms;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -388,6 +389,150 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         using var sp = services.BuildServiceProvider();
         var resolve = () => sp.GetRequiredService<IOptions<NotificationsOptions>>().Value;
         resolve.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_not_prevent_retry_when_enlisted_dispatch_fails_validation()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var provider = services.BuildServiceProvider();
+        var feature = provider.GetRequiredService<IUnitOfWorkNotifications>();
+
+        var resource = Substitute.For<IUnitOfWorkResource>();
+        resource.IsOwned.Returns(false);
+
+        var unit = Substitute.For<IUnitOfWork>();
+        unit.State.Returns(UnitOfWorkState.Active);
+        unit.Resource.Returns(resource);
+
+        var invalidRequests = new[]
+        {
+            new NotificationRequest
+            {
+                EventId = "evt-invalid-recipients",
+                NotificationType = "orders.shipped",
+                TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
+                Recipients = [],
+            },
+            new NotificationRequest
+            {
+                EventId = "evt-invalid-tenant",
+                TenantId = " padded-tenant ",
+                NotificationType = "orders.shipped",
+                TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
+                Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+            },
+        };
+
+        foreach (var invalid in invalidRequests)
+        {
+            var act = async () => await feature.DispatchAsync(unit, invalid, AbortToken);
+            await act.Should().ThrowAsync<ArgumentException>();
+        }
+
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
+        unit.DidNotReceive().PreventRetry();
+    }
+
+    [Fact]
+    public async Task should_compensate_pending_row_when_autonomous_enqueue_fails_so_retry_succeeds()
+    {
+        var enqueueAttempts = 0;
+        var queue = Substitute.For<ICommittedQueue>();
+        queue
+            .EnqueueAsync(
+                NotificationTopics.Dispatch,
+                Arg.Any<NotificationDispatchMessage>(),
+                Arg.Any<QueueOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                enqueueAttempts++;
+
+                if (enqueueAttempts == 1)
+                {
+                    return Task.FromException<PublishReceipt>(new InvalidOperationException("broker unavailable"));
+                }
+
+                return Task.FromResult(new PublishReceipt($"msg-{enqueueAttempts}", StorageId: Guid.NewGuid()));
+            });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(queue);
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var provider = services.BuildServiceProvider();
+        var dispatcher = provider.GetRequiredService<INotificationDispatcher>();
+
+        var request = new NotificationRequest
+        {
+            EventId = "order-shipped:retry-after-enqueue-failure",
+            NotificationType = "orders.shipped",
+            TemplateCode = "order_shipped",
+            Channels = [NotificationChannels.Email],
+            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+        };
+
+        var firstAttempt = async () => await dispatcher.DispatchAsync(request, AbortToken);
+        await firstAttempt.Should().ThrowAsync<InvalidOperationException>().WithMessage("broker unavailable");
+
+        // Retrying with the same stable EventId must enqueue rather than returning Duplicate.
+        var retried = await dispatcher.DispatchAsync(request, AbortToken);
+        retried.Entries.Should().ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued);
+        enqueueAttempts.Should().Be(2);
+
+        // Multi-recipient partial failure: recipient 1 enqueues, recipient 2 fails enqueue and is compensated;
+        // retrying reports Duplicate for recipient 1 and Enqueued for recipient 2.
+        var multiAttempts = 0;
+        queue
+            .EnqueueAsync(
+                NotificationTopics.Dispatch,
+                Arg.Any<NotificationDispatchMessage>(),
+                Arg.Any<QueueOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                multiAttempts++;
+
+                if (multiAttempts == 2)
+                {
+                    return Task.FromException<PublishReceipt>(new InvalidOperationException("second enqueue failed"));
+                }
+
+                return Task.FromResult(new PublishReceipt($"multi-{multiAttempts}", StorageId: Guid.NewGuid()));
+            });
+
+        var multiRequest = new NotificationRequest
+        {
+            EventId = "order-shipped:multi-partial",
+            NotificationType = "orders.shipped",
+            TemplateCode = "order_shipped",
+            Channels = [NotificationChannels.Email],
+            Recipients =
+            [
+                new NotificationRecipient { Kind = "user", Id = "u-first" },
+                new NotificationRecipient { Kind = "user", Id = "u-second" },
+            ],
+        };
+
+        var firstMulti = async () => await dispatcher.DispatchAsync(multiRequest, AbortToken);
+        await firstMulti.Should().ThrowAsync<InvalidOperationException>().WithMessage("second enqueue failed");
+
+        var retryMulti = await dispatcher.DispatchAsync(multiRequest, AbortToken);
+        retryMulti.Entries.Should().HaveCount(2);
+        retryMulti.Entries[0].RecipientId.Should().Be("u-first");
+        retryMulti.Entries[0].Outcome.Should().Be(NotificationDispatchOutcome.Duplicate);
+        retryMulti.Entries[1].RecipientId.Should().Be("u-second");
+        retryMulti.Entries[1].Outcome.Should().Be(NotificationDispatchOutcome.Enqueued);
     }
 
     private async Task<(ServiceProvider Provider, NotificationDispatchMessage Message)> _SetupSingleSendAsync(

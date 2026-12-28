@@ -218,6 +218,126 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         await RunConcurrentCallbacksAndPurgeAsync(provider);
     }
 
+    [Fact]
+    public async Task should_not_report_locked_ledger_row_as_missing_on_get_by_id_or_key()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(m =>
+        {
+            m.UseInMemory();
+            m.UseSqlServer(Fixture.PooledConnectionString);
+        });
+        services.AddHeadlessNotifications(setup =>
+        {
+            Fixture.ConfigureNotifications(setup);
+            setup.UseMessagingDelivery();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await new SchemaRunner(provider.GetServices<SchemaContribution>()).ApplyAsync(AbortToken);
+
+        var dispatcher = provider.GetRequiredService<INotificationDispatcher>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+
+        var eventId = $"evt-locked-{Guid.NewGuid():N}";
+        var dispatched = await dispatcher.DispatchAsync(
+            new NotificationRequest
+            {
+                TenantId = "t-lock",
+                EventId = eventId,
+                NotificationType = "orders.shipped",
+                TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
+                Recipients = [new NotificationRecipient { Kind = "user", Id = "u-lock" }],
+            },
+            AbortToken
+        );
+        var sendId = dispatched.Entries.Should().ContainSingle().Subject.SendId!.Value;
+
+        var table = $"[{HeadlessStorageDefaults.Schema}].[NotificationSends]";
+
+        async Task<NotificationSendRecord?> readWhileRowLockedAsync(Func<Task<NotificationSendRecord?>> read)
+        {
+            await using var holder = new SqlConnection(Fixture.ConnectionString);
+            await holder.OpenAsync(AbortToken);
+            await using var transaction = (SqlTransaction)await holder.BeginTransactionAsync(AbortToken);
+
+            short holderSession;
+#pragma warning disable CA2100 // Table name is built from a constant default schema and table identifier.
+            await using (
+                var lockCmd = new SqlCommand(
+                    $"UPDATE {table} SET [AttemptCount] = [AttemptCount] WHERE [Id] = @id; SELECT @@SPID;",
+                    holder,
+                    transaction
+                )
+            )
+#pragma warning restore CA2100
+            {
+                lockCmd.Parameters.Add(new SqlParameter("id", SqlDbType.UniqueIdentifier) { Value = sendId });
+                holderSession = Convert.ToInt16(
+                    await lockCmd.ExecuteScalarAsync(AbortToken),
+                    CultureInfo.InvariantCulture
+                );
+            }
+
+            var readTask = read();
+
+            await using var waiter = new SqlConnection(Fixture.ConnectionString);
+            await waiter.OpenAsync(AbortToken);
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+            var waitBlocked = Task.Run(
+                async () =>
+                {
+                    await using var cmd = new SqlCommand(
+                        """
+                        WHILE NOT EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @holder)
+                            WAITFOR DELAY '00:00:00.010';
+                        SELECT 1;
+                        """,
+                        waiter
+                    );
+                    cmd.Parameters.Add(new SqlParameter("holder", SqlDbType.SmallInt) { Value = holderSession });
+                    await cmd.ExecuteScalarAsync(waitCts.Token);
+                },
+                AbortToken
+            );
+
+            var firstDone = await Task.WhenAny(waitBlocked, readTask);
+            await waitCts.CancelAsync();
+            try
+            {
+                await waitBlocked;
+            }
+            catch (OperationCanceledException) when (waitCts.IsCancellationRequested)
+            {
+                // Expected if the read skipped the locked row (READPAST) and finished before waiting.
+            }
+            catch (SqlException) when (waitCts.IsCancellationRequested)
+            {
+                // SQL Server surfaces cancelled commands as SqlException.
+            }
+
+            await transaction.RollbackAsync(AbortToken);
+
+            var record = await readTask;
+            record.Should().NotBeNull();
+            firstDone.Should().BeSameAs(waitBlocked);
+            return record;
+        }
+
+        var byId = await readWhileRowLockedAsync(() => inspector.GetByIdAsync(sendId, AbortToken).AsTask());
+        byId!.Id.Should().Be(sendId);
+
+        var byKey = await readWhileRowLockedAsync(() =>
+            inspector
+                .GetByKeyAsync("t-lock", eventId, NotificationChannels.Email, "user", "u-lock", AbortToken)
+                .AsTask()
+        );
+        byKey!.Id.Should().Be(sendId);
+    }
+
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)
     {
         await using var connection = new SqlConnection(Fixture.ConnectionString);

@@ -233,7 +233,7 @@ function TemplatePanel({ template }: { template: TemplateDetail }) {
 
   const data = preview.data
 
-  if (preview.isError && !data) {
+  if (preview.isError) {
     return (
       <DetailPanel label={`Template ${template.id}`} name={template.name} id={template.id} actions={controls}>
         <LoadError message={preview.error.message} onRetry={() => void preview.refetch()} />

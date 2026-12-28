@@ -38,13 +38,13 @@ public sealed record DelayedRecipient
     [JsonPropertyName("emailAddress")]
     public string EmailAddress { get; init; } = null!;
 
-    /// <summary>The SMTP status code associated with the delivery delay.</summary>
+    /// <summary>The SMTP status code associated with the delivery delay, when reported by a remote MTA.</summary>
     [JsonPropertyName("status")]
-    public string Status { get; init; } = null!;
+    public string? Status { get; init; }
 
-    /// <summary>The diagnostic code provided by the receiving Message Transfer Agent (MTA).</summary>
+    /// <summary>The diagnostic code provided by the receiving Message Transfer Agent (MTA), when available.</summary>
     [JsonPropertyName("diagnosticCode")]
-    public string DiagnosticCode { get; init; } = null!;
+    public string? DiagnosticCode { get; init; }
 }
 
 /// <summary>The possible values of <see cref="SesDeliveryDelayEvent.DelayType"/>.</summary>

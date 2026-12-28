@@ -198,6 +198,28 @@ public sealed class CapturedEmailEmlTests : TestBase
         eml.Should().Contain("Date: Sun, 01 Mar 2026 09:05:07 -0530\r\n");
     }
 
+    [Fact]
+    public async Task should_drop_non_rfc5322_header_names_when_exporting_eml()
+    {
+        var email = _Email() with
+        {
+            Headers = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["X Custom"] = "bad-space",
+                ["X\tTab"] = "bad-tab",
+                ["X-Ümlaut"] = "bad-non-ascii",
+                ["X-Valid"] = "ok",
+            },
+        };
+
+        var eml = await _EmlAsync(email);
+        var message = await _ParseAsync(eml);
+
+        message.Headers["X-Valid"].Should().Be("ok");
+        message.Headers.Contains("X Custom").Should().BeFalse();
+        message.Headers.Contains("X\tTab").Should().BeFalse();
+    }
+
     private static async Task<string> _EmlAsync(CapturedEmail email)
     {
         await using var stream = new MemoryStream();

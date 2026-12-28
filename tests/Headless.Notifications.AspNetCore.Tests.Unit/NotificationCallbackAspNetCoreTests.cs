@@ -179,6 +179,198 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_return_4xx_instead_of_500_for_malformed_or_empty_multipart_webhooks()
+    {
+        var capturedRawBodies = new List<string>();
+        var verifier = new TestTwilioVerifier(capturedRawBodies);
+
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
+        builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var app = builder.Build();
+        app.MapNotificationCallback("/minimal/webhooks/{channel}/{provider}");
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+
+        using var client = app.GetTestClient();
+
+        string[] rawBodyEndpoints = ["/minimal/webhooks/sms/twilio", "/mvc/webhooks/twilio/sms-buffered"];
+
+        foreach (var endpoint in rawBodyEndpoints)
+        {
+            // Malformed multipart body (truncated / missing closing boundary), signed -> 400 MalformedPayload.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                req.Content = new StringContent("--abc\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nval");
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    "multipart/form-data; boundary=abc"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            }
+
+            // Malformed multipart body, unsigned -> 401 InvalidSignature.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "bad");
+                req.Content = new StringContent("not-multipart");
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    "multipart/form-data; boundary=abc"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            }
+
+            // Empty 0-byte multipart body without boundary, signed -> 400 MalformedPayload.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                req.Content = new ByteArrayContent([]);
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    "multipart/form-data"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            }
+
+            // Empty 0-byte multipart body with boundary, unsigned -> 401 InvalidSignature.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "bad");
+                req.Content = new ByteArrayContent([]);
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    "multipart/form-data; boundary=abc"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            }
+
+            // Overlong multipart boundary (> 70 chars), signed -> 400 MalformedPayload.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                var longBoundary = new string('b', 100);
+                req.Content = new StringContent($"--{longBoundary}\r\n\r\nbody");
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    $"multipart/form-data; boundary={longBoundary}"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            }
+        }
+
+        // Unbuffered MVC action (without [NotificationCallbackRawBody]): malformed/empty multipart answers 400, never 500.
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/mvc/webhooks/twilio/sms"))
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new ByteArrayContent([]);
+            req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                "multipart/form-data; boundary=abc"
+            );
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+    }
+
+    [Fact]
+    public async Task should_return_413_for_oversized_chunked_webhook_on_mvc_and_minimal_api()
+    {
+        var capturedRawBodies = new List<string>();
+        var verifier = new TestTwilioVerifier(capturedRawBodies);
+
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
+        builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var app = builder.Build();
+        app.MapNotificationCallback("/minimal/small", NotificationChannels.Sms, "twilio", o => o.MaxBodyBytes = 16);
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+
+        using var client = app.GetTestClient();
+
+        // Oversized chunked request (no Content-Length) on MVC [NotificationCallbackRawBody(MaxBodyBytes = 16)] -> 413.
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/mvc/webhooks/twilio/sms-small-attr"))
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new UnknownLengthContent("0123456789abcdefX", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        }
+
+        // Oversized chunked request (no Content-Length) when only [NotificationCallbackRawBody(MaxBodyBytes = 16)] caps size -> 413.
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/mvc/webhooks/twilio/sms-attr-only-limit"))
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new UnknownLengthContent("0123456789abcdefX", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        }
+
+        // Oversized chunked request on Minimal API -> 413.
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/minimal/small"))
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new UnknownLengthContent("0123456789abcdefX", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        }
+
+        // Boundary check: exact 16-byte chunked request is accepted (reaches verifier -> 401 for bad sig, not 413).
+        using (var req = new HttpRequestMessage(HttpMethod.Post, "/mvc/webhooks/twilio/sms-small-attr"))
+        {
+            req.Headers.Add("X-Test-Sig", "bad");
+            req.Content = new UnknownLengthContent("0123456789abcdef", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+    }
+
+    private sealed class UnknownLengthContent : HttpContent
+    {
+        private readonly byte[] _bytes;
+
+        public UnknownLengthContent(string body, string mediaType)
+        {
+            _bytes = Encoding.UTF8.GetBytes(body);
+            Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(mediaType);
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(_bytes).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+    }
+
     private sealed class TestTwilioVerifier(List<string> rawBodies) : INotificationWebhookVerifier
     {
         public string Provider => "twilio";
@@ -257,4 +449,19 @@ public sealed class TestNotificationWebhookController : ControllerBase
             configure: o => o.MaxBodyBytes = 16,
             cancellationToken: ct
         );
+
+    [HttpPost("twilio/sms-small-attr")]
+    [NotificationCallbackRawBody(MaxBodyBytes = 16)]
+    public Task<IActionResult> ReceiveTwilioSmsSmallAttrAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(
+            NotificationChannels.Sms,
+            "twilio",
+            configure: o => o.MaxBodyBytes = 16,
+            cancellationToken: ct
+        );
+
+    [HttpPost("twilio/sms-attr-only-limit")]
+    [NotificationCallbackRawBody(MaxBodyBytes = 16)]
+    public Task<IActionResult> ReceiveTwilioSmsAttrOnlyLimitAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(NotificationChannels.Sms, "twilio", cancellationToken: ct);
 }

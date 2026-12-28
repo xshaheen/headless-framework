@@ -4,6 +4,7 @@ using FluentValidation;
 using Headless.ConfigurationSchema;
 using Headless.Fencing;
 using Headless.Hosting;
+using Headless.Reliability;
 
 namespace Headless.Notifications;
 
@@ -95,11 +96,28 @@ public sealed class NotificationsOptions
 /// <summary>Validates <see cref="NotificationsOptions"/> at host startup.</summary>
 internal sealed class NotificationsOptionsValidator : AbstractValidator<NotificationsOptions>
 {
+    private static readonly FailurePolicyDefinition _DispatchPolicy =
+        FailurePolicyDefinition.Create<NotificationDispatchFailurePolicy>();
+
     public NotificationsOptionsValidator()
     {
         RuleFor(x => x.SendLeaseDuration).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
 
-        RuleFor(x => x.AbandonmentTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(30));
+        RuleFor(x => x.AbandonmentTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TimeSpan.FromDays(30))
+            .GreaterThan(x => x.SendLeaseDuration)
+            .WithMessage("AbandonmentTimeout must be greater than SendLeaseDuration.");
+
+        RuleFor(x => x.AbandonmentTimeout)
+            .Must(static (options, timeout) => timeout > _MaxDelayedRetryDelay(options.MaxAttempts))
+            .When(x => x.MaxAttempts is >= 3 and <= 20)
+            .WithMessage(static x =>
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"AbandonmentTimeout must exceed the maximum delayed retry backoff ({_MaxDelayedRetryDelay(x.MaxAttempts)}) for MaxAttempts = {x.MaxAttempts}."
+                )
+            );
 
         RuleFor(x => x.MaxAttempts).InclusiveBetween(1, 20);
 
@@ -139,6 +157,19 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
             .WithMessage("DefaultLocale must be a valid BCP-47 culture code.");
 
         RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
+    }
+
+    private static TimeSpan _MaxDelayedRetryDelay(int maxAttempts)
+    {
+        var delayedRetries = maxAttempts - 1 - _DispatchPolicy.ImmediateRetries;
+        if (delayedRetries <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var baseDelay = _DispatchPolicy.GetDelayedRetryBaseDelay(delayedRetries);
+        var jitteredTicks = (long)Math.Ceiling(baseDelay.Ticks * (1.0 + FailurePolicyDefinition.JitterFraction));
+        return TimeSpan.FromTicks(Math.Min(jitteredTicks, _DispatchPolicy.DelayedMaxDelay.Ticks));
     }
 }
 

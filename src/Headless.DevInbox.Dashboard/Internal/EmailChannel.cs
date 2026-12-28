@@ -86,6 +86,7 @@ internal sealed class EmailChannel(IEmailCaptureStore store)
                         )
                 ),
             ],
+            Failed = !capture.Succeeded,
             FailureError = capture.FailureError,
             TraceId = capture.TraceId,
             CorrelationId = capture.CorrelationId,

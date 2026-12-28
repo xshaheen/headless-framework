@@ -447,6 +447,42 @@ public sealed class SesWebhookVerifierTests : TestBase
         recipients!.Length.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_declare_delayed_recipient_status_and_diagnostic_code_nullable_and_deserialize_when_omitted()
+    {
+        var nullability = new System.Reflection.NullabilityInfoContext();
+        nullability
+            .Create(typeof(DelayedRecipient).GetProperty(nameof(DelayedRecipient.Status))!)
+            .ReadState.Should()
+            .Be(System.Reflection.NullabilityState.Nullable);
+        nullability
+            .Create(typeof(DelayedRecipient).GetProperty(nameof(DelayedRecipient.DiagnosticCode))!)
+            .ReadState.Should()
+            .Be(System.Reflection.NullabilityState.Nullable);
+
+        await using var provider = _BuildProvider();
+        const string text = """
+            {
+                "eventType": "DeliveryDelay",
+                "mail": { "messageId": "ses-delay-1" },
+                "deliveryDelay": {
+                    "delayType": "InternalFailure",
+                    "delayedRecipients": [
+                        { "emailAddress": "delayed@example.com" }
+                    ]
+                }
+            }
+            """;
+
+        var result = await _VerifyAsync(provider, _sns.Sign(SnsMessageBuilder.Notification(text)));
+
+        result.IsVerified.Should().BeTrue();
+        var recipient = result.Message!.Notification!.DeliveryDelay!.DelayedRecipients.Should().ContainSingle().Subject;
+        recipient.EmailAddress.Should().Be("delayed@example.com");
+        recipient.Status.Should().BeNull();
+        recipient.DiagnosticCode.Should().BeNull();
+    }
+
     [Theory]
     [InlineData("Type", null)]
     [InlineData("Type", "Other")]

@@ -707,6 +707,62 @@ public sealed class ResendEmailSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_advance_data_cursor_past_blank_id_and_fail_chunk_on_invalid_error_indices()
+    {
+        // A blank data[0].id must fail only email 0 and still assign id-1 and id-2 to emails 1 and 2.
+        var blankHandler = new StubHttpMessageHandler(
+            (_, _) =>
+                Task.FromResult(
+                    _JsonResponse(HttpStatusCode.OK, """{"data":[{"id":""},{"id":"id-1"},{"id":"id-2"}]}""")
+                )
+        );
+        var blankSender = _CreateSender(blankHandler);
+        var batch = new SendBatchEmailRequest
+        {
+            Emails = [_Request("a@example.com"), _Request("b@example.com"), _Request("c@example.com")],
+        };
+
+        var blankResponse = await blankSender.SendBatchAsync(batch, AbortToken);
+
+        blankResponse.Results[0].Success.Should().BeFalse();
+        blankResponse.Results[0].FailureKind.Should().Be(EmailFailureKind.Unknown);
+        blankResponse.Results[1].Success.Should().BeTrue();
+        blankResponse.Results[1].ProviderMessageId.Should().Be("id-1");
+        blankResponse.Results[2].Success.Should().BeTrue();
+        blankResponse.Results[2].ProviderMessageId.Should().Be("id-2");
+
+        // An error entry with an omitted or out-of-range index must fail the whole chunk as Unknown
+        // rather than misattributing ProviderMessageId to the wrong email.
+        string[] malformedPayloads =
+        [
+            """{"data":[{"id":"id-1"}],"errors":[{"message":"missing index"}]}""",
+            """{"data":[{"id":"id-1"}],"errors":[{"index":99,"message":"out of range"}]}""",
+            """{"data":[{"id":"id-1"}],"errors":[{"index":0,"message":"first"},{"index":0,"message":"dup"}]}""",
+            """{"data":[{"id":"id-1"},{"id":"id-2"}],"errors":[{"index":0,"message":"overflow"}]}""",
+        ];
+
+        foreach (var payload in malformedPayloads)
+        {
+            var handler = new StubHttpMessageHandler(
+                (_, _) => Task.FromResult(_JsonResponse(HttpStatusCode.OK, payload))
+            );
+            var sender = _CreateSender(handler);
+            var res = await sender.SendBatchAsync(
+                new SendBatchEmailRequest { Emails = [_Request("a@example.com"), _Request("b@example.com")] },
+                AbortToken
+            );
+
+            res.Results.Should().HaveCount(2);
+            res.Results.Should()
+                .AllSatisfy(r =>
+                {
+                    r.Success.Should().BeFalse();
+                    r.FailureKind.Should().Be(EmailFailureKind.Unknown);
+                });
+        }
+    }
+
+    [Fact]
     public async Task should_propagate_caller_cancellation_during_batch_send()
     {
         using var cts = new CancellationTokenSource();

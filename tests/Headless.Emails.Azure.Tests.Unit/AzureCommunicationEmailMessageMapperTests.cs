@@ -105,6 +105,22 @@ public sealed class AzureCommunicationEmailMessageMapperTests
         message.Content.Html.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void should_normalize_whitespace_only_bodies_to_null(string blank)
+    {
+        var htmlOnly = AzureCommunicationEmailMessageMapper.ToEmailMessage(
+            _RequestWithBody(html: "<p>Hi</p>", text: blank)
+        );
+        htmlOnly.Content.Html.Should().Be("<p>Hi</p>");
+        htmlOnly.Content.PlainText.Should().BeNull();
+
+        var textOnly = AzureCommunicationEmailMessageMapper.ToEmailMessage(_RequestWithBody(html: blank, text: "Hi"));
+        textOnly.Content.PlainText.Should().Be("Hi");
+        textOnly.Content.Html.Should().BeNull();
+    }
+
     [Fact]
     public void should_derive_known_attachment_content_type_and_round_trip_bytes()
     {

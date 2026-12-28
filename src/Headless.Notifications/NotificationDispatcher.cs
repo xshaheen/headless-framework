@@ -26,7 +26,7 @@ internal sealed class NotificationDispatcher(NotificationDispatchCore core) : IN
 internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore store, NotificationDispatchCore core)
     : IUnitOfWorkNotifications
 {
-    private const string _ReplayPreventedReason =
+    internal const string ReplayPreventedReason =
         "A notification dispatch joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Dispatch from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     internal const string Operation = "notification dispatch";
@@ -48,11 +48,6 @@ internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore st
 
         store.ValidateEnlistment(unitOfWork);
 
-        if (unitOfWork.Resource is { IsOwned: false })
-        {
-            unitOfWork.PreventRetry(_ReplayPreventedReason);
-        }
-
         return core.DispatchAsync(request, unitOfWork, cancellationToken);
     }
 }
@@ -72,6 +67,8 @@ internal sealed class NotificationDispatchCore(
     ILogger<NotificationDispatchCore> logger
 )
 {
+    private static readonly TimeSpan _CompensationTimeout = TimeSpan.FromSeconds(5);
+
     public async ValueTask<NotificationDispatchResult> DispatchAsync(
         NotificationRequest request,
         IUnitOfWork? unitOfWork,
@@ -100,6 +97,7 @@ internal sealed class NotificationDispatchCore(
             ? NotificationRequestResolver.ValidateLocale(request.Locale, nameof(request.Locale))
             : null;
         var entries = new List<NotificationDispatchEntry>();
+        var retryPrevented = false;
 
         foreach (var recipient in request.Recipients)
         {
@@ -183,6 +181,14 @@ internal sealed class NotificationDispatchCore(
                     ExpiresAt = request.ExpiresAt,
                 };
 
+                // Mark observed units non-retryable only once validation passed and a ledger write is about to run,
+                // so a refused call leaves the unit retryable.
+                if (!retryPrevented && unitOfWork is { Resource.IsOwned: false })
+                {
+                    unitOfWork.PreventRetry(UnitOfWorkNotificationsFeature.ReplayPreventedReason);
+                    retryPrevented = true;
+                }
+
                 var insertResult = await store
                     .TryInsertAsync(insert, unitOfWork, cancellationToken)
                     .ConfigureAwait(false);
@@ -222,9 +228,19 @@ internal sealed class NotificationDispatchCore(
 
                 var message = new NotificationDispatchMessage { SendId = sendId, TenantId = publicTenantId };
 
-                await delivery
-                    .EnqueueAsync(message, correlationId, unitOfWork, cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await delivery
+                        .EnqueueAsync(message, correlationId, unitOfWork, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch when (unitOfWork is null)
+                {
+                    // Autonomous dispatch commits the ledger row before enqueueing. Remove the still-unclaimed
+                    // Pending row so retrying with the same EventId succeeds instead of returning Duplicate.
+                    await _CompensateUnclaimedInsertAsync(sendId, decision.Channel).ConfigureAwait(false);
+                    throw;
+                }
 
                 entries.Add(
                     new NotificationDispatchEntry
@@ -255,6 +271,19 @@ internal sealed class NotificationDispatchCore(
         return result;
     }
 
+    private async ValueTask _CompensateUnclaimedInsertAsync(Guid sendId, string channel)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(_CompensationTimeout);
+            _ = await store.TryDeleteUnclaimedPendingAsync(sendId, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogAutonomousEnqueueCompensationFailed(ex, sendId, channel);
+        }
+    }
+
     private async ValueTask _NotifyDispatchedAsync(
         NotificationRequest request,
         NotificationDispatchResult result,
@@ -267,7 +296,7 @@ internal sealed class NotificationDispatchCore(
             {
                 await observer.OnDispatchedAsync(request, result, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 logger.LogObserverFailed(
                     ex,

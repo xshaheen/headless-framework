@@ -399,6 +399,132 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
     }
 
     [Fact]
+    public async Task should_not_stamp_delivered_at_when_out_of_order_delivered_callback_binds_provider_id_on_failed_send()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+
+        var token = $"cb-ooo-{Guid.NewGuid():N}";
+        var providerMsgId = $"pm-ooo-{Guid.NewGuid():N}";
+        var key = _Key("t1", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-ooo");
+        var sendId = (await store.TryInsertAsync(_PendingInsert(key, token), null, AbortToken)).SendId!.Value;
+
+        // First callback marks the delivery Failed without a ProviderMessageId.
+        var failed = await store.ApplyCallbackEventAsync(
+            NotificationChannels.Email,
+            new NotificationCallbackEvent { CallbackToken = token, DeliveryStatus = NotificationDeliveryStatus.Failed },
+            AbortToken
+        );
+        failed.Outcome.Should().Be(NotificationCallbackOutcome.Applied);
+        failed.CurrentStatus.Should().Be(NotificationDeliveryStatus.Failed);
+
+        // Late out-of-order Delivered callback binds ProviderMessageId without advancing status or stamping DeliveredAt.
+        var lateDelivered = await store.ApplyCallbackEventAsync(
+            NotificationChannels.Email,
+            new NotificationCallbackEvent
+            {
+                CallbackToken = token,
+                ProviderMessageId = providerMsgId,
+                DeliveryStatus = NotificationDeliveryStatus.Delivered,
+                OccurredAt = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero),
+            },
+            AbortToken
+        );
+        lateDelivered.Outcome.Should().Be(NotificationCallbackOutcome.AlreadyAtOrBeyond);
+        lateDelivered.CurrentStatus.Should().Be(NotificationDeliveryStatus.Failed);
+
+        var record = await inspector.GetByIdAsync(sendId, AbortToken);
+        record!.DeliveryStatus.Should().Be(NotificationDeliveryStatus.Failed);
+        record.ProviderMessageId.Should().Be(providerMsgId);
+        record.DeliveredAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_reject_duplicate_provider_message_id_on_complete_send_without_hijacking_callbacks()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+
+        var dupProviderId = $"dup-{Guid.NewGuid():N}";
+        var key1 = _Key("t-dup", $"evt-{Guid.NewGuid():N}", NotificationChannels.Sms, "user", "u-1");
+        var key2 = _Key("t-dup", $"evt-{Guid.NewGuid():N}", NotificationChannels.Sms, "user", "u-2");
+
+        var sendId1 = (await store.TryInsertAsync(_PendingInsert(key1), null, AbortToken)).SendId!.Value;
+        var sendId2 = (await store.TryInsertAsync(_PendingInsert(key2), null, AbortToken)).SendId!.Value;
+
+        var claim1 = await store.ClaimForSendAsync(sendId1, TimeSpan.FromMinutes(2), "worker-a", AbortToken);
+        (
+            await store.CompleteSendAsync(
+                sendId1,
+                claim1.LeaseGeneration,
+                NotificationChannelSendResult.Sent(dupProviderId),
+                canRetry: false,
+                AbortToken
+            )
+        )
+            .Applied.Should()
+            .BeTrue();
+
+        var claim2 = await store.ClaimForSendAsync(sendId2, TimeSpan.FromMinutes(2), "worker-a", AbortToken);
+        var duplicateComplete = async () =>
+            await store.CompleteSendAsync(
+                sendId2,
+                claim2.LeaseGeneration,
+                NotificationChannelSendResult.Sent(dupProviderId),
+                canRetry: false,
+                AbortToken
+            );
+
+        await duplicateComplete.Should().ThrowAsync<Exception>();
+
+        // The second row must remain unmutated (still Pending with its active lease) and callbacks must still route
+        // to the first send.
+        var second = await inspector.GetByIdAsync(sendId2, AbortToken);
+        second!.SendStatus.Should().Be(NotificationSendStatus.Pending);
+        second.ProviderMessageId.Should().BeNull();
+
+        var callback = await store.ApplyCallbackEventAsync(
+            NotificationChannels.Sms,
+            new NotificationCallbackEvent
+            {
+                TenantId = "t-dup",
+                ProviderMessageId = dupProviderId,
+                DeliveryStatus = NotificationDeliveryStatus.Delivered,
+            },
+            AbortToken
+        );
+        callback.Outcome.Should().Be(NotificationCallbackOutcome.Applied);
+        callback.SendId.Should().Be(sendId1);
+    }
+
+    [Fact]
+    public async Task should_delete_only_unclaimed_pending_row_on_try_delete_unclaimed_pending()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+
+        var pendingKey = _Key("t-comp", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-pending");
+        var pendingId = (await store.TryInsertAsync(_PendingInsert(pendingKey), null, AbortToken)).SendId!.Value;
+
+        // Unclaimed Pending row is deleted and its natural key is freed.
+        (await store.TryDeleteUnclaimedPendingAsync(pendingId, AbortToken)).Should().BeTrue();
+        (await inspector.GetByIdAsync(pendingId, AbortToken)).Should().BeNull();
+        (await store.TryInsertAsync(_PendingInsert(pendingKey), null, AbortToken)).Inserted.Should().BeTrue();
+
+        // Claimed row (Active lease / AttemptCount > 0) MUST NOT be deleted.
+        var claimedKey = _Key("t-comp", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-claimed");
+        var claimedId = (await store.TryInsertAsync(_PendingInsert(claimedKey), null, AbortToken)).SendId!.Value;
+        var claim = await store.ClaimForSendAsync(claimedId, TimeSpan.FromMinutes(2), "worker-1", AbortToken);
+        claim.Status.Should().Be(NotificationClaimStatus.Claimed);
+
+        (await store.TryDeleteUnclaimedPendingAsync(claimedId, AbortToken)).Should().BeFalse();
+        (await inspector.GetByIdAsync(claimedId, AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task should_expire_unclaimed_past_deadline_rows_and_refuse_non_portable_lease_holders()
     {
         await using var provider = await BuildServicesAsync();

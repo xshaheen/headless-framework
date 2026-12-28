@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.PushNotifications;
+using Headless.Sms;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -32,6 +33,7 @@ public sealed class DetailEndpointTests : TestBase
         );
 
         // then
+        detail.GetProperty("failed").GetBoolean().Should().BeTrue();
         detail.GetProperty("failureError").GetString().Should().NotBeNullOrEmpty();
         var attachment = detail.GetProperty("attachments")[0];
         attachment.GetProperty("index").GetInt32().Should().Be(0);
@@ -39,6 +41,90 @@ public sealed class DetailEndpointTests : TestBase
         attachment.GetProperty("contentType").GetString().Should().Be("application/pdf");
         attachment.GetProperty("sizeBytes").GetInt64().Should().Be(large.Length);
         attachment.GetProperty("isOmitted").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_include_failed_flag_on_email_sms_and_push_detail_responses()
+    {
+        await using var app = await DevInboxTestHost.StartAsync(AbortToken);
+        using var client = DevInboxTestHost.Client(app);
+
+        var okEmail = await DevInboxTestHost.SendEmailAsync(app, "Ok", AbortToken);
+        var okSms = await DevInboxTestHost.SendSmsAsync(app, "Hello", AbortToken);
+        var okPush = await DevInboxTestHost.SendPushAsync(
+            app,
+            new PushNotificationRequest { Title = "Title", Body = "Body" },
+            AbortToken
+        );
+
+        var emailDetail = await DevInboxTestHost.GetJsonAsync(
+            client,
+            $"{DevInboxTestHost.Api}/emails/{okEmail.Id}",
+            AbortToken
+        );
+        var smsDetail = await DevInboxTestHost.GetJsonAsync(
+            client,
+            $"{DevInboxTestHost.Api}/sms/{okSms.Id}",
+            AbortToken
+        );
+        var pushDetail = await DevInboxTestHost.GetJsonAsync(
+            client,
+            $"{DevInboxTestHost.Api}/push/{okPush.Id}",
+            AbortToken
+        );
+
+        emailDetail.GetProperty("failed").GetBoolean().Should().BeFalse();
+        smsDetail.GetProperty("failed").GetBoolean().Should().BeFalse();
+        pushDetail.GetProperty("failed").GetBoolean().Should().BeFalse();
+
+        // Failed SMS and Push captures must also expose failed: true in their detail responses.
+        var failedPush = await _SendFailedPushAsync(app);
+        var failedPushDetail = await DevInboxTestHost.GetJsonAsync(
+            client,
+            $"{DevInboxTestHost.Api}/push/{failedPush.Id}",
+            AbortToken
+        );
+
+        failedPushDetail.GetProperty("failed").GetBoolean().Should().BeTrue();
+        failedPushDetail.GetProperty("failureError").GetString().Should().NotBeNullOrEmpty();
+
+        // Pointing DevSmsSender's FilePath at an existing directory triggers an IO/UnauthorizedAccess failure capture.
+        await using var failingSmsApp = await DevInboxTestHost.StartAsync(
+            AbortToken,
+            emails: false,
+            sms: false,
+            push: false,
+            configure: services =>
+                services.AddHeadlessSms(setup => setup.UseDevelopment(options => options.FilePath = Path.GetTempPath()))
+        );
+        using var failingSmsClient = DevInboxTestHost.Client(failingSmsApp);
+        var failedSms = await DevInboxTestHost.SendSmsAsync(failingSmsApp, "Cannot append to dir", AbortToken);
+        var failedSmsDetail = await DevInboxTestHost.GetJsonAsync(
+            failingSmsClient,
+            $"{DevInboxTestHost.Api}/sms/{failedSms.Id}",
+            AbortToken
+        );
+
+        failedSmsDetail.GetProperty("failed").GetBoolean().Should().BeTrue();
+        failedSmsDetail.GetProperty("failureError").GetString().Should().NotBeNullOrEmpty();
+    }
+
+    private async Task<CapturedPushNotification> _SendFailedPushAsync(Microsoft.AspNetCore.Builder.WebApplication app)
+    {
+        try
+        {
+            _ = await DevInboxTestHost.SendPushAsync(
+                app,
+                new PushNotificationRequest { Title = "Missing body" },
+                AbortToken
+            );
+        }
+        catch (ArgumentException)
+        {
+            // DevPushNotificationService captures invalid payloads as failed before throwing ArgumentException.
+        }
+
+        return DevInboxTestHost.PushStore(app).Query(new PushNotificationCaptureQuery { Limit = 1 })[0];
     }
 
     [Fact]

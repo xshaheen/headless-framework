@@ -360,6 +360,61 @@ public sealed class AwsSesEmailSenderTests : TestBase
         (await _sender.SendAsync(_Request(), AbortToken)).FailureKind.Should().Be(EmailFailureKind.Transient);
     }
 
+    [Fact]
+    public async Task should_classify_generic_ses_400_and_404_rejections_as_message_rejected()
+    {
+        var cases = new (AmazonSimpleEmailServiceV2Exception Exception, EmailFailureKind Expected)[]
+        {
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "invalid param",
+                    ErrorType.Sender,
+                    "ValidationException",
+                    "req-400",
+                    HttpStatusCode.BadRequest
+                ),
+                EmailFailureKind.MessageRejected
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "missing config set",
+                    ErrorType.Sender,
+                    "NotFoundException",
+                    "req-404",
+                    HttpStatusCode.NotFound
+                ),
+                EmailFailureKind.MessageRejected
+            ),
+            (
+                new AmazonSimpleEmailServiceV2Exception(
+                    "unprocessable",
+                    ErrorType.Sender,
+                    "Other",
+                    "req-422",
+                    HttpStatusCode.UnprocessableEntity
+                ),
+                EmailFailureKind.MessageRejected
+            ),
+        };
+
+        foreach (var (exception, expected) in cases)
+        {
+            _ses.SendEmailAsync(Arg.Any<SendEmailRequest>(), Arg.Any<CancellationToken>())
+                .Returns<SendEmailResponse>(_ => throw exception);
+
+            var result = await _sender.SendAsync(_Request(), AbortToken);
+
+            result.Success.Should().BeFalse();
+            result.FailureKind.Should().Be(expected);
+        }
+
+        _CaptureRequest(HttpStatusCode.BadRequest);
+        (await _sender.SendAsync(_Request(), AbortToken)).FailureKind.Should().Be(EmailFailureKind.MessageRejected);
+
+        _CaptureRequest(HttpStatusCode.NotFound);
+        (await _sender.SendAsync(_Request(), AbortToken)).FailureKind.Should().Be(EmailFailureKind.MessageRejected);
+    }
+
     private Func<SendEmailRequest> _CaptureRequest(HttpStatusCode status)
     {
         SendEmailRequest? captured = null;

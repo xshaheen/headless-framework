@@ -59,6 +59,30 @@ public sealed class MailkitSmtpOptionsValidatorTests
         _validator.Validate(_Valid(idleProbeThreshold: TimeSpan.Zero)).IsValid.Should().BeTrue();
     }
 
+    [Fact]
+    public void should_reject_half_configured_credentials_out_of_range_port_and_sub_millisecond_timeout()
+    {
+        var userOnly = _Valid();
+        userOnly.User = "postmaster@example.com";
+        _validator.Validate(userOnly).IsValid.Should().BeFalse();
+
+        var passwordOnly = _Valid();
+        passwordOnly.Password = "secret";
+        _validator.Validate(passwordOnly).IsValid.Should().BeFalse();
+
+        var bothCredentials = _Valid();
+        bothCredentials.User = "postmaster@example.com";
+        bothCredentials.Password = "secret";
+        _validator.Validate(bothCredentials).IsValid.Should().BeTrue();
+
+        var portTooHigh = _Valid();
+        portTooHigh.Port = 70000;
+        _validator.Validate(portTooHigh).IsValid.Should().BeFalse();
+
+        _validator.Validate(_Valid(timeout: TimeSpan.FromTicks(1))).IsValid.Should().BeFalse();
+        _validator.Validate(_Valid(timeout: TimeSpan.FromMilliseconds(1))).IsValid.Should().BeTrue();
+    }
+
     private static MailkitSmtpOptions _Valid(
         int maxPoolSize = 10,
         TimeSpan? timeout = null,
@@ -418,6 +442,22 @@ public sealed class MailkitEmailSenderTests : TestBase
                     "no such user"
                 ),
                 EmailFailureKind.InvalidRecipient
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.RecipientNotAccepted,
+                    SmtpStatusCode.MailboxBusy,
+                    "450 4.7.1 greylisted, try again later"
+                ),
+                EmailFailureKind.Transient
+            ),
+            (
+                new SmtpCommandException(
+                    SmtpErrorCode.RecipientNotAccepted,
+                    SmtpStatusCode.ErrorInProcessing,
+                    "451 temporary local failure"
+                ),
+                EmailFailureKind.Transient
             ),
             (
                 new SmtpCommandException(

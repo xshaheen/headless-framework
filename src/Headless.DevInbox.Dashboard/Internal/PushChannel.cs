@@ -79,6 +79,7 @@ internal sealed class PushChannel(IPushNotificationCaptureStore store)
             PayloadSizeBytes = capture.PayloadSizeBytes,
             ExceedsPayloadLimit = capture.ExceedsPayloadLimit,
             MaxPayloadBytes = CapturedPushNotification.MaxPayloadBytes,
+            Failed = !capture.Succeeded,
             FailureError = capture.FailureError,
             TraceId = capture.TraceId,
             CorrelationId = capture.CorrelationId,

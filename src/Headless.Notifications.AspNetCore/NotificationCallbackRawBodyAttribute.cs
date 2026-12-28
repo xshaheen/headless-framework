@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Notifications;
+using Headless.Notifications.Internal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -44,9 +45,12 @@ public sealed class NotificationCallbackRawBodyAttribute : Attribute, IResourceF
             }
         }
 
+        // Reserve one byte past MaxBodyBytes so the executor can detect an oversized chunked body and return 413
+        // instead of FileBufferingReadStream throwing IOException("Buffer limit exceeded.") on the overflow read.
+        context.HttpContext.Items[NotificationCallbackHttpExecutor.RawBodyMaxBytesItemKey] = MaxBodyBytes;
         context.HttpContext.Request.EnableBuffering(
             bufferThreshold: Math.Min(32 * 1024, MaxBodyBytes),
-            bufferLimit: MaxBodyBytes
+            bufferLimit: (long)MaxBodyBytes + 1
         );
     }
 

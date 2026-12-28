@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Emails;
+using Microsoft.Net.Http.Headers;
 
 namespace Headless.DevInbox.Dashboard.Internal;
 
@@ -9,7 +10,8 @@ internal static class EmailAttachmentTypes
 {
     /// <summary>
     /// The attachment's captured content type when the caller gave one, else the type its file name implies, reduced
-    /// to the lower-case media type without parameters.
+    /// to a validated lower-case media type without parameters. Malformed or wildcard values fall back to
+    /// <see cref="EmailAttachmentContentType.Default"/>.
     /// </summary>
     public static string Resolve(CapturedEmailAttachment attachment)
     {
@@ -22,18 +24,37 @@ internal static class EmailAttachmentTypes
         var separator = type.IndexOf(';', StringComparison.Ordinal);
         var media = (separator < 0 ? type : type[..separator]).Trim();
 
+        if (
+            media.Length == 0
+            || !MediaTypeHeaderValue.TryParse(media, out var parsed)
+            || parsed.MatchesAllTypes
+            || parsed.MatchesAllSubTypes
+            || parsed.MediaType.Value is not { Length: > 0 } validMediaType
+        )
+        {
+            return EmailAttachmentContentType.Default;
+        }
+
 #pragma warning disable CA1308 // False positive: media types are case-insensitive, and the checks below compare the lower-case form.
-        return media.Length == 0 ? EmailAttachmentContentType.Default : media.ToLowerInvariant();
+        return validMediaType.ToLowerInvariant();
 #pragma warning restore CA1308
     }
 
     /// <summary>
-    /// Whether a preview may inline an attachment of <paramref name="mediaType"/> as a <c>data:</c> image: a raster
-    /// image only, because an SVG carries script.
+    /// Whether a preview may inline an attachment of <paramref name="mediaType"/> as a <c>data:</c> image: an
+    /// explicit allowlist of safe raster media types only, excluding SVG and unvalidated types.
     /// </summary>
     public static bool IsInlineImage(string mediaType) =>
-        mediaType.StartsWith("image/", StringComparison.Ordinal)
-        && !string.Equals(mediaType, "image/svg+xml", StringComparison.Ordinal);
+        mediaType
+            is "image/png"
+                or "image/jpeg"
+                or "image/gif"
+                or "image/webp"
+                or "image/avif"
+                or "image/bmp"
+                or "image/apng"
+                or "image/x-icon"
+                or "image/vnd.microsoft.icon";
 
     /// <summary>
     /// The content type a download serves for <paramref name="mediaType"/>. A captured type is caller-supplied, so an
