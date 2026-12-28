@@ -1046,54 +1046,62 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 await conn1.OpenAsync(AbortToken);
             }
 
-            await using var unit1 = await Fixture.BeginOwnedAsync(unitOfWorkFactory, conn1, AbortToken);
-            var first = await store.TryBeginConfirmAsync(
-                unit1,
-                key1,
-                staged1.ContentSha256,
-                TabularConfirmMode.Job,
-                allowInvalidRows: false,
+            Task<TabularConfirmTransitionResult>? concurrentConfirmTask = null;
+            Task<bool>? concurrentCancelTask = null;
+
+            await Fixture.RunOwnedAsync(
+                unitOfWorkFactory,
+                conn1,
+                async unit1 =>
+                {
+                    var first = await store.TryBeginConfirmAsync(
+                        unit1,
+                        key1,
+                        staged1.ContentSha256,
+                        TabularConfirmMode.Job,
+                        allowInvalidRows: false,
+                        AbortToken
+                    );
+                    first.NewlyConfirmed.Should().BeTrue();
+                    first.Run.Status.Should().Be(TabularImportStatus.Confirming);
+
+                    // Second call inside the same unit sees Confirming and returns NewlyConfirmed = false.
+                    var sameUnitRepeat = await store.TryBeginConfirmAsync(
+                        unit1,
+                        key1,
+                        staged1.ContentSha256,
+                        TabularConfirmMode.Job,
+                        allowInvalidRows: false,
+                        AbortToken
+                    );
+                    sameUnitRepeat.NewlyConfirmed.Should().BeFalse();
+
+                    // Concurrent confirm and cancel must wait for unit1 to commit instead of racing it.
+                    concurrentConfirmTask = store
+                        .TryBeginConfirmAsync(
+                            unitOfWork: null,
+                            key1,
+                            staged1.ContentSha256,
+                            TabularConfirmMode.Job,
+                            allowInvalidRows: false,
+                            AbortToken
+                        )
+                        .AsTask();
+                    concurrentCancelTask = store.CancelAsync(key1, AbortToken).AsTask();
+                },
                 AbortToken
             );
-            first.NewlyConfirmed.Should().BeTrue();
-            first.Run.Status.Should().Be(TabularImportStatus.Confirming);
 
-            // Second call inside the same unit sees Confirming and returns NewlyConfirmed = false.
-            var sameUnitRepeat = await store.TryBeginConfirmAsync(
-                unit1,
-                key1,
-                staged1.ContentSha256,
-                TabularConfirmMode.Job,
-                allowInvalidRows: false,
-                AbortToken
-            );
-            sameUnitRepeat.NewlyConfirmed.Should().BeFalse();
-
-            // Concurrent confirm and cancel must wait for unit1 to commit instead of racing it.
-            var concurrentConfirmTask = store
-                .TryBeginConfirmAsync(
-                    unitOfWork: null,
-                    key1,
-                    staged1.ContentSha256,
-                    TabularConfirmMode.Job,
-                    allowInvalidRows: false,
-                    AbortToken
-                )
-                .AsTask();
-            var concurrentCancelTask = store.CancelAsync(key1, AbortToken).AsTask();
-
-            await unit1.CompleteAsync(AbortToken);
-
-            var concurrentConfirm = await concurrentConfirmTask;
+            var concurrentConfirm = await concurrentConfirmTask!;
             concurrentConfirm.NewlyConfirmed.Should().BeFalse();
-            (await concurrentCancelTask).Should().BeFalse();
+            (await concurrentCancelTask!).Should().BeFalse();
         }
 
         var afterConfirm = await inspector.GetAsync(staged1.ImportId, AbortToken);
         afterConfirm!.Status.Should().Be(TabularImportStatus.Confirming);
 
         // 2. Enlisted RecordChunkCheckpointAsync renews the lease inside the transaction so clock advance before
-        // CompleteAsync never crashes post-commit with TabularImportLeaseConflict.
+        // commit never crashes post-commit with TabularImportLeaseConflict.
         var lease = await store.AcquireConfirmLeaseAsync(key1, "worker-1", TimeSpan.FromMinutes(2), AbortToken);
         lease.Status.Should().Be(TabularConfirmLeaseStatus.Acquired);
 
@@ -1104,29 +1112,39 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 await conn2.OpenAsync(AbortToken);
             }
 
-            await using var unit2 = await Fixture.BeginOwnedAsync(unitOfWorkFactory, conn2, AbortToken);
-            var checkpoint = new TabularImportCheckpoint
-            {
-                TenantId = key1.TenantId,
-                ImportId = key1.ImportId,
-                LeaseGeneration = lease.LeaseGeneration!.Value,
-                LastCommittedRow = 1,
-                DeltaNewCount = 1,
-                DeltaUpdateCount = 0,
-                DeltaSkipCount = 0,
-                DeltaInvalidCount = 0,
-            };
+            await Fixture.RunOwnedAsync(
+                unitOfWorkFactory,
+                conn2,
+                async unit2 =>
+                {
+                    var checkpoint = new TabularImportCheckpoint
+                    {
+                        TenantId = key1.TenantId,
+                        ImportId = key1.ImportId,
+                        LeaseGeneration = lease.LeaseGeneration!.Value,
+                        LastCommittedRow = 1,
+                        DeltaNewCount = 1,
+                        DeltaUpdateCount = 0,
+                        DeltaSkipCount = 0,
+                        DeltaInvalidCount = 0,
+                    };
 
-            await store.RecordChunkCheckpointAsync(unit2, checkpoint, TimeSpan.FromMinutes(2), AbortToken);
+                    await store.RecordChunkCheckpointAsync(unit2, checkpoint, TimeSpan.FromMinutes(2), AbortToken);
 
-            // Only advance the in-memory fake clock while unit2 holds the row lock (relational AdvanceStoreClockAsync
-            // would block on the row lock held by unit2).
-            if (!Fixture.IsRelational)
-            {
-                await Fixture.AdvanceStoreClockAsync(key1.TenantId, key1.ImportId, TimeSpan.FromMinutes(5), AbortToken);
-            }
-
-            await unit2.CompleteAsync(AbortToken);
+                    // Only advance the in-memory fake clock while unit2 holds the row lock (relational AdvanceStoreClockAsync
+                    // would block on the row lock held by unit2).
+                    if (!Fixture.IsRelational)
+                    {
+                        await Fixture.AdvanceStoreClockAsync(
+                            key1.TenantId,
+                            key1.ImportId,
+                            TimeSpan.FromMinutes(5),
+                            AbortToken
+                        );
+                    }
+                },
+                AbortToken
+            );
         }
 
         var afterCheckpoint = await inspector.GetAsync(staged1.ImportId, AbortToken);
@@ -1527,28 +1545,32 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await using var unit = await state
-                    .Fixture.BeginOwnedAsync(unitOfWorkFactory, connection, cancellationToken)
+                await state
+                    .Fixture.RunOwnedAsync(
+                        unitOfWorkFactory,
+                        connection,
+                        async unit =>
+                        {
+                            if (state.RecordThroughUnitReceiver)
+                            {
+                                await unit
+                                    .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
+                            {
+                                await unit.RollbackAsync().ConfigureAwait(false);
+                                throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
+                            }
+                        },
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-
-                if (state.RecordThroughUnitReceiver)
-                {
-                    await unit
-                        .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
-                {
-                    await unit.RollbackAsync().ConfigureAwait(false);
-                    throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
-                }
-
-                await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var row in chunk.Rows.Where(row => !state.RefusedAtCommit.ContainsKey(row.MatchKey)))

@@ -141,7 +141,8 @@ public sealed class ConsumerDeclarationTests : TestBase
     {
         var catalog = new MessagingCatalogBuilder();
 
-        var add = () => catalog.AddQueueConsumer<IssueInvoiceConsumer, IssueInvoice>("billing.issue-invoice", null!);
+        var add = () =>
+            catalog.AddQueueConsumer<IssueInvoiceConsumer, IssueInvoice>("billing.issue-invoice", dispatch: null!);
 
         add.Should().Throw<ArgumentNullException>();
     }
@@ -152,9 +153,15 @@ public sealed class ConsumerDeclarationTests : TestBase
     // Stands in for a generated subscription hook.
     private static readonly SubscriptionEstablishedDispatch _NoHook = static (_, _, _) => ValueTask.CompletedTask;
 
-    public sealed record PriceChanged(string Sku);
+    public sealed record PriceChanged(string Sku)
+    {
+        public static readonly SignalTopic<PriceChanged> Topic = new("PriceChanged");
+    }
 
-    public sealed record IssueInvoice(string OrderId);
+    public sealed record IssueInvoice(string OrderId)
+    {
+        public static readonly SignalTopic<IssueInvoice> Topic = new("IssueInvoice");
+    }
 
     [BusConsumer("billing.price-cache", EveryInstance = true)]
     public sealed class PriceCacheConsumer : IConsume<PriceChanged>, IOnSubscriptionEstablished
@@ -190,6 +197,9 @@ public sealed class ConsumerDeclarationTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(PriceChanged.Topic);
+            catalog.AddTopic(IssueInvoice.Topic);
+
             catalog.AddBusConsumer<PriceCacheConsumer, PriceChanged>(
                 "billing.price-cache",
                 everyInstance: true,

@@ -14,7 +14,7 @@ public sealed class PermissionDefinitionTests : TestBase
         var group = new PermissionGroupDefinition("TestGroup");
 
         // when
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // then
         permission.Name.Should().Be("TestPermission");
@@ -31,7 +31,7 @@ public sealed class PermissionDefinitionTests : TestBase
         var group = new PermissionGroupDefinition("TestGroup");
 
         // when
-        var permission = group.AddChild("TestPermission", "Test Permission Display");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"), "Test Permission Display");
 
         // then
         permission.Name.Should().Be("TestPermission");
@@ -45,7 +45,7 @@ public sealed class PermissionDefinitionTests : TestBase
         var group = new PermissionGroupDefinition("TestGroup");
 
         // when
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // then
         permission.IsEnabled.Should().BeTrue();
@@ -58,7 +58,7 @@ public sealed class PermissionDefinitionTests : TestBase
         var group = new PermissionGroupDefinition("TestGroup");
 
         // when
-        var permission = group.AddChild("TestPermission", isEnabled: false);
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"), isEnabled: false);
 
         // then
         permission.IsEnabled.Should().BeFalse();
@@ -84,11 +84,11 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // when
-        var addChildBlankName = () => group.AddChild(invalid);
-        var addChildBlankDisplayName = () => group.AddChild("TestPermission2", invalid);
+        var addChildBlankName = () => group.AddChild(Permission.FromRuntimeName(invalid));
+        var addChildBlankDisplayName = () => group.AddChild(Permission.FromRuntimeName("TestPermission2"), invalid);
         var setDisplayName = () => permission.DisplayName = invalid;
         var createBlankGroup = () => new PermissionGroupDefinition(invalid);
         var setGroupDisplayName = () => group.DisplayName = invalid;
@@ -106,7 +106,7 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // when
         var action = () => permission.DisplayName = null!;
@@ -120,10 +120,10 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var parent = group.AddChild("ParentPermission");
+        var parent = group.AddChild(Permission.FromRuntimeName("ParentPermission"));
 
         // when
-        var child = parent.AddChild("ChildPermission");
+        var child = parent.AddChild(Permission.FromRuntimeName("ChildPermission"));
 
         // then
         parent.Children.Should().ContainSingle();
@@ -135,12 +135,12 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var parent = group.AddChild("ParentPermission");
+        var parent = group.AddChild(Permission.FromRuntimeName("ParentPermission"));
 
         // when
-        var child1 = parent.AddChild("Child1");
-        var child2 = parent.AddChild("Child2");
-        var child3 = parent.AddChild("Child3");
+        var child1 = parent.AddChild(Permission.FromRuntimeName("Child1"));
+        var child2 = parent.AddChild(Permission.FromRuntimeName("Child2"));
+        var child3 = parent.AddChild(Permission.FromRuntimeName("Child3"));
 
         // then
         parent.Children.Should().HaveCount(3);
@@ -152,10 +152,10 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var parent = group.AddChild("ParentPermission");
+        var parent = group.AddChild(Permission.FromRuntimeName("ParentPermission"));
 
         // when
-        var child = parent.AddChild("ChildPermission");
+        var child = parent.AddChild(Permission.FromRuntimeName("ChildPermission"));
 
         // then
         child.Parent.Should().Be(parent);
@@ -167,7 +167,7 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // when
         permission["CustomKey"] = "CustomValue";
@@ -184,7 +184,7 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // when
         permission.Providers.Add("Provider1");
@@ -201,12 +201,16 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("Orders");
-        var permission = group.AddChild("Orders.Refund");
+        var permission = group.AddChild(Permission.FromRuntimeName("Orders.Refund"));
 
         // when
         var returned = permission
-            .AddDependency("Orders.View")
-            .AddDependencies("Payments.View", "Orders.View", "orders.view")
+            .AddDependency(Permission.FromRuntimeName("Orders.View"))
+            .AddDependencies(
+                Permission.FromRuntimeName("Payments.View"),
+                Permission.FromRuntimeName("Orders.View"),
+                Permission.FromRuntimeName("orders.view")
+            )
             .WithSecurityCritical();
 
         // then
@@ -223,10 +227,14 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("Orders");
-        var permission = group.AddChild("Orders.Refund").AddDependencies("Orders.View", "Payments.View");
+        var permission = group
+            .AddChild(Permission.FromRuntimeName("Orders.Refund"))
+            .AddDependencies(Permission.FromRuntimeName("Orders.View"), Permission.FromRuntimeName("Payments.View"));
 
         // when
-        var returned = permission.RemoveDependency("Orders.View").RemoveDependency("Missing.Permission");
+        var returned = permission
+            .RemoveDependency(Permission.FromRuntimeName("Orders.View"))
+            .RemoveDependency(Permission.FromRuntimeName("Missing.Permission"));
 
         // then
         returned.Should().BeSameAs(permission);
@@ -241,12 +249,16 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("Orders");
-        var permission = group.AddChild("Orders.Refund");
+        var permission = group.AddChild(Permission.FromRuntimeName("Orders.Refund"));
 
         // when
-        var addSingle = () => permission.AddDependency(invalidName!);
-        var addMany = () => permission.AddDependencies("Orders.View", invalidName!);
-        var remove = () => permission.RemoveDependency(invalidName!);
+        var addSingle = () => permission.AddDependency(Permission.FromRuntimeName(invalidName!));
+        var addMany = () =>
+            permission.AddDependencies(
+                Permission.FromRuntimeName("Orders.View"),
+                Permission.FromRuntimeName(invalidName!)
+            );
+        var remove = () => permission.RemoveDependency(Permission.FromRuntimeName(invalidName!));
 
         // then
         addSingle.Should().Throw<ArgumentException>();
@@ -259,7 +271,7 @@ public sealed class PermissionDefinitionTests : TestBase
     {
         // given
         var group = new PermissionGroupDefinition("TestGroup");
-        var permission = group.AddChild("TestPermission");
+        var permission = group.AddChild(Permission.FromRuntimeName("TestPermission"));
 
         // when
         var result = permission.ToString();

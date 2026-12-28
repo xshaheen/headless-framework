@@ -632,9 +632,15 @@ public sealed class BatchConsumerTuningTests : TestBase
     }
 }
 
-public sealed record BatchOrderShipped(string OrderId);
+public sealed record BatchOrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<BatchOrderShipped> Topic = new("BatchOrderShipped");
+}
 
-public sealed record BatchQuoteRequest(string Sku);
+public sealed record BatchQuoteRequest(string Sku)
+{
+    public static readonly SignalTopic<BatchQuoteRequest> Topic = new("BatchQuoteRequest");
+}
 
 public sealed record BatchQuote(decimal Price);
 
@@ -695,12 +701,16 @@ public sealed class EveryInstanceBatchModule : IMessagingModule
 {
     public const string Identity = "orders.batch-mirror";
 
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+
         catalog.AddBusBatchConsumer<OrderBatchProjection, BatchOrderPlaced>(
             Identity,
             everyInstance: true,
             BatchConsumers.Dispatch
         );
+    }
 }
 
 public sealed class TwoBatchContractsModule : IMessagingModule
@@ -709,6 +719,9 @@ public sealed class TwoBatchContractsModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+        catalog.AddTopic(BatchOrderShipped.Topic);
+
         catalog.AddBusBatchConsumer<ShipmentBatchLedger, BatchOrderPlaced>(
             Identity,
             everyInstance: false,
@@ -728,6 +741,9 @@ public sealed class MixedIdentityModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+        catalog.AddTopic(BatchOrderShipped.Topic);
+
         catalog.AddBusBatchConsumer<MixedOrderLedger, BatchOrderPlaced>(
             Identity,
             everyInstance: false,
@@ -747,6 +763,9 @@ public sealed class BatchResponderModule : IMessagingModule
 
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+        catalog.AddTopic(BatchQuoteRequest.Topic);
+
         catalog.AddQueueBatchConsumer<QuoteBatchDesk, BatchOrderPlaced>(Identity, BatchConsumers.Dispatch);
         catalog.AddQueueResponder<QuoteBatchDesk, BatchQuoteRequest, BatchQuote>(Identity, static (_, _, _) =>
             ValueTask.CompletedTask
@@ -756,10 +775,14 @@ public sealed class BatchResponderModule : IMessagingModule
 
 public sealed class BusSingleAuditorModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(BatchOrderPlaced.Topic);
+
         catalog.AddBusConsumer<BatchOrderAuditor, BatchOrderPlaced>(
             "orders.batch-auditor",
             everyInstance: false,
             TestConsumers.Dispatch<BatchOrderAuditor, BatchOrderPlaced>()
         );
+    }
 }

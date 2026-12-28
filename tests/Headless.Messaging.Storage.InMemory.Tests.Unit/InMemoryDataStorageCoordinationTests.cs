@@ -52,13 +52,18 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     public async Task should_report_unit_of_work_compatible_without_transaction(bool relational)
     {
         // Rows wait on the unit and are promoted on completion, so both resource-less and relational units host publishes.
-        await using var unitOfWork = relational ? _FakeRelationalUnitOfWork() : await _BeginUnitOfWorkAsync();
+        Task assertCompatible(IUnitOfWork unitOfWork)
+        {
+            var coordination = _Resolver(_storage).Resolve(unitOfWork);
 
-        var coordination = _Resolver(_storage).Resolve(unitOfWork);
+            coordination.Status.Should().Be(DeliveryCoordinationStatus.Compatible);
+            coordination.UnitOfWork.Should().BeSameAs(unitOfWork);
+            coordination.Transaction.Should().BeNull("the row is captured on the unit, not written on the transaction");
 
-        coordination.Status.Should().Be(DeliveryCoordinationStatus.Compatible);
-        coordination.UnitOfWork.Should().BeSameAs(unitOfWork);
-        coordination.Transaction.Should().BeNull("the row is captured on the unit, not written on the transaction");
+            return Task.CompletedTask;
+        }
+
+        await (relational ? assertCompatible(_FakeRelationalUnitOfWork()) : _RunAsync(assertCompatible));
     }
 
     [Fact]
@@ -66,17 +71,15 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     {
         var monitoring = new InMemoryMonitoringApi(_storage, _timeProvider);
 
-        Guid storageId;
-        await using (var unitOfWork = await _BeginUnitOfWorkAsync())
+        var storageId = Guid.Empty;
+        await _RunAsync(async unitOfWork =>
         {
             storageId = await _PublishCoordinatedAsync(unitOfWork);
 
             (await monitoring.GetPublishedMessageAsync(storageId, AbortToken)).Should().BeNull();
             _storage.PublishedMessages.Should().BeEmpty();
             _dispatcher.CommittedMessages.Should().BeEmpty();
-
-            await unitOfWork.CompleteAsync(AbortToken);
-        }
+        });
 
         var published = await monitoring.GetPublishedMessageAsync(storageId, AbortToken);
         published.Should().NotBeNull();
@@ -88,11 +91,11 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     [Fact]
     public async Task should_discard_coordinated_row_on_rollback()
     {
-        await using (var unitOfWork = await _BeginUnitOfWorkAsync())
+        await _RunAsync(async unitOfWork =>
         {
             await _PublishCoordinatedAsync(unitOfWork);
             await unitOfWork.RollbackAsync();
-        }
+        });
 
         _storage.PublishedMessages.Should().BeEmpty();
         _dispatcher.CommittedMessages.Should().BeEmpty();
@@ -101,18 +104,17 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     [Fact]
     public async Task should_not_leak_rows_between_sequential_units_of_work()
     {
-        await using (var rolledBack = await _BeginUnitOfWorkAsync())
+        await _RunAsync(async rolledBack =>
         {
             await _PublishCoordinatedAsync(rolledBack);
             await rolledBack.RollbackAsync();
-        }
+        });
 
-        Guid committedId;
-        await using (var committed = await _BeginUnitOfWorkAsync())
+        var committedId = Guid.Empty;
+        await _RunAsync(async committed =>
         {
             committedId = await _PublishCoordinatedAsync(committed);
-            await committed.CompleteAsync(AbortToken);
-        }
+        });
 
         _storage.PublishedMessages.Keys.Should().Equal(committedId);
         _dispatcher.CommittedMessages.Should().ContainSingle().Which.StorageId.Should().Be(committedId);
@@ -124,12 +126,11 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
         // The storage buffer registers its completion callback when the row is captured, before the writer
         // obtains the outbox buffer; callbacks drain in registration order, so the dispatcher must already
         // see the row.
-        await using (var unitOfWork = await _BeginUnitOfWorkAsync())
+        await _RunAsync(async unitOfWork =>
         {
             await _PublishCoordinatedAsync(unitOfWork);
             await _PublishCoordinatedAsync(unitOfWork);
-            await unitOfWork.CompleteAsync(AbortToken);
-        }
+        });
 
         _dispatcher.CommittedMessages.Should().HaveCount(2);
         _dispatcher.VisibleAtHandOff.Should().Equal(true, true);
@@ -138,16 +139,14 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
     [Fact]
     public async Task should_capture_delayed_coordinated_row_and_signal_scheduler_after_commit()
     {
-        Guid storageId;
-        await using (var unitOfWork = await _BeginUnitOfWorkAsync())
+        var storageId = Guid.Empty;
+        await _RunAsync(async unitOfWork =>
         {
             storageId = await _PublishCoordinatedAsync(unitOfWork, delay: TimeSpan.FromMinutes(30));
 
             _storage.PublishedMessages.Should().BeEmpty();
             _dispatcher.CommittedDelayedMessages.Should().BeEmpty();
-
-            await unitOfWork.CompleteAsync(AbortToken);
-        }
+        });
 
         var row = _storage.PublishedMessages.Should().ContainKey(storageId).WhoseValue;
         row.StatusName.Should().Be(StatusName.Delayed);
@@ -164,7 +163,8 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
             _timeProvider
         );
-        var request = _CreatePublishRequestFactory().Create(new CoordinatedMessage("value"), lane: MessageLane.Bus);
+        var request = _CreatePublishRequestFactory()
+            .Create(CoordinatedMessage.Topic, new CoordinatedMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
             DeliveryMode.Durable,
@@ -179,15 +179,12 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
 
     private static IDeliveryCoordinationResolver _Resolver(InMemoryDataStorage storage) => storage;
 
-    private static async Task<IUnitOfWork> _BeginUnitOfWorkAsync()
+    private static async Task _RunAsync(Func<IUnitOfWork, Task> operation)
     {
         var services = new ServiceCollection();
         services.AddUnitOfWork();
-        // A resource-less unit holds nothing the container owns, so the provider's lifetime is irrelevant once
-        // the returned unit has been disposed.
-        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-
-        return await provider.GetRequiredService<IUnitOfWorkFactory>().BeginAsync();
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await provider.GetRequiredService<IUnitOfWorkFactory>().RunAsync((unit, _) => operation(unit), AbortToken);
     }
 
     private static IUnitOfWork _FakeRelationalUnitOfWork()
@@ -199,19 +196,19 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
 
     private MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(CoordinatedMessage), "coordinated.message");
-
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             _timeProvider,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant()
         );
     }
 
-    private sealed record CoordinatedMessage(string Value);
+    private sealed record CoordinatedMessage(string Value)
+    {
+        public static readonly CommittedTopic<CoordinatedMessage> Topic = new("coordinated.message");
+    }
 
     private sealed class RecordingCommittedDispatcher(InMemoryDataStorage storage)
         : IDispatcher,

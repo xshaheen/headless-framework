@@ -201,7 +201,66 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         stored.Should().BeFalse();
     }
 
-    private ServiceProvider _CreateProvider(ExecutionState state, bool propagateTenant, bool pooled, MessageLane lane)
+    [Theory]
+    [InlineData(false, MessageLane.Bus)]
+    [InlineData(true, MessageLane.Bus)]
+    [InlineData(false, MessageLane.Queue)]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_give_the_rehearsal_a_scope_of_its_own_and_commit_the_handlers_writes_once(
+        bool pooled,
+        MessageLane lane
+    )
+    {
+        // given
+        var state = new ExecutionState();
+        await using var provider = _CreateProvider(state, propagateTenant: true, pooled, lane, rehearses: true);
+        await _CreateTablesAsync(provider);
+        var descriptor = _GetDescriptor(provider);
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var admitted = await _AdmitAsync(storage, descriptor, state, lane, "envelope-tenant");
+
+        // when
+        await using var dispatchScope = provider.CreateAsyncScope();
+        var result = await provider
+            .GetRequiredService<ISubscribeExecutor>()
+            .ExecuteAsync(admitted.Message, dispatchScope.ServiceProvider, descriptor, AbortToken);
+
+        // then: each pass resolved its own services and started on a context that tracked nothing
+        result.Succeeded.Should().BeTrue("{0}", result.Exception);
+        state.HandlerEntries.Should().Be(2);
+        state.HandlerScopes.Should().HaveCount(2).And.OnlyHaveUniqueItems();
+        state.TrackedAtHandlerEntry.Should().Equal(0, 0);
+        state.TenantsAtSave.Should().NotBeEmpty().And.AllBe("envelope-tenant");
+
+        // then: the handler left its write to the flush, so the rehearsal flushed it too, and only one pass committed
+        await using var verificationScope = provider.CreateAsyncScope();
+        var verificationDb = verificationScope.ServiceProvider.GetRequiredService<InboxScopeDbContext>();
+        (await verificationDb.Effects.IgnoreQueryFilters().CountAsync(e => e.Id == state.Id, AbortToken))
+            .Should()
+            .Be(1);
+        var outgoing = await storage
+            .GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "tests.inbox-scope.output",
+                    Content = state.Id.ToString(),
+                    Lane = MessageLane.Bus,
+                    PageSize = 10,
+                },
+                AbortToken
+            );
+        outgoing.Items.Should().ContainSingle();
+    }
+
+    private ServiceProvider _CreateProvider(
+        ExecutionState state,
+        bool propagateTenant,
+        bool pooled,
+        MessageLane lane,
+        bool rehearses = false
+    )
     {
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
@@ -209,6 +268,10 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         var services = builder.Services;
         services.AddLogging();
         services.AddSingleton(state);
+        services.AddScoped<AttemptScope>();
+
+        // The test projects turn the rehearsal off for the whole process, so every host here says which it wants.
+        services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = rehearses);
 
         if (pooled)
         {
@@ -235,8 +298,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
-            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
+            messaging.Message(InboxScopeMessage.Topic, MessageLanes.Both);
+            messaging.Message(InboxScopeOutput.Topic, MessageLanes.Both);
             if (lane is MessageLane.Queue)
             {
                 messaging.AddModule<InboxScopeQueueModule>();
@@ -301,9 +364,15 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         );
     }
 
-    public sealed record InboxScopeMessage(Guid Id);
+    public sealed record InboxScopeMessage(Guid Id)
+    {
+        public static readonly SignalTopic<InboxScopeMessage> Topic = new("tests.inbox-scope");
+    }
 
-    public sealed record InboxScopeOutput(Guid Id);
+    public sealed record InboxScopeOutput(Guid Id)
+    {
+        public static readonly CommittedTopic<InboxScopeOutput> Topic = new("tests.inbox-scope.output");
+    }
 
     public sealed class InboxScopeEffect : IMultiTenant
     {
@@ -360,6 +429,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         public int DisposeCountAtHandlerEntry { get; set; }
         public List<string?> TenantsAtSave { get; } = [];
         public int HandlerEntries { get; set; }
+        public List<AttemptScope> HandlerScopes { get; } = [];
+        public List<int> TrackedAtHandlerEntry { get; } = [];
         public Func<CancellationToken, Task>? BeforeHandlerReturns { get; set; }
     }
 
@@ -378,25 +449,37 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
 
     public sealed class InboxScopeModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxScopeMessage.Topic);
+
             catalog.AddBusConsumer<InboxScopeConsumer, InboxScopeMessage>(
                 "tests.inbox-scope.consumer",
                 everyInstance: false,
                 TestConsumerDispatch.FromServices<InboxScopeConsumer, InboxScopeMessage>()
             );
+        }
     }
 
     /// <summary>The same consumer declared on the Queue lane, so the theory proves the attempt scope on both lanes.</summary>
     public sealed class InboxScopeQueueModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InboxScopeMessage.Topic);
+
             catalog.AddQueueConsumer<InboxScopeConsumer, InboxScopeMessage>(
                 "tests.inbox-scope.queue-consumer",
                 TestConsumerDispatch.FromServices<InboxScopeConsumer, InboxScopeMessage>()
             );
+        }
     }
 
-    public sealed class InboxScopeConsumer(InboxScopeDbContext db, ExecutionState state) : IConsume<InboxScopeMessage>
+    /// <summary>A scoped service, so its instance identifies the scope the consumer was resolved from.</summary>
+    public sealed class AttemptScope;
+
+    public sealed class InboxScopeConsumer(InboxScopeDbContext db, AttemptScope scope, ExecutionState state)
+        : IConsume<InboxScopeMessage>
     {
         public async ValueTask ConsumeAsync(
             ConsumeContext<InboxScopeMessage> context,
@@ -404,6 +487,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         )
         {
             state.HandlerEntries++;
+            state.HandlerScopes.Add(scope);
+            state.TrackedAtHandlerEntry.Add(db.ChangeTracker.Entries().Count());
             state.HandlerContext = db;
             state.DisposeCountAtHandlerEntry = db.DisposeCount;
             state.HandlerTenant = db.TenantId;
@@ -422,8 +507,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
                     "The transactional inbox guarantee must hand the consumer its unit."
                 );
             var output = new InboxScopeOutput(context.Message.Id);
-            await unitOfWork.Outbox.PublishAsync(output, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(InboxScopeOutput.Topic, output, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(InboxScopeOutput.Topic, output, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);

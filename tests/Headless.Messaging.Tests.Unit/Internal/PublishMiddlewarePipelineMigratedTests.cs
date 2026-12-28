@@ -16,17 +16,13 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
     {
         // given
         var pipeline = _BuildPipeline(new ServiceCollection());
-        var callerOptions = new PublishOptions
-        {
-            TenantId = "caller",
-            MessageName = "orders",
-            Delay = TimeSpan.FromSeconds(5),
-        };
+        var callerOptions = new PublishOptions { TenantId = "caller", Delay = TimeSpan.FromSeconds(5) };
         PublishOptions? observedOptions = null;
         var decision = _ResolveDecision(callerOptions);
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("order-1"),
             MessageLane.Bus,
             callerOptions,
@@ -59,6 +55,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
         // when
         var options = new PublishOptions { CorrelationId = "corr-1" };
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("order-1"),
             MessageLane.Bus,
             options,
@@ -92,6 +89,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
         // when
         var act = () =>
             pipeline.ExecuteAsync(
+                "orders.placed",
                 new MigratedPublishMessage("order-1"),
                 MessageLane.Bus,
                 options,
@@ -124,6 +122,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
         // when
         var options = new PublishOptions { TenantId = "caller" };
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("order-1"),
             MessageLane.Bus,
             options,
@@ -153,6 +152,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
         // when
         var act = () =>
             pipeline.ExecuteAsync(
+                "orders.placed",
                 new MigratedPublishMessage("order-1"),
                 MessageLane.Bus,
                 options,
@@ -179,6 +179,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
         // when
         var act = async () =>
             await pipeline.ExecuteAsync<MigratedPublishMessage>(
+                "orders.placed",
                 content: null,
                 MessageLane.Bus,
                 options: null,
@@ -206,6 +207,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("first"),
             MessageLane.Bus,
             options: null,
@@ -214,6 +216,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
             cancellationToken: AbortToken
         );
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("second"),
             MessageLane.Bus,
             options: null,
@@ -243,6 +246,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new MigratedPublishMessage("order-1"),
             MessageLane.Bus,
             options: null,
@@ -274,6 +278,7 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
 
         // when
         await pipeline.ExecuteAsync(
+            "orders.placed",
             new OtherMigratedPublishMessage("other"),
             MessageLane.Bus,
             options: null,

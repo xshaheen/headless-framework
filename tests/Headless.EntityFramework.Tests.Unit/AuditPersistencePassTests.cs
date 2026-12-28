@@ -90,7 +90,7 @@ public sealed class AuditPersistencePassTests : TestBase
         await using var harness = await Harness.CreateAsync(services =>
         {
             services.AddSingleton<IAuditLogStore>(store);
-            services.AddScoped<IDomainEventHandler<EntityCreatedEventData<Order>>, RenamingHandler>();
+            services.AddDomainEventHandler<EntityCreatedEventData<Order>, RenamingHandler>();
         });
         var db = harness.CreateContext();
         db.Add(new Order { Id = Guid.CreateVersion7(), Name = "a" });

@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.EntityFramework.Testing;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -106,6 +107,43 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                 JobsKeyedPolicyScenarios.AssertPolicy(current!, replacementPolicy);
                 current!.IntentFingerprint.Should().Be(original!.IntentFingerprint);
             }
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual Task a_returned_error_discards_business_rows_and_enlisted_jobs(bool joined) =>
+        _WithHostAsync(async host =>
+        {
+            var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+            Error refused = new ConflictError("test:refused", "The block refused.");
+            await using var context = await _ContextAsync(host);
+
+            var result = await factory.RunAsync<Result>(
+                context,
+                async (unit, ct) =>
+                {
+                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
+                        context.Database.GetDbConnection(),
+                        context.Database.CurrentTransaction!.GetDbTransaction(),
+                        ct
+                    );
+                    (await _ScheduleAsync(unit.Jobs, new JobKey("refused"), "first", ct))
+                        .IsProvisional.Should()
+                        .BeTrue();
+                    await unit.Jobs.EnqueueAsync(new CoordinatedFacadeRequest(Guid.Empty, "refused"), ct);
+
+                    // Either the block that wrote returns the error, or the block it joined does.
+                    return joined
+                        ? await factory.RunAsync<Result>(context, (_, _) => Task.FromResult<Result>(refused), ct)
+                        : refused;
+                },
+                AbortToken
+            );
+
+            result.TryGetError(out var error).Should().BeTrue();
+            error.Should().BeSameAs(refused);
+            await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
         });
 
     [Fact]
@@ -252,23 +290,27 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
                 await using var context = await _ContextAsync(host);
                 contexts.Add(context.ContextId);
-                // Owned mode, driven manually (not RunAsync): the retry loop above is this test's OWN strategy, unrelated
-                // to context's configured one, so RunAsync's built-in retry (which reads context's real strategy) would
-                // not retry InjectedFailureException — a fresh unit per attempt is asserted by the disposal below.
-                await using var unit = await factory.BeginAsync(context, AbortToken);
-                attempts++;
-                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
-                    context.Database.GetDbConnection(),
-                    context.Database.CurrentTransaction!.GetDbTransaction(),
+                // The retry loop above is this test's OWN strategy, unrelated to the context's configured one: RunAsync
+                // replays only what the context's strategy retries, which is not InjectedFailureException, so each
+                // outer attempt is a fresh RunAsync with a unit of its own.
+                await factory.RunAsync(
+                    context,
+                    async (unit, _) =>
+                    {
+                        attempts++;
+                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
+                            context.Database.GetDbConnection(),
+                            context.Database.CurrentTransaction!.GetDbTransaction(),
+                            AbortToken
+                        );
+                        await _ScheduleAsync(unit.Jobs, new JobKey("known-retry"), "first", AbortToken);
+                        if (attempts == 1)
+                        {
+                            throw new InjectedFailureException();
+                        }
+                    },
                     AbortToken
                 );
-                await _ScheduleAsync(unit.Jobs, new JobKey("known-retry"), "first", AbortToken);
-                if (attempts == 1)
-                {
-                    throw new InjectedFailureException();
-                }
-
-                await unit.CompleteAsync(AbortToken);
             });
             attempts.Should().Be(2);
             contexts.Should().HaveCount(2);
@@ -404,8 +446,25 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
     private Task<JobsDbContext> _ContextAsync(StartedJobsHost host) =>
         host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
-    // Takes the receiver directly: a coordinated block passes its unit's `unit.Jobs` so the write enlists in that
-    // transaction; a caller outside one passes the host's injected (autonomous) scheduler.
+    // The unit's receiver: the write enlists in its transaction.
+    private static Task<JobScheduleResult> _ScheduleAsync(
+        UnitOfWorkJobs jobs,
+        JobKey key,
+        string payload,
+        CancellationToken ct,
+        long? generation = null,
+        DateTimeOffset? due = null,
+        JobOptions? policy = null
+    )
+    {
+        var request = new CoordinatedFacadeRequest(Guid.Empty, payload);
+        var options = policy ?? new JobOptions();
+        return generation is { } observed
+            ? jobs.ReplaceKeyedAsync(key, observed, request, due ?? _Due, options, ct)
+            : jobs.ScheduleKeyedAsync(key, request, due ?? _Due, options, ct);
+    }
+
+    // The injected scheduler: a write outside the unit.
     private static Task<JobScheduleResult> _ScheduleAsync(
         IJobScheduler scheduler,
         JobKey key,

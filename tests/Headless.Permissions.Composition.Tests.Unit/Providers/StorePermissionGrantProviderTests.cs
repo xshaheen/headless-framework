@@ -88,7 +88,7 @@ public sealed class StorePermissionGrantProviderTests : TestBase
     private static PermissionDefinition _CreatePermission(string name)
     {
         var group = new PermissionGroupDefinition("TestGroup");
-        return group.AddChild(name);
+        return group.AddChild(Permission.FromRuntimeName(name));
     }
 
     /// <summary>Test implementation to verify base class behavior.</summary>

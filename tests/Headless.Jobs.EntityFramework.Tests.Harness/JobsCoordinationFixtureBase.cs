@@ -455,14 +455,16 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         string nodeId,
         bool includeMessaging = false,
-        JobsSideEffectsProbe? sideEffectsProbe = null
+        JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         return _BuildCoordinatedEnqueueHost<JobsDbContext>(
             fixture,
             nodeId,
             includeMessaging: includeMessaging,
-            sideEffectsProbe: sideEffectsProbe
+            sideEffectsProbe: sideEffectsProbe,
+            configureServices: configureServices
         );
     }
 
@@ -707,11 +709,12 @@ public static partial class JobsCoordinationFixtureExtensions
         bool createProbeTable = false,
         bool includeMessaging = false,
         JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null,
         CancellationToken cancellationToken = default
     ) =>
         _BootstrapHostAsync<JobsDbContext>(
             fixture,
-            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
+            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe, configureServices),
             resetDatabase: true,
             createSchema: true,
             start: true,
@@ -1847,7 +1850,7 @@ public sealed class JobsScheduleMiddlewareProbe
 }
 
 /// <summary>
-/// The hand-written equivalent of a generated <c>JobsModule</c> for the relational conformance suite. Every harness host
+/// The hand-written equivalent of the jobs in a generated <c>AppModule</c> for the relational conformance suite. Every harness host
 /// adds it, because each host builds its own job catalog, and sets a host default failure policy, because these jobs state
 /// none so that the policy suites can exercise the default.
 /// </summary>

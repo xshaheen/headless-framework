@@ -65,13 +65,13 @@ public interface IConsumerRegistry
     IReadOnlyList<ConsumerMetadata> FindByMessageType(Type messageType);
 
     /// <summary>
-    /// Attempts to find the <strong>raw</strong> (un-prefixed) message-name mapping registered for a message type.
+    /// Attempts to find the <strong>raw</strong> (un-prefixed) name of the message type's topic.
     /// </summary>
     /// <param name="messageType">The message type to search for.</param>
-    /// <param name="messageName">The raw message name, when a mapping exists.</param>
-    /// <returns><see langword="true"/> when a mapping exists; otherwise, <see langword="false"/>.</returns>
+    /// <param name="messageName">The raw message name, when the host knows a topic for the type.</param>
+    /// <returns><see langword="true"/> when the host knows a topic for the type; otherwise, <see langword="false"/>.</returns>
     /// <remarks>
-    /// The returned value is the raw logical name as registered — it is <strong>not</strong> the wire/subscription
+    /// The returned value is the topic's name as declared — it is <strong>not</strong> the wire/subscription
     /// name. The framework prepends the configured <c>MessageNamePrefix</c> (on <c>MessagingOptions</c>) before
     /// comparing names at dispatch. Callers that build a subscription key or compare against a delivered message
     /// name MUST apply that prefix themselves; using this value directly mismatches whenever a prefix is configured.
@@ -83,7 +83,10 @@ public interface IConsumerRegistry
         return false;
     }
 
-    /// <summary>Attempts to find the lane-specific raw message name, falling back to the global mapping.</summary>
+    /// <summary>
+    /// Attempts to find the <strong>raw</strong> name of the message type's topic when this host allows the message on
+    /// <paramref name="lane"/>.
+    /// </summary>
     bool TryGetRawMessageName(Type messageType, MessageLane lane, [NotNullWhen(true)] out string? messageName)
     {
         return TryGetRawMessageName(messageType, out messageName);

@@ -9,11 +9,15 @@ Each fact lives on one surface; the others link to it.
 | Surface | Reader | Owns |
 | --- | --- | --- |
 | `docs/llms/index.md` | A coding agent in a consumer app | Routing for the whole Headless family, and framework-wide invariants |
+| `docs/llms/card.md` | The same agent, building its first feature | One feature across the usual parts, with code copied from the demo, and the rules every feature needs |
 | `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
+| `docs/llms/diagnostics.md` | The same agent, holding a build error | Every Headless build diagnostic: meaning, wrong code, right code, suppression |
 | `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
 | `README.md`, `README.ar.md` | Evaluators | Why Headless, first setup, the package catalog |
 
 ## Write `docs/llms` for an agent in a consumer app
+
+`docs/llms` ships whole in the `Headless.Docs` package, so it is read offline beside an application. Link another file in it by relative path, and anything outside it by absolute URL.
 
 The reader has the guide, the installed packages, and its own application's code. It has none of this repository's source, tests, scripts, or history, and it never changes the framework. So every sentence answers one of its questions:
 
@@ -42,6 +46,53 @@ A sentence that answers none of them goes, or moves to [AGENTS.md](../../AGENTS.
 - **Keep the index a router.** One row per domain guide, routed by task, framework-wide invariants only. Domain rules stay in their guide, however important.
 - **Keep one agent guide for the family.** The index also routes to the build SDK, web, and template docs, each owned by its own repository: link to them and never copy their rules here. The block that applications paste has three byte-identical copies, in `README.md`, `README.ar.md`, and `site/index.html`; change them together. An application keeps the block it pasted, so a moved `docs/llms/index.md` breaks it silently.
 
+## The feature card
+
+[`docs/llms/card.md`](../llms/card.md) is what an agent reads first and whole, so it holds only the common path. `make check-docs` checks two things:
+
+- **Every code block is a copy.** A block after `<!-- snippet: <path>#<region> -->` equals that `#region` of the file, without its indentation. Change the demo (`demo/Headless.Feature.Demo*`, `tests/Headless.Feature.Demo.Tests.Integration`), then copy the region into the card. A block that differs fails and names both places. A block after `<!-- packages: <project file> -->` lists what that project references, one name on each line.
+- **It stays under 45,000 bytes.** That is 15,000 tokens at 3 bytes for each token, a bound that English and C# stay under with any current tokenizer. To add a rule, cut another, or put it in the guide of its domain.
+
+## When a mistake escapes
+
+When an application makes a mistake that no check caught, answer it in this order:
+
+1. **Add a check.** Write a diagnostic, or a start error when the build cannot see the mistake, whose message names the fix. Add a test that reads the message, and a section in the diagnostics guide. When the message comes from the start or the first use, add a row under [Wiring mistakes](../llms/diagnostics.md#wiring-mistakes) instead of the section.
+2. **Write prose only when no check can catch it.** Give it a row under Wiring mistakes that says why nothing catches it, and put a rule in the card or the guide only when most features meet it.
+
+A check that reports correct code is worse than none, because the reader learns to suppress it. Count its wrong reports over the demos, sandboxes, and tools of this repository before you ship it.
+
+## Diagnostic sections
+
+A new analyzer or generator rule gets one section in [`docs/llms/diagnostics.md`](../llms/diagnostics.md), and its `helpLinkUri` is that section on GitHub: `https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#<id in lower case>`. Sections are ordered by ID and take this shape:
+
+````markdown
+## HF001
+
+**Error.** <What the build found, and what it means for the application, in plain words.>
+
+**Wrong**
+
+```csharp
+// The smallest code that reports this rule and no other.
+```
+
+**Right**
+
+```csharp
+// The same code, fixed, so that nothing is reported.
+```
+
+**Suppress:** never. <What a suppressed build loses.>
+````
+
+- The first bold word is the rule's default severity: `Error`, `Warning`, or `Info`.
+- The last line starts `**Suppress:** never.` or `**Suppress:** fair when`, followed by the one case that justifies it.
+- The snippets compile as written, after the usings in the guide's opening table. A `json` block is a resource catalog and starts with a `// <file name>` line. An `xml` block sets `AdditionalFiles` metadata with `Include`, because the build adds catalog files too late for `Update` to match, or, with a `PropertyGroup`, the build properties of the project. With two `csharp` blocks on one side, the first is a referenced project.
+- Add a new ID range to the opening table, with its package and the usings its snippets assume.
+
+`tests/Headless.Docs.Tests.Unit` fails on a rule with no section or another help link, and builds every snippet. A new analyzer project joins its project references and `DiagnosticRules`, and a new ID range joins `SnippetCompiler`.
+
 ## Before you commit a docs change
 
 1. Search every removed or renamed public name across `docs/llms/`, package READMEs, and both root READMEs.
@@ -60,12 +111,12 @@ The catalog summary states the package count. Keep it equal to the catalog rows 
 
 ## Compiled examples
 
-`tests/Headless.Docs.Examples.Tests.Unit` compiles every ```` ```csharp ```` block of `docs/llms/messaging.md`, `docs/llms/jobs.md`, `docs/llms/dashboards.md`, `docs/llms/encryption.md`, `docs/llms/unit-of-work.md`, `docs/llms/mediator.md`, and `docs/llms/api/errors-and-localization.md`, and of every topic file under `docs/llms/messaging/`, `docs/llms/jobs/`, and `docs/llms/dashboards/`, as part of the unit suite, one test case per block, with the Messaging and Jobs source generators running. The third-party Mediator generator does not run, so the mediator prelude declares the `AddMediator` call it would emit. A failure names the guide and line, such as `docs/llms/jobs.md:556: CS1026: ) expected`.
+`tests/Headless.Docs.Examples.Tests.Unit` compiles every ```` ```csharp ```` block of `docs/llms/messaging.md`, `docs/llms/jobs.md`, `docs/llms/dashboards.md`, `docs/llms/encryption.md`, `docs/llms/unit-of-work.md`, `docs/llms/mediator.md`, `docs/llms/caching.md`, `docs/llms/distributed-locks.md`, and `docs/llms/api/errors-and-localization.md`, and of every topic file under `docs/llms/messaging/`, `docs/llms/jobs/`, `docs/llms/dashboards/`, and `docs/llms/caching/`, as part of the unit suite, one test case per block, with the module source generator running. A failure names the guide and line, such as `docs/llms/jobs.md:556: CS1026: ) expected`.
 
 - **Each block compiles alone.** Blocks never share declarations, so two blocks may declare the same type. Write using directives, assembly attributes, types, class members, and statements in the order a reader needs them; the harness moves statements and loose members into a method and class of their own.
-- **Ambient names need no declaration.** A block may use the host objects and placeholder types its guide's prelude declares: `builder`, `services`, `app`, `configuration`, `provider`, `cancellationToken`/`ct`, plus per-guide names such as `setup` (inside `AddHeadlessMessaging`), `options` (inside `AddHeadlessJobs`), `scheduler`, `factory`, `mediator`, and application types such as `OrderPlaced` or `AppDbContext`. The preludes live in the test project's `Preludes/` folder; add a name there rather than declaring setup the reader does not need. A block that declares a name itself uses its own.
+- **Ambient names need no declaration.** A block may use the host objects and placeholder types its guide's prelude declares: `builder`, `services`, `app`, `configuration`, `provider`, `cancellationToken`/`ct`, plus per-guide names such as `setup` (inside `AddHeadlessMessaging`), `options` (inside `AddHeadlessJobs`), `scheduler`, `factory`, `sender`, and application types such as `OrderPlaced` or `AppDbContext`. The preludes live in the test project's `Preludes/` folder; add a name there rather than declaring setup the reader does not need. A block that declares a name itself uses its own.
 - **Usings.** The prelude imports what an ASP.NET Core project imports implicitly and the namespaces of the guide's Headless packages. Write every other namespace in the block (`Microsoft.EntityFrameworkCore`, `Polly`, `OpenTelemetry.Trace`, a broker client), because a reader copying the block needs it.
-- **`AddModule<X.MessagingModule>()` and `AddModule<X.JobsModule>()`.** The first module a block names sets the compilation's assembly name. When the block declares consumers or jobs, the generator must emit that module from them, and the block fails when it does not. Every other module the block names, and the first one when the block declares none, comes from an assembly it does not show and compiles against a stub.
+- **`AddModule<X.AppModule>()`.** The first module a block names sets the compilation's assembly name. When the block declares handlers, consumers, jobs, or endpoint groups, the generator must emit that module from them, and the block fails when it does not. Every other module the block names, and the first one when the block declares none, comes from an assembly it does not show and compiles against a stub.
 - **Opting out.** ```` ```csharp no-compile ```` is the only recognized marker, and the test reports each marked block as skipped. [Before you commit a docs change](#before-you-commit-a-docs-change) says when a block may use it.
 
 To compile another guide, add it to the test project's `None` items and to the guide table in `DocExamplesCompileTests`, with a prelude for its ambient names.

@@ -31,7 +31,7 @@ setup.UseNats(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
+        .Message(OrderTopics.Placed, MessageLanes.Bus)
         .OnBus(bus => bus.UseNats(nats => nats.SubjectShard(order => order.CustomerId.ToString())))
 );
 
@@ -112,7 +112,7 @@ When a worker in another language, a hand-declared stream, or a NATS CLI subscri
 | --- | --- |
 | `Root` | `headless`, or `{prefix}.headless` under a host prefix |
 | `LaneRoot(lane)` | `{root}.bus` or `{root}.queue`. Append `.>` for every message the host publishes on the lane, or more tokens and `*` for a narrower filter |
-| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message<TMessage>(name, lanes)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
+| `Subject<TMessage>(lane)` | The subject of a contract declared with `Message(topic, lanes)`, `MessageNamePrefix` included. Throws `InvalidOperationException` when the contract is not declared on the lane |
 | `Subject(lane, messageName)` | The subject of an effective message name (with `MessageNamePrefix` already applied) |
 | `Subject(lane, messageName, shard)` | The subject one shard publishes to: `{subject}.{shard}`. Subscribe to `{subject}.>` for every shard |
 
@@ -186,7 +186,7 @@ services.AddHeadlessMessaging(setup =>
 });
 
 services.ConfigureMessaging(m =>
-    m.Message<RunResult>("runs.result", MessageLanes.Queue)
+    m.Message(RunTopics.Result, MessageLanes.Queue)
         .OnQueue(queue =>
             queue
                 .RawPayload()
@@ -200,6 +200,11 @@ services.ConfigureMessaging(m =>
 );
 
 public sealed record RunResult(string TenantId, string RunId);
+
+public static class RunTopics
+{
+    public static readonly SignalTopic<RunResult> Result = new("runs.result");
+}
 ```
 
 **Verify:** a message published on a matching subject reaches the consumer, and a misconfigured filter fails startup naming the contract, lane, and filter (checks below).

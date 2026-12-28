@@ -42,8 +42,8 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         {
             services.ConfigureMessaging(static messaging =>
             {
-                messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
-                messaging.Message<ExplicitQueueWork>(_ExplicitQueueName, MessageLanes.Queue, "1");
+                messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
+                messaging.Message(ExplicitQueueWork.Topic, MessageLanes.Queue, "1");
             });
         }
 
@@ -96,7 +96,8 @@ public sealed class OptionalBusAnnouncementTests : TestBase
 
         // and the contract remains Bus-only: enqueueing it on Queue still fails lane policy
         var queue = provider.GetRequiredService<IQueue>();
-        var enqueueOptional = () => queue.EnqueueAsync(new OptionalAnnouncement("a1"), AbortToken);
+        var enqueueOptional = () =>
+            queue.EnqueueAsync(OptionalAnnouncement.Topic, new OptionalAnnouncement("a1"), AbortToken);
         await enqueueOptional
             .Should()
             .ThrowAsync<InvalidOperationException>()
@@ -112,7 +113,7 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         services.AddLogging();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ITransportTopologyProvisioner>(provisioner));
         services.ConfigureMessaging(static messaging =>
-            messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1")
+            messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1")
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -168,13 +169,13 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         {
             if (explicitFirst)
             {
-                messaging.Message<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
-                messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
+                messaging.Message(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
+                messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
             }
             else
             {
-                messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
-                messaging.Message<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
+                messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
+                messaging.Message(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
             }
         });
         services.AddHeadlessMessaging(static setup =>
@@ -202,7 +203,7 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         services.AddLogging();
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
+            messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
             messaging.RestrictTo<OptionalAnnouncement>(MessageLane.Bus);
         });
         services.AddHeadlessMessaging(static setup =>
@@ -229,7 +230,7 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         services.AddLogging();
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.OptionalMessage<OptionalAnnouncement>(_OptionalName, MessageLanes.Bus, "1");
+            messaging.OptionalMessage(OptionalAnnouncement.Topic, MessageLanes.Bus, "1");
             messaging.AddModule<OptionalAnnouncementConsumerModule>();
         });
         services.AddHeadlessMessaging(static setup =>
@@ -347,9 +348,15 @@ public sealed class OptionalBusAnnouncementTests : TestBase
         return document.RootElement.Clone();
     }
 
-    private sealed record OptionalAnnouncement(string Id);
+    private sealed record OptionalAnnouncement(string Id)
+    {
+        public static readonly SignalTopic<OptionalAnnouncement> Topic = new("framework.optional.changed");
+    }
 
-    private sealed record ExplicitQueueWork(string Id);
+    private sealed record ExplicitQueueWork(string Id)
+    {
+        public static readonly SignalTopic<ExplicitQueueWork> Topic = new("app.work.run");
+    }
 
     private sealed class OptionalAnnouncementConsumer : IConsume<OptionalAnnouncement>
     {
@@ -363,6 +370,8 @@ public sealed class OptionalBusAnnouncementTests : TestBase
     {
         public static void Register(MessagingCatalogBuilder catalog)
         {
+            catalog.AddTopic(OptionalAnnouncement.Topic);
+
             catalog.AddBusConsumer<OptionalAnnouncementConsumer, OptionalAnnouncement>(
                 "tests.optional-announcement.watcher",
                 everyInstance: true,

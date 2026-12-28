@@ -301,12 +301,12 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given - TenantRequirementHandler sets this rejection when it fails authorization; it replaces
         // the generic Forbidden body with the structured g:tenant_required body. This is the path that
         // decouples tenant 403s from the IAuthorizationMiddlewareResultHandler registration order.
-        var expectedDetail = TenancyErrors.TenantRequired().Description;
+        var expectedDetail = TenancyErrors.TenantRequired().Message;
         var problemCreator = Substitute.For<IProblemDetailsCreator>();
         problemCreator
             .Forbidden(
                 detail: null,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -345,7 +345,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
             .Received(1)
             .Forbidden(
                 detail: null,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
         problemCreator.DidNotReceive().Forbidden();
     }
@@ -435,7 +435,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // then
         context.Response.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
         problemCreator.Received(1).Unauthorized();
-        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>());
+        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<Error?>());
         problemCreator.DidNotReceive().Forbidden();
     }
 
@@ -449,7 +449,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Forbidden(
                 detail: null,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -477,7 +477,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
             .Received(1)
             .Forbidden(
                 detail: null,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
     }
 
@@ -599,10 +599,10 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // given
         var localizer = Substitute.For<IErrorDescriptionLocalizer>();
         localizer
-            .Localize(Arg.Is<ErrorDescriptor>(e => e.Code == TenancyErrors.Codes.TenantRequired))
+            .Localize(Arg.Is<Error>(e => e.Code == TenancyErrors.Codes.TenantRequired))
             .Returns("Localized tenant required.");
         localizer
-            .Localize(Arg.Is<ErrorDescriptor>(e => e.Code == TenancyErrors.Codes.TenantIdentifierInvalid))
+            .Localize(Arg.Is<Error>(e => e.Code == TenancyErrors.Codes.TenantIdentifierInvalid))
             .Returns("Localized invalid tenant identifier.");
 
         var services = new ServiceCollection();

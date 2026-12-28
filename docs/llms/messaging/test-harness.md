@@ -24,7 +24,7 @@ Choose an entry point:
 - **`MessagingTestHarness.CreateAsync(...)`** builds and owns a standalone test `ServiceProvider`. Dispose the harness after each test.
 - **`services.ReplaceMessagingTransportWithInMemory()`** swaps the broker transport an application registered (RabbitMQ, Kafka, Amazon SQS, Azure Service Bus, NATS, Redis, or a custom `IMessagesOptionsExtension`) for the in-memory transport, so the application's own registration runs without a broker. Each [named transport](transports.md#named-transports) becomes a named in-memory transport of its own, so routing stays as in production, and `AddMessagingTestHarness()` records publishes through every transport. Call it after `AddHeadlessMessaging` and before `AddMessagingTestHarness()`. The swapped transport declares the `Messaging.InMemoryTransport` [development-only rule](../utilities.md#development-only-rules), so run that host as `Development`, the `WebApplicationFactory` default, or `Test`.
 
-Consumers under test register as in production: attribute-declared classes and `AddModule<…MessagingModule>()`.
+Consumers under test register as in production: attribute-declared classes and `services.AddModule<…AppModule>()`.
 
 ```csharp
 using AwesomeAssertions;
@@ -41,7 +41,7 @@ await harness.ResetAsync();
 // a throwing delegate rolls it back and nothing is recorded.
 await harness.RunInUnitOfWorkAsync(async (sp, unit) =>
 {
-    await unit.Outbox.PublishAsync(new OrderPlaced(Guid.NewGuid()));
+    await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(Guid.NewGuid()));
 });
 
 var recorded = await harness.WaitForPublishedAsync<OrderPlaced>(TimeSpan.FromSeconds(5));
@@ -70,11 +70,11 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **Post-commit storage settlement waits.** `WaitForInboxCommittedAsync<T>(...)`, `WaitForInboxStatusAsync<T>(StatusName, ...)`, and `WaitForOutboxStatusAsync<T>(StatusName, ...)` return a `RecordedStorageTransition` signaled **after** the outbox or inbox status update commits in storage. In transactional inbox mode (`InboxGuarantee.Transactional`), `WaitForInboxCommittedAsync<T>` signals strictly after the database transaction (both consumer-written rows and the `Succeeded` inbox completion) commits, whereas `WaitForConsumedAsync<T>` signals as soon as the consume pipeline returns before commit. Each method supports the same default, payload-predicate, and `MessageLane` overloads, and throws `MessageObservationTimeoutException` (with `ExpectedStatus` and `ObservedTransitions`) on timeout. Snapshots are exposed on `OutboxTransitions` and `InboxTransitions` and cleared by `ResetAsync()`.
 - **`RecordedMessage`.** `RequestedDeliveryMode` and `ResolvedDeliveryMode` report what was asked for and what ran. `IsEnlisted` (`bool?`) reports whether the row was written inside a unit of work.
 - **`RecordedStorageTransition`.** Carries `StorageId`, `Direction` (`MessageType.Publish` or `MessageType.Subscribe`), `Status` (`StatusName`), `IsTerminal`, `Retries`, `InlineAttempts`, `ExceptionInfo`, and the deserialized payload and headers.
-- **`RunInUnitOfWorkAsync(...)`** creates a service scope, begins a resource-less unit of work on it, and passes the delegate both that scope's `IServiceProvider` and the `IUnitOfWork` (`Func<IServiceProvider, IUnitOfWork, Task>`, plus a `Task<TResult>` overload). Publish through the unit's `Outbox` inside the delegate to test an enlisted publish against a real commit or rollback.
+- **`RunInUnitOfWorkAsync(...)`** creates a service scope, begins a resource-less unit of work on it, and passes the delegate both that scope's `IServiceProvider` and the `IUnitOfWork` (`Func<IServiceProvider, IUnitOfWork, Task>`, plus a `Task<TResult>` overload). Publish through the unit's `Outbox` inside the delegate to test an enlisted publish against a real commit or rollback. A delegate that returns a failed `Result` or `Result<T>` rolls the unit back, as `RunAsync` does.
 - **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does. `ResetAsync(MessagingHarnessResetOptions, cancellationToken)` takes the same reset with options: `Timeout` (`null` means `DefaultTimeout`) and `StorageWait`, which selects the stored rows it waits on. `StorageWaitScope.All`, the default and the behavior of `ResetAsync()`, waits on every row in the storage. `StorageWaitScope.ThisHost` waits only on rows this host stored or picked up. See [Share a database across hosts](#share-a-database-across-hosts).
 - **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches and in-flight work to settle. Pass `StorageWaitScope.ThisHost` as the first argument to limit the storage wait to this host. See [Test batch consumers](#test-batch-consumers).
 - **`IServiceProvider.ResetMessagingHarnessAsync()`** resets the registered harness and completes immediately when there is none. It defaults to `StorageWaitScope.All`. Pass `StorageWaitScope.ThisHost` when the host shares its database with other hosts.
-- **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so the source generator cannot register it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
+- **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so no generated module registers it. Attach it as a runtime subscription: `subscriber.SubscribeAsync(OrderTopics.Placed, (context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
 
 ### Rules and behavior
 
@@ -88,8 +88,10 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **Commit or roll back your own transaction before you reset.** The reset waits for a consumer's inbox commit in progress on every engine. On SQL Server without `READ_COMMITTED_SNAPSHOT`, it also waits for any messaging row an open transaction has written, so a reset called while the test's own transaction holds one times out.
 - **Reset the harness before the database.** Call `ResetMessagingHarnessAsync()` before a database reset such as `ResetDatabaseAsync()`. A database reset that runs first deletes the outbox and inbox rows the wait reads, so the wait returns while consumers are still running.
 - **Enlistment comes only from the unit passed to the delegate.** In-memory storage is the one storage that joins a resource-less unit (see [Delivery Modes](publishing.md#delivery-modes)), so `unit.Outbox` publishes inside `RunInUnitOfWorkAsync` are captured on the unit. Completion stores them and hands them to the dispatcher. An exception from the delegate rolls the unit back, discards the rows, and records nothing. Each call opens its own scope and unit: a nested call is a second unit. `harness.Publisher`, `harness.Queue`, and `IBus`/`IQueue` resolved anywhere are autonomous, so their publishes are standalone durable writes that survive a rollback, even inside the delegate.
+- **A test's own message needs a topic too.** Declare it in a `static readonly` field of the test project, or build one for a single test with `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)`.
 - **Unit of work registration.** `AddHeadlessMessaging(...)` registers the unit of work, so any host with messaging resolves a real `IUnitOfWorkFactory`. The harness entry points register nothing extra for it.
 - **Deterministic dispatch.** Transport parallelism is off inside the harness.
+- **A rehearsed consumer is recorded once.** On a relational storage, a host in `Development` or `Test` [runs each consumer twice per attempt](storage.md#rehearsal-of-a-consumer). `Consumed` records only the second run, so `WaitForConsumedAsync<T>` never returns before it. A first run that throws is the attempt's outcome and is recorded in `Faulted`. A first run that returns but whose writes the database then refuses is recorded in neither, and its retry is. The consumer's own code still runs twice: a counter, a fake sender, or a substitute it calls sees two calls. In-memory storage and a runtime subscription, such as one that attaches a `TestConsumer<T>`, never rehearse.
 
 ### Wait for one consumer's inbox commit
 
@@ -98,7 +100,9 @@ When several consumers handle a published message, each has its own inbox row. U
 ```csharp
 var harness = provider.GetRequiredService<MessagingTestHarness>();
 var orderId = Guid.NewGuid();
-await harness.Publisher.PublishAsync(new OrderPlaced(orderId), cancellationToken: cancellationToken);
+await harness.RunInUnitOfWorkAsync(
+    (_, unit) => unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), cancellationToken)
+);
 
 await harness.WaitForInboxCommittedAsync<OrderPlaced>(
     consumerIdentity: "orders.ship-on-placed",
@@ -118,6 +122,7 @@ using AwesomeAssertions;
 
 var inspector = provider.GetRequiredService<MessagingStorageInspector>();
 var seed = await inspector.SeedOutboxAsync(
+    OrderTopics.Placed,
     new OrderPlaced(Guid.NewGuid()),
     new OutboxSeedOptions { AddedAt = DateTimeOffset.UnixEpoch, Hold = true },
     cancellationToken
@@ -184,13 +189,13 @@ using AwesomeAssertions;
 var harness = provider.GetRequiredService<MessagingTestHarness>();
 var queue = provider.GetRequiredService<IQueue>();
 
-await queue.EnqueueAsync(new OrderPlaced(Guid.NewGuid()), cancellationToken);
-await queue.EnqueueAsync(new OrderPlaced(Guid.NewGuid()), cancellationToken);
+await queue.EnqueueAsync(PriceTopics.Changed, new PriceChanged("sku-1"), cancellationToken);
+await queue.EnqueueAsync(PriceTopics.Changed, new PriceChanged("sku-2"), cancellationToken);
 
 // Closes the open batch as if its maximum wait had passed, and waits for it to run.
 await harness.FlushBatchesAsync(cancellationToken: cancellationToken);
 
-var consumed = await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancellationToken);
+var consumed = await harness.WaitForConsumedAsync<PriceChanged>(TimeSpan.FromSeconds(5), cancellationToken);
 consumed.Should().NotBeNull();
 ```
 

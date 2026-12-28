@@ -260,7 +260,7 @@ public sealed class ClaimCheckBatchTests : TestBase
                     services.AddSingleton<IMessageClaimCheck>(_claimCheck);
                     services.ConfigureMessaging(messaging =>
                         messaging
-                            .Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                            .Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                             .OnQueue(static queue =>
                                 ((IMessageProviderConfigBuilder<BatchExecutionOrder>)queue).SetMessageProviderConfig(
                                     new TestClaimCheckLane(1)
@@ -271,7 +271,7 @@ public sealed class ClaimCheckBatchTests : TestBase
                 else
                 {
                     services.ConfigureMessaging(messaging =>
-                        messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                        messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                     );
                 }
             },
@@ -345,7 +345,12 @@ public sealed class ClaimCheckBatchTests : TestBase
             await using var scope = host.Services.CreateAsyncScope();
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(new BatchExecutionOrder(id), new QueueOptions { MessageId = id }, AbortToken);
+                .EnqueueAsync(
+                    BatchExecutionOrder.Topic,
+                    new BatchExecutionOrder(id),
+                    new QueueOptions { MessageId = id },
+                    AbortToken
+                );
         }
 
         await host.WithinBoundAsync(host.GetRequiredService<SettledBatchSignal>().WhenFinishedAsync(1), AbortToken);

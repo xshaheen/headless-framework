@@ -21,6 +21,8 @@ public sealed class DocExamplesCompileTests : TestBase
         ["docs/llms/encryption.md"] = ["Common.cs", "Encryption.cs"],
         ["docs/llms/unit-of-work.md"] = ["Common.cs", "UnitOfWork.cs"],
         ["docs/llms/mediator.md"] = ["Common.cs", "Mediator.cs"],
+        ["docs/llms/caching.md"] = ["Common.cs", "Caching.cs"],
+        ["docs/llms/distributed-locks.md"] = ["Common.cs", "DistributedLocks.cs"],
         // One topic of a guide whose other files are not compiled yet.
         ["docs/llms/api/errors-and-localization.md"] = ["Common.cs", "Errors.cs"],
     };
@@ -100,7 +102,7 @@ public sealed class DocExamplesCompileTests : TestBase
         const string code = """
             using Sink = System.IO.TextWriter;
             using var scope = services.BuildServiceProvider().CreateScope();
-            await using var unit = await factory.BeginAsync(); scope.ToString();
+            await using var unit = await Task.FromResult(factory.Enlist(null!)); scope.ToString();
             public sealed class Declared;
             public Sink Loose() => TextWriter.Null;
             await unit.CompleteAsync();

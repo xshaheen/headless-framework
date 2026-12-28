@@ -640,8 +640,13 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         // when
         var act = () => repository.InsertAsync(grant, AbortToken);
 
-        // then
-        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
+        // then the refusal names the option, which the database cannot do
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith(
+                "A key of 72 characters does not fit its column, which holds 64. Raise "
+                    + "`PermissionsStorageOptions.PermissionGrantsProviderKeyMaxLength`, and widen the column in a database that already has the table."
+            );
     }
 
     // Keys are lower-cased with underscores removed, so one expectation reads on either naming style.
@@ -860,8 +865,8 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Orders", "Orders");
-            group.AddChild("Orders.View", "View");
-            group.AddChild("Orders.Edit", "Edit");
+            group.AddChild(Permission.FromRuntimeName("Orders.View"), "View");
+            group.AddChild(Permission.FromRuntimeName("Orders.Edit"), "Edit");
         }
     }
 

@@ -68,6 +68,9 @@ internal sealed class BatchSubscribeExecutor(
     private readonly IMiddlewareDescriptorRegistry? _middlewareRegistry =
         provider.GetService<IMiddlewareDescriptorRegistry>();
 
+    // Decided once per host, so an attempt that does not rehearse pays one check.
+    private readonly bool _rehearses = InboxRehearsal.IsOn(provider);
+
     private readonly IMessageClaimCheck? _claimCheck = provider.GetService<IMessageClaimCheck>();
 
     private readonly IConsumeContextAccessor? _consumeContextAccessor = provider.GetService<IConsumeContextAccessor>();
@@ -598,39 +601,64 @@ internal sealed class BatchSubscribeExecutor(
                     row.ExpiresAt = succeededExpiresAt;
                 }
 
-                await attemptServices
-                    .GetRequiredService<IInboxTransactionRunner>()
-                    .ExecuteBatchAsync(
-                        rows,
-                        async (unitOfWork, token) =>
-                        {
-                            BatchInvocation invocation;
-                            try
-                            {
-                                invocation = await _InvokeBatchAsync(run, members, unitOfWork, attemptServices, token)
-                                    .ConfigureAwait(false);
-                            }
-                            finally
-                            {
-                                // The row writes are fenced on each lease, which a renewal in flight could still move.
-                                await leaseRenewal.StopAsync().ConfigureAwait(false);
-                            }
+                BatchInvocation? rehearsal = null;
+                if (_rehearses && descriptor.Rehearse)
+                {
+                    // Set while the rehearsal flushes, so a store fault there hands the rows back as it would without one.
+                    rehearsal = await _RehearseAsync(run, members, leaseRenewal, () => handlerReturned = true)
+                        .ConfigureAwait(false);
+                    handlerReturned = false;
+                }
 
-                            // Rolls the unit back: another node may own a row now.
-                            leaseRenewal.ThrowIfLost();
-                            handlerReturned = true;
-                            planned = _Plan(run, invocation);
+                try
+                {
+                    await attemptServices
+                        .GetRequiredService<IInboxTransactionRunner>()
+                        .ExecuteBatchAsync(
+                            rows,
+                            async (unitOfWork, token) =>
+                            {
+                                BatchInvocation invocation;
+                                try
+                                {
+                                    invocation = await _InvokeBatchAsync(
+                                            run,
+                                            members,
+                                            unitOfWork,
+                                            attemptServices,
+                                            token
+                                        )
+                                        .ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    // The row writes are fenced on each lease, which a renewal in flight could still move.
+                                    await leaseRenewal.StopAsync().ConfigureAwait(false);
+                                }
 
-                            return new InboxBatchSettlement(
-                                planned.Completed,
-                                planned.Failed.ConvertAll(static write => write.ToChange())
-                            );
-                        },
-                        leaseRenewal.AttemptToken
-                    )
-                    .ConfigureAwait(false);
+                                // Rolls the unit back: another node may own a row now.
+                                leaseRenewal.ThrowIfLost();
+                                handlerReturned = true;
+                                planned = _Plan(run, invocation);
+
+                                return new InboxBatchSettlement(
+                                    planned.Completed,
+                                    planned.Failed.ConvertAll(static write => write.ToChange())
+                                );
+                            },
+                            leaseRenewal.AttemptToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                    when (rehearsal is not null && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken))
+                {
+                    logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
+                    throw;
+                }
 
                 settlement = planned!;
+                _LogRowsFailedAfterRehearsal(descriptor, rehearsal, settlement, leaseRenewal.AttemptToken);
                 _AfterCompleted(run, settlement.Completed);
                 await _AfterFailuresWrittenAsync(
                         run,
@@ -759,6 +787,113 @@ internal sealed class BatchSubscribeExecutor(
     }
 
     /// <summary>
+    /// Runs the batch once in a scope of its own and rolls it back. A fault is the attempt's outcome, as if the batch had
+    /// run only once. The caller's tenant is ambient, so this pass sees it too.
+    /// </summary>
+    /// <returns>
+    /// The members as the rehearsal ran them, and the rows its handler failed; <see langword="null"/> when a body could
+    /// not be read a second time, so the batch runs once.
+    /// </returns>
+    private async Task<BatchInvocation?> _RehearseAsync(
+        BatchRun run,
+        List<BatchMember> members,
+        MessageLeaseRenewal leaseRenewal,
+        Action onHandlerReturned
+    )
+    {
+        // Each pass resolves its bodies, as each attempt does, so the committing pass sees what a retry would see.
+        if (await _ReadAgainAsync(run, members).ConfigureAwait(false) is not { } rehearsed)
+        {
+            return null;
+        }
+
+        await using var scope = run.DispatchServices.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        BatchInvocation? invocation = null;
+
+        await services
+            .GetRequiredService<IInboxTransactionRunner>()
+            .RehearseAsync(
+                members[0].Row.StorageId,
+                async (unitOfWork, token) =>
+                {
+                    invocation = await _InvokeBatchAsync(run, rehearsed, unitOfWork, services, token)
+                        .ConfigureAwait(false);
+                    onHandlerReturned();
+                },
+                leaseRenewal.AttemptToken
+            )
+            .ConfigureAwait(false);
+
+        leaseRenewal.ThrowIfLost();
+
+        return invocation;
+    }
+
+    private async Task<List<BatchMember>?> _ReadAgainAsync(BatchRun run, List<BatchMember> members)
+    {
+        var messageType = run.Descriptor.MessageType!;
+        var again = new List<BatchMember>(members.Count);
+
+        foreach (var member in members)
+        {
+            try
+            {
+                var instance = await SubscribeInvoker
+                    .ResolveMessageAsync(
+                        serializer,
+                        _options.JsonSerializerOptions,
+                        _claimCheck,
+                        member.Row.Origin,
+                        messageType,
+                        run.CancellationToken
+                    )
+                    .ConfigureAwait(false);
+                again.Add(member with { Instance = instance });
+            }
+            catch (Exception exception) when (!RetryHelper.IsCancellation(exception, run.CancellationToken))
+            {
+                logger.ConsumeBatchNotRehearsed(exception, run.Descriptor.ResolvedConsumerIdentity);
+                return null;
+            }
+        }
+
+        return again;
+    }
+
+    // A batch handler reports a message it cannot handle through Fail instead of throwing, so a row that was consumed in
+    // the rehearsal and failed in the pass that commits is the same defect as a repeat that throws.
+    private void _LogRowsFailedAfterRehearsal(
+        ConsumerExecutorDescriptor descriptor,
+        BatchInvocation? rehearsal,
+        BatchSettlement settlement,
+        CancellationToken attemptToken
+    )
+    {
+        if (rehearsal is null || settlement.Failed.Count == 0)
+        {
+            return;
+        }
+
+        var failedBefore = new HashSet<MediumMessage>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < rehearsal.Members.Count; i++)
+        {
+            if (rehearsal.Batch.Failures.ContainsKey(rehearsal.Contexts[i]))
+            {
+                failedBefore.Add(rehearsal.Members[i].Row);
+            }
+        }
+
+        var failedOnRepeat = settlement.Failed.Find(write =>
+            !failedBefore.Contains(write.Message) && InboxRehearsal.IsBrokenRepeat(write.Exception, attemptToken)
+        );
+        if (failedOnRepeat is not null)
+        {
+            logger.ConsumerFailedAfterRehearsal(failedOnRepeat.Exception, descriptor.ResolvedConsumerIdentity);
+        }
+    }
+
+    /// <summary>
     /// Builds a fresh consume context per row and the batch context over them, and runs the batch middleware and the
     /// handler once, inside the batch's span. This is the one call per attempt that runs consumer code.
     /// </summary>
@@ -792,7 +927,7 @@ internal sealed class BatchSubscribeExecutor(
             var context = binding.CreateContext(
                 members[i].Instance,
                 row,
-                new MessageHeader(row.Origin.Headers),
+                MessageHeader.View(row.Origin.Headers),
                 TenantContextScope.ResolveTenantId(row.Origin.Headers, logger),
                 descriptor.Lane,
                 CultureContextScope.Resolve(row.Origin.Headers, logger)
@@ -1153,8 +1288,7 @@ internal sealed class BatchSubscribeExecutor(
             var reservedInlineAttempts = row.InlineAttempts;
             row.PreEntryFailures++;
             row.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
-            row.Origin.AddOrUpdateException(fault);
-            row.HasUnpersistedOriginChanges = true;
+            row.RecordReceiveFailure(fault);
             row.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
             row.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
             row.ExpiresAt = failedExpiresAt;

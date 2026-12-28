@@ -6,10 +6,16 @@ using Tests.Helpers;
 namespace Tests;
 
 /// <summary>A message of a backlog that a host restart cuts in two.</summary>
-public sealed record BacklogMessage(string Id);
+public sealed record BacklogMessage(string Id)
+{
+    public static readonly SignalTopic<BacklogMessage> Topic = new("backlog-message");
+}
 
 /// <summary>A message whose handler always fails, so its delivery runs out of retries and ends terminal.</summary>
-public sealed record TerminalFailureMessage(string Id);
+public sealed record TerminalFailureMessage(string Id)
+{
+    public static readonly SignalTopic<TerminalFailureMessage> Topic = new("terminal-failure");
+}
 
 /// <summary>
 /// Counts handler runs by message ID. The test owns one instance and registers it in every host it builds, so the

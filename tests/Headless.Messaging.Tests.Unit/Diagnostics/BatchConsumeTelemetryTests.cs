@@ -187,7 +187,7 @@ public sealed class BatchConsumeTelemetryTests : TestBase
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                    messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                 );
             },
             broker: null,
@@ -285,7 +285,7 @@ public sealed class BatchConsumeTelemetryTests : TestBase
                 services.AddSingleton<SettledBatchSignal>();
                 services.AddSingleton<IConsumeBatchExecutor>(static sp => sp.GetRequiredService<SettledBatchSignal>());
                 services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+                    messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                 );
                 configureServices?.Invoke(services);
             },
@@ -317,7 +317,12 @@ public sealed class BatchConsumeTelemetryTests : TestBase
             await using var scope = host.Services.CreateAsyncScope();
             await scope
                 .ServiceProvider.GetRequiredService<IQueue>()
-                .EnqueueAsync(new BatchExecutionOrder(id), new QueueOptions { MessageId = id }, AbortToken);
+                .EnqueueAsync(
+                    BatchExecutionOrder.Topic,
+                    new BatchExecutionOrder(id),
+                    new QueueOptions { MessageId = id },
+                    AbortToken
+                );
         }
 
         return traces;

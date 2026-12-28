@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Tabular.Pipeline;
@@ -120,22 +121,24 @@ public sealed class HeadlessTabularImportsSetupBuilder
 
     /// <summary>
     /// Contributes the built-in Headless Jobs confirm and recurring expiry-sweep jobs (<c>tabular.import-confirm</c>
-    /// and <c>tabular.import-sweep</c>). Inert unless the host also calls <c>AddHeadlessJobs</c>.
+    /// and <c>tabular.import-sweep</c>). The host also calls <c>AddHeadlessJobs</c>; without it the start fails.
     /// </summary>
     public HeadlessTabularImportsSetupBuilder UseJobsConfirm()
     {
         if (!JobsConfirmEnabled)
         {
             JobsConfirmEnabled = true;
-            Services.ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.JobsModule>());
+            // Only the jobs of the package's module. AddModule would record everything else the module holds too, and a
+            // host that never chose that feature would not start.
+            Services.ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>());
         }
 
         return this;
     }
 
     /// <summary>
-    /// Contributes the built-in Headless Messaging outbox queue consumer (<c>tabular.import-confirm</c>). Inert unless
-    /// the host also calls <c>AddHeadlessMessaging</c>.
+    /// Contributes the built-in Headless Messaging outbox queue consumer (<c>tabular.import-confirm</c>). Needs
+    /// <c>AddHeadlessMessaging</c>, before or after this call; a host without it fails to start.
     /// </summary>
     public HeadlessTabularImportsSetupBuilder UseOutboxConfirm()
     {
@@ -143,14 +146,9 @@ public sealed class HeadlessTabularImportsSetupBuilder
         {
             OutboxConfirmEnabled = true;
             Services.ConfigureMessaging(static messaging =>
-            {
-                messaging.AddModule<Headless.Tabular.Imports.MessagingModule>();
-                messaging.Message<TabularImportConfirmArgs>(
-                    TabularImportConfirmArgs.QueueName,
-                    MessageLanes.Queue,
-                    "1"
-                );
-            });
+                messaging.Message(TabularImportTopics.Confirm, MessageLanes.Queue, "1")
+            );
+            GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(Services);
         }
 
         return this;

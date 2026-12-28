@@ -14,7 +14,6 @@
         <Project Path="src\Headless.DataProtection.Blobs\Headless.DataProtection.Blobs.csproj" />
         <Project Path="src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
         <Project Path="src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
-        <Project Path="src/Headless.Api.MinimalApi.SourceGenerator/Headless.Api.MinimalApi.SourceGenerator.csproj" />
         <Project Path="src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
         <Project Path="src\Headless.Api\Headless.Api.csproj" />
         <Project Path="src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
@@ -28,7 +27,6 @@
         <Project Path="benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks.csproj" />
         <Project Path="benchmarks/Headless.Request.Benchmarks/Headless.Request.Benchmarks.csproj" />
         <Project Path="tests/Headless.Api.Abstractions.Tests.Unit/Headless.Api.Abstractions.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Api.MinimalApi.SourceGenerator.Tests.Unit/Headless.Api.MinimalApi.SourceGenerator.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.MinimalApi.Tests.Unit/Headless.Api.MinimalApi.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.Mvc.Tests.Unit/Headless.Api.Mvc.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Api.Composition.Tests.Unit\Headless.Api.Composition.Tests.Unit.csproj" />
@@ -191,8 +189,12 @@
         <Project Path="tests/Headless.DevInbox.Dashboard.Tests.Unit/Headless.DevInbox.Dashboard.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Leases.Dashboard.Tests.Unit/Headless.Leases.Dashboard.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/Docs/">
+        <Project Path="src/Headless.Docs/Headless.Docs.csproj" />
+    </Folder>
     <Folder Name="/Docs/Tests/">
         <Project Path="tests/Headless.Docs.Examples.Tests.Unit/Headless.Docs.Examples.Tests.Unit.csproj" />
+        <Project Path="tests/Headless.Docs.Tests.Unit/Headless.Docs.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Database/">
         <Project Path="src\Headless.Redis\Headless.Redis.csproj" />
@@ -397,8 +399,14 @@
         <Project Path="src/Headless.Jobs.EntityFramework/Headless.Jobs.EntityFramework.csproj" />
         <Project Path="src/Headless.Jobs.EntityFramework.PostgreSql/Headless.Jobs.EntityFramework.PostgreSql.csproj" />
         <Project Path="src/Headless.Jobs.EntityFramework.SqlServer/Headless.Jobs.EntityFramework.SqlServer.csproj" />
-        <Project Path="src/Headless.Jobs.SourceGenerator/Headless.Jobs.SourceGenerator.csproj" />
         <Project Path="src/Headless.Jobs.Testing/Headless.Jobs.Testing.csproj" />
+    </Folder>
+    <Folder Name="/Feature.Demo/">
+        <Project Path="demo/Headless.Feature.Demo.Orders/Headless.Feature.Demo.Orders.csproj" />
+        <Project Path="demo/Headless.Feature.Demo/Headless.Feature.Demo.csproj" />
+    </Folder>
+    <Folder Name="/Feature.Demo/Tests/">
+        <Project Path="tests/Headless.Feature.Demo.Tests.Integration/Headless.Feature.Demo.Tests.Integration.csproj" />
     </Folder>
     <Folder Name="/Sandboxes/">
         <Project Path="sandboxes/Headless.Dashboards.Sandbox/Headless.Dashboards.Sandbox.csproj" />
@@ -419,7 +427,6 @@
         <Project Path="tests/Headless.Jobs.EntityFramework.SqlServer.Tests.Integration/Headless.Jobs.EntityFramework.SqlServer.Tests.Integration.csproj" />
         <Project Path="tests/Headless.Jobs.EntityFramework.Tests.Harness/Headless.Jobs.EntityFramework.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Chaos/Headless.Jobs.Tests.Chaos.csproj" />
-        <Project Path="tests/Headless.Jobs.SourceGenerator.Tests.Unit/Headless.Jobs.SourceGenerator.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Jobs.Testing.Tests.Unit/Headless.Jobs.Testing.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Jobs.Tests.Harness/Headless.Jobs.Tests.Harness.csproj" />
     </Folder>
@@ -434,6 +441,8 @@
         <Project Path="src/Headless.FluentValidation/Headless.FluentValidation.csproj" />
         <Project Path="src\Headless.Analyzers\Headless.Analyzers.csproj" />
         <Project Path="src\Headless.Checks\Headless.Checks.csproj" />
+        <Project Path="src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
+        <Project Path="src\Headless.AppMap.Generator\Headless.AppMap.Generator.csproj" />
         <Project Path="src\Headless.Domain\Headless.Domain.csproj" />
         <Project Path="src\Headless.Hosting\Headless.Hosting.csproj" />
         <Project Path="src\Headless.Hashing.Abstractions\Headless.Hashing.Abstractions.csproj" />
@@ -450,6 +459,8 @@
         <Project Path="tests\Headless.Http.Resilience.Tests.Unit\Headless.Http.Resilience.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Analyzers.Tests.Unit\Headless.Analyzers.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Checks.Tests.Unit\Headless.Checks.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Modules.SourceGenerator.Tests.Unit\Headless.Modules.SourceGenerator.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.AppMap.Generator.Tests.Unit\Headless.AppMap.Generator.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Context.Tests.Unit\Headless.Context.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Domain.Tests.Unit\Headless.Domain.Tests.Unit.csproj" />
         <Project Path="test-assets/Headless.Extensions.NetStandardFixture/Headless.Extensions.NetStandardFixture.csproj" />
@@ -503,7 +514,6 @@
         <Project Path="src/Headless.Messaging.Queue.Abstractions/Headless.Messaging.Queue.Abstractions.csproj" />
         <Project Path="src/Headless.Messaging.RabbitMq/Headless.Messaging.RabbitMq.csproj" />
         <Project Path="src/Headless.Messaging.Redis/Headless.Messaging.Redis.csproj" />
-        <Project Path="src/Headless.Messaging.SourceGenerator/Headless.Messaging.SourceGenerator.csproj" />
         <Project Path="src/Headless.Messaging.Storage.InMemory/Headless.Messaging.Storage.InMemory.csproj" />
         <Project Path="src/Headless.Messaging.Storage.PostgreSql.EntityFramework/Headless.Messaging.Storage.PostgreSql.EntityFramework.csproj" />
         <Project Path="src/Headless.Messaging.Storage.PostgreSql/Headless.Messaging.Storage.PostgreSql.csproj" />
@@ -551,7 +561,6 @@
         <Project Path="tests/Headless.Messaging.Tests.Harness/Headless.Messaging.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Messaging.Tests.Chaos/Headless.Messaging.Tests.Chaos.csproj" />
         <Project Path="tests/Headless.Messaging.Tests.Unit/Headless.Messaging.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Messaging.SourceGenerator.Tests.Unit/Headless.Messaging.SourceGenerator.Tests.Unit.csproj" />
         <Project Path="test-assets/Headless.Messaging.GeneratedModuleFixture/Headless.Messaging.GeneratedModuleFixture.csproj" />
         <Project Path="tests/Headless.Messaging.Storage.PostgreSql.Tests.Harness/Headless.Messaging.Storage.PostgreSql.Tests.Harness.csproj" />
         <Project Path="tests/Headless.Messaging.Storage.PostgreSql.Tests.Integration/Headless.Messaging.Storage.PostgreSql.Tests.Integration.csproj" />
@@ -646,6 +655,7 @@
         <Project Path="src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
         <Project Path="src\Headless.Permissions.Storage.SqlServer\Headless.Permissions.Storage.SqlServer.csproj" />
         <Project Path="src\Headless.Permissions.Testing\Headless.Permissions.Testing.csproj" />
+        <Project Path="benchmarks\Headless.Management.Benchmarks\Headless.Management.Benchmarks.csproj" />
     </Folder>
     <Folder Name="/Permissions/Demo/">
         <Project Path="demo\Headless.Permissions.Api.Demo\Headless.Permissions.Api.Demo.csproj" />

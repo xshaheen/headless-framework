@@ -8,9 +8,6 @@ public sealed record OutboxSeedOptions
     /// <summary>The message id, generated when omitted.</summary>
     public string? MessageId { get; init; }
 
-    /// <summary>Override the registered contract name.</summary>
-    public string? MessageName { get; init; }
-
     /// <summary>The lane to seed.</summary>
     public MessageLane Lane { get; init; } = MessageLane.Bus;
 

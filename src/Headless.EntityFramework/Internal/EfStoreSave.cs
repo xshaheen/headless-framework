@@ -44,6 +44,8 @@ internal static class EfStoreSave
     )
         where TContext : DbContext
     {
+        // The store commits alone by contract, so a consumer on a raw-connection inbox may still reach it.
+        using var exemption = RawInboxAttempt.ExemptStoreSave();
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = context.Database.CreateExecutionStrategy();
 

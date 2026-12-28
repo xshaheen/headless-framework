@@ -68,7 +68,7 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
             cross: () =>
                 _Json(
                     HttpStatusCode.Forbidden,
-                    """{"status":403,"error":{"code":"g:tenant_required","description":"no tenant"}}"""
+                    """{"status":403,"error":{"code":"g:tenant_required","message":"no tenant"}}"""
                 ),
             missing: () => _NotFound()
         );
@@ -80,13 +80,13 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_the_framework_cross_tenant_write_refusal_from_an_errors_array()
+    public async Task should_report_the_framework_cross_tenant_write_refusal()
     {
         using var client = _Client(
             cross: () =>
                 _Json(
                     HttpStatusCode.Conflict,
-                    """{"status":409,"errors":[{"code":"g:cross_tenant_write","description":"refused"}]}"""
+                    """{"status":409,"error":{"code":"g:cross_tenant_write","message":"refused"}}"""
                 ),
             missing: () => _NotFound()
         );
@@ -99,7 +99,7 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
     [Fact]
     public async Task should_diagnose_a_client_without_tenant_context_at_the_control()
     {
-        const string body = """{"status":403,"error":{"code":"g:tenant_required","description":"no tenant"}}""";
+        const string body = """{"status":403,"error":{"code":"g:tenant_required","message":"no tenant"}}""";
         using var client = _Client(
             cross: () => _Json(HttpStatusCode.Forbidden, body),
             missing: () => _Json(HttpStatusCode.Forbidden, body)
@@ -116,7 +116,7 @@ public sealed class TenantIsolationHttpAssertionsTests : TestBase
     {
         // Identical 404s from tenant resolution would otherwise pass without the endpoint ever running.
         const string body =
-            """{"status":404,"title":"not-found","error":{"code":"g:tenant_resolution_failed","description":"x"}}""";
+            """{"status":404,"title":"not-found","error":{"code":"g:tenant_resolution_failed","message":"x"}}""";
         using var client = _Client(
             cross: () => _Json(HttpStatusCode.NotFound, body),
             missing: () => _Json(HttpStatusCode.NotFound, body)

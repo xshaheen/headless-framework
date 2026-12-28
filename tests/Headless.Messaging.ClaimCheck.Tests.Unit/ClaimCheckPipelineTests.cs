@@ -215,7 +215,7 @@ public sealed class ClaimCheckPipelineTests : TestBase
         bool claimed = true
     )
     {
-        var contract = messaging.Message<Report>(Report.Name, MessageLanes.Queue);
+        var contract = messaging.Message(Report.Topic, MessageLanes.Queue);
         if (deliverWithin is { } deadline)
         {
             contract.DeliverWithin(deadline);
@@ -230,7 +230,9 @@ public sealed class ClaimCheckPipelineTests : TestBase
     private static async Task _EnqueueAsync(SimulationHost host, string id, string content)
     {
         await using var scope = host.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<IQueue>().EnqueueAsync(new Report(id, content), AbortToken);
+        await scope
+            .ServiceProvider.GetRequiredService<IQueue>()
+            .EnqueueAsync(Report.Topic, new Report(id, content), AbortToken);
     }
 
     private static async Task<IReadOnlyList<MessageView>> _RowsAsync(
@@ -264,6 +266,8 @@ public sealed class ClaimCheckPipelineTests : TestBase
 public sealed record Report(string Id, string Content)
 {
     public const string Name = "tests.claim-check.report";
+
+    public static readonly SignalTopic<Report> Topic = new(Name);
 }
 
 /// <summary>Hands every <see cref="Report"/> to the test's probe.</summary>
@@ -280,7 +284,10 @@ public sealed class ReportConsumer(ReportProbe probe) : IConsume<Report>
 
 public sealed class ReportModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(Report.Topic);
+
         catalog.AddQueueConsumer<ReportConsumer, Report>(
             ReportConsumer.Identity,
             static (services, context, cancellationToken) =>
@@ -288,6 +295,7 @@ public sealed class ReportModule : IMessagingModule
                     .CreateInstance<ReportConsumer>(services)
                     .ConsumeAsync((ConsumeContext<Report>)context, cancellationToken)
         );
+    }
 }
 
 /// <summary>What the consumer received and what ended terminally, each awaitable.</summary>

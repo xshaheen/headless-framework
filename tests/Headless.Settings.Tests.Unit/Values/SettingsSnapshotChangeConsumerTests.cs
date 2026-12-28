@@ -123,6 +123,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         await harness.Publisher.PublishAsync(
+            SettingTopics.Changed,
             new SettingChangedMessage
             {
                 SettingNames = [_Theme],
@@ -162,6 +163,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         await harness.Publisher.PublishAsync(
+            SettingTopics.Changed,
             new SettingChangedMessage
             {
                 SettingNames = [_Theme],
@@ -202,7 +204,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var settingManager = Substitute.For<ISettingManager>();
         settingManager
             .GetAllAsync(
-                Arg.Any<IReadOnlyCollection<string>>(),
+                Arg.Any<IReadOnlyCollection<Setting>>(),
                 SettingValueProviderNames.Global,
                 null,
                 true,
@@ -229,13 +231,15 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
                     services.AddSingleton(providerManager);
                 }
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+                    messaging.Message(SettingTopics.Changed, MessageLanes.Bus, "1")
                 );
 
                 if (registerSnapshot)
                 {
                     services.AddSettingsSnapshot<string>(snapshot =>
-                        snapshot.Names(_Theme).Bind(values => values[_Theme] ?? "default")
+                        snapshot
+                            .Settings(Setting.FromRuntimeName<string?>(_Theme))
+                            .Bind(values => values[_Theme] ?? "default")
                     );
                 }
 

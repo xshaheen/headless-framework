@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Headless.Dashboard;
 using Headless.Permissions;
 using Headless.Permissions.Testing;
@@ -102,6 +103,35 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             .And.Contain("GET /requirement: attached authorization declares no permission name");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_accept_a_typed_permission_in_both_modes_and_list_an_undefined_one(bool requireName)
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders", () => "orders").RequirePermission(Permission.FromRuntimeName(_Permission));
+            app.MapGroup("/team")
+                .RequirePermission(Permission.FromRuntimeName(_Permission))
+                .MapGet("/orders", () => "orders");
+            app.MapGet("/reports", () => "reports").RequirePermission(Permission.FromRuntimeName("Orders.Typo"));
+        });
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = requireName
+            );
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain("GET /reports: ")
+            .And.Contain("Orders.Typo");
+    }
+
     [Fact]
     public async Task should_skip_excluded_endpoints_before_checking_their_authorization()
     {
@@ -172,6 +202,18 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         "anonymous-then-permission",
         "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
     )]
+    [InlineData(
+        "anonymous-then-required",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-attached",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-other",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids its RolesAuthorizationRequirement; anonymous"
+    )]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -196,6 +238,15 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
                 "anonymous-group" => reports.RequireAuthorization(_Permission),
                 "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
+                "anonymous-then-required" => reports
+                    .AllowAnonymous()
+                    .RequirePermission(Permission.FromRuntimeName(_Permission)),
+                "anonymous-then-attached" => reports
+                    .AllowAnonymous()
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(_Permission)))
+                    ),
+                "anonymous-then-other" => reports.AllowAnonymous().WithMetadata(new OperatorRequirementData()),
                 "attached-unknown" => reports
                     .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
                     .RequireAuthorization("Orders.Typo"),
@@ -390,7 +441,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         var definitions = Substitute.For<IPermissionDefinitionManager>();
         definitions
             .FindAsync(_Permission, Arg.Any<CancellationToken>())
-            .Returns(new PermissionGroupDefinition("Orders").AddChild(_Permission));
+            .Returns(new PermissionGroupDefinition("Orders").AddChild(Permission.FromRuntimeName(_Permission)));
 
         builder.Services.AddAuthorizationBuilder().AddPolicy(_RegisteredPolicy, policy => policy.RequireRole("admin"));
         builder.Services.AddSingleton(definitions);

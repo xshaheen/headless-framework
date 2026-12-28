@@ -51,10 +51,10 @@ public static class SameOriginRequestValidator
             Status = StatusCodes.Status403Forbidden,
             Type = HeadlessProblemDetailsConstants.Types.Forbidden,
             Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-            Detail = error.Description,
+            Detail = error.Message,
             Instance = context.Request.Path.Value,
         };
-        problem.Extensions["error"] = error;
+        problem.Extensions["error"] = ProblemDetailsError.From(error);
         return problem;
     }
 

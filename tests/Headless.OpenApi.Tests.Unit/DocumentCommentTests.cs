@@ -3,6 +3,7 @@
 using System.Runtime.Loader;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Headless.Api;
 using Headless.OpenApi;
 using Headless.Primitives;
 using Headless.Testing.Tests;
@@ -183,12 +184,10 @@ public sealed class DocumentCommentTests : TestBase
     {
         var document = await _GetCommentTagsDocumentAsync();
 
-        ((string?)document.Schema("ErrorDescriptor")["description"]).Should().NotBeNullOrEmpty();
-        ((string?)document.Schema("ErrorDescriptor")["properties"]!["params"]!["description"])
+        ((string?)document.Schema("ProblemDetailsError")["description"]).Should().NotBeNullOrEmpty();
+        ((string?)document.Schema("ProblemDetailsError")["properties"]!["params"]!["description"])
             .Should()
-            .StartWith(
-                "Object containing parameter values related to the error. Keys are stored camelCase (`MinLength`"
-            );
+            .StartWith("The values the message was built from, keyed by camelCase name.");
         ((string?)document.Schema("CommentTags")["description"]).Should().Be("Uses `code`, or `null` when unset.");
     }
 
@@ -228,12 +227,17 @@ public sealed class DocumentCommentTests : TestBase
 
         try
         {
-            var bytes = await System.IO.File.ReadAllBytesAsync(typeof(ErrorDescriptor).Assembly.Location, AbortToken);
+            var bytes = await System.IO.File.ReadAllBytesAsync(
+                typeof(ProblemDetailsError).Assembly.Location,
+                AbortToken
+            );
             using var stream = new MemoryStream(bytes);
-            var type = context.LoadFromStream(stream).GetType(typeof(ErrorDescriptor).FullName!, throwOnError: true)!;
+            var type = context
+                .LoadFromStream(stream)
+                .GetType(typeof(ProblemDetailsError).FullName!, throwOnError: true)!;
 
             type.Assembly.Location.Should().BeEmpty();
-            XmlDocumentation.Summary(type).Should().Be(XmlDocumentation.Summary(typeof(ErrorDescriptor)));
+            XmlDocumentation.Summary(type).Should().Be(XmlDocumentation.Summary(typeof(ProblemDetailsError)));
             XmlDocumentation.Summary(type).Should().NotBeNullOrEmpty();
         }
         finally
@@ -248,7 +252,7 @@ public sealed class DocumentCommentTests : TestBase
             app =>
             {
                 app.MapGet("/tags", () => "").Produces<CommentTags>();
-                app.MapGet("/errors", () => "").Produces<ErrorDescriptor>();
+                app.MapGet("/errors", () => "").Produces<ProblemDetailsError>();
             },
             ["v1"],
             cancellationToken

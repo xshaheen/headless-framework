@@ -102,19 +102,68 @@ public sealed class PollingReleaseSignalTests : TestBase
     public async Task should_throw_when_caller_token_is_cancelled_concurrently_with_publish()
     {
         // given
-        var timeProvider = new FakeTimeProvider();
-        var signal = new PollingReleaseSignal(timeProvider);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var cancelInvoked = false;
+        var timeProvider = new CancelOnTimerDisposeTimeProvider(() =>
+        {
+            cancelInvoked = true;
+            cts.Cancel();
+        });
+        var signal = new PollingReleaseSignal(timeProvider);
 
         var wait = signal.WaitAsync("resource", TimeSpan.FromMinutes(10), cts.Token).AsTask();
 
-        // when — publish completes signal.Task (RunContinuationsAsynchronously) and caller cancels before continuation runs
-        var publishTask = signal.PublishAsync("resource", AbortToken);
-        await cts.CancelAsync();
-        await publishTask;
+        // when — signal wins WaitAsync's race; cancelling the fallback delay disposes its timer before
+        // WaitAsync checks cancellationToken.ThrowIfCancellationRequested(), avoiding a thread-pool race.
+        await signal.PublishAsync("resource", AbortToken);
 
         // then
         var act = async () => await wait.Bounded();
         await act.Should().ThrowAsync<OperationCanceledException>();
+        cancelInvoked.Should().BeTrue();
+    }
+
+    // create-timer: cancels the caller token on fallback timer disposal so cancellation runs after the signal wins the race
+    private sealed class CancelOnTimerDisposeTimeProvider(Action onTimerDispose) : TimeProvider
+    {
+        private readonly FakeTimeProvider _inner = new();
+
+        public override DateTimeOffset GetUtcNow() => _inner.GetUtcNow();
+
+        public override TimeZoneInfo LocalTimeZone => _inner.LocalTimeZone;
+
+        public override long TimestampFrequency => _inner.TimestampFrequency;
+
+        public override long GetTimestamp() => _inner.GetTimestamp();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            return new InterceptingTimer(_inner.CreateTimer(callback, state, dueTime, period), onTimerDispose);
+        }
+
+        private sealed class InterceptingTimer(ITimer inner, Action onDispose) : ITimer
+        {
+            private int _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                inner.Dispose();
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    onDispose();
+                }
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                await inner.DisposeAsync().ConfigureAwait(false);
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    onDispose();
+                }
+            }
+        }
     }
 }

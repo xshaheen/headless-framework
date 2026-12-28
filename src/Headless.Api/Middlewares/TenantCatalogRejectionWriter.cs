@@ -173,8 +173,8 @@ internal static class TenantCatalogRejectionWriter
         }
     }
 
-    // Leave detail unset so ProblemDetailsCreator.Normalize promotes the localized ErrorDescriptor.Description.
-    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, ErrorDescriptor error)
+    // Leave detail unset so ProblemDetailsCreator.Normalize promotes the localized Error.Message.
+    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, Error error)
     {
         return problemDetailsCreator.BadRequest(error: error);
     }

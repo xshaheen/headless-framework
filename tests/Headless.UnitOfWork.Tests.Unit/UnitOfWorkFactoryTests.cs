@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,14 +26,8 @@ public sealed class UnitOfWorkFactoryTests : TestBase
         var first = new FakeUnitOfWorkResource();
         var second = new FakeUnitOfWorkResource();
 
-        await using var one = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(first),
-            AbortToken
-        );
-        await using var two = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(second),
-            AbortToken
-        );
+        await using var one = factory.Enlist(first);
+        await using var two = factory.Enlist(second);
 
         one.Should().NotBeSameAs(two);
         await two.CompleteAsync(AbortToken);
@@ -53,14 +48,7 @@ public sealed class UnitOfWorkFactoryTests : TestBase
         var units = await Task.WhenAll(
             Enumerable
                 .Range(0, 64)
-                .Select(_ =>
-                    factory
-                        .BeginAsync(
-                            static _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-                            CancellationToken.None
-                        )
-                        .AsTask()
-                )
+                .Select(_ => Task.Run(() => factory.Enlist(new FakeUnitOfWorkResource()), AbortToken))
         );
 
         units.Distinct().Should().HaveCount(64);
@@ -73,32 +61,13 @@ public sealed class UnitOfWorkFactoryTests : TestBase
     }
 
     [Fact]
-    public async Task should_propagate_a_faulting_resource_begin_as_is()
-    {
-        var (factory, _) = Create();
-
-        var act = () =>
-            factory
-                .BeginAsync(
-                    static _ => ValueTask.FromException<IUnitOfWorkResource>(new InvalidOperationException("boom")),
-                    AbortToken
-                )
-                .AsTask();
-
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("boom");
-    }
-
-    [Fact]
     public async Task should_complete_or_dispose_exactly_once_when_two_threads_race_200_times()
     {
         for (var iteration = 0; iteration < 200; iteration++)
         {
             var (factory, _) = Create();
             var resource = new FakeUnitOfWorkResource();
-            var unitOfWork = await factory.BeginAsync(
-                _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-                cancellationToken: AbortToken
-            );
+            var unitOfWork = factory.Enlist(resource);
 
             using var barrier = new Barrier(2);
             Exception? completeFault = null;
@@ -173,7 +142,7 @@ public sealed class UnitOfWorkFactoryTests : TestBase
     {
         var (factory, _) = Create();
         var resource = new YieldingRollbackResource();
-        var unitOfWork = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unitOfWork = factory.Enlist(resource);
         var drained = false;
         unitOfWork.OnFailed(_ =>
         {
@@ -194,7 +163,7 @@ public sealed class UnitOfWorkFactoryTests : TestBase
     {
         var (factory, logger) = Create();
         var resource = new FakeUnitOfWorkResource { RollbackFault = new InvalidOperationException("rollback down") };
-        var unitOfWork = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unitOfWork = factory.Enlist(resource);
         UnitOfWorkFailure? observed = null;
         unitOfWork.OnFailed(failure =>
         {
@@ -217,10 +186,7 @@ public sealed class UnitOfWorkFactoryTests : TestBase
     {
         var (factory, _) = Create();
         var resource = new FakeUnitOfWorkResource { RollbackFault = new InvalidOperationException("rollback down") };
-        await using var unitOfWork = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            AbortToken
-        );
+        await using var unitOfWork = factory.Enlist(resource);
         UnitOfWorkFailure? observed = null;
         unitOfWork.OnFailed(failure =>
         {
@@ -303,6 +269,32 @@ public sealed class UnitOfWorkFactoryTests : TestBase
         // A faulting OnFailed callback does not stop the remaining ones.
         ran.Should().Equal(1, 2);
         logger.Entries.Should().Contain(e => e.Message.Contains("first fault"));
+    }
+
+    [Fact]
+    public async Task should_keep_the_first_error_and_stay_active_when_marked_rollback_only_twice()
+    {
+        var first = new ConflictError("test:first", "First.");
+        await using var unit = await new UnitOfWorkFactory().BeginAsync(AbortToken);
+        unit.RollbackOnlyError.Should().BeNull();
+
+        unit.MarkRollbackOnly(first);
+        unit.MarkRollbackOnly(new ConflictError("test:second", "Second."));
+
+        unit.RollbackOnlyError.Should().BeSameAs(first);
+        unit.State.Should().Be(UnitOfWorkState.Active);
+    }
+
+    [Fact]
+    public async Task should_refuse_the_mark_when_the_unit_already_completed()
+    {
+        await using var unit = await new UnitOfWorkFactory().BeginAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+
+        var act = () => unit.MarkRollbackOnly(new ConflictError("test:late", "Late."));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Completed*only while it is Active*");
+        unit.RollbackOnlyError.Should().BeNull();
     }
 
     [Fact]

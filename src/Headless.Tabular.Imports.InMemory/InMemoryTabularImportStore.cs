@@ -264,8 +264,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
 
-        var entry = _table.Read(key)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+        var entry = _table.Read(key) ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         if (entry.Run.Status == TabularImportStatus.Expired || entry.Run.ExpiresAt <= now)
         {
@@ -365,7 +364,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     {
         if (entry is null)
         {
-            throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+            throw new TabularException(TabularImportsErrors.TabularImportNotFound());
         }
 
         var run = entry.Run;
@@ -422,8 +421,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
         var now = timeProvider.GetUtcNow();
 
-        var entry = _table.Read(key)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+        var entry = _table.Read(key) ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var run = entry.Run;
         var stored = new TabularImportStoredRun(run, entry.ReadOptions);

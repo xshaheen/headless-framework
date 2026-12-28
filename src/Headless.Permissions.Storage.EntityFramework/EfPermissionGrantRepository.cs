@@ -64,7 +64,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     where TContext : DbContext
 {
     private const string _ReplayPreventedReason =
-        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 
@@ -344,7 +344,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 
         await dbFactory
             .WriteInTransactionAsync(
-                async (db, ct) => await _WriteAsync(db, inserted, deleted, ct).ConfigureAwait(false),
+                async (db, ct) => await _WriteAsync(db, inserted, deleted, beforeWrite: null, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -401,6 +401,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                                             records,
                                             owned,
                                             holdScope: records.Count != 0 || owned.Count != 0,
+                                            beforeWrite: null,
                                             ct
                                         )
                                         .ConfigureAwait(false);
@@ -573,9 +574,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                         return Task.FromResult(0);
                     }
 
-                    _PreventRetryWhenObserved(unitOfWork);
-
-                    return _WriteAsync(db, grants, [], ct);
+                    return _WriteAsync(db, grants, [], () => _PreventRetryWhenObserved(unitOfWork), ct);
                 },
                 cancellationToken
             )
@@ -611,9 +610,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                         return Task.FromResult(0);
                     }
 
-                    _PreventRetryWhenObserved(unitOfWork);
-
-                    return _WriteAsync(db, [], owned, ct);
+                    return _WriteAsync(db, [], owned, () => _PreventRetryWhenObserved(unitOfWork), ct);
                 },
                 cancellationToken
             )
@@ -650,14 +647,10 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 _Owner,
                 _Operation,
                 (db, ct) =>
-                {
-                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
-                    // version check.
-                    _PreventRetryWhenObserved(unitOfWork);
-
                     // Held even when nothing changes, because the unit's other writes rely on the version until it
-                    // commits.
-                    return _SaveGroupAsync(
+                    // commits. Marked then too: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    _SaveGroupAsync(
                         db,
                         names,
                         providerName,
@@ -667,9 +660,9 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                         records,
                         owned,
                         holdScope: true,
+                        beforeWrite: () => _PreventRetryWhenObserved(unitOfWork),
                         ct
-                    );
-                },
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -680,7 +673,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     }
 
     // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline) cannot restore this
-    // write on replay; only an owned unit re-runs the caller's block. Marked once the enlistment checks passed.
+    // write on replay; only an owned unit re-runs the caller's block. Marked once the write's keys fit their columns.
     private static void _PreventRetryWhenObserved(IUnitOfWork unitOfWork)
     {
         if (unitOfWork.Resource is { IsOwned: false })
@@ -789,13 +782,22 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         TContext db,
         IReadOnlyCollection<PermissionGrantRecord> inserted,
         IReadOnlyCollection<PermissionGrantRecord> deleted,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
         // First, because a write that skips it can change a group a versioned save has already checked. The tenant is
         // the record's own, so a host write holds the host's row.
         var scopes = inserted.Concat(deleted).Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
-        await EfScopeHold.TakeAsync<PermissionGrantScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+        await EfScopeHold
+            .TakeAsync<PermissionGrantScope>(
+                db,
+                scopes,
+                PermissionsStorageOptionsRules.ScopeLengthOptions,
+                beforeWrite,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return await _SaveChangesAsync(db, inserted, deleted, removeOnlyStored: true, cancellationToken)
             .ConfigureAwait(false);
@@ -874,6 +876,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         List<PermissionGrantRecord> inserted,
         List<PermissionGrantRecord> deleted,
         bool holdScope,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
@@ -889,6 +892,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                     [
                         [tenantId, providerName, providerKey],
                     ],
+                    PermissionsStorageOptionsRules.ScopeLengthOptions,
+                    beforeWrite,
                     cancellationToken
                 )
                 .ConfigureAwait(false);

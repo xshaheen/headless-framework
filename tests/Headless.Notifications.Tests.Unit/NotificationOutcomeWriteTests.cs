@@ -64,7 +64,7 @@ public sealed class NotificationOutcomeWriteTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(Substitute.For<IQueue>());
+        services.AddSingleton(Substitute.For<ICommittedQueue>());
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();

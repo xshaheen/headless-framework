@@ -31,7 +31,11 @@ namespace Headless.Testing.AspNetCore;
 /// <c>{id:long}</c>, are not reported.
 /// </para>
 /// <para>
-/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports Mediator messages without a validator.
+/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports mediator requests without a validator.
+/// </para>
+/// <para>
+/// With <see cref="EndpointAssertionOptions.RequireErrorCodes"/>, it also reports an error code that an endpoint can answer
+/// but does not declare, and one it declares but cannot answer.
 /// </para>
 /// <para>It reports these declarations of a Minimal API request:</para>
 /// <list type="bullet">
@@ -146,6 +150,38 @@ public static class EndpointAssertions
             stale.Select(_FullNameOf)
         );
 
+        var errorCodes = ErrorCodeCheck.Find(endpoints, services, options);
+
+        _Report(
+            report,
+            "error code(s) an endpoint can answer but does not declare. Declare each one, or pass it to AllowUndeclared "
+                + "with the reason it never reaches a client",
+            errorCodes.Undeclared
+        );
+        _Report(
+            report,
+            "error code(s) an endpoint declares but no code it reaches creates. Remove the declaration, or pass it to "
+                + "AllowUnreachable with what answers the code",
+            errorCodes.Unreachable
+        );
+        _Report(
+            report,
+            "call(s) the error code check cannot follow, so it does not know what they answer. Declare the codes behind "
+                + "each one and pass its method to AllowUnseenCalls with the reason",
+            errorCodes.Unseen
+        );
+        _Report(
+            report,
+            "assembly(ies) that can create errors but were not passed to RequireErrorCodes. Pass them as well",
+            errorCodes.Outside
+        );
+        _Report(
+            report,
+            "error code allowance(s) that excuse nothing. Remove them, or write the endpoint and the method as the "
+                + "failure does",
+            errorCodes.Stale
+        );
+
         if (report.Length > 0)
         {
             _Fail($"Expected every endpoint to be valid, but found:{report}");
@@ -191,7 +227,7 @@ public static class EndpointAssertions
                     findings.Add(finding, users = [with(StringComparer.Ordinal)]);
                 }
 
-                users.Add(_Describe(endpoint));
+                users.Add(Describe(endpoint));
             }
         }
 
@@ -756,7 +792,7 @@ public static class EndpointAssertions
         return $"{type.Name.AsSpan(0, arity)}<{string.Join(", ", type.GetGenericArguments().Select(_NameOf))}>";
     }
 
-    private static string _Describe(Endpoint endpoint)
+    internal static string Describe(Endpoint endpoint)
     {
         if (endpoint is not RouteEndpoint route)
         {
@@ -778,7 +814,7 @@ public static class EndpointAssertions
 
         if (handler >= 0)
         {
-            return $"{_Describe(endpoint)} ({name[(handler + separator.Length)..]})";
+            return $"{Describe(endpoint)} ({name[(handler + separator.Length)..]})";
         }
 
         // The default name of a lambda repeats the verb and the route, which the description already has.
@@ -790,7 +826,7 @@ public static class EndpointAssertions
                 && name.EndsWith(route, StringComparison.Ordinal)
             );
 
-        return isDefault ? _Describe(endpoint) : $"{_Describe(endpoint)} ({name})";
+        return isDefault ? Describe(endpoint) : $"{Describe(endpoint)} ({name})";
     }
 
     // The name as C# writes it, so a reader can copy it into typeof.

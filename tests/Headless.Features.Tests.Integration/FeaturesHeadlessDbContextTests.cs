@@ -1,11 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Features;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Tests.TestSetup;
 
@@ -48,6 +50,92 @@ public sealed class FeaturesHeadlessDbContextTests(FeaturesTestFixture fixture) 
         host.Services.GetRequiredService<IDbContextFactory<HeadlessFeaturesDbContext>>()
             .Should()
             .Match(factory => (factory is PooledDbContextFactory<HeadlessFeaturesDbContext>) == pooled);
+    }
+
+    [Fact]
+    public async Task should_refuse_to_start_when_no_dispatcher_can_take_the_events_of_a_save()
+    {
+        // given
+        await Fixture.ResetAsync();
+        using var host = CreateHost(builder =>
+        {
+            builder.Services.AddFeatureDefinitionProvider<OrderDefinitions>();
+            builder.Services.RemoveAll<IDomainEventDispatcher>();
+        });
+
+        // when
+        var start = async () => await host.StartAsync(AbortToken);
+
+        // then
+        (await start.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .StartWith(
+                $"Headless.Features: the rows it saves raise domain events in `{typeof(HeadlessFeaturesDbContext).FullName}`, and no IDomainEventDispatcher is registered"
+            )
+            .And.Contain("`.AddDomainEvents()`")
+            .And.Contain("`services.AddHeadlessDomainEventDispatcher()`");
+    }
+
+    [Theory]
+    [InlineData("the host has a dispatcher")]
+    [InlineData("the host saves no definitions, so it may only read")]
+    [InlineData("the host defines nothing, so it may only read")]
+    [InlineData("the application removed the processor that raises the events")]
+    [InlineData("the application removed the processor that collects the events")]
+    public async Task should_start_when_no_save_is_certain_to_throw(string because)
+    {
+        // given
+        await Fixture.ResetAsync();
+        using var host = CreateHost(builder =>
+        {
+            if (because.StartsWith("the host has", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            builder.Services.RemoveAll<IDomainEventDispatcher>();
+
+            if (because.StartsWith("the host defines", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            builder.Services.AddFeatureDefinitionProvider<OrderDefinitions>();
+
+            if (because.StartsWith("the host saves", StringComparison.Ordinal))
+            {
+                builder.Services.Configure<FeatureManagementOptions>(options =>
+                    options.SaveStaticFeaturesToDatabase = false
+                );
+            }
+            else if (because.EndsWith("collects the events", StringComparison.Ordinal))
+            {
+                builder.Services.AddHeadlessDbContextServices(options =>
+                    options.RemoveSaveEntryProcessor<HeadlessMessageCollectorSaveEntryProcessor>()
+                );
+            }
+            else
+            {
+                builder.Services.AddHeadlessDbContextServices(options =>
+                    options.RemoveSaveEntryProcessor<HeadlessLocalEventSaveEntryProcessor>()
+                );
+            }
+        });
+
+        // when
+        var start = async () => await host.StartAsync(AbortToken);
+
+        // then
+        await start.Should().NotThrowAsync(because);
+        await host.StopAsync(AbortToken);
+    }
+
+    private sealed class OrderDefinitions : IFeatureDefinitionProvider
+    {
+        public void Define(IFeatureDefinitionContext context)
+        {
+            context.AddGroup("Orders").AddChild(Feature.FromRuntimeName<string?>("Orders.Limit"), "10");
+        }
     }
 
     protected override void AddFeaturesDbContextFactory(IServiceCollection services)

@@ -2,8 +2,8 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -190,7 +190,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
                     CancellationToken cancellationToken
                 ) =>
                     _IsMissingBody(request, httpContext)
-                        ? Task.FromResult(new ApiCreatedHttpResult<TResponse>(MalformedRequestError.Instance))
+                        ? Task.FromResult(new ApiCreatedHttpResult<TResponse>(Error.InvalidRequest()))
                         : sender.DispatchCreatedAsync(request, location, cancellationToken)
             )
         );
@@ -439,7 +439,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         where TResponse : notnull
     {
         return _IsMissingBody(request, httpContext)
-            ? Task.FromResult(new ApiHttpResult<TResponse>(MalformedRequestError.Instance))
+            ? Task.FromResult(new ApiHttpResult<TResponse>(Error.InvalidRequest()))
             : sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
@@ -452,7 +452,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         where TRequest : IRequest<Result>
     {
         return _IsMissingBody(request, httpContext)
-            ? Task.FromResult(new ApiHttpResult(MalformedRequestError.Instance))
+            ? Task.FromResult(new ApiHttpResult(Error.InvalidRequest()))
             : sender.DispatchAsync(request, cancellationToken);
     }
 

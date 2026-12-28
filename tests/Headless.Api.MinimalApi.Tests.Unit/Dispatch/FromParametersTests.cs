@@ -5,9 +5,9 @@ using System.Net.Http.Headers;
 using FluentValidation;
 using Headless.Api;
 using Headless.Context;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
@@ -71,9 +71,9 @@ public sealed class FromParametersTests : TestBase
         _sender.Send(Arg.Any<RevokeRequest<Result>>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
         await using var app = await _StartAsync(static app =>
         {
-            app.MapPostRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
-            app.MapPutRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
-            app.MapPatchRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
+            app.MapPostRequestFromParameters<RevokeQuietly>("/plain/{id}");
+            app.MapPutRequestFromParameters<RevokeQuietly>("/plain/{id}");
+            app.MapPatchRequestFromParameters<RevokeQuietly>("/plain/{id}");
             app.MapPostRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
             app.MapPutRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
             app.MapPatchRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
@@ -96,7 +96,7 @@ public sealed class FromParametersTests : TestBase
             }
         }
 
-        await _sender.Received(6).Send(new RevokeRequest<Unit>("a1"), Arg.Any<CancellationToken>());
+        await _sender.Received(6).Send(new RevokeQuietly("a1"), Arg.Any<CancellationToken>());
         _ = await _sender.Received(6).Send(new RevokeRequest<Result>("a1"), Arg.Any<CancellationToken>());
         await _sender.Received(6).Send(new SignOut(), Arg.Any<CancellationToken>());
     }
@@ -232,19 +232,21 @@ public sealed class FromParametersTests : TestBase
     }
 
     [Fact]
-    public async Task should_validate_the_message_when_the_group_validates_arguments()
+    public async Task should_answer_422_when_the_mediator_refuses_the_message()
     {
-        // given
-        await using var app = await _StartAsync(static app =>
-            app.MapGroup("/items").ValidateArguments().MapPostRequestFromParameters<CloseItem>("/{id}/close")
+        // given the real mediator, which validates what it sends
+        await using var app = await _StartAsync(
+            static app => app.MapGroup("/items").MapPostRequestFromParameters<CloseItem>("/{id}/close"),
+            static services => services.AddRequestHandler<CloseItem, CloseItemHandler>()
         );
 
         // when
-        using var response = await _SendAsync(app, HttpMethod.Post, "/items/a1/close", """{"text":""}""");
+        using var refused = await _SendAsync(app, HttpMethod.Post, "/items/a1/close", """{"text":""}""");
+        using var accepted = await _SendAsync(app, HttpMethod.Post, "/items/a1/close", """{"text":"done"}""");
 
         // then
-        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
-        _sender.ReceivedCalls().Should().BeEmpty();
+        refused.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        accepted.StatusCode.Should().Be(HttpStatusCode.NoContent);
     }
 
     [Fact]
@@ -268,7 +270,10 @@ public sealed class FromParametersTests : TestBase
         nullResultLocation.Should().Throw<ArgumentNullException>();
     }
 
-    private async Task<WebApplication> _StartAsync(Action<WebApplication> map)
+    private async Task<WebApplication> _StartAsync(
+        Action<WebApplication> map,
+        Action<IServiceCollection>? addMediator = null
+    )
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -279,10 +284,19 @@ public sealed class FromParametersTests : TestBase
         builder.Services.AddHeadlessProblemDetails();
         builder.Services.AddStatusCodesRewriterMiddleware();
         builder.Services.ConfigureHeadlessMinimalApi();
-        builder.Services.AddSingleton(_sender);
         builder.Services.AddSingleton<IValidator<CloseItem>, CloseItemValidator>();
 
+        if (addMediator is null)
+        {
+            builder.Services.AddSingleton(_sender);
+        }
+        else
+        {
+            addMediator(builder.Services);
+        }
+
         var app = builder.Build();
+        app.UseExceptionHandler();
         app.UseStatusCodesRewriter();
         map(app);
         await app.StartAsync(AbortToken);
@@ -341,6 +355,8 @@ public sealed class FromParametersTests : TestBase
 
     private sealed record RevokeRequest<TResponse>(string Id) : IRequest<TResponse>;
 
+    private sealed record RevokeQuietly(string Id) : IRequest;
+
     private sealed record SignOut : IRequest;
 
     private sealed record CloseItem(string Id, ItemNote? Note) : IRequest;
@@ -348,6 +364,11 @@ public sealed class FromParametersTests : TestBase
     private sealed record CloseMonth(Month Month) : IRequest;
 
     private sealed record TagItem(string Id, [FromQuery] string[] Tags) : IRequest;
+
+    private sealed class CloseItemHandler : IRequestHandler<CloseItem>
+    {
+        public ValueTask Handle(CloseItem request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
 
     private sealed class CloseItemValidator : AbstractValidator<CloseItem>
     {

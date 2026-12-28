@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Caching" />
+    <InternalsVisibleTo Include="Headless.Caching.Abstractions" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.Abstractions" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />

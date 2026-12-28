@@ -25,7 +25,7 @@ public sealed class PermissionPolicyProviderTests : TestBase
 
     private void _Define(string name, bool isEnabled = true)
     {
-        var permission = new PermissionGroupDefinition("TestGroup").AddChild(name);
+        var permission = new PermissionGroupDefinition("TestGroup").AddChild(Permission.FromRuntimeName(name));
         permission.IsEnabled = isEnabled;
         _definitionManager.FindAsync(name, Arg.Any<CancellationToken>()).Returns(permission);
     }
@@ -47,7 +47,7 @@ public sealed class PermissionPolicyProviderTests : TestBase
             .ContainSingle()
             .Which.Should()
             .BeOfType<PermissionRequirement>()
-            .Which.PermissionName.Should()
+            .Which.Permission.Name.Should()
             .Be("Orders.Edit");
     }
 
@@ -189,7 +189,7 @@ public sealed class PermissionPolicyProviderTests : TestBase
             .ContainSingle()
             .Which.Should()
             .BeOfType<PermissionRequirement>()
-            .Which.PermissionName.Should()
+            .Which.Permission.Name.Should()
             .Be("Orders.Edit");
     }
 
@@ -264,7 +264,7 @@ public sealed class PermissionPolicyProviderTests : TestBase
                     .ContainSingle()
                     .Which.Should()
                     .BeOfType<PermissionRequirement>()
-                    .Which.PermissionName.Should()
+                    .Which.Permission.Name.Should()
                     .Be("Orders.Edit")
             );
     }

@@ -49,13 +49,19 @@ public sealed class SettingManagerVersionedTests : TestBase
             .ThrowsAsync(new DBConcurrencyException("changed"));
 
         // when
-        var act = () => _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "stale", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "stale", cancellationToken: AbortToken);
 
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception.Error.Code.Should().Be("g:setting_version_mismatch");
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                SettingTopics.Changed,
+                Arg.Any<SettingChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -65,7 +71,7 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store)]);
 
         // when
-        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _store
@@ -79,6 +85,7 @@ public sealed class SettingManagerVersionedTests : TestBase
             );
         await _bus.Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(x => x.SettingNames.SequenceEqual(new[] { "App.Theme" })),
                 Arg.Any<PublishOptions>(),
                 // Not the caller's token: a caller that stops waiting after the commit must not keep peers stale.
@@ -95,7 +102,7 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store), inherited]);
 
         // when
-        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _store
@@ -129,7 +136,7 @@ public sealed class SettingManagerVersionedTests : TestBase
             .SetAllVersionedAsync(Arg.Any<IReadOnlyDictionary<string, string?>>(), "Store", "t1", "current", AbortToken)
             .Returns("committed");
 
-        var result = await _sut.SetVersionedAsync(
+        var result = await _sut.SetVersionedAndCommitAsync(
             _Values(requested),
             "Store",
             "t1",
@@ -171,13 +178,13 @@ public sealed class SettingManagerVersionedTests : TestBase
             .Returns(new VersionedSettingValues([new SettingValue("App.Theme", "corrupt-ciphertext")], "current"));
         _encryptionService
             .DecryptAsync(definition, "corrupt-ciphertext", "Store", "t1", AbortToken)
-            .ThrowsAsync(Error.Conflict(new DefaultSettingErrorsDescriptor().DecryptionFailed("App.Theme")));
+            .ThrowsAsync(new ConflictException(new DefaultSettingErrorsDescriptor().DecryptionFailed("App.Theme")));
         _store
             .SetAllVersionedAsync(Arg.Any<IReadOnlyDictionary<string, string?>>(), "Store", "t1", "current", AbortToken)
             .Returns("cleared-version");
 
         // when
-        var result = await _sut.SetVersionedAsync(
+        var result = await _sut.SetVersionedAndCommitAsync(
             _Values(null),
             "Store",
             "t1",
@@ -214,7 +221,8 @@ public sealed class SettingManagerVersionedTests : TestBase
         ]);
 
         // when
-        var act = () => _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "v1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "v1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowExactlyAsync<NotSupportedException>();
@@ -236,7 +244,13 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeSettingValueProvider { Name = "Store" }]);
 
         // when
-        var act = () => _sut.GetVersionedAsync(["App.Theme"], "Store", "t1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.GetVersionedAsync(
+                [Setting.FromRuntimeName<string?>("App.Theme")],
+                "Store",
+                "t1",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowExactlyAsync<NotSupportedException>();
@@ -247,7 +261,7 @@ public sealed class SettingManagerVersionedTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetVersionedAsync(
+            _sut.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal),
                 "Store",
                 "t1",

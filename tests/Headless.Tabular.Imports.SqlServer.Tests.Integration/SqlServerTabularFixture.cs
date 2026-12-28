@@ -114,11 +114,12 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
 
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
 
-    public ValueTask<IUnitOfWork> BeginOwnedAsync(
+    public Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((SqlConnection)connection!, cancellationToken);
+    ) => factory.RunAsync((SqlConnection)connection!, (unit, _) => operation(unit), cancellationToken);
 
     private static string _Shifted(string column) =>
         $"DATEADD(nanosecond, -@ns, DATEADD(second, -@s, DATEADD(day, -@d, {column})))";

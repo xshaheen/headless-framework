@@ -62,7 +62,12 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var quote = await caller.RequestAsync(new ConformanceQuoteRequest("sku-1"), _Patient, cancellationToken);
+        var quote = await caller.RequestAsync(
+            contracts.QuoteRequested,
+            new ConformanceQuoteRequest("sku-1"),
+            _Patient,
+            cancellationToken
+        );
 
         quote.Should().Be(new ConformanceQuote("sku-1", TenantId: null));
         responder.Probe.Handled.Should().Equal("quote:sku-1");
@@ -93,11 +98,13 @@ public static class TransportRequestReplyConformance
         const string outOfStockSku = ConformanceStockDesk.OutOfStockPrefix + "sku-2";
 
         var inStock = await requests.RequestAsync<ConformanceStockRequest, ConformanceStock>(
+            contracts.StockRequested,
             new ConformanceStockRequest("sku-1"),
             _Patient,
             cancellationToken
         );
         var outOfStock = await requests.RequestAsync<ConformanceStockRequest, ConformanceStock>(
+            contracts.StockRequested,
             new ConformanceStockRequest(outOfStockSku),
             _Patient,
             cancellationToken
@@ -137,7 +144,12 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var reply = await caller.GetReplyAsync(new ConformanceQuoteRequest("sku-1"), _Patient, cancellationToken);
+        var reply = await caller.GetReplyAsync(
+            contracts.QuoteRequested,
+            new ConformanceQuoteRequest("sku-1"),
+            _Patient,
+            cancellationToken
+        );
 
         reply.Message.Should().Be(new ConformanceQuote("sku-1", TenantId: null));
         reply.Headers.Should().ContainKey(ConformanceQuoteDesk.SkuHeader).WhoseValue.Should().Be("sku-1");
@@ -179,8 +191,10 @@ public static class TransportRequestReplyConformance
         var firstSkus = Enumerable.Range(0, 5).Select(i => $"first-{i}").ToArray();
         var secondSkus = Enumerable.Range(0, 5).Select(i => $"second-{i}").ToArray();
 
-        var firstCalls = Task.WhenAll(firstSkus.Select(sku => _QuoteAsync(first, sku, cancellationToken)));
-        var secondCalls = Task.WhenAll(secondSkus.Select(sku => _QuoteAsync(second, sku, cancellationToken)));
+        var firstCalls = Task.WhenAll(firstSkus.Select(sku => _QuoteAsync(contracts, first, sku, cancellationToken)));
+        var secondCalls = Task.WhenAll(
+            secondSkus.Select(sku => _QuoteAsync(contracts, second, sku, cancellationToken))
+        );
         var firstQuotes = await firstCalls;
         var secondQuotes = await secondCalls;
 
@@ -213,7 +227,13 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var act = () => caller.RequestAsync(new ConformanceFailingRequest("sku-1"), _Patient, cancellationToken);
+        var act = () =>
+            caller.RequestAsync(
+                contracts.FailingRequested,
+                new ConformanceFailingRequest("sku-1"),
+                _Patient,
+                cancellationToken
+            );
 
         // The default classifier treats ArgumentException as permanent, so the fault follows one attempt.
         var fault = (await act.Should().ThrowAsync<RequestFaultedException>()).Which;
@@ -244,7 +264,13 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
 
-        var act = () => caller.RequestAsync(new ConformancePlainRequest("sku-1"), _Patient, cancellationToken);
+        var act = () =>
+            caller.RequestAsync(
+                contracts.PlainRequested,
+                new ConformancePlainRequest("sku-1"),
+                _Patient,
+                cancellationToken
+            );
 
         var fault = (await act.Should().ThrowAsync<RequestFaultedException>()).Which;
         fault.Code.Should().Be(RequestFaultCodes.NoResponder);
@@ -278,7 +304,13 @@ public static class TransportRequestReplyConformance
         );
 
         var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessNoResponderTimeout);
-        var act = () => caller.RequestAsync(new ConformanceQuoteRequest("sku-1"), timeout, cancellationToken);
+        var act = () =>
+            caller.RequestAsync(
+                contracts.QuoteRequested,
+                new ConformanceQuoteRequest("sku-1"),
+                timeout,
+                cancellationToken
+            );
 
         await act.Should().ThrowAsync<RequestTimeoutException>();
         responder.Probe.Handled.Should().BeEmpty();
@@ -325,7 +357,12 @@ public static class TransportRequestReplyConformance
         );
 
         var timeout = _ImpatientOptions(driver, impatientTimeout, _InProcessLateReplyTimeout);
-        var call = caller.RequestAsync(new ConformanceHeldRequest("sku-1"), timeout, cancellationToken);
+        var call = caller.RequestAsync(
+            contracts.HeldRequested,
+            new ConformanceHeldRequest("sku-1"),
+            timeout,
+            cancellationToken
+        );
 
         await RequestReplyConformanceWait.ForAsync(
             responder.Probe.HeldStarted.Task,
@@ -375,7 +412,12 @@ public static class TransportRequestReplyConformance
         );
 
         // A genuine request first, so the forged one carries every header this provider and host put on a request.
-        await caller.RequestAsync(new ConformanceQuoteRequest("genuine"), _Patient, cancellationToken);
+        await caller.RequestAsync(
+            contracts.QuoteRequested,
+            new ConformanceQuoteRequest("genuine"),
+            _Patient,
+            cancellationToken
+        );
         var forged = await _ForgeRequestAsync(
             caller,
             responder.Probe.Requests.Single().Headers,
@@ -399,7 +441,7 @@ public static class TransportRequestReplyConformance
         // The destination's consumer receives a control message, so its silence about the forged reply means something.
         await caller
             .Services.GetRequiredService<IQueue>()
-            .EnqueueAsync(new ConformanceAuditMessage("control"), cancellationToken);
+            .EnqueueAsync(contracts.Audited, new ConformanceAuditMessage("control"), cancellationToken);
         await RequestReplyConformanceWait.UntilAsync(
             () => responder.Probe.Audits.Contains("control"),
             "the audit destination received the control message",
@@ -434,7 +476,12 @@ public static class TransportRequestReplyConformance
         Task<ConformanceQuote> pending;
         try
         {
-            pending = previous.RequestAsync(new ConformanceHeldRequest("before-restart"), _Patient, cancellationToken);
+            pending = previous.RequestAsync(
+                contracts.HeldRequested,
+                new ConformanceHeldRequest("before-restart"),
+                _Patient,
+                cancellationToken
+            );
             await RequestReplyConformanceWait.ForAsync(
                 responder.Probe.HeldStarted.Task,
                 "the responder started the held request",
@@ -462,7 +509,7 @@ public static class TransportRequestReplyConformance
             "the responder sent the held reply to the previous caller's address",
             cancellationToken
         );
-        var quote = await _QuoteAsync(restarted, "after-restart", cancellationToken);
+        var quote = await _QuoteAsync(contracts, restarted, "after-restart", cancellationToken);
 
         quote.Sku.Should().Be("after-restart");
         responder.Probe.Requests.Last().ReplyTo.Should().NotBe(previousAddress, "a restarted caller listens anew");
@@ -495,6 +542,7 @@ public static class TransportRequestReplyConformance
 
         // The caller drops a reply whose tenant differs from its call's, so a completed call also proves the reply's.
         var tenanted = await caller.RequestAsync(
+            contracts.QuoteRequested,
             new ConformanceQuoteRequest("tenanted"),
             _Patient with
             {
@@ -503,6 +551,7 @@ public static class TransportRequestReplyConformance
             cancellationToken
         );
         var untenanted = await caller.RequestAsync(
+            contracts.QuoteRequested,
             new ConformanceQuoteRequest("untenanted"),
             _Patient,
             cancellationToken
@@ -534,7 +583,7 @@ public static class TransportRequestReplyConformance
             contracts,
             cancellationToken
         );
-        await _QuoteAsync(caller, "sku-1", cancellationToken);
+        await _QuoteAsync(contracts, caller, "sku-1", cancellationToken);
         var address = responder.Probe.Requests.Single().ReplyTo;
 
         (await driver.HasReplyObjectsAsync(address, cancellationToken))
@@ -585,12 +634,18 @@ public static class TransportRequestReplyConformance
     }
 
     private static Task<ConformanceQuote> _QuoteAsync(
+        RequestReplyConformanceContracts contracts,
         RequestReplyConformanceHost caller,
         string sku,
         CancellationToken cancellationToken
     )
     {
-        return caller.RequestAsync(new ConformanceQuoteRequest(sku), _Patient, cancellationToken);
+        return caller.RequestAsync(
+            contracts.QuoteRequested,
+            new ConformanceQuoteRequest(sku),
+            _Patient,
+            cancellationToken
+        );
     }
 
     private static async Task<TransportMessage> _ForgeRequestAsync(

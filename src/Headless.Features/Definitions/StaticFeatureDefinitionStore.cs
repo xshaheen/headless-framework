@@ -1,7 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
+using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Features;
 
@@ -12,7 +13,6 @@ namespace Headless.Features;
 internal sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionStore
 {
     private readonly IServiceProvider _serviceProvider;
-    private readonly FeatureManagementProvidersOptions _options;
     private readonly Lazy<Dictionary<string, FeatureGroupDefinition>> _lazyFeatureGroupDefinitions;
     private readonly Lazy<Dictionary<string, FeatureDefinition>> _lazyFeatureDefinitions;
 
@@ -26,14 +26,9 @@ internal sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionSto
 
     /// <summary>Initializes the store and configures lazy initialization of the feature and group catalogs.</summary>
     /// <param name="serviceProvider">Used to create a scoped container when invoking definition providers.</param>
-    /// <param name="optionsAccessor">Provides the list of registered <see cref="IFeatureDefinitionProvider"/> types.</param>
-    public StaticFeatureDefinitionStore(
-        IServiceProvider serviceProvider,
-        IOptions<FeatureManagementProvidersOptions> optionsAccessor
-    )
+    public StaticFeatureDefinitionStore(IServiceProvider serviceProvider)
     {
         _serviceProvider = serviceProvider;
-        _options = optionsAccessor.Value;
         _lazyFeatureDefinitions = new(_CreateFeatureDefinitions, isThreadSafe: true);
         _lazyFeatureGroupDefinitions = new(_CreateFeatureGroupDefinitions, isThreadSafe: true);
         _lazyFeatureList = new(() => [.. FeatureDefinitions.Values], isThreadSafe: true);
@@ -65,14 +60,18 @@ internal sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionSto
 
     private Dictionary<string, FeatureGroupDefinition> _CreateFeatureGroupDefinitions()
     {
-        var context = new FeatureDefinitionContext();
+        var context = new FeatureDefinitionContext(StorageJson.ForHost(_serviceProvider));
 
         using var scope = _serviceProvider.CreateScope();
 
-        foreach (var type in _options.DefinitionProviders)
+        var providers = scope.ServiceProvider.GetServices<IFeatureDefinitionProvider>().AsArray();
+
+        for (var index = 0; index < providers.Length; index++)
         {
-            var provider = (IFeatureDefinitionProvider)scope.ServiceProvider.GetRequiredService(type);
-            provider.Define(context);
+            if (!providers.IsRepeated(index, scope.ServiceProvider))
+            {
+                providers[index].Define(context);
+            }
         }
 
         return context.Groups;

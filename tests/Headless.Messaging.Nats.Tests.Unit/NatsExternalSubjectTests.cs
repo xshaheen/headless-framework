@@ -189,7 +189,11 @@ public sealed class NatsExternalSubjectTests : TestBase
     public void should_reject_a_negative_tenant_token_index()
     {
         // given
-        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>(_Name),
+            MessageLanes.Queue,
+            "1"
+        );
 
         // when
         var act = () =>
@@ -665,7 +669,11 @@ public sealed class NatsExternalSubjectTests : TestBase
     public async Task should_not_reserve_derived_subject_for_externally_bound_contract_over_sharded_derived_contract()
     {
         var streams = new NatsStreamCatalog().Own(_Stream, s => s.Subjects("acme.>"));
-        var shardedBuilder = new MessageContractBuilder<RunResult>("orders", MessageLanes.Bus, "1");
+        var shardedBuilder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>("orders"),
+            MessageLanes.Bus,
+            "1"
+        );
         shardedBuilder.OnBus(b => b.RawPayload().UseNats(n => n.SubjectShard(_ => "placed")));
         var shardedContract = shardedBuilder.Build();
         var shardedRoute = new MessageMetadata(
@@ -740,7 +748,11 @@ public sealed class NatsExternalSubjectTests : TestBase
 
     private static object _Config(Action<NatsMessageConfigBuilder<RunResult>> configure)
     {
-        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>(_Name),
+            MessageLanes.Queue,
+            "1"
+        );
         builder.OnQueue(q => q.UseNats(configure));
         return builder.Build().Queue.ProviderConfigs.Values.Single();
     }
@@ -753,7 +765,7 @@ public sealed class NatsExternalSubjectTests : TestBase
     )
     {
         var builder = new MessageContractBuilder<RunResult>(
-            name,
+            SignalTopic.FromRuntimeName<RunResult>(name),
             lane == MessageLane.Bus ? MessageLanes.Bus : MessageLanes.Queue,
             "1"
         );

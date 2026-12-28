@@ -184,7 +184,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                             RowNumber = rowNumber,
                             Column = null,
                             Code = TabularErrors.Codes.TabularMalformedRecord,
-                            Message = TabularErrors.TabularMalformedRecord(rowNumber).Description,
+                            Message = TabularErrors.TabularMalformedRecord(rowNumber).Message,
                             RawValue = options.IncludeCellValues ? malformed.RawRecord : null,
                         }
                     );

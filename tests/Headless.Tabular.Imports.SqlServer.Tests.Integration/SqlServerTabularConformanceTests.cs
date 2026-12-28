@@ -250,24 +250,28 @@ public sealed class SqlServerRcsiTabularConformanceTests(SqlServerRcsiTabularFix
 
         await using var conn = Fixture.CreateConnection();
         await conn.OpenAsync(AbortToken);
-        await using var unit = await Fixture.BeginOwnedAsync(unitOfWorkFactory, conn, AbortToken);
+        await Fixture.RunOwnedAsync(
+            unitOfWorkFactory,
+            conn,
+            async unit =>
+            {
+                // Hold an exclusive row lock on the run inside an open transaction.
+                await store.TryBeginConfirmAsync(
+                    unit,
+                    key,
+                    staged.ContentSha256,
+                    TabularConfirmMode.Job,
+                    allowInvalidRows: false,
+                    AbortToken
+                );
 
-        // Hold an exclusive row lock on the run inside an open transaction.
-        await store.TryBeginConfirmAsync(
-            unit,
-            key,
-            staged.ContentSha256,
-            TabularConfirmMode.Job,
-            allowInvalidRows: false,
+                // Single-row GetAsync must return the committed snapshot rather than skipping the locked row as NotFound.
+                var fetched = await inspector.GetAsync(staged.ImportId, AbortToken);
+                fetched.Should().NotBeNull();
+                fetched!.ImportId.Should().Be(staged.ImportId);
+                fetched.Status.Should().Be(TabularImportStatus.Previewed);
+            },
             AbortToken
         );
-
-        // Single-row GetAsync must return the committed snapshot rather than skipping the locked row as NotFound.
-        var fetched = await inspector.GetAsync(staged.ImportId, AbortToken);
-        fetched.Should().NotBeNull();
-        fetched!.ImportId.Should().Be(staged.ImportId);
-        fetched.Status.Should().Be(TabularImportStatus.Previewed);
-
-        await unit.CompleteAsync(AbortToken);
     }
 }

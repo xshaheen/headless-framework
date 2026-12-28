@@ -109,8 +109,8 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
             {
                 public static partial class Payment
                 {
-                    public static ErrorDescriptor RetryLimitExceeded(int maxAttempts, TimeSpan period) =>
-                        _RetryLimitExceeded(maxAttempts, $"{period.TotalSeconds}s")
+                    public static RateLimitedError RetryLimitExceeded(int maxAttempts, TimeSpan period) =>
+                        _RetryLimitExceeded(maxAttempts, $"{period.TotalSeconds}s", period)
                             .WithParam("period", period.ToString("c", CultureInfo.InvariantCulture));
                 }
             }

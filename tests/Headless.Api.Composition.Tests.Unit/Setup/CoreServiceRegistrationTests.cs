@@ -88,14 +88,14 @@ public sealed class CoreServiceRegistrationTests
         var problem = new ProblemDetails
         {
             Status = StatusCodes.Status400BadRequest,
-            Extensions = { ["error"] = new ErrorDescriptor("app:test", "Test.") },
+            Extensions = { ["error"] = Error.InvalidRequest("app:test", "Test.") },
         };
 
         // when
         await service.TryWriteAsync(new ProblemDetailsContext { HttpContext = httpContext, ProblemDetails = problem });
 
         // then
-        localizer.Received(1).Localize(Arg.Any<ErrorDescriptor>());
+        localizer.Received(1).Localize(Arg.Any<Error>());
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class CoreServiceRegistrationTests
         services.Should().ContainSingle(descriptor => descriptor.ServiceType == typeof(IErrorDescriptionLocalizer));
         provider
             .GetRequiredService<IErrorDescriptionLocalizer>()
-            .Localize(new Headless.Primitives.ErrorDescriptor("app:any", "Any."))
+            .Localize(new Headless.Primitives.ConflictError("app:any", "Any."))
             .Should()
             .BeNull();
         provider.GetRequiredService<IProblemDetailsCreator>().Should().NotBeNull();

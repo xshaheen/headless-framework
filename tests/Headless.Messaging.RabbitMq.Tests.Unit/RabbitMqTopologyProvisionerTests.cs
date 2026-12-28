@@ -189,19 +189,19 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
         {
             if (useInlineSingleLanes)
             {
-                messaging.Message<QueueOnlyTask>("workers.run", MessageLanes.Queue);
-                messaging.Message<BusOnlyNotice>("events.announced", MessageLanes.Bus);
+                messaging.Message(QueueOnlyTask.Topic, MessageLanes.Queue);
+                messaging.Message(BusOnlyNotice.Topic, MessageLanes.Bus);
             }
             else
             {
-                messaging.Message<QueueOnlyTask>("workers.run", MessageLanes.Both);
+                messaging.Message(QueueOnlyTask.Topic, MessageLanes.Both);
                 messaging.RestrictTo<QueueOnlyTask>(MessageLane.Queue);
 
-                messaging.Message<BusOnlyNotice>("events.announced", MessageLanes.Both);
+                messaging.Message(BusOnlyNotice.Topic, MessageLanes.Both);
                 messaging.RestrictTo<BusOnlyNotice>(MessageLane.Bus);
             }
 
-            messaging.Message<UnrestrictedOrder>("orders.placed", MessageLanes.Both);
+            messaging.Message(UnrestrictedOrder.Topic, MessageLanes.Both);
         });
 
         using var provider = services.BuildServiceProvider();
@@ -287,9 +287,18 @@ public sealed class RabbitMqTopologyProvisionerTests : TestBase
         Volatile.Read(ref channelsCreated).Should().Be(2);
     }
 
-    private sealed record QueueOnlyTask(string Id);
+    private sealed record QueueOnlyTask(string Id)
+    {
+        public static readonly SignalTopic<QueueOnlyTask> Topic = new("workers.run");
+    }
 
-    private sealed record BusOnlyNotice(string Id);
+    private sealed record BusOnlyNotice(string Id)
+    {
+        public static readonly SignalTopic<BusOnlyNotice> Topic = new("events.announced");
+    }
 
-    private sealed record UnrestrictedOrder(string Id);
+    private sealed record UnrestrictedOrder(string Id)
+    {
+        public static readonly SignalTopic<UnrestrictedOrder> Topic = new("orders.placed");
+    }
 }

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Api.Resources;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -15,7 +14,7 @@ namespace Headless.Api;
 /// failure answers with the same status, body, and headers however it leaves the application.
 /// </summary>
 /// <remarks>
-/// <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
+/// <see cref="InvalidRequestError"/> 400, <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
 /// <see cref="UnauthenticatedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="RateLimitedError"/>
 /// 429, <see cref="UnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
 /// application mapped through <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every
@@ -23,6 +22,8 @@ namespace Headless.Api;
 /// </remarks>
 internal static class ErrorProblemDetails
 {
+    private static readonly RateLimitedError _StandardRateLimit = Error.RateLimited(TimeSpan.FromSeconds(1));
+
     public static ProblemDetails Create(
         Error error,
         IProblemDetailsCreator creator,
@@ -50,28 +51,42 @@ internal static class ErrorProblemDetails
 
         return error switch
         {
-            NotFoundError => creator.EntityNotFound(),
-            ValidationError e => creator.UnprocessableEntity(_CamelizeFields(e.Errors)),
-            ForbiddenError e => creator.Forbidden(error: e.Descriptor),
-            UnauthenticatedError e => creator.Unauthorized(error: e.Descriptor),
-            PreconditionFailedError e => creator.PreconditionFailed(
-                error: e.Descriptor ?? GeneralErrors.PreconditionFailed()
-            ),
+            InvalidRequestError e => creator.BadRequest(error: _OwnReason(e, Error.InvalidRequest())),
+            NotFoundError e => creator.EntityNotFound(error: e),
+            ValidationError e => creator.UnprocessableEntity(_GetFields(e)),
+            ForbiddenError e => creator.Forbidden(error: e),
+            UnauthenticatedError e => creator.Unauthorized(error: _OwnReason(e, Error.Unauthenticated())),
+            PreconditionFailedError e => creator.PreconditionFailed(error: _OwnReason(e, Error.PreconditionFailed())),
             RateLimitedError e => creator.TooManyRequests(
                 retryAfterSeconds!.Value,
-                error: e.Descriptor,
+                error: _OwnReason(e, _StandardRateLimit),
                 limit: e.Limit,
                 windowSeconds: e.WindowSeconds
             ),
-            UnavailableError e => creator.ServiceUnavailable(retryAfterSeconds: retryAfterSeconds, error: e.Descriptor),
-            ConflictError e => creator.Conflict(e.Errors),
+            UnavailableError e => creator.ServiceUnavailable(
+                retryAfterSeconds: retryAfterSeconds,
+                error: _OwnReason(e, Error.Unavailable())
+            ),
+            ConflictError e => creator.Conflict(error: e),
             CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
                 creator,
                 statusCode,
-                e.ToErrorDescriptor()
+                e
             ),
-            CustomError e => creator.Conflict([e.ToErrorDescriptor()]),
+            CustomError e => creator.Conflict(error: e),
         };
+    }
+
+    // The parameterless factories on Error carry an English sentence that says no more than the status does. Leaving it
+    // out makes the creator write the same code with its text for the status in the language of the request.
+    private static Error? _OwnReason(Error error, Error standard)
+    {
+        return
+            error.Params is null
+            && string.Equals(error.Code, standard.Code, StringComparison.Ordinal)
+            && string.Equals(error.Message, standard.Message, StringComparison.Ordinal)
+            ? null
+            : error;
     }
 
     /// <summary>Applies the response headers (<c>Retry-After</c>, <c>Cache-Control: no-store</c>) a problem requires.</summary>
@@ -99,9 +114,9 @@ internal static class ErrorProblemDetails
 
     /// <summary>
     /// The body of a failure the application mapped to <paramref name="statusCode"/>: the standard fields, plus the
-    /// descriptor and its localized description as the <c>detail</c> when there is one.
+    /// error and its localized message as the <c>detail</c> when there is one.
     /// </summary>
-    public static ProblemDetails Mapped(IProblemDetailsCreator creator, int statusCode, ErrorDescriptor? error)
+    public static ProblemDetails Mapped(IProblemDetailsCreator creator, int statusCode, Error? error)
     {
         var problemDetails = new ProblemDetails { Status = statusCode, Title = _GetMappedTitle(statusCode) };
 
@@ -148,6 +163,7 @@ internal static class ErrorProblemDetails
     {
         return error switch
         {
+            InvalidRequestError => StatusCodes.Status400BadRequest,
             NotFoundError => StatusCodes.Status404NotFound,
             ValidationError => StatusCodes.Status422UnprocessableEntity,
             ForbiddenError => StatusCodes.Status403Forbidden,
@@ -161,17 +177,21 @@ internal static class ErrorProblemDetails
     }
 
     // A validator's failure carries a camelCase property path, so a key an endpoint wrote with nameof(...) answers under
-    // the name the client already knows for that field.
-    private static Dictionary<string, IReadOnlyList<ErrorDescriptor>> _CamelizeFields(
-        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors
-    )
+    // the name the client already knows for that field. A rule returned without its field has no name to answer under:
+    // the empty key keeps its code in the body instead of dropping it, and HF3007 reports the code that returned it.
+    private static Dictionary<string, IReadOnlyList<ValidationError>> _GetFields(ValidationError error)
     {
-        var fields = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(errors.Count, StringComparer.Ordinal);
+        if (error.Errors.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal) { [""] = [error] };
+        }
 
-        foreach (var (field, descriptors) in errors)
+        var fields = new Dictionary<string, IReadOnlyList<ValidationError>>(error.Errors.Count, StringComparer.Ordinal);
+
+        foreach (var (field, rules) in error.Errors)
         {
             var path = field.CamelizePropertyPath();
-            fields[path] = fields.TryGetValue(path, out var sameField) ? [.. sameField, .. descriptors] : descriptors;
+            fields[path] = fields.TryGetValue(path, out var sameField) ? [.. sameField, .. rules] : rules;
         }
 
         return fields;

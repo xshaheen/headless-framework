@@ -112,6 +112,12 @@ public sealed class HeadlessDbContextOptions
     internal bool HasOnlyBuiltInSaveEntryProcessors =>
         _saveEntryProcessors.TrueForAll(static x => Array.IndexOf(_BuiltInProcessorTypes, x.ImplementationType) >= 0);
 
+    /// <summary>Whether a save hands the created, updated, and deleted events of its entities to the dispatcher.</summary>
+    internal bool DispatchesLifecycleEvents =>
+        // The one adds the events to the entity, and the other collects them from it.
+        _HasSaveEntryProcessor(typeof(HeadlessLocalEventSaveEntryProcessor))
+        && _HasSaveEntryProcessor(typeof(HeadlessMessageCollectorSaveEntryProcessor));
+
     internal IHeadlessSaveEntryProcessor[] ResolveSaveEntryProcessors(IServiceProvider serviceProvider)
     {
         return
@@ -121,6 +127,8 @@ public sealed class HeadlessDbContextOptions
             ),
         ];
     }
+
+    private bool _HasSaveEntryProcessor(Type type) => _saveEntryProcessors.Exists(x => x.ImplementationType == type);
 
     private void _InsertSaveEntryProcessor(SaveEntryProcessorRegistration registration)
     {

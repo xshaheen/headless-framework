@@ -3,7 +3,7 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Configures a broadcast (bus) publish operation with delivery behavior, explicit message name,
+/// Configures a broadcast (bus) publish operation with delivery behavior,
 /// correlation, custom headers, and an optional delivery delay.
 /// </summary>
 /// <remarks>

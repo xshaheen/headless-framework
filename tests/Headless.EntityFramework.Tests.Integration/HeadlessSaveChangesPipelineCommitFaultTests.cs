@@ -85,7 +85,7 @@ public sealed class HeadlessSaveChangesPipelineCommitFaultTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(evidence);
-        services.AddScoped<IDomainEventHandler<RowSaved>, RowSavedHandler>();
+        services.AddDomainEventHandler<RowSaved, RowSavedHandler>();
         services
             .AddHeadlessDbContext<CommitFaultDbContext>(options =>
                 options.UseSqlite(connection).AddInterceptors(interceptor)

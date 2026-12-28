@@ -24,19 +24,20 @@ public sealed class SqlServerIdempotencyTagCommandTests(SqlServerIdempotencyFixt
             retention: TimeSpan.FromHours(1),
             cancellationToken: AbortToken
         );
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+        IReadOnlyList<string> inserts = null!;
 
-        // when
-        var connection = ((IRelationalUnitOfWorkResource)unit.Unit.Resource!).Connection;
-        IReadOnlyList<string> inserts;
-
-        using (var recorder = new TagInsertRecorder((SqlConnection)connection))
-        {
-            await unit.Unit.Idempotency.AddTagsAsync(admitted, ["order:1", "customer:2", "item:3"], AbortToken);
-            inserts = recorder.Snapshot();
-        }
-
-        await unit.CommitAsync(AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                // when
+                var connection = ((IRelationalUnitOfWorkResource)unit.Resource!).Connection;
+                using var recorder = new TagInsertRecorder((SqlConnection)connection);
+                await unit.Idempotency.AddTagsAsync(admitted, ["order:1", "customer:2", "item:3"], AbortToken);
+                inserts = recorder.Snapshot();
+            },
+            AbortToken
+        );
 
         // then
         inserts.Should().ContainSingle("one command inserts every tag of the call");

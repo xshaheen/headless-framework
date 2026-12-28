@@ -41,12 +41,13 @@ public static class SetupMessaging
     /// <remarks>
     /// <para>
     /// This method configures messaging infrastructure. Consumers declare themselves with
-    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> and register through their assembly's
-    /// generated <see cref="IMessagingModule"/>, added here or from a module's <c>ConfigureMessaging</c> contribution.
+    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> and register through their
+    /// project's generated <c>AppModule</c>, added with <c>services.AddModule&lt;Orders.AppModule&gt;()</c>.
     /// </para>
     /// <para>
     /// <strong>Example:</strong>
     /// <code>
+    /// services.AddModule&lt;Orders.AppModule&gt;();
     /// services.AddHeadlessMessaging(setup =>
     /// {
     ///     // Configure infrastructure
@@ -59,7 +60,6 @@ public static class SetupMessaging
     ///         rabbit.Port = 5672;
     ///     });
     ///
-    ///     setup.AddModule&lt;Orders.MessagingModule&gt;();
     ///     setup.Tune(OrderPlacedHandler.Identity, consumer => consumer.Concurrency(5));
     /// });
     /// </code>
@@ -325,6 +325,7 @@ public static class SetupMessaging
         // active unit of work is the unit-of-work outbox's job, reached from the unit itself.
         services.TryAddSingleton<IBus>(sp => new Bus(sp.GetRequiredService<MessagePublisher>()));
         services.TryAddSingleton<IQueue>(sp => new Queue(sp.GetRequiredService<MessagePublisher>()));
+        services.TryAddSingleton<ICommittedQueue>(sp => new CommittedQueue(sp.GetRequiredService<MessagePublisher>()));
         // Optional framework announcements check this gate before resolving IBus so a Queue-only default transport
         // skips sends without opening broker connections or pulling a named Bus transport into default announcements.
         services.TryAddSingleton<IOptionalBusAnnouncementGate>(static sp => new OptionalBusAnnouncementGate(sp));
@@ -415,22 +416,28 @@ public static class SetupMessaging
         var lanePolicy = MessageLanePolicy.Create(declarations, options);
         registry.SetLanePolicy(lanePolicy);
 
-        foreach (var mapping in declarations.NameMappings)
+        var catalog = CreateModuleCatalog(provider.GetServices<MessagingModuleContribution>());
+        foreach (var topic in catalog.Topics)
         {
-            registry.RegisterMessageName(mapping.MessageType, mapping.Name);
+            registry.RegisterTopic(topic);
         }
 
-        foreach (var route in declarations.Routes)
+        foreach (var contract in declarations.Contracts)
         {
-            registry.RegisterMessageName(route.MessageType, route.Lane, route.MessageName!);
+            registry.RegisterTopic(
+                new MessageTopicDeclaration(
+                    contract.MessageType,
+                    contract.Name,
+                    contract.Capture,
+                    "a ConfigureMessaging contract"
+                )
+            );
         }
 
         // Generated modules register after the contracts, so their consumers read the contract versions those contracts
         // declare.
         var registrations = new List<MessageRegistration>(declarations.Routes);
-        registrations.AddRange(
-            CreateModuleRegistrations(provider.GetServices<MessagingModuleContribution>(), declarations.Routes)
-        );
+        registrations.AddRange(CreateModuleRegistrations(catalog, declarations.Routes));
 
         var controls = new MessagingHostControls(
             [.. provider.GetServices<MessagingTuningContribution>().Select(static x => x.Tuning)],
@@ -471,19 +478,8 @@ public static class SetupMessaging
         return registry;
     }
 
-    /// <summary>
-    /// Runs every added generated module once, however many times it was added, and turns each consumer it declares into
-    /// a consumer-only registration of its message on its lane.
-    /// </summary>
-    /// <remarks>
-    /// A generated consumer carries no message-level settings, so it takes its message's contract version from the
-    /// registration that declares the message on that lane, such as a <c>Message&lt;T&gt;(name, lanes, version)</c>
-    /// contract, and the initial version when nothing declares it.
-    /// </remarks>
-    internal static IEnumerable<MessageRegistration> CreateModuleRegistrations(
-        IEnumerable<MessagingModuleContribution> modules,
-        IReadOnlyCollection<MessageRegistration> declared
-    )
+    /// <summary>Runs every added generated module once, however many times it was added.</summary>
+    internal static MessagingCatalogBuilder CreateModuleCatalog(IEnumerable<MessagingModuleContribution> modules)
     {
         var catalog = new MessagingCatalogBuilder();
         var added = new HashSet<Type>();
@@ -495,6 +491,22 @@ public static class SetupMessaging
             }
         }
 
+        return catalog;
+    }
+
+    /// <summary>
+    /// Turns each consumer the host's modules declare into a consumer-only registration of its message on its lane.
+    /// </summary>
+    /// <remarks>
+    /// A generated consumer carries no message-level settings, so it takes its message's contract version from the
+    /// registration that declares the message on that lane, such as a <c>Message(topic, lanes, version)</c> contract, and
+    /// the initial version when nothing declares it.
+    /// </remarks>
+    internal static IEnumerable<MessageRegistration> CreateModuleRegistrations(
+        MessagingCatalogBuilder catalog,
+        IReadOnlyCollection<MessageRegistration> declared
+    )
+    {
         if (catalog.Consumers.Count == 0)
         {
             return [];
@@ -554,11 +566,18 @@ public static class SetupMessaging
             new Dictionary<ConsumerRegistrationKey, (ConsumerRegistrationSettings Settings, int Index)>();
         var declaredPolicies = new Dictionary<(string Identity, MessageLane Lane), DeclaredFailurePolicy>();
         var consumers = new List<ConsumerMetadata>();
+        var consumersWithoutTopic = new List<string>();
 
         foreach (var registration in registrations)
         {
             foreach (var consumer in registration.Consumers)
             {
+                if (!registry.TryGetTopic(registration.MessageType, out var topic))
+                {
+                    consumersWithoutTopic.Add(_DescribeMissingTopic(consumer, registration.MessageType));
+                    continue;
+                }
+
                 if (
                     lanePolicy.TryGetAllowedLane(registration.MessageType, out var allowedLane)
                     && allowedLane != registration.Lane
@@ -578,13 +597,7 @@ public static class SetupMessaging
                 var resolved = options.CreateConsumerMetadata(
                     consumer.ConsumerType,
                     registration.MessageType,
-                    registry.TryGetRawMessageName(
-                        registration.MessageType,
-                        registration.Lane,
-                        out var mappedMessageName
-                    )
-                        ? mappedMessageName
-                        : null,
+                    topic.Name,
                     consumer.ConsumerIdentity,
                     registration.ContractVersion,
                     registration.Lane
@@ -660,6 +673,11 @@ public static class SetupMessaging
             }
         }
 
+        if (consumersWithoutTopic.Count != 0)
+        {
+            throw new InvalidOperationException(string.Join(Environment.NewLine, consumersWithoutTopic));
+        }
+
         // Validate explicitly lane-targeted middleware before ConsumeOnly filtering so excluded-lane registrations fail
         // even when consumers are filtered out. Global and lane-wide middleware remains valid.
         _RejectExcludedLaneMiddleware(middleware, lanePolicy);
@@ -697,6 +715,16 @@ public static class SetupMessaging
 
         // Resolved against every registered identity, so a filter never makes a message unpublishable.
         return MessagingConsumeFilter.Create(controls.ConsumeOnly, tuned);
+    }
+
+    // A consumer never guesses its message's name: a name derived from the type is silently wrong as soon as the publisher
+    // chose another one, and the consumer then receives nothing.
+    private static string _DescribeMissingTopic(MessageConsumerRegistration consumer, Type messageType)
+    {
+        return $"Consumer '{consumer.ConsumerIdentity}' ({consumer.ConsumerType.FullName ?? consumer.ConsumerType.Name} "
+            + $"in {_DescribeSource(consumer.DeclaringModule)}) handles {messageType.FullName ?? messageType.Name}, but "
+            + "this host knows no topic for that type, so it cannot know the name to subscribe to. "
+            + MissingTopic.DescribeFix(messageType);
     }
 
     private static void _RejectOverlongOpenDurations(

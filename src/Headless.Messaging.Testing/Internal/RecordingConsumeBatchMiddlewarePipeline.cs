@@ -67,7 +67,11 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
             throw;
         }
 
-        _RecordUnlessCleared(execution, recorded, generation, thrown: null);
+        // The rehearsal is rolled back and the batch runs again, so only the pass that commits records its messages.
+        if (!RecordingHeaders.IsRehearsal(execution.Batch.UnitOfWork))
+        {
+            _RecordUnlessCleared(execution, recorded, generation, thrown: null);
+        }
     }
 
     /// <summary>

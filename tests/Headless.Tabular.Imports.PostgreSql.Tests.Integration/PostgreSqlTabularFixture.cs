@@ -86,9 +86,10 @@ public sealed class PostgreSqlTabularFixture
 
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);
 
-    public ValueTask<IUnitOfWork> BeginOwnedAsync(
+    public Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((NpgsqlConnection)connection!, cancellationToken);
+    ) => factory.RunAsync((NpgsqlConnection)connection!, (unit, _) => operation(unit), cancellationToken);
 }

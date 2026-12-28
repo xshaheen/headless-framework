@@ -7,9 +7,9 @@ namespace Headless.Caching;
 
 /// <summary>
 /// Root builder for <c>AddHeadlessCaching</c>. Provider packages contribute deferred service registrations into
-/// four slots — default (exactly one), role-keyed tiers (at most one per reserved role), named instances
-/// (unlimited, unique names), and cross-cutting extensions. Nothing is registered into
-/// <see cref="Services"/> until the setup gates pass; contributions are queued only.
+/// five slots — default (exactly one), role-keyed tiers (at most one per reserved role), named instances
+/// (unlimited, unique names), the hybrid backplane (the last one wins), and cross-cutting extensions. Nothing is
+/// registered into <see cref="Services"/> until the setup gates pass; contributions are queued only.
 /// </summary>
 public sealed class HeadlessCachingSetupBuilder
 {
@@ -57,6 +57,8 @@ public sealed class HeadlessCachingSetupBuilder
 
     internal List<(string Name, Action<IServiceCollection> Action)> NamedExtensions { get; } = [];
 
+    internal Action<IServiceCollection>? Backplane { get; private set; }
+
     internal List<Action<IServiceCollection>> CrossCuttingExtensions { get; } = [];
 
     /// <summary>Queues the default (unkeyed) cache provider contribution under its role key.</summary>
@@ -96,6 +98,17 @@ public sealed class HeadlessCachingSetupBuilder
         }
 
         TierExtensions.Add((roleKey, action));
+    }
+
+    /// <summary>
+    /// Queues the backplane that sends hybrid-cache invalidations to the other hosts. A later call replaces an earlier
+    /// one, and only the last one's action runs, after all providers and before the cross-cutting extensions, so a
+    /// replaced backplane leaves nothing registered.
+    /// </summary>
+    /// <param name="action">The deferred action that registers the <c>IHybridCacheBackplane</c> and what it needs.</param>
+    public void RegisterBackplane(Action<IServiceCollection> action)
+    {
+        Backplane = Argument.IsNotNull(action);
     }
 
     /// <summary>Queues a cross-cutting contribution (e.g. the distributed factory lock) applied after all providers.</summary>

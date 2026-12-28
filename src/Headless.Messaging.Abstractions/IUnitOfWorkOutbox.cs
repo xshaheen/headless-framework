@@ -47,8 +47,9 @@ public interface IUnitOfWorkOutbox : IUnitOfWorkFeature
     /// </summary>
     /// <typeparam name="T">The message type.</typeparam>
     /// <param name="unitOfWork">The caller's own handle — the view the publish is checked against and enlisted in.</param>
-    /// <param name="contentObj">The message payload. Can be <see langword="null" />.</param>
-    /// <param name="options">Optional overrides for message name, correlation, headers, and delivery delay.</param>
+    /// <param name="topic">The topic of the message, which names it.</param>
+    /// <param name="message">The message payload. Can be <see langword="null" />.</param>
+    /// <param name="options">Optional overrides for correlation, headers, and delivery delay.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A receipt with the resolved message identity and the durable row handle.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
@@ -59,18 +60,21 @@ public interface IUnitOfWorkOutbox : IUnitOfWorkFeature
     /// <exception cref="ObjectDisposedException">The handle was disposed.</exception>
     Task<PublishReceipt> PublishAsync<T>(
         IUnitOfWork unitOfWork,
-        T? contentObj,
+        CommittedTopic<T> topic,
+        T? message,
         OutboxOptions? options,
         CancellationToken cancellationToken = default
-    );
+    )
+        where T : class;
 
     /// <summary>
     /// Enqueues a point-to-point (queue lane) message inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <typeparam name="T">The message type.</typeparam>
     /// <param name="unitOfWork">The caller's own handle — the view the enqueue is checked against and enlisted in.</param>
-    /// <param name="contentObj">The message payload. Can be <see langword="null" />.</param>
-    /// <param name="options">Optional overrides for message name, correlation, headers, and delivery delay.</param>
+    /// <param name="topic">The topic of the message, which names it.</param>
+    /// <param name="message">The message payload. Can be <see langword="null" />.</param>
+    /// <param name="options">Optional overrides for correlation, headers, and delivery delay.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A receipt with the resolved message identity and the durable row handle.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
@@ -81,8 +85,10 @@ public interface IUnitOfWorkOutbox : IUnitOfWorkFeature
     /// <exception cref="ObjectDisposedException">The handle was disposed.</exception>
     Task<PublishReceipt> EnqueueAsync<T>(
         IUnitOfWork unitOfWork,
-        T? contentObj,
+        CommittedTopic<T> topic,
+        T? message,
         OutboxOptions? options,
         CancellationToken cancellationToken = default
-    );
+    )
+        where T : class;
 }

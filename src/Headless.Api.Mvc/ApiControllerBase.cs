@@ -2,8 +2,8 @@
 
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,13 +28,18 @@ public abstract class ApiControllerBase : ControllerBase
             ?? throw new InvalidOperationException($"{nameof(IConfiguration)} service not registered");
 
     /// <summary>
-    /// Gets the Mediator sender, resolved lazily from the request services on first access.
+    /// Gets the mediator sender, resolved lazily from the request services on first access.
+    /// <see cref="SetupMvc.ConfigureHeadlessMvc(IServiceCollection)"/> and the module of a project with a request handler
+    /// register it.
     /// </summary>
     /// <exception cref="InvalidOperationException"><c>ISender</c> is not registered in the DI container.</exception>
     [field: AllowNull, MaybeNull]
     protected ISender Sender =>
         field ??= HttpContext.RequestServices.GetService<ISender>()
-            ?? throw new InvalidOperationException($"{nameof(ISender)} service not registered");
+            ?? throw new InvalidOperationException(
+                $"{nameof(ISender)} service not registered: add the module of a project that has request handlers with "
+                    + "services.AddModule<AppModule>()"
+            );
 
     /// <summary>Gets the problem-details creator, resolved lazily from the request services on first access.</summary>
     /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
@@ -158,18 +163,6 @@ public abstract class ApiControllerBase : ControllerBase
     }
 
     /// <summary>
-    /// Returns 200 OK. Convenience overload so that <c>Unit</c>-returning mediator results can be
-    /// passed directly without discarding the value explicitly.
-    /// </summary>
-    /// <param name="_">The <c>Unit</c> result (ignored).</param>
-    /// <returns>200 OK.</returns>
-    [NonAction]
-    protected OkResult Ok(Unit _)
-    {
-        return Ok();
-    }
-
-    /// <summary>
     /// Returns a 400 Bad Request problem-details response indicating malformed or unparseable syntax.
     /// </summary>
     /// <returns>400 Bad Request with a problem-details body.</returns>
@@ -189,7 +182,7 @@ public abstract class ApiControllerBase : ControllerBase
     [NonAction]
     protected UnprocessableEntityObjectResult UnprocessableEntityProblemDetails(IEnumerable<ValidationFailure> failures)
     {
-        return base.UnprocessableEntity(ProblemDetailsCreator.UnprocessableEntity(failures.ToErrorDescriptors()));
+        return base.UnprocessableEntity(ProblemDetailsCreator.UnprocessableEntity(failures.ToValidationErrors()));
     }
 
     /// <summary>Returns a 404 Not Found problem-details response.</summary>
@@ -201,23 +194,13 @@ public abstract class ApiControllerBase : ControllerBase
         return base.NotFound(ProblemDetailsCreator.EntityNotFound());
     }
 
-    /// <summary>Returns a 409 Conflict problem-details response with multiple error descriptors.</summary>
-    /// <param name="errorDescriptors">The error descriptors to include in the problem body.</param>
+    /// <summary>Returns a 409 Conflict problem-details response with one error.</summary>
+    /// <param name="error">The error to include in the problem body.</param>
     /// <returns>409 Conflict with a problem-details body.</returns>
     /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
     [NonAction]
-    protected ConflictObjectResult ConflictProblemDetails(IReadOnlyCollection<ErrorDescriptor> errorDescriptors)
+    protected ConflictObjectResult ConflictProblemDetails(ConflictError error)
     {
-        return base.Conflict(ProblemDetailsCreator.Conflict(errorDescriptors));
-    }
-
-    /// <summary>Returns a 409 Conflict problem-details response with a single error descriptor.</summary>
-    /// <param name="errorDescriptor">The error descriptor to include in the problem body.</param>
-    /// <returns>409 Conflict with a problem-details body.</returns>
-    /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
-    [NonAction]
-    protected ConflictObjectResult ConflictProblemDetails(ErrorDescriptor errorDescriptor)
-    {
-        return base.Conflict(ProblemDetailsCreator.Conflict([errorDescriptor]));
+        return base.Conflict(ProblemDetailsCreator.Conflict(error: error));
     }
 }

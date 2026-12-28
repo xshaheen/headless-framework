@@ -29,13 +29,11 @@ public sealed class SettingDefinitionTests
         var definition = new SettingDefinition("App.Theme");
 
         // when
-        var createOptions = () => new SettingDefinitionCreateOptions { Name = invalid };
         var createDefinition = () => new SettingDefinition(invalid);
         var createWithBlankDisplayName = () => new SettingDefinition("App.Theme", displayName: invalid);
         var setDisplayName = () => definition.DisplayName = invalid;
 
         // then
-        createOptions.Should().Throw<ArgumentException>();
         createDefinition.Should().Throw<ArgumentException>();
         createWithBlankDisplayName.Should().Throw<ArgumentException>();
         setDisplayName.Should().Throw<ArgumentException>();

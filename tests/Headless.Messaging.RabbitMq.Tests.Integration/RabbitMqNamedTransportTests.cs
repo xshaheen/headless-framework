@@ -29,13 +29,17 @@ public sealed class RabbitMqNamedTransportTests(RabbitMqFixture fixture) : TestB
         var sentinels = probe.WaitForAsync(probe.Internal, _Sentinel, probe.Partner, _Sentinel);
 
         // when
-        await host.GetRequiredService<IBus>().PublishAsync(new PartnerOrderShipped("internal"), AbortToken);
-        await host.GetRequiredKeyedService<IBus>(_Partner).PublishAsync(new PartnerOrderShipped("partner"), AbortToken);
+        await host.GetRequiredService<IBus>()
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped("internal"), AbortToken);
+        await host.GetRequiredKeyedService<IBus>(_Partner)
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped("partner"), AbortToken);
 
         // A sentinel published on each broker after the others arrives behind any message still in flight, so waiting
         // for both gives a message delivered through the wrong broker the time to show up.
-        await host.GetRequiredService<IBus>().PublishAsync(new PartnerOrderShipped(_Sentinel), AbortToken);
-        await host.GetRequiredKeyedService<IBus>(_Partner).PublishAsync(new PartnerOrderShipped(_Sentinel), AbortToken);
+        await host.GetRequiredService<IBus>()
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped(_Sentinel), AbortToken);
+        await host.GetRequiredKeyedService<IBus>(_Partner)
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped(_Sentinel), AbortToken);
         await sentinels.Bounded();
 
         // then
@@ -65,8 +69,9 @@ public sealed class RabbitMqNamedTransportTests(RabbitMqFixture fixture) : TestB
         // when: a publish through the unreachable broker is stored for the relay, and one through the default broker
         // goes on as if the other broker did not exist
         var stranded = await host.GetRequiredKeyedService<IBus>(_Partner)
-            .PublishAsync(new PartnerOrderShipped("partner"), AbortToken);
-        await host.GetRequiredService<IBus>().PublishAsync(new PartnerOrderShipped("internal"), AbortToken);
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped("partner"), AbortToken);
+        await host.GetRequiredService<IBus>()
+            .PublishAsync(PartnerOrderShipped.Topic, new PartnerOrderShipped("internal"), AbortToken);
         await delivered.Bounded();
 
         // then
@@ -109,7 +114,10 @@ public sealed class RabbitMqNamedTransportTests(RabbitMqFixture fixture) : TestB
     }
 }
 
-public sealed record PartnerOrderShipped(string OrderId);
+public sealed record PartnerOrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<PartnerOrderShipped> Topic = new("PartnerOrderShipped");
+}
 
 public sealed class BridgeProbe
 {
@@ -184,6 +192,8 @@ public sealed class BridgeModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(PartnerOrderShipped.Topic);
+
         catalog.AddBusConsumer<InternalOrderProjection, PartnerOrderShipped>(
             InternalOrderProjection.Identity,
             everyInstance: false,

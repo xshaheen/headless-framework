@@ -11,8 +11,8 @@ public sealed class FeatureDefinitionTests : TestBase
     public void should_detach_only_the_named_child_when_removing_a_feature()
     {
         var parent = new FeatureDefinition("Reports");
-        var removed = parent.AddChild(new FeatureDefinitionCreateOptions { Name = "Reports.Export" });
-        var retained = parent.AddChild(new FeatureDefinitionCreateOptions { Name = "Reports.History" });
+        var removed = parent.AddChild(Feature.FromRuntimeName<string?>("Reports.Export"), null);
+        var retained = parent.AddChild(Feature.FromRuntimeName<string?>("Reports.History"), null);
         removed.Parent.Should().BeSameAs(parent);
         retained.Parent.Should().BeSameAs(parent);
 

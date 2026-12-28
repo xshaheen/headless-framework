@@ -450,7 +450,7 @@ public sealed class GrantPermissionsSeedHelperTests : TestBase
     private static PermissionDefinition _CreatePermission(string name, params string[] providers)
     {
         var group = new PermissionGroupDefinition("Orders", "Orders");
-        var permission = group.AddChild(name, name);
+        var permission = group.AddChild(Permission.FromRuntimeName(name), name);
 
         foreach (var provider in providers)
         {

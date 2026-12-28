@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -163,7 +164,11 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
                 await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
                 // The enlisted surface: an IBus publish would write a standalone row that survives the
                 // rollback this test forces, which is exactly the non-atomic outcome it guards against.
-                await unitOfWork.Outbox.PublishAsync(new CapstoneMessage(job.Id), innerCt);
+                await unitOfWork.Outbox.PublishAsync(
+                    CommittedTopic.FromRuntimeName<CapstoneMessage>("CapstoneMessage"),
+                    new CapstoneMessage(job.Id),
+                    innerCt
+                );
                 await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
             },
             ct
@@ -232,6 +237,47 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
         persisted.Retries.Should().Be(options.Retries);
         persisted.RetryDelays.Should().Equal(options.RetryDelays!);
         persisted.OnNodeDeath.Should().Be(options.OnNodeDeath);
+    }
+
+    [Fact]
+    public virtual async Task rehearsed_block_leaves_one_job_and_wakes_the_scheduler_once()
+    {
+        // given a host that rehearses, as an application does in Test
+        var ct = AbortToken;
+        var sideEffectsProbe = new JobsSideEffectsProbe();
+        await using var host = await fixture.StartCoordinatedEnqueueHostAsync(
+            "node-a",
+            sideEffectsProbe: sideEffectsProbe,
+            // The test projects turn the rehearsal off for the whole process.
+            configureServices: static services =>
+                services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true),
+            cancellationToken: ct
+        );
+        var contexts = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        List<Guid> scheduledIds = [];
+
+        // when
+        await host
+            .Services.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (unit, innerCt) =>
+                {
+                    var request = new CoordinatedFacadeRequest(Guid.NewGuid(), "rehearsed");
+                    scheduledIds.Add(await unit.Jobs.EnqueueAsync(request, cancellationToken: innerCt));
+                },
+                cancellationToken: ct
+            );
+
+        // then the pass that rolled back left no job, and only the committed pass signalled. The worker delivers
+        // signals in order, so one from the first pass would have arrived before the one the test waits for.
+        scheduledIds.Should().HaveCount(2);
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
+        (await host.Persistence.GetTimeJobByIdAsync(scheduledIds[1], ct)).Should().NotBeNull();
+        await sideEffectsProbe.WaitForPostCommitSignalsAsync(restarts: 1, notifications: 1, ct);
+        sideEffectsProbe.RestartCount.Should().Be(1);
+        sideEffectsProbe.NotificationIds.Should().Equal(scheduledIds[1]);
     }
 
     [Fact]

@@ -1,11 +1,9 @@
+using Headless.Messaging;
+
 namespace Demo.Messages;
 
-public class TestMessage
+/// <summary>Sent on its own through <see cref="IBus"/>, and not tied to any database write.</summary>
+public sealed record TestMessage(string Text)
 {
-    public static TestMessage Create(string text)
-    {
-        return new() { Text = text };
-    }
-
-    public string Text { get; private init; } = null!;
+    public static readonly SignalTopic<TestMessage> Topic = new("sample.rabbitmq.sqlserver.test");
 }

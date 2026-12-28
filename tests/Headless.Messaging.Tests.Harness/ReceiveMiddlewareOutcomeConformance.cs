@@ -109,7 +109,10 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.accept", MessageLanes.Bus);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.accept"),
+                MessageLanes.Bus
+            );
             messaging.AddModule<ConformanceAcceptReceiveModule>();
         });
 
@@ -123,6 +126,7 @@ public static class ReceiveMiddlewareOutcomeConformance
 
         var messageId = Guid.NewGuid().ToString("N");
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.accept"),
             new ConformanceReceiveMessage(messageId, "payload"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken
@@ -173,7 +177,10 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.skip", MessageLanes.Bus);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.skip"),
+                MessageLanes.Bus
+            );
             messaging.AddModule<ConformanceSkipReceiveModule>();
         });
 
@@ -187,6 +194,7 @@ public static class ReceiveMiddlewareOutcomeConformance
 
         var messageId = Guid.NewGuid().ToString("N");
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.skip"),
             new ConformanceReceiveMessage(messageId, "payload"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken
@@ -194,6 +202,7 @@ public static class ReceiveMiddlewareOutcomeConformance
 
         // The group handles one delivery at a time, so a second skipped message shows that the first is fully handled.
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.skip"),
             new ConformanceReceiveMessage(Guid.NewGuid().ToString("N"), "payload"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken
@@ -241,7 +250,10 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.reject", MessageLanes.Bus);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.reject"),
+                MessageLanes.Bus
+            );
             messaging.AddModule<ConformanceRejectReceiveModule>();
         });
 
@@ -255,6 +267,7 @@ public static class ReceiveMiddlewareOutcomeConformance
 
         var messageId = Guid.NewGuid().ToString("N");
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.reject"),
             new ConformanceReceiveMessage(messageId, "payload"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken
@@ -299,7 +312,10 @@ public static class ReceiveMiddlewareOutcomeConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ConformanceReceiveMessage>("conformance.receive.cancel", MessageLanes.Bus);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.cancel"),
+                MessageLanes.Bus
+            );
             messaging.AddModule<ConformanceCancelReceiveModule>();
         });
 
@@ -313,6 +329,7 @@ public static class ReceiveMiddlewareOutcomeConformance
 
         var messageId = Guid.NewGuid().ToString("N");
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<ConformanceReceiveMessage>("conformance.receive.cancel"),
             new ConformanceReceiveMessage(messageId, "payload"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken

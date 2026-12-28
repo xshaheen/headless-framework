@@ -28,57 +28,61 @@ public sealed class UnitOfWorkSettings
     }
 
     /// <summary>Writes one setting value inside the bound unit's transaction.</summary>
-    /// <param name="settingName">The setting name.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="setting">The setting to write.</param>
     /// <param name="value">The value; <see langword="null" /> clears the setting for the scope.</param>
     /// <param name="providerName">The value provider name, for example <c>"Global"</c>, <c>"Tenant"</c>, or <c>"User"</c>.</param>
     /// <param name="providerKey">The provider-specific key, such as a tenant or user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName" /> is <see langword="null" />.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> is <see langword="null" />.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined or does not allow a value at the provider's level, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
-    public Task SetAsync(
-        string settingName,
-        string? value,
+    public Task SetAsync<T>(
+        Setting<T> setting,
+        T value,
         string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(settingName);
+        Argument.IsNotNull(setting);
 
-        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [settingName] = value };
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [setting.Name] = StoredValueText.Write(value, StorageJson.For(_settings)),
+        };
 
         return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
-    /// <summary>Writes one setting value serialized as JSON inside the bound unit's transaction.</summary>
-    /// <typeparam name="T">The value type.</typeparam>
-    /// <param name="settingName">The setting name.</param>
-    /// <param name="value">The value to serialize.</param>
+    /// <summary>
+    /// Removes the value one provider stores, inside the bound unit's transaction. It also removes a value at a level the
+    /// setting no longer allows.
+    /// </summary>
+    /// <param name="setting">The setting to clear.</param>
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName" /> is <see langword="null" />.</exception>
-    public Task SetAsync<T>(
-        string settingName,
-        T? value,
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> is <see langword="null" />.</exception>
+    public Task UnsetAsync(
+        Setting setting,
         string providerName,
         string? providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(settingName);
+        Argument.IsNotNull(setting);
 
-        var valueJson = JsonSerializer.Serialize(value, StorageJson.For(_settings));
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [setting.Name] = null };
 
-        return SetAsync(settingName, valueJson, providerName, providerKey, cancellationToken);
+        return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Writes several setting values for one provider scope inside the bound unit's transaction.</summary>
-    /// <param name="values">The setting names and values; a <see langword="null" /> value clears the setting.</param>
+    /// <param name="values">The setting names and their stored text; a <see langword="null" /> value clears the setting.</param>
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
@@ -145,14 +149,15 @@ public sealed class UnitOfWorkSettings
     }
 
     /// <summary>Writes a global setting value inside the bound unit's transaction.</summary>
-    /// <param name="settingName">The setting name.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="setting">The setting to write.</param>
     /// <param name="value">The value; <see langword="null" /> clears the global value.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    public Task SetGlobalAsync(string settingName, string? value, CancellationToken cancellationToken = default)
+    public Task SetGlobalAsync<T>(Setting<T> setting, T value, CancellationToken cancellationToken = default)
     {
         return SetAsync(
-            settingName,
+            setting,
             value,
             SettingValueProviderNames.Global,
             providerKey: null,
@@ -160,42 +165,136 @@ public sealed class UnitOfWorkSettings
         );
     }
 
+    /// <summary>
+    /// Removes the value stored for the global level inside the bound unit's transaction, so the level inherits again. It also removes
+    /// a value at a level the setting no longer allows.
+    /// </summary>
+    /// <param name="setting">The setting to clear.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> is <see langword="null" />.</exception>
+    public Task UnsetGlobalAsync(Setting setting, CancellationToken cancellationToken = default)
+    {
+        return UnsetAsync(setting, SettingValueProviderNames.Global, providerKey: null, cancellationToken);
+    }
+
+    /// <summary>Writes several setting values for the global level inside the bound unit's transaction, as one batch.</summary>
+    /// <param name="values">The setting names and their stored text; a <see langword="null" /> value clears the setting.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values" /> is <see langword="null" />.</exception>
+    public Task SetAllGlobalAsync(
+        IReadOnlyDictionary<string, string?> values,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return SetAsync(values, SettingValueProviderNames.Global, providerKey: null, cancellationToken);
+    }
+
     /// <summary>Writes a setting value for a tenant inside the bound unit's transaction.</summary>
-    /// <param name="settingName">The setting name.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="setting">The setting to write.</param>
     /// <param name="value">The value; <see langword="null" /> clears the tenant's value.</param>
     /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="tenantId" /> is <see langword="null" />.</exception>
-    public Task SetForTenantAsync(
-        string settingName,
-        string? value,
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task SetForTenantAsync<T>(
+        Setting<T> setting,
+        T value,
         string tenantId,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(tenantId);
 
-        return SetAsync(settingName, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
+        return SetAsync(setting, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the value stored for a tenant inside the bound unit's transaction, so it inherits again. It also removes
+    /// a value at a level the setting no longer allows.
+    /// </summary>
+    /// <param name="setting">The setting to clear.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task UnsetForTenantAsync(Setting setting, string tenantId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(tenantId);
+
+        return UnsetAsync(setting, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
+    }
+
+    /// <summary>Writes several setting values for a tenant inside the bound unit's transaction, as one batch.</summary>
+    /// <param name="values">The setting names and their stored text; a <see langword="null" /> value clears the setting.</param>
+    /// <param name="tenantId">The tenant id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values" /> or <paramref name="tenantId" /> is <see langword="null" />.</exception>
+    public Task SetAllForTenantAsync(
+        IReadOnlyDictionary<string, string?> values,
+        string tenantId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(tenantId);
+
+        return SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
     }
 
     /// <summary>Writes a setting value for a user inside the bound unit's transaction.</summary>
-    /// <param name="settingName">The setting name.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="setting">The setting to write.</param>
     /// <param name="value">The value; <see langword="null" /> clears the user's value.</param>
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="userId" /> is <see langword="null" />.</exception>
-    public Task SetForUserAsync(
-        string settingName,
-        string? value,
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task SetForUserAsync<T>(
+        Setting<T> setting,
+        T value,
         string userId,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(userId);
 
-        return SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken);
+        return SetAsync(setting, value, SettingValueProviderNames.User, userId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes the value stored for a user inside the bound unit's transaction, so it inherits again. It also removes
+    /// a value at a level the setting no longer allows.
+    /// </summary>
+    /// <param name="setting">The setting to clear.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task UnsetForUserAsync(Setting setting, string userId, CancellationToken cancellationToken = default)
+    {
+        Argument.IsNotNull(userId);
+
+        return UnsetAsync(setting, SettingValueProviderNames.User, userId, cancellationToken);
+    }
+
+    /// <summary>Writes several setting values for a user inside the bound unit's transaction, as one batch.</summary>
+    /// <param name="values">The setting names and their stored text; a <see langword="null" /> value clears the setting.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="values" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task SetAllForUserAsync(
+        IReadOnlyDictionary<string, string?> values,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(userId);
+
+        return SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
     }
 
     /// <summary>Deletes every value stored for one provider scope inside the bound unit's transaction.</summary>

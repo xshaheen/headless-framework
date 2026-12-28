@@ -7,6 +7,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Authentication.InMemory" />
     <InternalsVisibleTo Include="Headless.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Features" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory.Tests.Unit" />
@@ -15,9 +16,15 @@
     <InternalsVisibleTo Include="Headless.Idempotency.InMemory.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Idempotency.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.Messaging.Testing" />
+    <InternalsVisibleTo Include="Headless.Messaging.Testing.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Permissions" />
     <InternalsVisibleTo Include="Headless.Settings" />
+    <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Sql" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Sql.SqlServer" />
@@ -26,6 +33,9 @@
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Idempotency.Caching" />
+    <InternalsVisibleTo Include="Headless.Authentication.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Jobs.Composition.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Polly.Core" />
@@ -34,5 +44,6 @@
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
   </ItemGroup>
 </Project>

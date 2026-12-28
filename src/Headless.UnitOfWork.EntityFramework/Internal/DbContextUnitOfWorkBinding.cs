@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// The <see cref="DbContext" /> → <see cref="IUnitOfWork" /> binding: <c>BeginAsync(db)</c>, <c>Enlist(db, transaction)</c>,
+/// The <see cref="DbContext" /> → <see cref="IUnitOfWork" /> binding: <c>Enlist(db, transaction)</c>
 /// and <c>RunAsync(db, …)</c> record the unit so the save pipeline, a domain-event handler, or a nested
 /// <c>RunAsync(db, …)</c> reaches the unit that owns the context's transaction. Exposed to consumers through
 /// <see cref="HeadlessDbContextUnitOfWorkExtensions" />.
@@ -32,7 +32,7 @@ internal static class DbContextUnitOfWorkBinding
         "The connection beneath this DbContext already carries an active unit of work begun on another DbContext over the same connection. Run the block with RunAsync(db, …) to join it, or read it with db.UnitOfWork(), instead of beginning a second one on the same connection.";
 
     public const string ConnectionBoundMessage =
-        "The connection beneath this DbContext already carries an active unit of work that was begun on the connection itself (a raw-ADO BeginAsync, Enlist, or RunAsync). An EF block can neither own nor join it, because the context would begin a second transaction on that connection. Begin the EF unit of work first and let the raw-ADO code join it with RunAsync(connection, …), or run this work as a raw-ADO block on that unit.";
+        "The connection beneath this DbContext already carries an active unit of work that was begun on the connection itself (a raw-ADO Enlist or RunAsync). An EF block can neither own nor join it, because the context would begin a second transaction on that connection. Begin the EF unit of work first and let the raw-ADO code join it with RunAsync(connection, …), or run this work as a raw-ADO block on that unit.";
 
     public const string ForeignTransactionMessage =
         "The connection beneath this DbContext carries an active unit of work, but the context already uses a different transaction, so it cannot join that unit. Do not begin a transaction on a context that shares a unit of work's connection; let it join the unit through RunAsync(db, …) or db.UnitOfWork().";

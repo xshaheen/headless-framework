@@ -43,7 +43,17 @@ public interface IAuthenticationFixture
     /// </summary>
     Task ProvisionSchemaAsync(IServiceProvider services, CancellationToken cancellationToken);
 
-    /// <summary>Begins an owned unit the provider's stores can join.</summary>
+    /// <summary>Runs <paramref name="operation"/> in a unit the provider's stores can join, through <c>RunAsync</c>.</summary>
+    Task RunUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Begins an owned unit the provider's stores can join, for a test that holds two units open at once or ends one
+    /// by hand.
+    /// </summary>
     Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken);
 
     /// <summary>

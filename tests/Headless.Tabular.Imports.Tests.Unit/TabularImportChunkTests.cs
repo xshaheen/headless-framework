@@ -89,13 +89,17 @@ public sealed class TabularImportChunkTests : TestBase
     {
         var act = () => _ImportAsync("A\n", async (chunk, factory, cancellationToken) =>
             {
-                await using var unit = await factory.BeginAsync(cancellationToken);
-                await (
-                    throughUnitReceiver
-                        ? unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
-                        : chunk.CommitCheckpointAsync(unit, cancellationToken)
+                await factory.RunAsync(
+                    async (unit, _) =>
+                    {
+                        await (
+                            throughUnitReceiver
+                                ? unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                                : chunk.CommitCheckpointAsync(unit, cancellationToken)
+                        );
+                    },
+                    cancellationToken
                 );
-                await unit.CompleteAsync(cancellationToken);
 
                 if (clearFirst)
                 {
@@ -115,19 +119,20 @@ public sealed class TabularImportChunkTests : TestBase
         {
             for (var attempt = 1; attempt <= 2; attempt++)
             {
-                await using var unit = await factory.BeginAsync(cancellationToken);
-                chunk.ClearReports();
-                chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
-                await chunk.CommitCheckpointAsync(unit, cancellationToken);
+                await factory.RunAsync(
+                    async (unit, ct) =>
+                    {
+                        chunk.ClearReports();
+                        chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
+                        await chunk.CommitCheckpointAsync(unit, ct);
 
-                if (attempt == 1)
-                {
-                    await unit.RollbackAsync();
-                }
-                else
-                {
-                    await unit.CompleteAsync(cancellationToken);
-                }
+                        if (attempt == 1)
+                        {
+                            await unit.RollbackAsync();
+                        }
+                    },
+                    cancellationToken
+                );
             }
         });
 
@@ -161,11 +166,17 @@ public sealed class TabularImportChunkTests : TestBase
         services.AddUnitOfWork();
         await using var provider = services.BuildServiceProvider();
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(AbortToken);
 
-        var act = () => _ = unit.Tabular;
-
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessTabularImports*");
+        await factory.RunAsync(
+            (unit, ct) =>
+            {
+                _ = ct;
+                var act = () => _ = unit.Tabular;
+                act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessTabularImports*");
+                return Task.CompletedTask;
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -235,10 +246,7 @@ public sealed class TabularImportChunkTests : TestBase
 
         await _ImportAsync("A\n", async (chunk, factory, cancellationToken) =>
         {
-            await using var unit = await factory.BeginAsync(
-                static _ => ValueTask.FromResult<IUnitOfWorkResource>(new NonOwnedResource()),
-                cancellationToken
-            );
+            await using var unit = factory.Enlist(new NonOwnedResource());
             await chunk.CommitCheckpointAsync(unit, cancellationToken);
             retryPrevented = unit.IsRetryPrevented;
             preventedReason = unit.RetryPreventedReason;

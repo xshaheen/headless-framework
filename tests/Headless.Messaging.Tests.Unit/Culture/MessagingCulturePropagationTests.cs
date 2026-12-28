@@ -26,7 +26,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // when
         using var _ = CultureHelper.Use("fr-FR", "ar-EG");
-        var prepared = factory.Create(new SampleEvent("a"));
+        var prepared = factory.Create(SampleEvent.Topic, new SampleEvent("a"));
 
         // then
         Headers.Culture.Should().Be("headless-culture");
@@ -44,7 +44,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // when
         using var _ = CultureHelper.Use("fr-FR", "ar-EG");
-        var prepared = factory.Create(new SampleEvent("a"), options);
+        var prepared = factory.Create(SampleEvent.Topic, new SampleEvent("a"), options);
 
         // then
         prepared.Message.Headers[Headers.Culture].Should().Be("de-DE");
@@ -60,7 +60,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // when
         using var _ = CultureHelper.Use("fr-FR", "fr-FR");
-        var prepared = factory.Create(new SampleEvent("a"), options, lane: MessageLane.Queue);
+        var prepared = factory.Create(SampleEvent.Topic, new SampleEvent("a"), options, lane: MessageLane.Queue);
 
         // then — normalized BCP-47 tags
         prepared.Message.Headers[Headers.Culture].Should().Be("en-US");
@@ -76,7 +76,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // when
         using var _ = CultureHelper.Use("fr-FR", "en-US");
-        var prepared = factory.Create(new SampleEvent("a"), options);
+        var prepared = factory.Create(SampleEvent.Topic, new SampleEvent("a"), options);
 
         // then
         prepared.Message.Headers[Headers.Culture].Should().Be("fr-FR");
@@ -91,12 +91,17 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // when
         using var _ = CultureHelper.Use("fr-FR", "ar-EG");
-        var ambientPrepared = factory.Create(new SampleEvent("ambient"));
+        var ambientPrepared = factory.Create(SampleEvent.Topic, new SampleEvent("ambient"));
         var explicitPrepared = factory.Create(
+            SampleEvent.Topic,
             new SampleEvent("explicit"),
             new PublishOptions { Culture = "de-DE", UICulture = "es-ES" }
         );
-        var uiOnlyPrepared = factory.Create(new SampleEvent("ui-only"), new PublishOptions { UICulture = "ar-EG" });
+        var uiOnlyPrepared = factory.Create(
+            SampleEvent.Topic,
+            new SampleEvent("ui-only"),
+            new PublishOptions { UICulture = "ar-EG" }
+        );
 
         // then
         ambientPrepared.Message.Headers.Should().NotContainKey(Headers.Culture);
@@ -121,16 +126,21 @@ public sealed class MessagingCulturePropagationTests : TestBase
         using (CultureHelper.Use("fr-FR", "ar-EG"))
         {
             suppressed = factory.Create(
+                SampleEvent.Topic,
                 new SampleEvent("s"),
                 new PublishOptions { SuppressAmbientBusinessContext = true }
             );
-            systemMessage = factory.Create(new SampleEvent("sys"), new PublishOptions { IsSystemMessage = true });
+            systemMessage = factory.Create(
+                SampleEvent.Topic,
+                new SampleEvent("sys"),
+                new PublishOptions { IsSystemMessage = true }
+            );
         }
 
         PreparedPublishMessage invariant;
         using (CultureHelper.Use(CultureInfo.InvariantCulture, CultureInfo.InvariantCulture))
         {
-            invariant = factory.Create(new SampleEvent("inv"));
+            invariant = factory.Create(SampleEvent.Topic, new SampleEvent("inv"));
         }
 
         // then
@@ -155,7 +165,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
         };
 
         // when
-        var act = () => factory.Create(new SampleEvent("a"), options);
+        var act = () => factory.Create(SampleEvent.Topic, new SampleEvent("a"), options);
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage($"*{header}*reserved*");
@@ -173,8 +183,10 @@ public sealed class MessagingCulturePropagationTests : TestBase
         var factory = _CreateFactory();
 
         // when
-        var actCulture = () => factory.Create(new SampleEvent("a"), new PublishOptions { Culture = invalidTag });
-        var actUICulture = () => factory.Create(new SampleEvent("a"), new PublishOptions { UICulture = invalidTag });
+        var actCulture = () =>
+            factory.Create(SampleEvent.Topic, new SampleEvent("a"), new PublishOptions { Culture = invalidTag });
+        var actUICulture = () =>
+            factory.Create(SampleEvent.Topic, new SampleEvent("a"), new PublishOptions { UICulture = invalidTag });
 
         // then
         actCulture.Should().Throw<ArgumentException>().WithParameterName("Culture");
@@ -189,7 +201,8 @@ public sealed class MessagingCulturePropagationTests : TestBase
         var tooLong = new string('a', MessageOptions.CultureMaxLength + 1);
 
         // when
-        var act = () => factory.Create(new SampleEvent("a"), new PublishOptions { Culture = tooLong });
+        var act = () =>
+            factory.Create(SampleEvent.Topic, new SampleEvent("a"), new PublishOptions { Culture = tooLong });
 
         // then
         act.Should().Throw<ArgumentException>().WithParameterName("Culture");
@@ -394,7 +407,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
         Message ambientMessage;
         using (CultureHelper.Use("ar-001", "en-AE"))
         {
-            ambientMessage = factory.Create(new SampleEvent("a")).Message;
+            ambientMessage = factory.Create(SampleEvent.Topic, new SampleEvent("a")).Message;
         }
 
         ambientMessage.Headers[Headers.Culture].Should().Be("ar-001");
@@ -408,7 +421,11 @@ public sealed class MessagingCulturePropagationTests : TestBase
 
         // Explicit ar-001 / en-AE overrides validate and stamp cleanly.
         var explicitMessage = factory
-            .Create(new SampleEvent("b"), new PublishOptions { Culture = "ar-001", UICulture = "en-AE" })
+            .Create(
+                SampleEvent.Topic,
+                new SampleEvent("b"),
+                new PublishOptions { Culture = "ar-001", UICulture = "en-AE" }
+            )
             .Message;
         explicitMessage.Headers[Headers.Culture].Should().Be("ar-001");
         explicitMessage.Headers[Headers.UICulture].Should().Be("en-AE");
@@ -420,9 +437,14 @@ public sealed class MessagingCulturePropagationTests : TestBase
         var factory = _CreateFactory();
 
         // Explicit "und" fails strict publish validation in both slots.
-        var actCulture = () => factory.Create(new SampleEvent("a"), new PublishOptions { Culture = "und" });
+        var actCulture = () =>
+            factory.Create(SampleEvent.Topic, new SampleEvent("a"), new PublishOptions { Culture = "und" });
         var actUi = () =>
-            factory.Create(new SampleEvent("a"), new PublishOptions { Culture = "en-US", UICulture = "und" });
+            factory.Create(
+                SampleEvent.Topic,
+                new SampleEvent("a"),
+                new PublishOptions { Culture = "en-US", UICulture = "und" }
+            );
         actCulture.Should().Throw<ArgumentException>();
         actUi.Should().Throw<ArgumentException>();
 
@@ -515,7 +537,10 @@ public sealed class MessagingCulturePropagationTests : TestBase
         );
     }
 
-    private sealed record SampleEvent(string Value);
+    private sealed record SampleEvent(string Value)
+    {
+        public static readonly SignalTopic<SampleEvent> Topic = new("SampleEvent");
+    }
 
     private sealed class RecordingLogger<T> : ILogger<T>
     {

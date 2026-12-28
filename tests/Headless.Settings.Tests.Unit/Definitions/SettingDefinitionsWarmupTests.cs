@@ -93,8 +93,19 @@ public sealed class SettingDefinitionsWarmupTests : TestBase
         await _store.DidNotReceive().GetAllAsync(Arg.Any<CancellationToken>());
     }
 
-    private SettingDefinitionsWarmup _CreateSut(bool dynamicStore) =>
-        new(_services, Options.Create(new SettingManagementOptions { IsDynamicSettingStoreEnabled = dynamicStore }));
+    private SettingDefinitionsWarmup _CreateSut(bool dynamicStore)
+    {
+        using var others = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<IStaticSettingDefinitionStore>())
+            .BuildServiceProvider();
+
+        return ActivatorUtilities.CreateInstance<SettingDefinitionsWarmup>(
+            others,
+            _services,
+            Options.Create(new SettingManagementOptions { IsDynamicSettingStoreEnabled = dynamicStore })
+        );
+    }
 
     private IHost _BuildHost(bool dynamicStore)
     {

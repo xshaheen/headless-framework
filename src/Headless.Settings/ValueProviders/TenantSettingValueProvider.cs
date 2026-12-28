@@ -14,6 +14,9 @@ public sealed class TenantSettingValueProvider(ISettingValueStore store, ICurren
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    /// <inheritdoc/>
+    public override SettingScope Scope => SettingScope.Tenant;
+
     internal override bool RequiresProviderKey => true;
 
     private protected override Exception CreateMissingProviderKeyException() =>

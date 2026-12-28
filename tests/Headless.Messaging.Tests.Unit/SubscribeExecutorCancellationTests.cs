@@ -100,7 +100,7 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.ConfigureMessaging(messaging =>
-            messaging.Message<CancellationExecutorTestMessage>("test.messageName", MessageLanes.Bus)
+            messaging.Message(CancellationExecutorTestMessage.Topic, MessageLanes.Bus)
         );
         services.AddHeadlessMessaging(setup =>
         {
@@ -586,7 +586,10 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
 
 // Supporting types
 
-public sealed record CancellationExecutorTestMessage(string Id);
+public sealed record CancellationExecutorTestMessage(string Id)
+{
+    public static readonly SignalTopic<CancellationExecutorTestMessage> Topic = new("test.messageName");
+}
 
 [BusConsumer(Identity)]
 public sealed class CancellationExecutorTestConsumer : IConsume<CancellationExecutorTestMessage>

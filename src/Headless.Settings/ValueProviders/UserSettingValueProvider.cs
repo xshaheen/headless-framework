@@ -14,6 +14,9 @@ public sealed class UserSettingValueProvider(ISettingValueStore store, ICurrentU
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    /// <inheritdoc/>
+    public override SettingScope Scope => SettingScope.User;
+
     internal override bool RequiresProviderKey => true;
 
     private protected override Exception CreateMissingProviderKeyException() =>

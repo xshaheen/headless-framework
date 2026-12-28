@@ -1,6 +1,6 @@
 ---
 domain: Messaging
-packages: Messaging.Abstractions, Messaging.Bus.Abstractions, Messaging.Queue.Abstractions, Messaging, Messaging.SourceGenerator
+packages: Messaging.Abstractions, Messaging.Bus.Abstractions, Messaging.Queue.Abstractions, Messaging
 ---
 
 # Messaging
@@ -9,21 +9,47 @@ packages: Messaging.Abstractions, Messaging.Bus.Abstractions, Messaging.Queue.Ab
 
 ## Orientation
 
-Install `Headless.Messaging`, exactly one transport, and exactly one storage. `IBus.PublishAsync` sends on the Bus lane (broadcast: one copy per consumer identity). `IQueue.EnqueueAsync` sends on the Queue lane (point-to-point: one consumer per message). Message types are plain classes, records, or interfaces with no Headless reference. A host that bridges a second broker adds it as a [named transport](messaging/transports.md#named-transports).
+Install `Headless.Messaging`, exactly one transport, and exactly one storage. `IBus.PublishAsync` sends on the Bus lane (broadcast: one copy per consumer identity). `IQueue.EnqueueAsync` sends on the Queue lane (point-to-point: one consumer per message). Message types are plain classes or records that need no attribute and no base type. A host that bridges a second broker adds it as a [named transport](messaging/transports.md#named-transports).
 
-Registration has three parts:
+Every send names a **topic**: a `static readonly` field that fixes the message type, its name on the broker, and whether the message is saved with your transaction. The publisher and the consumer share the field, so they cannot disagree about the name or the payload.
 
-1. A consumer class declares itself with `[BusConsumer(identity)]` or `[QueueConsumer(identity)]` and implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to handle the messages in batches.
-2. The Messaging source generator emits one `MessagingModule` per assembly. The module that owns the consumers contributes it, with its message contracts, through `services.ConfigureMessaging(...)`.
-3. The host calls `AddHeadlessMessaging(...)` once for transport, storage, and options, and tunes consumers by identity.
+| The message | Declare | Send it with |
+| --- | --- | --- |
+| Reports work your transaction saves, such as an order placed. It must go out when the work commits, and never when it rolls back. **Choose this unless the row below applies.** | `CommittedTopic<T>` | `unit.Outbox.PublishAsync` or `unit.Outbox.EnqueueAsync` |
+| Belongs to no transaction, such as a hint to drop a cached value, or a request someone waits for. | `SignalTopic<T>` | `IBus.PublishAsync`, `IQueue.EnqueueAsync`, or `IRequestClient.RequestAsync` |
+
+Any other pair does not compile. See [Topics](messaging/publishing.md#topics).
+
+Registration has four parts:
+
+1. The project that owns the message declares its topic.
+2. A consumer class declares itself with `[BusConsumer(identity)]` or `[QueueConsumer(identity)]` and implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to handle the messages in batches.
+3. The build registers each topic and consumer in its project's generated `AppModule`. The project's setup method adds it with `services.AddModule<Orders.AppModule>()`. It calls `services.ConfigureMessaging(...)` only to give a message settings, such as its lanes or a correlation key.
+4. The host calls `AddHeadlessMessaging(...)` once for transport, storage, and options, and tunes consumers by identity.
 
 ### Default setup
 
 ```csharp
+using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 
-// Orders assembly: message, consumer, and the module entry point.
+// Orders assembly: message, topic, publisher, consumer, and the module entry point.
 public sealed record OrderPlaced(Guid OrderId);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+}
+
+public sealed class OrderService(IUnitOfWorkFactory unitOfWorkFactory, AppDbContext db)
+{
+    public Task PlaceAsync(Guid orderId, CancellationToken cancellationToken) =>
+        unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
+        {
+            // ... add the order to db and save it ...
+            await unit.Outbox.PublishAsync(OrderTopics.Placed, new OrderPlaced(orderId), ct);
+        }, cancellationToken);
+}
 
 [BusConsumer(Identity)]
 public sealed class OrderProjection(IOrderReadModel readModel) : IConsume<OrderPlaced>
@@ -38,13 +64,12 @@ public static class OrdersMessaging
 {
     public static IServiceCollection AddOrders(this IServiceCollection services)
     {
+        services.AddModule<Orders.AppModule>(); // generated for the Orders assembly
         services.ConfigureMessaging(messaging =>
-        {
-            messaging.AddModule<Orders.MessagingModule>(); // generated for the Orders assembly
             messaging
-                .Message<OrderPlaced>("orders.placed", MessageLanes.Bus)
-                .CorrelateBy(order => order.OrderId.ToString());
-        });
+                .Message(OrderTopics.Placed, MessageLanes.Bus)
+                .CorrelateBy(order => order.OrderId.ToString())
+        );
 
         return services;
     }
@@ -74,7 +99,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 builder.Services.AddOrders();
 ```
 
-This is the production default: `Headless.Messaging.RabbitMq` for the transport and `Headless.Messaging.Storage.PostgreSql.EntityFramework` for storage over the application's `DbContext`. The consumer identity (`orders.projection`) is the consumer's durable name: the Bus subscription name, and the key of its inbox rows, circuit breaker, metrics, and tuning. A host without EF Core uses the raw `UsePostgreSql(...)` or `UseSqlServer(...)` storage, which declares the same `Transactional` inbox guarantee; see [Raw storage handlers](messaging/storage.md#raw-storage-handlers).
+This is the production default: `Headless.Messaging.RabbitMq` for the transport and `Headless.Messaging.Storage.PostgreSql.EntityFramework` for storage over the application's `DbContext`. The consumer identity (`orders.projection`) is the consumer's durable name: the Bus subscription name, and the key of its inbox rows, circuit breaker, metrics, and tuning. A host without EF Core uses the raw `UsePostgreSql(...)` or `UseSqlServer(...)` storage, which declares the same `Transactional` inbox guarantee for writes on the attempt's own connection and refuses a command on a `DbContext`; see [Run a command from a consumer](messaging/storage.md#run-a-command-from-a-consumer) and [Raw storage handlers](messaging/storage.md#raw-storage-handlers).
 
 Deploy the RabbitMQ topology and the storage tables with `resources provision` before the host serves traffic. The running host only checks that they exist.
 
@@ -84,16 +109,18 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 
 - **Install one transport and one storage.** Startup fails with zero or several storage providers. `Headless.Messaging` brings the Bus, Queue, and shared abstractions with it.
 - **Use `InMemory` and `InMemoryStorage` only for development and tests.** All state is lost on restart, and the in-memory storage cannot satisfy a durable inbox guarantee. A host outside `Development` and `Test` that registers either fails to start on the `Messaging.InMemoryTransport` or `Messaging.InMemoryStorage` [development-only rule](utilities.md#development-only-rules).
-- **Libraries reference only the abstractions.** A library that declares contracts, publishes, or ships consumers calls `services.ConfigureMessaging(...)` from its own `Add{Module}` entry point and never calls `AddHeadlessMessaging`. `ConfigureMessaging`, `Message<T>`, `AddModule<T>`, and `IMessagingModule` live in `Headless.Messaging.Abstractions`. `Tune` needs `Headless.Messaging`. A library that declares consumers still needs the source generator at build time, which `Headless.Messaging` carries.
+- **Libraries reference only the abstractions.** A library that declares contracts, publishes, or ships consumers calls `services.AddModule<X.AppModule>()`, and `services.ConfigureMessaging(...)` for settings, from its own `Add{Module}` entry point and never calls `AddHeadlessMessaging`. `ConfigureMessaging`, the topics, and the consumer attributes live in `Headless.Messaging.Abstractions`, which also brings the generated module. `Tune` needs `Headless.Messaging`.
+- **Declare one topic per message type, in the project that owns the type.** Write `public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");` with a constant name, and pass the field to every call. Never build a topic where you send: that fails the build ([HF3006](diagnostics.md#hf3006)). A second topic for the type fails the build, in the same project ([HA031](diagnostics.md#ha031)) or in another one of the host ([HA033](diagnostics.md#ha033)). See [Topics](messaging/publishing.md#topics).
+- **Give every consumed message a topic.** A consumer whose message has none fails the start, and the error prints the line to add. To consume another service's message, declare its type and a topic with that service's name in your own project.
 - **Declare each consumer with exactly one lane attribute.** Put `[BusConsumer("owner.name")]` or `[QueueConsumer("owner.name")]` on a class that implements `IConsume<T>` or `IConsumeBatch<T>`. No fluent call declares a consumer, and nothing scans assemblies at run time. See [Consumers](messaging/consumers.md#consumer-identity-and-lanes).
 - **Treat the consumer identity as durable.** It is at most 200 characters in `owner.name` form, and it keys the Bus subscription, the inbox rows, the circuit breaker, metrics, `Tune`, and configuration. Renaming it starts a new consumer with no inbox history.
-- **Give a message at most one Queue consumer.** A second one fails the build (HM004) in one assembly and fails startup across assemblies. Use `[BusConsumer]` for fan-out.
-- **Contribute with `ConfigureMessaging`, never a second `AddHeadlessMessaging`.** Nothing registers until some call adds the generated module. Adding a module twice registers it once. Conflicting contributions fail startup naming both sources.
-- **Declare a message contract once with explicit lanes.** `m.Message<T>(name, lanes, version = "1")` requires `MessageLanes.Bus`, `MessageLanes.Queue`, or `MessageLanes.Both` (default `0` is rejected). Share one declaration method between modules. Declarations that differ in allowed lanes, name, version, selectors, or lane settings conflict. Selectors compare by delegate, so two identical lambdas conflict. A host that uses only one lane of a shared `MessageLanes.Both` contract can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)`. See [Message contracts](messaging/consumers.md#message-contracts) and [Restricting a contract to one lane](messaging/consumers.md#restricting-a-contract-to-one-lane).
+- **Give a message at most one Queue consumer.** A second one fails the build: HM004 in one assembly, and [HA020](diagnostics.md#ha020) in the build of the host across assemblies. Use `[BusConsumer]` for fan-out.
+- **Contribute with `ConfigureMessaging`, never a second `AddHeadlessMessaging`.** Nothing registers until `services.AddModule<Orders.AppModule>()` adds the project's generated module. Adding a module twice registers it once. Conflicting contributions fail startup naming both sources.
+- **Declare a message contract once with explicit lanes.** A topic needs a contract only for a setting or a publish-only host. `m.Message(topic, lanes, version = "1")` requires `MessageLanes.Bus`, `MessageLanes.Queue`, or `MessageLanes.Both` (default `0` is rejected). Share one declaration method between modules. Declarations that differ in topic, allowed lanes, version, selectors, or lane settings conflict. Selectors compare by delegate, so two identical lambdas conflict. A host that uses only one lane of a shared `MessageLanes.Both` contract can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)`. See [Message contracts](messaging/consumers.md#message-contracts) and [Restricting a contract to one lane](messaging/consumers.md#restricting-a-contract-to-one-lane).
 - **Never put a secret in a message payload.** A payload is stored in the published and received tables for the retention window (`SucceededMessageRetention` one day, `FailedMessageRetention` 15 days, inbox generations 30 days), re-sent by retries and operator actions, copied to the broker, and shown in full by the dashboard. Send a reference, such as the user ID and the purpose, and let the consumer generate or resolve the secret (a one-time code, a reset token) right before it calls the sender. This covers passwords, one-time codes, reset or invitation tokens, API keys, and connection strings. Messaging has no payload encryption; do not build one for this.
-- **The receiver decides enlistment.** `IBus` and `IQueue` never join a unit of work: their rows survive the caller's rollback. `unit.Outbox.PublishAsync(...)` writes inside the unit's transaction and is discarded on rollback. No option moves a publish between them. See [Delivery Modes](messaging/publishing.md#delivery-modes).
+- **A committed topic goes through `unit.Outbox`, and a signal never does.** `unit.Outbox.PublishAsync(...)` writes inside the unit's transaction and is discarded on rollback. `IBus` and `IQueue` never join a unit of work: their rows survive the caller's rollback. When the compiler refuses a committed topic on `IBus` or `IQueue`, open a unit with `IUnitOfWorkFactory.RunAsync` and publish through its outbox. Do not change the topic to a signal to make the call compile. See [Delivery Modes](messaging/publishing.md#delivery-modes).
 - **Publish from a consumer through the attempt's unit.** Call `context.GetRequiredUnitOfWork().Outbox.PublishAsync(...)`, so the message commits with the inbox row. An `IBus` publish from a handler that then fails is sent again on the retry. See [Transactional inbox](messaging/storage.md#transactional-inbox).
-- **Make consumers idempotent.** Delivery is at least once. Deduplicate by business key or message ID.
+- **Make consumers idempotent.** Delivery is at least once. Deduplicate by business key or message ID. In `Development` and `Test`, a consumer on the transactional inbox runs twice for each attempt and only the second run commits, so an effect outside its unit happens twice. Fix the effect, or opt the consumer out with `Tune(identity, c => c.Rehearse(false))`. See [Rehearsal of a consumer](messaging/storage.md#rehearsal-of-a-consumer).
 - **Retry a durable publish that threw with the same message ID.** A `DbException` from `PublishAsync` or `EnqueueAsync` can follow a committed write, so the message may already be stored. Set `MessageId` before the first attempt and reuse it: the outbox stores the retry as a second row, and a class consumer's inbox runs the handler once. See [When a publish throws](messaging/publishing.md#when-a-publish-throws).
 - **A consumer retries by its failure policy, not by `RetryPolicy`.** Without one, a competing consumer retries 2 times at once, then 5 times from 30 seconds capped at 15 minutes. `MessagingOptions.RetryPolicy.RetryStrategy` and `MaxPersistedRetries` govern publishing only. See [Retries](messaging/retries.md#consumer-failure-policy).
 - **Batch high-volume writes with `IConsumeBatch<T>`, and fail one message with `Fail`.** A batch consumer gets up to `maxSize` messages of one type and one tenant per call (`Tune(identity, c => c.Batch(maxSize, maxWait))`, default 100 messages or 1 second). Call `context.Fail(message, exception)` for one bad message: the rest commit. Throwing rolls back the whole batch and re-runs every message, the good ones included. Per-message consume middleware never runs for it; register `IConsumeBatchMiddleware` instead. See [Batch consumers](messaging/consumers.md#batch-consumers).
@@ -133,8 +160,8 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 
 | Read when | Topic |
 | --- | --- |
-| You declare a consumer, a message contract, or a module, tune a consumer, consume messages in batches (`IConsumeBatch<T>`), use `ConsumeOnly`, every-instance delivery, or a runtime subscription. | [Consumers](messaging/consumers.md) |
-| You choose `Durable` or `Direct`, publish atomically through `unit.Outbox`, delay, schedule, revoke, or expire a message, set headers or correlation, enforce a tenant on publish, or retry a publish that threw. | [Publishing](messaging/publishing.md) |
+| You declare a consumer, a message contract, or a module, consume another service's message, tune a consumer, consume messages in batches (`IConsumeBatch<T>`), use `ConsumeOnly`, every-instance delivery, or a runtime subscription. | [Consumers](messaging/consumers.md) |
+| You declare a topic, choose `CommittedTopic` or `SignalTopic`, choose `Durable` or `Direct`, publish atomically through `unit.Outbox`, delay, schedule, revoke, or expire a message, set headers or correlation, enforce a tenant on publish, or retry a publish that threw. | [Publishing](messaging/publishing.md) |
 | You choose storage, write from a consumer inside the inbox transaction, set the schema, or add an outbox for another database. | [Storage](messaging/storage.md) |
 | You change how a consume or publish failure retries, decide between `Fail` and a throw in a batch consumer, handle `OnTerminal`, configure the circuit breaker, or wire the retry lock. | [Retries and failures](messaging/retries.md) |
 | You need per-key ordering, need to know what a broker orders, or throttle a consumer. | [Ordering and rate limits](messaging/ordering.md) |
@@ -160,7 +187,7 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 
 ## Headless.Messaging.Abstractions
 
-The shared contracts: `IConsume<T>`, `IConsumeBatch<T>`, the consumer attributes, `ConsumeContext`, `MessageOptions`, `unit.Outbox`, `RawJson`, and the contribution surface (`ConfigureMessaging`). Reference it directly from a library that declares contracts or consumers without bootstrapping messaging.
+The shared contracts: `CommittedTopic<T>`, `SignalTopic<T>`, `IConsume<T>`, `IConsumeBatch<T>`, the consumer attributes, `ConsumeContext`, `MessageOptions`, `unit.Outbox`, `RawJson`, and the contribution surface (`ConfigureMessaging`). Reference it directly from a library that declares contracts or consumers without bootstrapping messaging.
 
 ### Setup
 
@@ -189,7 +216,7 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
     {
         var unit = context.GetRequiredUnitOfWork();
 
-        await unit.Outbox.PublishAsync(new OrderChanged(context.Message.OrderId), cancellationToken);
+        await unit.Outbox.PublishAsync(OrderTopics.Changed, new OrderChanged(context.Message.OrderId), cancellationToken);
     }
 }
 ```
@@ -200,6 +227,7 @@ A library that ships consumers exposes an `Add{Module}` entry point that adds it
 
 ### API
 
+- `CommittedTopic<T>` and `SignalTopic<T>` are the two topics, both `Topic<T>`. `CommittedTopic.FromRuntimeName<T>(name)` and `SignalTopic.FromRuntimeName<T>(name)` make one from a name that exists only at run time. See [Topics](messaging/publishing.md#topics).
 - `IConsume<TMessage>` with exactly one of `[BusConsumer(identity)]` (optional `EveryInstance`, `FailurePolicy`) or `[QueueConsumer(identity)]` (optional `FailurePolicy`). `IOnSubscriptionEstablished` is the reconnect hook of an every-instance consumer. See [Consumers](messaging/consumers.md).
 - `IConsumeBatch<TMessage>` receives a `ConsumeBatchContext<TMessage>` per call: `Messages`, `TenantId`, `UnitOfWork`, `GetRequiredUnitOfWork()`, and `Fail(message, exception)`. See [Batch consumers](messaging/consumers.md#batch-consumers).
 - `ConsumeContext.UnitOfWork` is the unit the inbox transaction enlisted the attempt in, or `null` under a weaker inbox guarantee and for an every-instance consumer. `ConsumeContext.GetRequiredUnitOfWork()` returns it or throws `InvalidOperationException` naming the setting that removed it.
@@ -208,13 +236,13 @@ A library that ships consumers exposes an `Add{Module}` entry point that adds it
 - `unit.Outbox` (an extension property on `IUnitOfWork`, namespace `Headless.UnitOfWork`) publishes inside the unit's transaction. It throws `InvalidOperationException` naming `AddHeadlessMessaging` when the host registered no messaging. See [Delivery Modes](messaging/publishing.md#delivery-modes).
 - `IMessageRevoker` deletes a scheduled row before its first dispatch. See [Scheduling and revocation](messaging/publishing.md#scheduling-and-revocation).
 - `RawJson` holds a body exactly as produced. See [Consume the body as raw JSON](messaging/foreign-producers.md#consume-the-body-as-raw-json).
-- `services.ConfigureMessaging(...)` with `Message<T>(name, lanes, version)`, `RestrictTo<T>(lane)`, `AddModule<T>()`, and the generated-module contract `IMessagingModule`. See [Modules and registration](messaging/consumers.md#modules-and-registration).
+- `services.ConfigureMessaging(...)` with `Message(topic, lanes, version)`, `RestrictTo<T>(lane)`, and `AddModule<T>()` for a library's [optional consumers](messaging/consumers.md#optional-consumers). See [Modules and registration](messaging/consumers.md#modules-and-registration).
 
 Framework-owned headers are reserved: a custom header with a reserved name throws at the publish call. See [Envelope, headers, and correlation](messaging/publishing.md#envelope-headers-and-correlation).
 
 ## Headless.Messaging.Bus.Abstractions
 
-`IBus`, the autonomous Bus publisher, with `PublishOptions`, `PublishOptionsBuilder`, and the callback overload. A library references it to publish without bootstrapping messaging.
+`IBus`, the autonomous Bus publisher of a `SignalTopic<T>`, with `PublishOptions`, `PublishOptionsBuilder`, and the callback overload. A library references it to publish without bootstrapping messaging.
 
 ### Setup
 
@@ -225,28 +253,34 @@ dotnet add package Headless.Messaging.Bus.Abstractions
 ```csharp
 using Headless.Messaging;
 
-public sealed class OrderEvents(IBus bus)
+public sealed record PriceChanged(string Sku);
+
+public static class PriceTopics
 {
-    public Task PublishAsync(OrderPlaced message, CancellationToken cancellationToken)
+    public static readonly SignalTopic<PriceChanged> Changed = new("prices.changed");
+}
+
+public sealed class PriceAnnouncer(IBus bus)
+{
+    public Task AnnounceAsync(string sku, CancellationToken cancellationToken)
     {
-        return bus.PublishAsync(message, cancellationToken);
+        return bus.PublishAsync(PriceTopics.Changed, new PriceChanged(sku), cancellationToken);
     }
 
-    public Task PublishWithMetadataAsync(OrderPlaced message, string correlationId, CancellationToken cancellationToken)
+    public Task AnnounceWithMetadataAsync(string sku, string correlationId, CancellationToken cancellationToken)
     {
-        return bus.PublishAsync(message, options => options
-            .WithHeader("source", "checkout")
+        return bus.PublishAsync(PriceTopics.Changed, new PriceChanged(sku), options => options
+            .WithHeader("source", "back-office")
             .WithCorrelationId(correlationId), cancellationToken);
     }
 }
-
-public sealed record OrderPlaced(Guid OrderId);
 ```
 
 **Verify:** `PublishAsync` returns a `PublishReceipt` with a non-null `StorageId` under the default `Durable` mode. In a test, `MessagingTestHarness.WaitForPublishedAsync<T>(MessageLane.Bus)` returns the recorded message.
 
 ### Behavior
 
+- `IBus` takes only a `SignalTopic<T>`. A `CommittedTopic<T>` does not compile here: publish it through `unit.Outbox`.
 - `IBus` is a singleton that never joins a unit of work. The default `Durable` mode stores the row first, standalone, and the relay dispatches it: the row survives a rollback of any unit open in the calling scope.
 - Acceptance waits for storage, not for any consumer. Restart survival needs persistent storage.
 - Every Bus publish carries `MessageLane.Bus` through storage, tracing, the dashboard, and the consume context.
@@ -254,7 +288,7 @@ public sealed record OrderPlaced(Guid OrderId);
 
 ## Headless.Messaging.Queue.Abstractions
 
-`IQueue`, the autonomous Queue publisher, with `QueueOptions` and `QueueOptionsBuilder`, and `IRequestClient`, the request/reply caller.
+`IQueue`, the autonomous Queue publisher of a `SignalTopic<T>`, with `QueueOptions` and `QueueOptionsBuilder`, and `IRequestClient`, the request/reply caller.
 
 ### Setup
 
@@ -265,35 +299,40 @@ dotnet add package Headless.Messaging.Queue.Abstractions
 ```csharp
 using Headless.Messaging;
 
-public sealed class ImportJobs(IQueue queue)
+public sealed record ThumbnailRequested(Guid ImageId);
+
+public static class ImageTopics
 {
-    public Task EnqueueAsync(ImportRequested message, CancellationToken cancellationToken)
+    public static readonly SignalTopic<ThumbnailRequested> ThumbnailRequested = new("images.thumbnail-requested");
+}
+
+public sealed class Thumbnails(IQueue queue)
+{
+    public Task RequestAsync(Guid imageId, CancellationToken cancellationToken)
     {
-        return queue.EnqueueAsync(message, cancellationToken);
+        return queue.EnqueueAsync(ImageTopics.ThumbnailRequested, new ThumbnailRequested(imageId), cancellationToken);
     }
 
-    public Task EnqueueWithMetadataAsync(ImportRequested message, string correlationId, CancellationToken cancellationToken)
+    public Task RequestWithMetadataAsync(Guid imageId, string correlationId, CancellationToken cancellationToken)
     {
-        return queue.EnqueueAsync(message, options => options
-            .WithHeader("source", "checkout")
+        return queue.EnqueueAsync(ImageTopics.ThumbnailRequested, new ThumbnailRequested(imageId), options => options
+            .WithHeader("source", "gallery")
             .WithCorrelationId(correlationId), cancellationToken);
     }
 }
-
-public sealed record ImportRequested(Guid ImportId);
 ```
 
 **Verify:** `EnqueueAsync` returns a `PublishReceipt` with a non-null `StorageId` under the default `Durable` mode. In a test, `MessagingTestHarness.WaitForPublishedAsync<T>(MessageLane.Queue)` returns the recorded message.
 
 ### Behavior
 
-- `IQueue` behaves as `IBus` does, on the Queue lane: a singleton, never enlisted, `Durable` by default.
-- `IRequestClient.RequestAsync<TRequest, TResponse>` and `GetReplyAsync<TRequest, TResponse>` send a request and await one response. `RequestOptions` carries `Timeout`, `TenantId`, `CorrelationId`, and `Headers` only. Failures derive from `RequestReplyException`, except the caller's own cancellation (`OperationCanceledException`) and an unreadable response body (`MessageDeserializationException`). Only `setup.AddRequestReply()` registers `IRequestClient`. See [Request/reply](messaging/request-reply.md#requestreply).
+- `IQueue` behaves as `IBus` does, on the Queue lane: it takes only a `SignalTopic<T>`, and it is a singleton, never enlisted, `Durable` by default. Enqueue a `CommittedTopic<T>` with `unit.Outbox.EnqueueAsync`.
+- `IRequestClient.RequestAsync<TRequest, TResponse>` and `GetReplyAsync<TRequest, TResponse>` send a request under a `SignalTopic<TRequest>` and await one response. `RequestOptions` carries `Timeout`, `TenantId`, `CorrelationId`, and `Headers` only. Failures derive from `RequestReplyException`, except the caller's own cancellation (`OperationCanceledException`) and an unreadable response body (`MessageDeserializationException`). Only `setup.AddRequestReply()` registers `IRequestClient`. See [Request/reply](messaging/request-reply.md#requestreply).
 - The package registers no services; runtime wiring comes from `Headless.Messaging`.
 
 ## Headless.Messaging
 
-The runtime: `AddHeadlessMessaging`, publishers, consumers, the outbox relay, retries, middleware, request/reply, telemetry, readiness checks, and the host manifest section. It carries the source generator as an analyzer.
+The runtime: `AddHeadlessMessaging`, publishers, consumers, the outbox relay, retries, middleware, request/reply, telemetry, readiness checks, and the host manifest section.
 
 ### Setup
 
@@ -304,6 +343,8 @@ dotnet add package Headless.Messaging.Storage.InMemory
 ```
 
 ```csharp
+using Headless.Hosting;
+
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
@@ -318,22 +359,28 @@ public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
         ValueTask.CompletedTask;
 }
 
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    public static readonly CommittedTopic<FulfilOrderCommand> Fulfil = new("orders.fulfil");
+}
+
+services.AddModule<Orders.AppModule>();
 services.AddHeadlessMessaging(setup =>
 {
     setup.UseInMemory();
     setup.UseInMemoryStorage();
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-    setup.AddModule<Orders.MessagingModule>();
 });
 
 services.ConfigureMessaging(messaging =>
 {
-    messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
-    messaging.Message<FulfilOrderCommand>("orders.fulfil", MessageLanes.Queue);
+    messaging.Message(OrderTopics.Placed, MessageLanes.Bus).CorrelateBy(order => order.OrderId.ToString());
+    messaging.Message(OrderTopics.Fulfil, MessageLanes.Queue);
 });
 ```
 
-`IBus.PublishAsync(new OrderPlaced(...))` reaches `OrderPlacedConsumer`, and `IQueue.EnqueueAsync(new FulfilOrderCommand(...))` reaches `FulfilOrder`. Hosts that share modules but split consumption add the same modules to each host and filter with `ConsumeOnly`:
+Inside a unit of work, `unit.Outbox.PublishAsync(OrderTopics.Placed, ...)` reaches `OrderPlacedConsumer`, and `unit.Outbox.EnqueueAsync(OrderTopics.Fulfil, ...)` reaches `FulfilOrder`. Hosts that share modules but split consumption add the same modules to each host and filter with `ConsumeOnly`:
 
 ```csharp
 services.AddHeadlessMessaging(setup =>
@@ -347,8 +394,8 @@ services.AddHeadlessMessaging(setup =>
 
 ### API
 
-- `services.AddHeadlessMessaging(setup => ...)`, called once by the host. `MessagingSetupBuilder` configures the transport, storage, `Options`, `Instrumentation`, conventions (`UseConventions`), `AddModule<TModule>()`, `Tune(identity, ...)`, `ConsumeOnly(...)`, `DefaultFailurePolicy(...)`, `WithMessageNameMapping<T>(name)`, `AddOutbox(name)`, and `AddRequestReply(...)`. It returns the `MessagingBuilder` that registers middleware and `UseDistributedLock(...)`.
-- Message names: `m.Message<T>("name", MessageLanes.Bus)` (or `Queue` / `Both`) is the normal way to name a message and declare its allowed lanes. `setup.WithMessageNameMapping<T>("name")` maps a type to a name without a version or lane settings. With neither, `UseConventions(...)` derives the name (the type name by default).
+- `services.AddHeadlessMessaging(setup => ...)`, called once by the host. `MessagingSetupBuilder` configures the transport, storage, `Options`, `Instrumentation`, conventions (`UseConventions`), `Tune(identity, ...)`, `ConsumeOnly(...)`, `DefaultFailurePolicy(...)`, `AddOutbox(name)`, and `AddRequestReply(...)`. It returns the `MessagingBuilder` that registers middleware and `UseDistributedLock(...)`.
+- Message names: the topic states the name, and nothing else on the host changes it except `MessageNamePrefix`. `UseConventions(...)` names only a [response type](messaging/request-reply.md#responders) that has no topic. The type name is the default.
 - `IRuntimeSubscriber` attaches a Bus delegate after startup. See [Runtime subscriptions](messaging/consumers.md#runtime-subscriptions).
 - `ICircuitBreakerMonitor` and `IRetryProcessorMonitor` observe and reset consumer circuits and retry back-off. See [Circuit Breaker](messaging/retries.md#circuit-breaker).
 - `IMonitoringApi`, `IInboxOperationsApi`, `IPublishedOperationsApi`, and `IScheduledDeliveryOperationsApi` read and operate on stored messages. See [Operator APIs](messaging/operations.md#operator-apis).
@@ -400,46 +447,16 @@ Tenant propagation and strict publishing are configured through `AddHeadlessTena
 
 Registers the messaging services, hosted processors, publishers, consumers, the middleware registries, the always-on dead-owner recovery service, the `messaging`, `messaging-broker`, and `messaging-consumers` readiness checks (`messaging-outboxes` when the host adds an outbox, and `messaging-broker-{name}` for each `AddTransport(name)`), and the `messaging` host manifest section. Messaging starts in the background after the host serves requests; the `messaging` check holds readiness until it has started. See [Operations](messaging/operations.md).
 
-## Headless.Messaging.SourceGenerator
+### Generated registration
 
-The Roslyn incremental generator that registers `[BusConsumer]` and `[QueueConsumer]` classes at compile time. `Headless.Messaging` carries it as an analyzer, so a project that references `Headless.Messaging` needs no separate reference.
+The build registers a project's topics, its `[BusConsumer]` classes, and its `[QueueConsumer]` classes in the generated [`AppModule`](core.md#generated-module). Any project that references `Headless.Messaging`, or only `Headless.Messaging.Abstractions`, gets it with no other package.
 
-### Setup
-
-```bash
-dotnet add package Headless.Messaging.SourceGenerator
-```
-
-Reference it directly only in a library that declares consumers and references `Headless.Messaging.Abstractions` instead of `Headless.Messaging`.
-
-**Verify:** the build emits `<AssemblyName>.MessagingModule`, so `messaging.AddModule<Orders.MessagingModule>()` compiles. A declaration error fails the build with an HM rule below.
-
-### Behavior
-
-- **Explicit registration.** The generated `MessagingModule.g.cs` declares `<AssemblyName>.MessagingModule`. Nothing registers until a call adds it with `AddModule<…MessagingModule>()`. An assembly that declares no consumer gets no module. There is no module initializer and no run-time scanning.
-- **Module namespace.** An assembly name that is not a valid C# namespace maps one `.`-separated segment at a time: an invalid identifier character becomes `_`, a segment that starts with a digit gets a `_` prefix, an empty segment becomes `_`, and a C# keyword is escaped with `@`. `Orders-Api` gives `Orders_Api.MessagingModule`, `2024.Billing` gives `_2024.Billing.MessagingModule`, and `Orders.class` gives `Orders.@class.MessagingModule`.
+- **Topics.** The module also registers the topics its project declares. A project that declares only topics gets a module too: add it on every host that publishes or consumes its messages. The rules `HA030`–`HA032` check the fields of one project ([HA030](diagnostics.md#ha030)), and `HA033`–`HA035` the topics and consumers of a whole host ([host checks](core.md#host-checks)).
 - **One entry per message.** A class registers an entry for every `IConsume<T>`, `IConsumeBatch<T>`, and `IRespond<TRequest, TResponse>` it implements, with the attribute's identity, lane, `EveryInstance`, and a factory for its `FailurePolicy` type. The host builds the policy once per identity.
 - **Construction.** Each attempt resolves the consumer class from the attempt's DI scope when the application registered it, and otherwise creates it with `ActivatorUtilities.CreateInstance<T>`. Only an instance the dispatcher created is disposed by it. A registered singleton consumer is shared by concurrent deliveries, so it must be thread-safe. Dispatch uses no reflection.
-- **Responder metadata.** For each responder the generator emits `[assembly: ResponderMetadataAttribute(typeof(TRequest), typeof(TResponse))]`, which a referencing project's generator reads for HM014. Do not apply it by hand.
+- **A host without messaging does not start.** `services.AddModule<Orders.AppModule>()` in a host that never calls `AddHeadlessMessaging` fails options validation at startup (`OptionsValidationException`), before any hosted service runs, and names every such module and the call to add. A module that declares only topics is the exception: it does nothing there. The host commands (`check`, `deploy`, `describe`) report it the same way and exit 1. The two calls may come in either order.
+- **Turning the module off.** With `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`, the project's consumers are not registered and the rules below do not run.
 
-### Diagnostics
+### Consumer build rules
 
-<a id="messaging-source-generator-diagnostics"></a>Every rule is reported at compile time in category `Headless.Messaging.SourceGenerator`. HM006 and HM014 are warnings; every other rule is an error. The table below is each rule's help link target.
-
-| Rule | Reported when | Fix |
-| --- | --- | --- |
-| <a id="hm001"></a>HM001 | The identity is not a compile-time constant, or is not in `owner.name` form: it is empty, longer than 200 characters, has no `.` separator or an empty segment, has surrounding white space, or contains a control character. | Pass a literal or `const` identity such as `"billing.invoice-projection"`, whose first segment names the owning module. |
-| <a id="hm002"></a>HM002 | Two consumer classes in one compilation use the same identity on the same lane. Nothing is generated. | Give each consumer class its own identity; one class covers several messages by implementing several `IConsume<T>`. |
-| <a id="hm003"></a>HM003 | The class carries a consumer attribute but implements none of `IConsume<T>`, `IConsumeBatch<T>`, or `IRespond<TRequest, TResponse>`. | Implement `IConsume<T>` for every message the consumer handles, `IConsumeBatch<T>` for every message it handles in batches, or `IRespond<TRequest, TResponse>` for every request a `[QueueConsumer]` answers. |
-| <a id="hm004"></a>HM004 | A second `[QueueConsumer]` class in one compilation consumes or responds to a message that already has a Queue consumer or responder. A responder counts as its request's Queue consumer. Nothing is generated. | Keep one Queue consumer or responder per message; use `[BusConsumer]` for fan-out. |
-| <a id="hm005"></a>HM005 | The `FailurePolicy` type does not derive from `Headless.Reliability.FailurePolicy`, is not a class, is abstract, still has an open type parameter (its own or a containing type's), is private, protected, or `file`-local, or has no public parameterless constructor, so the generated factory cannot construct it. A closed generic such as `RetryTwice<Payments>` is accepted. Nothing is generated. | Point `FailurePolicy` at a concrete, closed `public` or `internal` class derived from `FailurePolicy` with a public parameterless constructor. |
-| <a id="hm006"></a>HM006 | A consumer that is not an every-instance `[BusConsumer]` implements `IOnSubscriptionEstablished`, whose hook never runs for it. | Set `EveryInstance = true` on a `[BusConsumer]`, or remove the interface. |
-| <a id="hm007"></a>HM007 | The consumer class, a type containing it, or a handled message/response type is private, protected, `file`-local, or `protected internal` in another assembly without `InternalsVisibleTo`, so generated code cannot name it. | Make the type and every type containing it `public` or accessible as `internal` to the consumer assembly. |
-| <a id="hm008"></a>HM008 | The consumer class is abstract or generic, or nested in a generic type, so a delivery cannot construct it. | Put the attribute on a concrete, non-generic class. |
-| <a id="hm009"></a>HM009 | One class carries both `[BusConsumer]` and `[QueueConsumer]`. Nothing is generated. | Keep one lane attribute; split the class when it must consume on both lanes. |
-| <a id="hm010"></a>HM010 | A `[BusConsumer]` with `EveryInstance = true` declares a `FailurePolicy`. Every-instance deliveries are at most once and never stored, so no policy can run. Nothing is generated. | Remove `FailurePolicy`, or make the consumer competing by removing `EveryInstance = true`. |
-| <a id="hm011"></a>HM011 | A class that implements `IRespond<TRequest, TResponse>` carries `[BusConsumer]`. A reply goes to one caller, and only the Queue lane gives a request exactly one consumer. | Put `[QueueConsumer]` on the responder. |
-| <a id="hm012"></a>HM012 | One class implements both `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` for the same `T`. | Implement only `IRespond<T, TResponse>`; a responder that a plain enqueue reaches runs and discards its result. |
-| <a id="hm013"></a>HM013 | One class implements `IRespond<TRequest, TResponse>` for the same request with two or more response types. | Answer each request with one response type; put alternatives in one response contract. |
-| <a id="hm014"></a>HM014 | A `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` call expects a `TResponse` that no responder visible to the project answers `TRequest` with. A responder is visible when it is declared in the calling project or in a referenced assembly built with this generator. Without the fix, the call fails with `ResponseContractMismatchException`. | Request the responder's response type. When the call deliberately reads the reply into another type registered under the same message contract name and version, suppress the warning at the call with a reason. |
-| <a id="hm015"></a>HM015 | One class mixes single-message handling (`IConsume<T>` or `IRespond<TRequest, TResponse>`) with `IConsumeBatch<T>`, for the same message type or different ones. Concurrency, the circuit breaker, and the rate limiter apply to a consumer identity as a whole, so one identity cannot handle both single messages and batches. Nothing is generated. Across classes or modules, startup refuses the same mix on one identity. | Move the batch handling to its own class with its own identity. One class may implement several `IConsumeBatch<T>`. |
+<a id="messaging-source-generator-diagnostics"></a>The build reports a mistake in a consumer class, or a request call that expects the wrong response type, as one of `HM001`–`HM015`. HM006 and HM014 are warnings; every other rule is an error. [Headless diagnostics](diagnostics.md#hm001) explains each one with the wrong code, the fix, and when suppressing it is fair. The module still holds every consumer no rule reports, or none for HM002, HM004, and HM009, so one broken consumer causes no second error where the host names `AppModule`.

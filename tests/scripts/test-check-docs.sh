@@ -2,7 +2,9 @@
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises `scripts/check-docs.py` in a scratch repository: valid links hold, an oversized root AGENTS.md or nested
 # chain fails, and so does a link to a missing file, an ignored file, a wrong letter case, or a missing heading, a
-# GitHub link to this repository that no longer resolves, and a task-table section that does not exist; code is skipped.
+# GitHub link to this repository that no longer resolves, a relative link that leaves the packed docs/llms folder, and a
+# task-table section that does not exist; code is skipped. A snippet that differs from its source fails, and so do an
+# unmarked block in the feature card, a package list the project does not match, and an oversized card.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -86,5 +88,62 @@ pad 25601 >"$repo/AGENTS.md"
 expect "an oversized root" 3 "AGENTS.md: 25,601 bytes, over the 25,600 limit"
 
 cp "$scratch/agents" "$repo/AGENTS.md"
+mkdir -p "$repo/docs/llms"
+printf '[x](../guide.md)\n' >"$repo/docs/llms/page.md"
+expect "a link out of the packed docs" 3 'docs/llms/page.md:1: link to ../guide.md leaves docs/llms/'
+printf '[x](https://github.com/xshaheen/headless-framework/blob/main/docs/guide.md) [y](page.md)\n' >"$repo/docs/llms/page.md"
+expect "a public URL out of the packed docs holds" 0 "hold"
+rm "$repo/docs/llms/page.md"
+
+mkdir -p "$repo/demo/App"
+cat >"$repo/demo/App/Order.cs" <<'CS'
+namespace App;
+
+    #region order
+    public class Order
+    {
+        public int Id { get; }
+    }
+
+    #endregion
+CS
+cat >"$repo/demo/App/App.csproj" <<'XML'
+<ProjectReference Include="..\..\src\Headless.Caching\Headless.Caching.csproj" />
+<ProjectReference Include="..\Other\Other.csproj" />
+<PackageReference Include="Contoso.Sqlite" />
+XML
+# card <mark> <language> <code>
+card() { printf '%s\n```%s\n%s\n```\n' "$1" "$2" "$3" >"$repo/docs/llms/card.md"; }
+mark='<!-- snippet: demo/App/Order.cs#order -->'
+order=$'public class Order\n{\n    public int Id { get; }\n}'
+packages=$'Contoso.Sqlite\nHeadless.Caching'
+
+card "$mark" csharp "$order"
+expect "a current snippet holds" 0 "hold"
+card "$mark" csharp "${order/int/long}"
+expect "a stale snippet" 3 'docs/llms/card.md:2: differs from demo/App/Order.cs#order'
+card '<!-- snippet: demo/App/Order.cs#gone -->' csharp "$order"
+expect "a missing region" 3 'that file has no #region gone'
+card '<!-- snippet: demo/App/Gone.cs#order -->' csharp "$order"
+expect "a missing source" 3 'copies demo/App/Gone.cs, which is not in the repository'
+card 'Some prose.' csharp "$order"
+expect "an unmarked block in the card" 3 'docs/llms/card.md:2: this csharp block names no source'
+card 'Some prose.' 'c#' "$order"
+expect "an unmarked block under another name of the language" 3 'docs/llms/card.md:2: this c# block names no source'
+card 'Some prose.' '' "$order"
+expect "an unmarked block with no language" 3 'docs/llms/card.md:2: this plain block names no source'
+card 'Some prose.' bash 'dotnet build'
+expect "a shell block needs no mark" 0 "hold"
+card '<!-- packages: demo/App/App.csproj -->' text "$packages"
+expect "a current package list holds" 0 "hold"
+card '<!-- packages: demo/App/App.csproj -->' text "${packages/Caching/Jobs}"
+expect "a stale package list" 3 'add Headless.Caching, remove Headless.Jobs'
+printf '%s\n\nprose\n' "$mark" >"$repo/docs/llms/card.md"
+expect "a mark without a block" 3 'docs/llms/card.md:1: this mark is not on the line above a code block'
+pad 45000 >"$repo/docs/llms/card.md"
+expect "the card limit itself holds" 0 "hold"
+pad 45001 >"$repo/docs/llms/card.md"
+expect "an oversized card" 3 'docs/llms/card.md: 45,001 bytes, over the 45,000 limit'
+rm -r "$repo/docs/llms" "$repo/demo"
 expect "the restored repository holds" 0 "hold"
 printf 'PASS: check-docs\n'

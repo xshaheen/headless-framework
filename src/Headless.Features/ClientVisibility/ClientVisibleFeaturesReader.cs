@@ -28,12 +28,12 @@ internal sealed class ClientVisibleFeaturesReader(
         using var tenantScope = currentTenant.Change(context.TenantId);
 
         var definitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
-        var names = definitions
+        var features = definitions
             .Where(definition => definition.IsVisibleToClients)
-            .Select(definition => definition.Name)
+            .Select(definition => (Feature)Feature.FromRuntimeName<string>(definition.Name))
             .ToArray();
 
-        var values = await featureManager.GetAllAsync(names, cancellationToken).ConfigureAwait(false);
+        var values = await featureManager.GetAllAsync(features, cancellationToken).ConfigureAwait(false);
 
         return values.ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }

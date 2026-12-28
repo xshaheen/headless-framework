@@ -34,8 +34,8 @@ public static class TransportRoutingAffinityConformance
         });
         services.ConfigureMessaging(messaging =>
         {
-            var contract = messaging.Message<RoutingAffinityProbe>(
-                destination,
+            var contract = messaging.Message(
+                SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                 lane == MessageLane.Queue ? MessageLanes.Queue : MessageLanes.Bus
             );
             if (lane == MessageLane.Queue)
@@ -56,6 +56,7 @@ public static class TransportRoutingAffinityConformance
                 await provider
                     .GetRequiredService<IQueue>()
                     .EnqueueAsync(
+                        SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                         new RoutingAffinityProbe("payload"),
                         new QueueOptions
                         {
@@ -71,6 +72,7 @@ public static class TransportRoutingAffinityConformance
                 await provider
                     .GetRequiredService<IBus>()
                     .PublishAsync(
+                        SignalTopic.FromRuntimeName<RoutingAffinityProbe>(destination),
                         new RoutingAffinityProbe("payload"),
                         new PublishOptions
                         {

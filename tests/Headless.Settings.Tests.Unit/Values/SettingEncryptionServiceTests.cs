@@ -176,7 +176,7 @@ public sealed class SettingEncryptionServiceTests : TestBase
 
         // then
         var assertions = await act.Should().ThrowAsync<ConflictException>();
-        assertions.Which.Error.Should().Be(Error.Conflict(_errors.DecryptionFailed(_Definition.Name)));
+        assertions.Which.Error.Should().Be(_errors.DecryptionFailed(_Definition.Name));
     }
 
     [Fact]
@@ -199,7 +199,7 @@ public sealed class SettingEncryptionServiceTests : TestBase
 
         // then
         var assertions = await act.Should().ThrowAsync<ConflictException>();
-        assertions.Which.Error.Should().Be(Error.Conflict(_errors.DecryptionFailed(_Definition.Name)));
+        assertions.Which.Error.Should().Be(_errors.DecryptionFailed(_Definition.Name));
     }
 
     [Fact]

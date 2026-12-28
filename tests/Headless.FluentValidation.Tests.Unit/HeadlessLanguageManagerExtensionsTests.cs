@@ -137,8 +137,8 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
     {
         // when: the UI culture, not the static FluentValidatorErrors.Culture, which is process-wide and would hand
         // its culture to every test in the module reading these messages at the same time
-        var egyptian = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.OnlyNumbers().Description);
-        var arabic = _InCulture(_Arabic, () => FluentValidatorErrors.OnlyNumbers().Description);
+        var egyptian = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.OnlyNumbers().Message);
+        var arabic = _InCulture(_Arabic, () => FluentValidatorErrors.OnlyNumbers().Message);
 
         // then
         egyptian.Should().Be("الحقل ده لازم يكون أرقام بس.");

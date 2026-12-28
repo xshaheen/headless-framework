@@ -2,51 +2,53 @@
 
 using Headless.Checks;
 using Headless.Context;
-using Mediator;
+using Headless.Mediator.Internal;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Mediator.Behaviors;
 
 /// <summary>
-/// Logs Mediator responses after their handlers execute. Registered as an open-generic pipeline
-/// behavior by <see cref="Headless.Mediator.SetupMediator"/>; not intended for direct consumer use.
+/// Logs every response at Debug after the handler returns it. Registered by <see cref="SetupMediator"/>.
 /// </summary>
-internal sealed class ResponseLoggingBehavior<TMessage, TResponse>(
-    ICurrentUser currentUser,
-    ILogger<ResponseLoggingBehavior<TMessage, TResponse>> logger,
+internal sealed class ResponseLoggingBehavior(
+    ILogger<ResponseLoggingBehavior> logger,
     MediatorPayloadLogging payloadLogging
-) : MessagePostProcessor<TMessage, TResponse>
-    where TMessage : IRequest<TResponse>
+) : IRequestBehavior
 {
-    private readonly ICurrentUser _currentUser = Argument.IsNotNull(currentUser);
-    private readonly ILogger<ResponseLoggingBehavior<TMessage, TResponse>> _logger = Argument.IsNotNull(logger);
+    private readonly ILogger<ResponseLoggingBehavior> _logger = Argument.IsNotNull(logger);
     private readonly bool _logPayloads = Argument.IsNotNull(payloadLogging).Enabled;
 
-    /// <summary>
-    /// Emits a debug-level log entry for the message and its response after the handler executes.
-    /// </summary>
-    /// <param name="message">The Mediator message that was processed.</param>
-    /// <param name="response">The response returned by the handler.</param>
-    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
-    /// <returns>A completed <see cref="ValueTask"/> because logging is synchronous.</returns>
-    protected override ValueTask Handle(TMessage message, TResponse response, CancellationToken cancellationToken)
+    public ValueTask<TResponse> Handle<TRequest, TResponse>(
+        TRequest request,
+        RequestNext<TRequest, TResponse> next,
+        CancellationToken cancellationToken
+    )
+        where TRequest : IBaseRequest
     {
-        // Gate before building args: LoggerMessage.Define checks IsEnabled inside the delegate, but C#
-        // evaluates _currentUser.UserId?.ToString() (a string allocation) first. Skip it when Debug is off.
-        if (!_logger.IsEnabled(LogLevel.Debug))
-        {
-            return ValueTask.CompletedTask;
-        }
+        // With Debug off there is nothing to do after the handler, so nothing waits for it either.
+        return _logger.IsEnabled(LogLevel.Debug)
+            ? _HandleAsync(request, next, cancellationToken)
+            : next.Invoke(request, cancellationToken);
+    }
 
-        var userId = _currentUser.UserId?.ToString();
+    private async ValueTask<TResponse> _HandleAsync<TRequest, TResponse>(
+        TRequest request,
+        RequestNext<TRequest, TResponse> next,
+        CancellationToken cancellationToken
+    )
+        where TRequest : IBaseRequest
+    {
+        var response = await next.Invoke(request, cancellationToken).ConfigureAwait(false);
+        var userId = next.Services.GetService<ICurrentUser>()?.UserId?.ToString();
 
         if (_logPayloads)
         {
             _LogWithPayload(
                 _logger,
                 userId,
-                typeof(TMessage).Name,
-                message,
+                typeof(TRequest).Name,
+                request,
                 typeof(TResponse).Name,
                 response,
                 arg7: null
@@ -54,10 +56,10 @@ internal sealed class ResponseLoggingBehavior<TMessage, TResponse>(
         }
         else
         {
-            _Log(_logger, userId, typeof(TMessage).Name, typeof(TResponse).Name, arg5: null);
+            _Log(_logger, userId, typeof(TRequest).Name, typeof(TResponse).Name, arg5: null);
         }
 
-        return ValueTask.CompletedTask;
+        return response;
     }
 
     #region Logs

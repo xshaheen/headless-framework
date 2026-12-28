@@ -37,19 +37,6 @@ public static class SetupSettings
             return _AddSettingsStorageCore(services, setup);
         }
 
-        /// <summary>Registers <typeparamref name="T"/> as a setting definition provider and appends it to the active definition provider list.</summary>
-        /// <typeparam name="T">The concrete <see cref="ISettingDefinitionProvider"/> implementation to register.</typeparam>
-        /// <returns>The service collection for further registration.</returns>
-        public IServiceCollection AddSettingDefinitionProvider<T>()
-            where T : class, ISettingDefinitionProvider
-        {
-            services.TryAddSingleton<T>();
-
-            services.Configure<SettingManagementProvidersOptions>(options => options.DefinitionProviders.TryAdd<T>());
-
-            return services;
-        }
-
         /// <summary>Registers <typeparamref name="T"/> as a setting value provider at the top of the fallback chain, so it has the highest priority.</summary>
         /// <remarks>
         /// The built-in chain is always present, whether this runs before or after <c>AddHeadlessSettings</c>.
@@ -149,7 +136,7 @@ public static class SetupSettings
 
             var builder = new SettingsSnapshotBuilder<T>();
             configure(builder);
-            var (names, bind, backstop) = builder.Build();
+            var (settings, bind, backstop) = builder.Build();
 
             services.RequireRegisteredService<ISettingManager>(
                 requiredBy: "Headless settings snapshots",
@@ -158,7 +145,7 @@ public static class SetupSettings
 
             services.TryAddSingleton(TimeProvider.System);
             services.AddSingleton(provider => new SettingsSnapshot<T>(
-                names,
+                settings,
                 bind,
                 backstop,
                 provider.GetRequiredService<ISettingManager>(),
@@ -176,8 +163,9 @@ public static class SetupSettings
 
             // Contributed here rather than by AddHeadlessSettings: an every-instance consumer fails startup on a
             // transport without every-instance support, so only a host that opts into snapshots takes that requirement.
-            // Inert without AddHeadlessMessaging; repeated contributions register the module once.
-            services.ConfigureMessaging(static messaging => messaging.AddModule<MessagingModule>());
+            // Not services.AddModule, which refuses to start a host without AddHeadlessMessaging: such a host still refreshes
+            // its snapshots on the backstop. Repeated contributions register the module once.
+            services.ConfigureMessaging(static messaging => messaging.AddModule<AppModule>());
 
             return services;
         }
@@ -250,11 +238,10 @@ public static class SetupSettings
         // its change announcements with the instance id; a host that never registered an identity gets one.
         services.AddHeadlessHostIdentity();
 
-        // The change announcement's wire name is declared rather than convention-derived, so services sharing a
-        // broker agree on it whatever naming conventions each configures. Optional on the default transport: inert
-        // when messaging is absent, and skipped when the default transport carries no Bus.
+        // Optional on the default transport: inert when messaging is absent, and skipped when the default transport
+        // carries no Bus.
         services.ConfigureMessaging(static messaging =>
-            messaging.OptionalMessage<SettingChangedMessage>(SettingChangedMessage.MessageName, MessageLanes.Bus, "1")
+            messaging.OptionalMessage(SettingTopics.Changed, MessageLanes.Bus, "1")
         );
 
         services.TryAddSingleton<ISettingErrorsDescriptor, DefaultSettingErrorsDescriptor>();

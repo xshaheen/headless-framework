@@ -25,14 +25,16 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
 
         await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.integration"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.integration", Identity = "runtime.integration" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.integration" },
             AbortToken
         );
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.integration"),
             new RuntimeMessage("first"),
-            new PublishOptions { MessageName = "runtime.integration", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -58,6 +60,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         var secondObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var observerHandle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.blocking"),
             (context, _, _) =>
             {
                 if (string.Equals(context.Message.Id, "second", StringComparison.Ordinal))
@@ -69,7 +72,6 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             },
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.blocking",
                 Identity = "runtime.blocking.observer",
                 HandlerId = "runtime.blocking.observer",
             },
@@ -77,14 +79,16 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         );
 
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.blocking"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.blocking", Identity = "runtime.blocking" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.blocking" },
             AbortToken
         );
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.blocking"),
             new RuntimeMessage("first"),
-            new PublishOptions { MessageName = "runtime.blocking", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -95,8 +99,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         await _AdvanceUntilCompletedAsync(disposeTask, timeProvider);
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.blocking"),
             new RuntimeMessage("second"),
-            new PublishOptions { MessageName = "runtime.blocking", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
         // The sibling observer on the same Bus topic proves "second" cleared the outbox and broker fan-out.
@@ -123,12 +128,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         bootstrapper.IsStarted.Should().BeFalse();
 
         await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.mid-bootstrap"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions
-            {
-                MessageName = "runtime.mid-bootstrap",
-                Identity = "runtime.mid-bootstrap",
-            },
+            new RuntimeSubscriptionOptions { Identity = "runtime.mid-bootstrap" },
             AbortToken
         );
 
@@ -136,8 +138,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         await bootstrapTask;
 
         await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.mid-bootstrap"),
             new RuntimeMessage("mid-bootstrap"),
-            new PublishOptions { MessageName = "runtime.mid-bootstrap", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -156,8 +159,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
 
         await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.race.initial"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.race.initial", Identity = "runtime.race" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.race" },
             AbortToken
         );
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -165,8 +169,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         var restartTask = runtimeSubscriber
             .SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.race.replacement"),
                 probe.HandleAsync,
-                new RuntimeSubscriptionOptions { MessageName = "runtime.race.replacement", Identity = "runtime.race" },
+                new RuntimeSubscriptionOptions { Identity = "runtime.race" },
                 AbortToken
             )
             .AsTask();
@@ -192,8 +197,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
 
         await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.race.initial"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.race.initial", Identity = "runtime.race" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.race" },
             AbortToken
         );
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -201,8 +207,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         var restartTask = runtimeSubscriber
             .SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.race.replacement"),
                 probe.HandleAsync,
-                new RuntimeSubscriptionOptions { MessageName = "runtime.race.replacement", Identity = "runtime.race" },
+                new RuntimeSubscriptionOptions { Identity = "runtime.race" },
                 AbortToken
             )
             .AsTask();
@@ -228,8 +235,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
 
         await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.timeout.initial"),
             probe.HandleAsync,
-            new RuntimeSubscriptionOptions { MessageName = "runtime.timeout.initial", Identity = "runtime.timeout" },
+            new RuntimeSubscriptionOptions { Identity = "runtime.timeout" },
             AbortToken
         );
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -237,12 +245,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         var restartTask = runtimeSubscriber
             .SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.timeout.replacement"),
                 probe.HandleAsync,
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = "runtime.timeout.replacement",
-                    Identity = "runtime.timeout",
-                },
+                new RuntimeSubscriptionOptions { Identity = "runtime.timeout" },
                 AbortToken
             )
             .AsTask();
@@ -276,12 +281,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.timeout.initial"),
                 probe.HandleAsync,
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = "runtime.timeout.initial",
-                    Identity = "runtime.timeout",
-                },
+                new RuntimeSubscriptionOptions { Identity = "runtime.timeout" },
                 AbortToken
             );
         await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
@@ -315,16 +317,16 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
         var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
         var probe = provider.GetRequiredService<RecordingRuntimeProbe>();
+        var topic = SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.retry-after-fail");
         var options = new RuntimeSubscriptionOptions
         {
-            MessageName = "runtime.retry-after-fail",
             Identity = "runtime.retry-after-fail",
             HandlerId = "runtime.retry-after-fail.handler",
         };
 
         // when — first subscribe fails when applying topology
         var act = () =>
-            runtimeSubscriber.SubscribeAsync<RuntimeMessage>(probe.HandleAsync, options, AbortToken).AsTask();
+            runtimeSubscriber.SubscribeAsync<RuntimeMessage>(topic, probe.HandleAsync, options, AbortToken).AsTask();
 
         // then — nothing remains registered and the host stays healthy
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("broker refused topology");
@@ -333,6 +335,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         // when — repeating the same subscription succeeds and consumes
         await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            topic,
             probe.HandleAsync,
             options,
             AbortToken
@@ -361,10 +364,10 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var secondCalled = false;
 
         await using var firstHandle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.replace-rollback"),
             firstProbe.HandleAsync,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.replace-rollback",
                 Identity = "runtime.replace-rollback",
                 HandlerId = "runtime.replace.first",
             },
@@ -377,6 +380,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var act = () =>
             runtimeSubscriber
                 .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.replace-rollback"),
                     (_, _, _) =>
                     {
                         secondCalled = true;
@@ -384,7 +388,6 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
                     },
                     new RuntimeSubscriptionOptions
                     {
-                        MessageName = "runtime.replace-rollback",
                         Identity = "runtime.replace-rollback",
                         HandlerId = "runtime.replace.second",
                         DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
@@ -422,10 +425,10 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
 
         await using var holder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.gate-holder"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.gate-holder",
                 Identity = "runtime.gate-holder",
                 HandlerId = "runtime.gate-holder.handler",
             },
@@ -445,10 +448,10 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // when — SubscribeAsync registers synchronously then parks on the restart gate, where the caller cancels
         var subscribeTask = runtimeSubscriber
             .SubscribeAsync<RuntimeMessage>(
+                SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.cancelled-sub"),
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions
                 {
-                    MessageName = "runtime.cancelled-sub",
                     Identity = "runtime.cancelled-sub",
                     HandlerId = "runtime.cancelled-sub.handler",
                 },
@@ -487,20 +490,20 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var storage = provider.GetRequiredService<IDataStorage>();
 
         await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.detach-gate-holder"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.detach-gate-holder",
                 Identity = "runtime.detach-gate-holder",
                 HandlerId = "runtime.detach-gate-holder.handler",
             },
             AbortToken
         );
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.detach-race"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.detach-race",
                 Identity = "runtime.detach-race",
                 HandlerId = "runtime.detach-race.handler",
             },
@@ -550,13 +553,9 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var storage = provider.GetRequiredService<IDataStorage>();
 
         await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.known"),
             (_, _, _) => ValueTask.CompletedTask,
-            new RuntimeSubscriptionOptions
-            {
-                MessageName = "runtime.known",
-                Identity = "runtime.known",
-                HandlerId = "runtime.known.handler",
-            },
+            new RuntimeSubscriptionOptions { Identity = "runtime.known", HandlerId = "runtime.known.handler" },
             AbortToken
         );
 
@@ -596,20 +595,20 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var consumerRegister = provider.GetRequiredService<IConsumerRegister>();
 
         await using var handleB = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.degraded-holder"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.degraded-holder",
                 Identity = "runtime.degraded-holder",
                 HandlerId = "runtime.degraded-holder.handler",
             },
             AbortToken
         );
         var handleA = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.cancel-detach"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.cancel-detach",
                 Identity = "runtime.cancel-detach",
                 HandlerId = "runtime.cancel-detach.handler",
             },
@@ -663,20 +662,20 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // A second competing subscription holds the restart gate during detach so the every-instance group token stays
         // uncancelled while the registration is already removed from the registry.
         await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.ei-gate-holder"),
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.ei-gate-holder",
                 Identity = "runtime.ei-gate-holder",
                 HandlerId = "runtime.ei-gate-holder.handler",
             },
             AbortToken
         );
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.ei-detach-race"),
             probe.HandleAsync,
             new RuntimeSubscriptionOptions
             {
-                MessageName = "runtime.ei-detach-race",
                 Identity = "runtime.ei-detach-race",
                 HandlerId = "runtime.ei-detach-race.handler",
                 EveryInstance = true,

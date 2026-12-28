@@ -33,6 +33,7 @@ public abstract partial class MessagingIntegrationTestsBase
         await using var host = await _StartReplyOrderingHostAsync(gate, requestName, transactional);
         var reply = host.GetRequiredService<IRequestClient>()
             .RequestAsync<ReplyOrderingRequest, ReplyOrderingAnswer>(
+                SignalTopic.FromRuntimeName<ReplyOrderingRequest>(requestName),
                 new ReplyOrderingRequest("sku-1"),
                 new RequestOptions { Timeout = _DeliveryTimeout },
                 AbortToken
@@ -93,8 +94,11 @@ public abstract partial class MessagingIntegrationTestsBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ReplyOrderingRequest>(requestName, MessageLanes.Queue);
-            messaging.Message<ReplyOrderingAnswer>($"{requestName}.answer", MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<ReplyOrderingRequest>(requestName), MessageLanes.Queue);
+            messaging.Message(
+                SignalTopic.FromRuntimeName<ReplyOrderingAnswer>($"{requestName}.answer"),
+                MessageLanes.Queue
+            );
             messaging.AddModule<ReplyOrderingModule>();
         });
         ConfigureServices(services);

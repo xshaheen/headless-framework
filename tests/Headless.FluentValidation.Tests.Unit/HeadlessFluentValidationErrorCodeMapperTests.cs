@@ -51,7 +51,7 @@ public sealed class FluentValidationErrorCodeMapperTests
     {
         var validator = ValidatorAssert.Rule<string>(r => r.IsEnumName(typeof(DayOfWeek)));
 
-        var errors = validator.Validate(new Box<string>("NotADay")).Errors.ToErrorDescriptors();
+        var errors = validator.Validate(new Box<string>("NotADay")).Errors.ToValidationErrors();
 
         errors["value"].Should().ContainSingle().Which.Code.Should().Be("g:enum_out_of_range");
     }

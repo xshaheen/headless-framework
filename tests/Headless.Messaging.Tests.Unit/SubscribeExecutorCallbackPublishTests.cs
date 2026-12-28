@@ -12,7 +12,10 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-public sealed record CallbackOrderShipped(string OrderId);
+public sealed record CallbackOrderShipped(string OrderId)
+{
+    public static readonly SignalTopic<CallbackOrderShipped> Topic = new("callbacks.other");
+}
 
 /// <summary>
 /// Where a consumer's callback response is written. The transactional tier owes the response the handler's own
@@ -74,10 +77,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         {
             var resource = new NonRelationalResource();
             Resource = resource;
-            await using var unitOfWork = await unitOfWorkFactory.BeginAsync(
-                _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-                cancellationToken
-            );
+            await using var unitOfWork = unitOfWorkFactory.Enlist(resource);
 
             await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
             HandlerCompleted = true;
@@ -92,6 +92,12 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             await unitOfWork.CompleteAsync(cancellationToken).ConfigureAwait(false);
             Committed = true;
         }
+
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
 
         public Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,
@@ -372,21 +378,21 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
                 {
                     if (useInlineSingleLane)
                     {
-                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Queue);
+                        messaging.Message(CallbackOrderShipped.Topic, MessageLanes.Queue);
                     }
                     else
                     {
-                        messaging.Message<CallbackOrderShipped>("callbacks.other", MessageLanes.Both);
+                        messaging.Message(CallbackOrderShipped.Topic, MessageLanes.Both);
                         messaging.RestrictTo<CallbackOrderShipped>(MessageLane.Queue);
                     }
                 }
                 else if (useInlineSingleLane)
                 {
-                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Queue);
+                    messaging.Message(QueueOnlyCallbackTarget.Topic, MessageLanes.Queue);
                 }
                 else
                 {
-                    messaging.Message<QueueOnlyCallbackTarget>(_CallbackName, MessageLanes.Both);
+                    messaging.Message(QueueOnlyCallbackTarget.Topic, MessageLanes.Both);
                     messaging.RestrictTo<QueueOnlyCallbackTarget>(MessageLane.Queue);
                 }
             })
@@ -468,7 +474,10 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         published.Headers[Headers.CausationId].Should().Be(incoming.Origin.Id);
     }
 
-    private sealed record QueueOnlyCallbackTarget(string Id);
+    private sealed record QueueOnlyCallbackTarget(string Id)
+    {
+        public static readonly SignalTopic<QueueOnlyCallbackTarget> Topic = new("callbacks.order-shipped");
+    }
 }
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>

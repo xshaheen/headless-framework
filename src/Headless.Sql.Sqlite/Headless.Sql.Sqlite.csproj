@@ -13,4 +13,13 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Idempotency.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Fencing.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Fencing.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Idempotency.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sequences.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sql.Sqlite.Tests.Integration" />
+  </ItemGroup>
 </Project>

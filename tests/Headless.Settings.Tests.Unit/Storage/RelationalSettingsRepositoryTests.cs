@@ -83,7 +83,8 @@ public sealed class RelationalSettingsRepositoryTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
 
         Func<Task>[] calls =
@@ -121,7 +122,8 @@ public sealed class RelationalSettingsRepositoryTests : TestBase
             null,
             false,
             true,
-            false
+            false,
+            SettingScope.User
         );
 
         // when

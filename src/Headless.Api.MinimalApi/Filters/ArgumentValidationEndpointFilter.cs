@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security.Claims;
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -18,7 +19,8 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// The arguments to validate are chosen once, when the endpoint is built, from the handler's parameters and the
-/// registered services, so an endpoint with none gets no filter and pays nothing per request.
+/// registered services, so an endpoint with none gets no filter and pays nothing per request. A mediator request is not
+/// one of them, because sending it validates it.
 /// </remarks>
 internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
 {
@@ -48,7 +50,11 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
         {
             var parameter = parameters[i];
 
-            if (_IsServiceOrSpecialParameter(parameter, isService))
+            // The mediator validates its own requests when they are sent, so here they would be validated twice.
+            if (
+                parameter.ParameterType.IsAssignableTo(typeof(IBaseRequest))
+                || _IsServiceOrSpecialParameter(parameter, isService)
+            )
             {
                 continue;
             }

@@ -66,7 +66,7 @@ public sealed class JobsDurableRetryTests : TestBase
         // given: a job that calls a service returning a result, and lets the retry policy see the failure
         await using var fixture = HandlerFixture.Create(rescheduled: 1);
         var context = fixture.Context(retryDelays: [TimeSpan.FromSeconds(60)], run: () =>
-            Result<string>.Failure(Error.NotFound("Invoice", 7)).GetValueOrThrow()
+            Result<string>.Failure(Error.NotFound("invoice:not_found", "The invoice does not exist.")).GetValueOrThrow()
         );
 
         // when

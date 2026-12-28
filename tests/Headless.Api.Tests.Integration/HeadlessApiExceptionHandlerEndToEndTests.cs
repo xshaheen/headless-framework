@@ -49,7 +49,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(403);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Message);
         root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         root.GetProperty("instance").GetString().Should().Be("/throw");
@@ -78,13 +78,13 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         body.Should().Contain(TenancyErrors.Codes.TenantRequired);
     }
 
-    // A client tells a 401, a 403, and a 409 apart by code alone, so each exception created from a message alone must
+    // A client tells a 401, a 403, and a 409 apart by code alone, so each exception that names no code must
     // answer with its own status's default code. The literals pin the wire values a non-.NET client compares against.
     [Theory]
     [InlineData("unauthenticated", 401, "g:unauthenticated")]
     [InlineData("forbidden", 403, "g:forbidden")]
     [InlineData("conflict", 409, "g:conflict")]
-    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_minimal_api(
+    public async Task should_answer_an_exception_without_a_code_with_its_status_default_code_on_minimal_api(
         string kind,
         int status,
         string code
@@ -108,7 +108,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     [InlineData("unauthenticated", 401, "g:unauthenticated")]
     [InlineData("forbidden", 403, "g:forbidden")]
     [InlineData("conflict", 409, "g:conflict")]
-    public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_mvc(
+    public async Task should_answer_an_exception_without_a_code_with_its_status_default_code_on_mvc(
         string kind,
         int status,
         string code
@@ -129,10 +129,9 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     public async Task should_map_conflict_exception_to_normalized_409()
     {
         // given
-        var errors = new[] { new ErrorDescriptor("conflict_code", "Already exists") };
         await using var app = await _CreateAppAsync(
             handlerSetup: _ => { },
-            endpoint: () => throw Error.Conflict(errors)
+            endpoint: () => throw Error.Conflict("conflict_code", "Already exists")
         );
         using var client = _CreateClient(app);
 
@@ -151,8 +150,8 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("status").GetInt32().Should().Be(409);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
-        // The errors extension is preserved through the pipeline.
-        root.TryGetProperty("errors", out _).Should().BeTrue();
+        // The thrown error keeps its own code through the pipeline.
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be("conflict_code");
     }
 
     [Fact]
@@ -291,10 +290,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(409);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        root.GetProperty("errors")
-            .EnumerateArray()
-            .Should()
-            .Contain(error => error.GetProperty("code").GetString() == TenancyErrors.Codes.CrossTenantWrite);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.CrossTenantWrite);
     }
 
     [Fact]
@@ -358,12 +354,13 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     {
         // given - a sentinel string that must never appear in any response body for any mapped
         // exception type. Note: ConflictException and ValidationException intentionally expose the
-        // caller-provided ErrorDescriptor / FailureMessage payloads via the `errors` extension —
+        // caller-provided Error / FailureMessage payloads via the `errors` extension —
         // covered by other tests; not asserted here as those payloads are part of the contract.
         const string sentinel = "LEAKED-SENTINEL-XYZ";
         Action endpoint = kind switch
         {
-            "NotFoundException" => () => throw Error.NotFound(sentinel, sentinel),
+            "NotFoundException" => () =>
+                throw Error.NotFound("order:not_found", "The order does not exist.").ToException(message: sentinel),
             "DbUpdateConcurrencyException" => () => throw new DbUpdateConcurrencyException(sentinel),
             "TimeoutException" => () => throw new TimeoutException(sentinel),
             "NotImplementedException" => () => throw new NotImplementedException(sentinel),
@@ -396,7 +393,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
             endpoint: () =>
                 throw kind switch
                 {
-                    "not_found" => Error.NotFound("Order", 7),
+                    "not_found" => Error.NotFound("order:not_found", "The order does not exist."),
                     "forbidden" => Error.Forbidden("Only owners can edit"),
                     "conflict" => Error.Conflict("Email already exists"),
                     "rate_limited" => Error.RateLimited(TimeSpan.FromSeconds(30)),
@@ -435,7 +432,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         await using var app = builder.Build();
         app.UseExceptionHandler("/error");
         app.MapGet("/error", () => Results.Content("<h1>Not here</h1>", MediaTypeNames.Text.Html));
-        app.MapGet("/throw", (Action)(() => throw Error.NotFound("Order", 7)));
+        app.MapGet("/throw", (Action)(() => throw Error.NotFound("order:not_found", "The order does not exist.")));
         await app.StartAsync(AbortToken);
         using var client = _CreateClient(app);
         client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
@@ -595,7 +592,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     {
         return kind switch
         {
-            "unauthenticated" => Error.Unauthenticated("Session expired"),
+            "unauthenticated" => Error.Unauthenticated(),
             "forbidden" => Error.Forbidden("Only owners can edit"),
             "conflict" => Error.Conflict("Email already exists"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
@@ -612,12 +609,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(status);
 
-        // A 409 carries a descriptor collection in errors; a 401 and a 403 carry one descriptor in error.
-        var descriptor =
-            status == StatusCodes.Status409Conflict
-                ? root.GetProperty("errors").EnumerateArray().Single()
-                : root.GetProperty("error");
-        descriptor.GetProperty("code").GetString().Should().Be(code);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(code);
         json.Should().NotContain("g:error");
     }
 

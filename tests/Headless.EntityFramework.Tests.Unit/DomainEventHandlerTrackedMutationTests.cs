@@ -44,16 +44,19 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         harness.CurrentUser.UserId.Returns((UserId)"editor-2");
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        var target = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-        var untouched = await db.Targets.SingleAsync(x => x.Id == untouchedId, AbortToken);
-        var untouchedStamp = untouched.ConcurrencyStamp;
+        string untouchedStamp = "";
 
         // when
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            _ = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+            var untouched = await db.Targets.SingleAsync(x => x.Id == untouchedId, ct);
+            untouchedStamp = untouched.ConcurrencyStamp;
+
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then: target received update stamps, a rotated concurrency stamp, one lifecycle pair, processor call, and audit row
         var reloadedTarget = await harness
@@ -109,14 +112,15 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         harness.CurrentUser.UserId.Returns((UserId)"deleter-2");
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        _ = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-
         // when
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            _ = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then
         var reloaded = await harness
@@ -147,15 +151,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         var (triggerId, targetId, untouchedId, _) = await harness.SeedAsync();
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        _ = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-        _ = await db.Targets.SingleAsync(x => x.Id == untouchedId, AbortToken);
-
         // when
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            _ = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+            _ = await db.Targets.SingleAsync(x => x.Id == untouchedId, ct);
+
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then
         (await harness.CreateContext().Targets.IgnoreNotDeletedFilter().AnyAsync(x => x.Id == targetId, AbortToken))
@@ -194,15 +199,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         var (triggerId, targetId, _, _) = await harness.SeedAsync();
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        var target = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-
         // when: target starts Modified, and the trigger's handler removes it
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        target.Name = "modified-before-remove";
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            var target = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+            target.Name = "modified-before-remove";
+        });
 
         // then: row is deleted, EntityDeleted fires once, EntityChanged fires once (not twice), processor saw Deleted, audit recorded Deleted
         (await harness.CreateContext().Targets.IgnoreNotDeletedFilter().AnyAsync(x => x.Id == targetId, AbortToken))
@@ -290,15 +296,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         harness.CurrentUser.UserId.Returns((UserId)"editor-2");
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        var target = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-
         // when: target starts Modified, and the trigger's handler soft-deletes it
-        target.Name = "modified-before-soft-delete";
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            var target = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+
+            target.Name = "modified-before-soft-delete";
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then: soft-delete stamps are written, concurrency stamp rotated once, update events fired once
         var reloaded = await harness
@@ -360,15 +367,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         harness.CurrentUser.UserId.Returns((UserId)"restorer-2");
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        var target = await db.Targets.IgnoreNotDeletedFilter().SingleAsync(x => x.Id == targetId, AbortToken);
-
         // when: soft-deleted target starts Modified, and the trigger's handler restores it
-        target.Name = "modified-before-restore";
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            var target = await db.Targets.IgnoreNotDeletedFilter().SingleAsync(x => x.Id == targetId, ct);
+
+            target.Name = "modified-before-restore";
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then: restore stamps are written, delete history stays, concurrency stamp rotated once, update events fired once
         var reloaded = await harness
@@ -416,15 +424,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         var (trigger1Id, trigger2Id, itemId) = await harness.SeedLinkedItemAsync();
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger1 = await db.Triggers.SingleAsync(x => x.Id == trigger1Id, AbortToken);
-        var item = await db.LinkedItems.SingleAsync(x => x.Id == itemId, AbortToken);
-
         // when: pass 1 sees only an FK change on item; the handler then modifies a domain property on item
-        item.TriggerId = trigger2Id;
-        trigger1.Title = "triggered";
-        trigger1.Emit(itemId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger1 = await db.Triggers.SingleAsync(x => x.Id == trigger1Id, ct);
+            var item = await db.LinkedItems.SingleAsync(x => x.Id == itemId, ct);
+
+            item.TriggerId = trigger2Id;
+            trigger1.Title = "triggered";
+            trigger1.Emit(itemId);
+        });
 
         // then: both EntityUpdated and EntityChanged fire once for item
         var reloaded = await harness
@@ -463,15 +472,16 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         harness.CurrentUser.UserId.Returns((UserId)"editor-2");
         harness.ResetEvidence();
 
-        var db = harness.CreateContext();
-        var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, AbortToken);
-        var target = await db.Targets.SingleAsync(x => x.Id == targetId, AbortToken);
-
         // when: target already has a domain change in pass 1, and the handler modifies it again
-        target.Name = "modified-before-handler";
-        trigger.Title = "triggered";
-        trigger.Emit(targetId);
-        await harness.SaveAsync(db, synchronous, withUnitOfWork);
+        await harness.RunAndSaveAsync(synchronous, withUnitOfWork, async (db, ct) =>
+        {
+            var trigger = await db.Triggers.SingleAsync(x => x.Id == triggerId, ct);
+            var target = await db.Targets.SingleAsync(x => x.Id == targetId, ct);
+
+            target.Name = "modified-before-handler";
+            trigger.Title = "triggered";
+            trigger.Emit(targetId);
+        });
 
         // then: update and changed lifecycle events fire once each, concurrency stamp rotates once
         var reloaded = await harness
@@ -574,7 +584,7 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
         public string? ObservedConcurrencyStamp { get; set; }
     }
 
-    private sealed record HandlerConfig(HandlerAction Action);
+    private sealed record HandlerConfig(HandlerAction Action, bool RestoreToModifiedOnDelete = false);
 
     private sealed class TriggerHandler(MutationDbContext db, HandlerConfig config, HandlerState state)
         : IDomainEventHandler<TriggerFired>
@@ -625,7 +635,7 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
     private sealed class TargetLifecycleHandler<TEvent>(
         MutationDbContext db,
         List<(Type EventType, Guid EntityId)> events,
-        bool restoreToModifiedOnDelete
+        HandlerConfig config
     ) : IDomainEventHandler<TEvent>
         where TEvent : EntityEventData<TargetEntity>
     {
@@ -634,7 +644,7 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
             var entity = context.Payload.Entity;
             events.Add((typeof(TEvent), entity.Id));
 
-            if (restoreToModifiedOnDelete && typeof(TEvent) == typeof(EntityDeletedEventData<TargetEntity>))
+            if (config.RestoreToModifiedOnDelete && typeof(TEvent) == typeof(EntityDeletedEventData<TargetEntity>))
             {
                 db.Entry(entity).State = EntityState.Modified;
                 entity.Name = "flipped-back-to-modified";
@@ -713,7 +723,7 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
             services.AddLogging();
             services.AddSingleton<TimeProvider>(harness.TimeProvider);
             services.AddSingleton(harness.CurrentUser);
-            services.AddSingleton(new HandlerConfig(action));
+            services.AddSingleton(new HandlerConfig(action, restoreToModifiedOnDelete));
             services.AddSingleton(harness._handlerState);
             services.AddSingleton(harness.LifecycleEvents);
             services.AddSingleton(harness.CustomProcessorCalls);
@@ -731,34 +741,27 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
                 )
                 .AddDomainEvents();
 
-            services.AddScoped<IDomainEventHandler<TriggerFired>, TriggerHandler>();
-            services.AddScoped<IDomainEventHandler<EntityUpdatedEventData<TargetEntity>>>(
-                sp => new TargetLifecycleHandler<EntityUpdatedEventData<TargetEntity>>(
-                    sp.GetRequiredService<MutationDbContext>(),
-                    harness.LifecycleEvents,
-                    restoreToModifiedOnDelete
-                )
-            );
-            services.AddScoped<IDomainEventHandler<EntityDeletedEventData<TargetEntity>>>(
-                sp => new TargetLifecycleHandler<EntityDeletedEventData<TargetEntity>>(
-                    sp.GetRequiredService<MutationDbContext>(),
-                    harness.LifecycleEvents,
-                    restoreToModifiedOnDelete
-                )
-            );
-            services.AddScoped<IDomainEventHandler<EntityChangedEventData<TargetEntity>>>(
-                sp => new TargetLifecycleHandler<EntityChangedEventData<TargetEntity>>(
-                    sp.GetRequiredService<MutationDbContext>(),
-                    harness.LifecycleEvents,
-                    restoreToModifiedOnDelete
-                )
-            );
-            services.AddScoped<IDomainEventHandler<EntityUpdatedEventData<LinkedItemEntity>>>(
-                _ => new LinkedItemLifecycleHandler<EntityUpdatedEventData<LinkedItemEntity>>(harness.LifecycleEvents)
-            );
-            services.AddScoped<IDomainEventHandler<EntityChangedEventData<LinkedItemEntity>>>(
-                _ => new LinkedItemLifecycleHandler<EntityChangedEventData<LinkedItemEntity>>(harness.LifecycleEvents)
-            );
+            services.AddDomainEventHandler<TriggerFired, TriggerHandler>();
+            services.AddDomainEventHandler<
+                EntityUpdatedEventData<TargetEntity>,
+                TargetLifecycleHandler<EntityUpdatedEventData<TargetEntity>>
+            >();
+            services.AddDomainEventHandler<
+                EntityDeletedEventData<TargetEntity>,
+                TargetLifecycleHandler<EntityDeletedEventData<TargetEntity>>
+            >();
+            services.AddDomainEventHandler<
+                EntityChangedEventData<TargetEntity>,
+                TargetLifecycleHandler<EntityChangedEventData<TargetEntity>>
+            >();
+            services.AddDomainEventHandler<
+                EntityUpdatedEventData<LinkedItemEntity>,
+                LinkedItemLifecycleHandler<EntityUpdatedEventData<LinkedItemEntity>>
+            >();
+            services.AddDomainEventHandler<
+                EntityChangedEventData<LinkedItemEntity>,
+                LinkedItemLifecycleHandler<EntityChangedEventData<LinkedItemEntity>>
+            >();
 
             harness._provider = services.BuildServiceProvider();
             await harness.CreateContext().Database.EnsureCreatedAsync(AbortToken);
@@ -808,14 +811,50 @@ public sealed class DomainEventHandlerTrackedMutationTests : TestBase
             AuditStore.Saved.Clear();
         }
 
+        public async Task RunAndSaveAsync(
+            bool synchronous,
+            bool withUnitOfWork,
+            Func<MutationDbContext, CancellationToken, Task> mutate
+        )
+        {
+            var db = CreateContext();
+            if (withUnitOfWork)
+            {
+                await UnitOfWorkFactory.RunAsync(
+                    db,
+                    async (_, ct) =>
+                    {
+                        await mutate(db, ct);
+                        if (synchronous)
+                        {
+                            db.SaveChanges();
+                        }
+                        else
+                        {
+                            await db.SaveChangesAsync(ct);
+                        }
+                    },
+                    AbortToken
+                );
+                return;
+            }
+
+            await mutate(db, AbortToken);
+            if (synchronous)
+            {
+                db.SaveChanges();
+            }
+            else
+            {
+                await db.SaveChangesAsync(AbortToken);
+            }
+        }
+
         public async Task SaveAsync(MutationDbContext db, bool synchronous, bool withUnitOfWork)
         {
             if (withUnitOfWork)
             {
-                await using var unit = await UnitOfWorkFactory.BeginAsync(db, AbortToken);
-                _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);
-                await unit.CompleteAsync(AbortToken);
-                return;
+                throw new InvalidOperationException("Use RunAndSaveAsync when running inside a unit of work.");
             }
 
             _ = synchronous ? db.SaveChanges() : await db.SaveChangesAsync(AbortToken);

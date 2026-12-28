@@ -27,7 +27,7 @@ internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore st
     : IUnitOfWorkNotifications
 {
     private const string _ReplayPreventedReason =
-        "A notification dispatch joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Dispatch from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A notification dispatch joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Dispatch from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     internal const string Operation = "notification dispatch";
 

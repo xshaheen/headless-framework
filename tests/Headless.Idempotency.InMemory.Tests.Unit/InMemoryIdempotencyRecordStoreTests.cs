@@ -155,20 +155,22 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var admitted = await _AdmitAsync(operations, _Fingerprint);
 
         // when — the unit already holds the record after the fence, so the completion must not wait on itself
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            await unit.Idempotency.FenceAsync(admitted, AbortToken);
-            await unit
-                .Idempotency.CompleteAsync(
-                    admitted,
-                    Encoding.UTF8.GetBytes("done"),
-                    _Contract,
-                    cancellationToken: AbortToken
-                )
-                .AsTask()
-                .WaitAsync(_Returns, AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                await unit
+                    .Idempotency.CompleteAsync(
+                        admitted,
+                        Encoding.UTF8.GetBytes("done"),
+                        _Contract,
+                        cancellationToken: AbortToken
+                    )
+                    .AsTask()
+                    .WaitAsync(_Returns, AbortToken);
+            },
+            AbortToken
+        );
 
         // then
         var replay = await _AdmitAsync(operations, _Fingerprint).WaitAsync(_Returns, AbortToken);
@@ -215,11 +217,14 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var admitted = await _AdmitAsync(operations, _Fingerprint);
 
         // when
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            (await unit.Idempotency.ReleaseAsync(admitted, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
-            await unit.RollbackAsync();
-        }
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                (await unit.Idempotency.ReleaseAsync(admitted, AbortToken)).Should().Be(IdempotentLeaseStatus.Released);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then — the release never happened, and the record is free for the next call at once
         var renewed = await operations
@@ -248,17 +253,21 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         clock.Advance(_Retention);
 
         // when
-        int whileHeld;
+        var whileHeld = await factory.RunAsync(
+            async (unit, ct) =>
+            {
+                // The admission resets the expired record inside the unit, holding its lock until the unit ends
+                // without committing, so the reset is dropped and the old record stays for the purge.
+                (await unit.Idempotency.AdmitAsync("key-1", _Fingerprint, cancellationToken: ct))
+                    .IsAdmitted.Should()
+                    .BeTrue();
+                var purged = await store.PurgeAsync(TimeSpan.Zero, 100, ct);
+                await unit.RollbackAsync();
 
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            // The admission resets the expired record inside the unit, holding its lock until the unit ends without
-            // completing, so the reset is dropped and the old record stays for the purge.
-            (await unit.Idempotency.AdmitAsync("key-1", _Fingerprint, cancellationToken: AbortToken))
-                .IsAdmitted.Should()
-                .BeTrue();
-            whileHeld = await store.PurgeAsync(TimeSpan.Zero, 100, AbortToken);
-        }
+                return purged;
+            },
+            AbortToken
+        );
 
         var afterwards = await store.PurgeAsync(TimeSpan.Zero, 100, AbortToken);
 
@@ -293,34 +302,36 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var factory = services.GetRequiredService<IUnitOfWorkFactory>();
 
         // 1. Same-unit tag + complete + ReplaceResultsByTagAsync observes staged rows.
-        await using (var sameUnit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            var admitted = await sameUnit.Idempotency.AdmitAsync(
-                "same-unit-key",
-                _Fingerprint,
-                leaseDuration: _Lease,
-                retention: _Retention,
-                cancellationToken: AbortToken
-            );
-            await sameUnit.Idempotency.AddTagAsync(admitted, "subject:same-unit", AbortToken);
-            await sameUnit.Idempotency.CompleteAsync(
-                admitted,
-                Encoding.UTF8.GetBytes("pii"),
-                _Contract,
-                cancellationToken: AbortToken
-            );
-            (
-                await sameUnit.Idempotency.ReplaceResultsByTagAsync(
-                    "subject:same-unit",
-                    Encoding.UTF8.GetBytes("scrubbed"),
+        await factory.RunAsync(
+            async (sameUnit, _) =>
+            {
+                var admitted = await sameUnit.Idempotency.AdmitAsync(
+                    "same-unit-key",
+                    _Fingerprint,
+                    leaseDuration: _Lease,
+                    retention: _Retention,
+                    cancellationToken: AbortToken
+                );
+                await sameUnit.Idempotency.AddTagAsync(admitted, "subject:same-unit", AbortToken);
+                await sameUnit.Idempotency.CompleteAsync(
+                    admitted,
+                    Encoding.UTF8.GetBytes("pii"),
                     _Contract,
                     cancellationToken: AbortToken
+                );
+                (
+                    await sameUnit.Idempotency.ReplaceResultsByTagAsync(
+                        "subject:same-unit",
+                        Encoding.UTF8.GetBytes("scrubbed"),
+                        _Contract,
+                        cancellationToken: AbortToken
+                    )
                 )
-            )
-                .Should()
-                .Be(1);
-            await sameUnit.CompleteAsync(AbortToken);
-        }
+                    .Should()
+                    .Be(1);
+            },
+            AbortToken
+        );
 
         Encoding
             .UTF8.GetString((await operations.GetResultAsync("same-unit-key", AbortToken))!.Payload.Span)
@@ -331,25 +342,32 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
         var concurrent = await _AdmitAsync(operations, _Fingerprint);
         await operations.AddTagAsync(concurrent, "subject:race", AbortToken);
 
-        await using var completingUnit = await factory.BeginAsync(cancellationToken: AbortToken);
-        await completingUnit.Idempotency.CompleteAsync(
-            concurrent,
-            Encoding.UTF8.GetBytes("race-pii"),
-            _Contract,
-            cancellationToken: AbortToken
+        Task<int> scrubTask = null!;
+
+        // The block's commit lets the blocked scrub take the row lock and observe the Settled state.
+        await factory.RunAsync(
+            async (completingUnit, _) =>
+            {
+                await completingUnit.Idempotency.CompleteAsync(
+                    concurrent,
+                    Encoding.UTF8.GetBytes("race-pii"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                );
+
+#pragma warning disable HF2005 // The rival scrub runs outside the unit on purpose, to wait on the record that the unit holds.
+                scrubTask = operations
+                    .ReplaceResultsByTagAsync(
+                        "subject:race",
+                        Encoding.UTF8.GetBytes("race-scrubbed"),
+                        _Contract,
+                        cancellationToken: AbortToken
+                    )
+                    .AsTask();
+#pragma warning restore HF2005
+            },
+            AbortToken
         );
-
-        var scrubTask = operations
-            .ReplaceResultsByTagAsync(
-                "subject:race",
-                Encoding.UTF8.GetBytes("race-scrubbed"),
-                _Contract,
-                cancellationToken: AbortToken
-            )
-            .AsTask();
-
-        // Commit the completing unit so the blocked scrub acquires the row lock and observes the Settled state.
-        await completingUnit.CompleteAsync(AbortToken);
         (await scrubTask.WaitAsync(_Returns, AbortToken)).Should().Be(1);
 
         Encoding

@@ -17,9 +17,7 @@ public static class HeadlessStringsFluentValidationExtensions
     public static IRuleBuilderOptions<T, string> OnlyIntegers<T>(this IRuleBuilder<T, string> builder)
 #nullable restore
     {
-        return builder
-            .Matches(RegexPatterns.IntegerNumber)
-            .WithErrorDescriptor(() => FluentValidatorErrors.OnlyNumbers());
+        return builder.Matches(RegexPatterns.IntegerNumber).WithError(() => FluentValidatorErrors.OnlyNumbers());
     }
 
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -33,9 +31,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> OnlyDecimals()
         {
-            return builder
-                .Matches(RegexPatterns.DecimalNumber)
-                .WithErrorDescriptor(() => FluentValidatorErrors.OnlyDecimals());
+            return builder.Matches(RegexPatterns.DecimalNumber).WithError(() => FluentValidatorErrors.OnlyDecimals());
         }
 
         /// <summary>
@@ -46,7 +42,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Slug()
         {
-            return builder.Matches(RegexPatterns.Slug).WithErrorDescriptor(() => FluentValidatorErrors.InvalidSlug());
+            return builder.Matches(RegexPatterns.Slug).WithError(() => FluentValidatorErrors.InvalidSlug());
         }
 
         /// <summary>
@@ -57,9 +53,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Username()
         {
-            return builder
-                .Matches(RegexPatterns.Username)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUsername());
+            return builder.Matches(RegexPatterns.Username).WithError(() => FluentValidatorErrors.InvalidUsername());
         }
 
         /// <summary>
@@ -69,9 +63,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> ZipCode()
         {
-            return builder
-                .Matches(RegexPatterns.ZipCode)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidZipCode());
+            return builder.Matches(RegexPatterns.ZipCode).WithError(() => FluentValidatorErrors.InvalidZipCode());
         }
 
         /// <summary>
@@ -112,7 +104,7 @@ public static class HeadlessStringsFluentValidationExtensions
 
                     return true;
                 })
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidHexColor());
+                .WithError(() => FluentValidatorErrors.InvalidHexColor());
         }
 
         /// <summary>
@@ -125,7 +117,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || System.Buffers.Text.Base64.IsValid(value.AsSpan()))
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidBase64());
+                .WithError(() => FluentValidatorErrors.InvalidBase64());
         }
 
         /// <summary>
@@ -137,7 +129,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || value.AsSpan().Trim().Length == value.Length)
-                .WithErrorDescriptor(() => FluentValidatorErrors.NotTrimmed());
+                .WithError(() => FluentValidatorErrors.NotTrimmed());
         }
 
         /// <summary>
@@ -151,7 +143,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || CultureHelper.IsValidCultureCode(value))
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidCulture());
+                .WithError(() => FluentValidatorErrors.InvalidCulture());
         }
     }
 }

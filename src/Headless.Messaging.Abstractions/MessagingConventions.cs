@@ -5,12 +5,16 @@ using Headless.Checks;
 namespace Headless.Messaging;
 
 /// <summary>
-/// Configures convention-based message naming for messaging.
+/// Configures how the response type of a request is named when no topic or message contract names it.
 /// </summary>
+/// <remarks>
+/// A published, enqueued, or consumed message takes its name from its topic only. Both ends of a response are in one call,
+/// so it needs no topic.
+/// </remarks>
 public sealed class MessagingConventions
 {
     /// <summary>
-    /// Gets or sets the message-name naming convention to use when generating message names from message types.
+    /// Gets or sets the message-name naming convention to use when generating message names from response types.
     /// Default is <see cref="MessageNamingConvention.TypeName"/>.
     /// </summary>
     public MessageNamingConvention MessageNaming { get; set; } = MessageNamingConvention.TypeName;
@@ -50,9 +54,9 @@ public sealed class MessagingConventions
     }
 
     /// <summary>
-    /// Generates a message name for the specified message type based on the configured conventions.
+    /// Generates a message name for the specified response type based on the configured conventions.
     /// </summary>
-    /// <param name="messageType">The message type to generate a message name for.</param>
+    /// <param name="messageType">The response type to generate a message name for.</param>
     /// <returns>The generated message name.</returns>
     public string GetMessageName(Type messageType)
     {
@@ -168,7 +172,7 @@ public sealed class MessagingConventions
 }
 
 /// <summary>
-/// Defines the naming convention to use when generating message names from message types.
+/// Defines the naming convention to use when generating message names from response types.
 /// </summary>
 public enum MessageNamingConvention
 {

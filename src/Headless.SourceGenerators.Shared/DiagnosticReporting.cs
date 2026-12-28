@@ -19,7 +19,7 @@ internal static class DiagnosticReporting
     )
     {
         context.RegisterSourceOutput(
-            diagnostics.Combine(context.CompilationProvider),
+            diagnostics.Join(context.CompilationProvider),
             static (productionContext, source) =>
             {
                 var (items, compilation) = source;

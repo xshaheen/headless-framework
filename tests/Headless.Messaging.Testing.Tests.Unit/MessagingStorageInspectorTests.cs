@@ -27,6 +27,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
         var storage = provider.GetRequiredService<IDataStorage>();
         var now = clock.GetUtcNow();
         var held = await inspector.SeedOutboxAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("held", 12m),
             new OutboxSeedOptions
             {
@@ -36,8 +37,13 @@ public sealed class MessagingStorageInspectorTests : TestBase
             },
             AbortToken
         );
-        var due = await inspector.SeedOutboxAsync(new OrderCreatedEvent("due", 13m), cancellationToken: AbortToken);
+        var due = await inspector.SeedOutboxAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("due", 13m),
+            cancellationToken: AbortToken
+        );
         var future = await inspector.SeedOutboxAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("future", 14m),
             new OutboxSeedOptions
             {
@@ -53,7 +59,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
         row.Content.Should().Contain("held");
         row.NextRetryAt.Should().BeNull();
         row.Status.Should().Be(StatusName.Scheduled);
-        row.MessageName.Should().Be("orders.created");
+        row.MessageName.Should().Be(OrderCreatedEvent.Topic.Name);
         row.IncarnationId.Should().BeNull();
         var backlog = await storage.GetMonitoringApi().GetBacklogAsync(AbortToken);
         backlog.PublishedPending.Should().Be(3);
@@ -73,7 +79,11 @@ public sealed class MessagingStorageInspectorTests : TestBase
     public async Task should_return_detached_inbox_snapshots_including_the_replay_parent()
     {
         await using var harness = await MessagingTestHarness.CreateAsync(_Configure, AbortToken);
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("replay", 20m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("replay", 20m),
+            cancellationToken: AbortToken
+        );
         var committed = await harness.WaitForInboxCommittedAsync<OrderCreatedEvent>(cancellationToken: AbortToken);
         var parent = (await harness.Storage.GetReceivedAsync(committed.MessageId, AbortToken)).Single();
         parent.StorageId.Should().Be(committed.StorageId);
@@ -135,6 +145,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
 
         var publish = () =>
             harness.Publisher.PublishAsync(
+                OrderCreatedEvent.Topic,
                 new OrderCreatedEvent("first", 1m),
                 new PublishOptions { MessageId = "reject" },
                 AbortToken
@@ -144,6 +155,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
         stored.Should().BeEmpty();
 
         var receipt = await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("second", 2m),
             cancellationToken: AbortToken
         );
@@ -161,14 +173,19 @@ public sealed class MessagingStorageInspectorTests : TestBase
     public async Task should_return_every_row_with_the_same_message_id()
     {
         await using var harness = await MessagingTestHarness.CreateAsync(_Configure, AbortToken);
-        var options = new OutboxSeedOptions
-        {
-            MessageId = "shared",
-            MessageName = "orders.override",
-            Hold = true,
-        };
-        var first = await harness.Storage.SeedOutboxAsync<OrderCreatedEvent>(null, options, AbortToken);
-        var second = await harness.Storage.SeedOutboxAsync(42, options, AbortToken);
+        var options = new OutboxSeedOptions { MessageId = "shared", Hold = true };
+        var first = await harness.Storage.SeedOutboxAsync<OrderCreatedEvent>(
+            SignalTopic.FromRuntimeName<OrderCreatedEvent>("orders.override"),
+            null,
+            options,
+            AbortToken
+        );
+        var second = await harness.Storage.SeedOutboxAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-SHARED", 1m),
+            options,
+            AbortToken
+        );
 
         first.MessageName.Should().Be("orders.override");
         first.StorageId.Should().NotBe(second.StorageId);
@@ -196,7 +213,8 @@ public sealed class MessagingStorageInspectorTests : TestBase
             Lane = MessageLane.Bus,
         };
 
-        var write = () => storage.StoreMessageAsync("orders.created", message, cancellationToken: AbortToken).AsTask();
+        var write = () =>
+            storage.StoreMessageAsync(OrderCreatedEvent.Topic.Name, message, cancellationToken: AbortToken).AsTask();
         await write.Should().ThrowAsync<IOException>().WithMessage("stored");
         var row = (await inspector.GetPublishedAsync("raw", AbortToken)).Single();
         row.Content.Should().Be(message.Content);
@@ -219,6 +237,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
             harness.RunInUnitOfWorkAsync(
                 (_, unit) =>
                     unit.Outbox.PublishAsync(
+                        CommittedTopic.FromRuntimeName<OrderCreatedEvent>(OrderCreatedEvent.Topic.Name),
                         new OrderCreatedEvent("rollback", 2m),
                         new OutboxOptions { MessageId = "rollback" },
                         AbortToken
@@ -240,10 +259,11 @@ public sealed class MessagingStorageInspectorTests : TestBase
             Hold = true,
             NextRetryAt = DateTimeOffset.UnixEpoch,
         };
-        var invalid = () => harness.Storage.SeedOutboxAsync(message, options, AbortToken);
+        var invalid = () => harness.Storage.SeedOutboxAsync(OrderCreatedEvent.Topic, message, options, AbortToken);
         await invalid.Should().ThrowAsync<ArgumentException>();
         var cancelled = new CancellationToken(canceled: true);
-        var seed = () => harness.Storage.SeedOutboxAsync(message, options with { Hold = false }, cancelled);
+        var seed = () =>
+            harness.Storage.SeedOutboxAsync(OrderCreatedEvent.Topic, message, options with { Hold = false }, cancelled);
         var read = () => harness.Storage.GetReceivedAsync("invalid", cancelled);
         await seed.Should().ThrowAsync<OperationCanceledException>();
         await read.Should().ThrowAsync<OperationCanceledException>();
@@ -260,7 +280,7 @@ public sealed class MessagingStorageInspectorTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<OrderCreatedEvent>("orders.created", MessageLanes.Both);
+            messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
             messaging.AddModule<OrderCreatedModule>();
         });
     }

@@ -594,11 +594,11 @@ public sealed class CaptchaFilterTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
-            .Returns(call => _CreatorProblem(StatusCodes.Status400BadRequest, call.ArgAt<ErrorDescriptor?>(1)));
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(call => _CreatorProblem(StatusCodes.Status400BadRequest, call.ArgAt<Error?>(1)));
         creator
-            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
-            .Returns(call => _CreatorProblem(StatusCodes.Status503ServiceUnavailable, call.ArgAt<ErrorDescriptor?>(2)));
+            .ServiceUnavailable(Arg.Any<int?>(), Arg.Any<string?>(), Arg.Any<Error?>())
+            .Returns(call => _CreatorProblem(StatusCodes.Status503ServiceUnavailable, call.ArgAt<Error?>(2)));
 
         _host
             .NamedVerifier.VerifyAsync(Arg.Any<CaptchaVerifyRequest>(), Arg.Any<CancellationToken>())
@@ -823,10 +823,10 @@ public sealed class CaptchaFilterTests : TestBase
         return root;
     }
 
-    private static ProblemDetails _CreatorProblem(int status, ErrorDescriptor? error)
+    private static ProblemDetails _CreatorProblem(int status, Error? error)
     {
         var problem = new ProblemDetails { Status = status, Title = "from-creator" };
-        problem.Extensions["error"] = error;
+        problem.Extensions["error"] = error is null ? null : ProblemDetailsError.From(error);
 
         return problem;
     }

@@ -17,8 +17,8 @@ internal static class CaptchaProblemDetailsWriter
         if (creator is not null)
         {
             return rejection.StatusCode == StatusCodes.Status503ServiceUnavailable
-                ? creator.ServiceUnavailable(detail: error.Description, error: error)
-                : creator.BadRequest(detail: error.Description, error: error);
+                ? creator.ServiceUnavailable(detail: error.Message, error: error)
+                : creator.BadRequest(detail: error.Message, error: error);
         }
 
         var isUnavailable = rejection.StatusCode == StatusCodes.Status503ServiceUnavailable;
@@ -32,11 +32,11 @@ internal static class CaptchaProblemDetailsWriter
             Title = isUnavailable
                 ? HeadlessProblemDetailsConstants.Titles.ServiceUnavailable
                 : HeadlessProblemDetailsConstants.Titles.BadRequest,
-            Detail = error.Description,
+            Detail = error.Message,
             Instance = context.Request.Path.Value,
         };
 
-        problemDetails.Extensions["error"] = error;
+        problemDetails.Extensions["error"] = ProblemDetailsError.From(error);
 
         return problemDetails;
     }

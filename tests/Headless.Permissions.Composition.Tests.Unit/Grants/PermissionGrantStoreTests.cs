@@ -1026,7 +1026,7 @@ public sealed class PermissionGrantStoreTests : TestBase
         _SeedRows(_Record(name, true));
         _definitionManager
             .GetPermissionsAsync(Arg.Any<CancellationToken>())
-            .Returns([new PermissionGroupDefinition("Users").AddChild(name)]);
+            .Returns([new PermissionGroupDefinition("Users").AddChild(Permission.FromRuntimeName(name))]);
         _repository
             .GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
             .Returns(_ => [.. _rows.Values]);
@@ -1087,7 +1087,7 @@ public sealed class PermissionGrantStoreTests : TestBase
         _SeedRows(_Record(name, true));
         _definitionManager
             .GetPermissionsAsync(Arg.Any<CancellationToken>())
-            .Returns([new PermissionGroupDefinition("Users").AddChild(name)]);
+            .Returns([new PermissionGroupDefinition("Users").AddChild(Permission.FromRuntimeName(name))]);
         _repository
             .GetListAsync(_ProviderName, Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
             .Returns(_ => [.. _rows.Values]);
@@ -1151,8 +1151,8 @@ public sealed class PermissionGrantStoreTests : TestBase
         const string remaining = "Users.View";
         const string stale = "Users.Delete";
         var group = new PermissionGroupDefinition("Users");
-        var remainingDef = group.AddChild(remaining);
-        var staleDef = group.AddChild(stale);
+        var remainingDef = group.AddChild(Permission.FromRuntimeName(remaining));
+        var staleDef = group.AddChild(Permission.FromRuntimeName(stale));
         _definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([remainingDef, staleDef]);
         _SeedRows(_Record(remaining, true));
         _repository
@@ -1197,7 +1197,11 @@ public sealed class PermissionGrantStoreTests : TestBase
         var group = new PermissionGroupDefinition("Users");
         _definitionManager
             .GetPermissionsAsync(Arg.Any<CancellationToken>())
-            .Returns([group.AddChild("Users.View"), group.AddChild("Users.Edit"), group.AddChild("Users.Delete")]);
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName("Users.View")),
+                group.AddChild(Permission.FromRuntimeName("Users.Edit")),
+                group.AddChild(Permission.FromRuntimeName("Users.Delete")),
+            ]);
         _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
         _cache.ClearReceivedCalls();
 
@@ -1221,7 +1225,9 @@ public sealed class PermissionGrantStoreTests : TestBase
     {
         // given an empty DB scope whose cache stays unavailable on GetAllAsync
         var group = new PermissionGroupDefinition("Users");
-        _definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([group.AddChild("Users.Delete")]);
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([group.AddChild(Permission.FromRuntimeName("Users.Delete"))]);
         _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
         _cache
             .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
@@ -1313,7 +1319,10 @@ public sealed class PermissionGrantStoreTests : TestBase
         var group = new PermissionGroupDefinition("Users");
         _definitionManager
             .GetPermissionsAsync(Arg.Any<CancellationToken>())
-            .Returns([group.AddChild("Users.View"), group.AddChild("Users.Delete")]);
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName("Users.View")),
+                group.AddChild(Permission.FromRuntimeName("Users.Delete")),
+            ]);
         _repository.GetListAsync(_ProviderName, _ProviderKey, AbortToken).Returns([]);
         _cache
             .TryInsertAllAsync(
@@ -1348,7 +1357,9 @@ public sealed class PermissionGrantStoreTests : TestBase
         const string name = "Users.Delete";
         var key = _CacheKey(name);
         var group = new PermissionGroupDefinition("Users");
-        _definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([group.AddChild(name)]);
+        _definitionManager
+            .GetPermissionsAsync(Arg.Any<CancellationToken>())
+            .Returns([group.AddChild(Permission.FromRuntimeName(name))]);
         _repository.GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>()).Returns([]);
 
         var entries = new Dictionary<string, PermissionGrantCacheItem>(StringComparer.Ordinal)
@@ -1395,7 +1406,10 @@ public sealed class PermissionGrantStoreTests : TestBase
         var group = new PermissionGroupDefinition("Users");
         _definitionManager
             .GetPermissionsAsync(Arg.Any<CancellationToken>())
-            .Returns([group.AddChild(storedName), group.AddChild(staleName)]);
+            .Returns([
+                group.AddChild(Permission.FromRuntimeName(storedName)),
+                group.AddChild(Permission.FromRuntimeName(staleName)),
+            ]);
         _SeedRows(_Record(storedName, true));
         _repository
             .GetListAsync(_ProviderName, _ProviderKey, Arg.Any<CancellationToken>())

@@ -15,7 +15,7 @@ public sealed class PermissionErrorsDescriptorTests : TestBase
     {
         var someUndefined = _sut.SomePermissionsAreNotDefined(["Orders.View"]);
         someUndefined.Code.Should().Be(PermissionErrors.Codes.PermissionSomeNotDefined);
-        someUndefined.Description.Should().Be("Some permissions are not defined.");
+        someUndefined.Message.Should().Be("Some permissions are not defined.");
 
         _sut.SomePermissionsAreDisabled(["Orders.View"])
             .Code.Should()

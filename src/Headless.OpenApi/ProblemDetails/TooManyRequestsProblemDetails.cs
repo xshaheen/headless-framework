@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -18,6 +18,6 @@ public sealed class TooManyRequestsProblemDetails : HeadlessProblemDetails
     /// <summary>The length of the rate-limit window in whole seconds, when the rejecting limiter publishes it.</summary>
     public int? WindowSeconds { get; init; }
 
-    /// <summary>The stable descriptor identifying which limit was exceeded, when one was supplied.</summary>
-    public ErrorDescriptor? Error { get; init; }
+    /// <summary>The stable error identifying which limit was exceeded.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

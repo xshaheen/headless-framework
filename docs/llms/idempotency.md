@@ -126,9 +126,11 @@ return await factory.RunAsync(db, async (unit, ct) =>
 {
     var receipt = await ChargeAsync(unit, ct);
     await unit.Idempotency.SetRecoveryPointAsync(admission, "done", receipt, ReceiptJsonContext.Default.Receipt, "orders.receipt/v1", ct);
-    return receipt;
+    return receipt; // a value: a declined charge is a receipt with that status, so its point commits too
 }, cancellationToken: ct);
 ```
+
+**Never record a point and then return a failed `Result` from the same block.** The failed result rolls the unit back, the recovery point and a completion with it, so the next attempt repeats the step, for example a second charge. Put the declined outcome in the value the block returns, and turn it into an error after `RunAsync` returns. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
 
 ### Tagging and scrubbing settled results
 
@@ -143,12 +145,12 @@ Settled records within their retention window may hold personal data that must b
 
 Enlisted calls (`unit.Idempotency.*`) follow the same rules as `unit.Leases` and `unit.Sequences` (see [unit-of-work.md](unit-of-work.md)):
 
-- The relational providers need a live transaction on their own database. The in-memory provider refuses any unit over a database connection and accepts a resource-less unit (`IUnitOfWorkFactory.BeginAsync()`). The cache provider refuses every caller unit, because a cache cannot commit or roll back with one.
+- The relational providers need a live transaction on their own database. The in-memory provider refuses any unit over a database connection and accepts a resource-less unit (`IUnitOfWorkFactory.RunAsync(operation, ct)`). The cache provider refuses every caller unit, because a cache cannot commit or roll back with one.
 - Admit, complete, set-recovery-point, tag, replace, and release mark an observed-mode unit non-retryable. The fence read does not.
 
 `unit.Idempotency.FenceAsync` takes the record row with an update-intent lock held until the unit ends, then refuses with `StaleAdmissionException` unless the record is still pending at the admission's generation with a live lease by the database clock. A concurrent admission of the key waits on that row and then sees the unit's committed outcome.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2005](unit-of-work.md#hf2005) reports an `IIdempotentOperations` admit, complete, set-recovery-point, tag, replace, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Idempotency`. The cache provider refuses every `unit.Idempotency` call and SQLite refuses enlisted admission, so a host on those providers sets `dotnet_diagnostic.HF2005.severity = none` rather than applying the fix.
+[HF2005](diagnostics.md#hf2005) reports an `IIdempotentOperations` admit, complete, set-recovery-point, tag, replace, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Idempotency`. The cache provider refuses every `unit.Idempotency` call and SQLite refuses enlisted admission, so a host on those providers sets `dotnet_diagnostic.HF2005.severity = none` rather than applying the fix.
 
 ## HTTP composition
 
@@ -329,7 +331,7 @@ builder.Services.AddHeadlessIdempotency(setup => setup.UseInMemory());
 - Records live in a singleton table in this process and disappear when it stops. They deduplicate only the requests this process handles: behind a load balancer each instance keeps its own records, so the same key can run once per instance. Use a relational provider when several instances serve the same keys.
 - The registered `TimeProvider` decides lease expiry and retention, read after the record's lock is held. A lease or retention that ends at the clock's instant has already ended.
 - Every admission, fence, completion, recovery point, and release takes an exclusive per-key lock, so admission decides exactly as on the relational providers. Generations come from one process-wide counter, so they grow per key across releases, takeovers, and purges, but restart from 1 when the process restarts, when every earlier record is gone too.
-- Autonomous calls run in a resource-less owned unit the store begins. Enlisted calls (`unit.Idempotency`) run only on a resource-less unit (`IUnitOfWorkFactory.BeginAsync()`); a unit over a database connection or `DbContext` is refused with `InvalidOperationException`, because in-memory records cannot commit or roll back with that transaction. The unit is the commit boundary: the record's lock is held until the unit ends, its writes reach the table only when the unit completes, and a rollback or a dispose without completing drops them. One unit may fence and then complete the same record without waiting on itself.
+- Autonomous calls run in a resource-less owned unit the store begins. Enlisted calls (`unit.Idempotency`) run only on a resource-less unit (`IUnitOfWorkFactory.RunAsync(operation, ct)`); a unit over a database connection or `DbContext` is refused with `InvalidOperationException`, because in-memory records cannot commit or roll back with that transaction. The unit is the commit boundary: the record's lock is held until the unit ends, its writes reach the table only when the unit completes, and a rollback or a dispose without completing drops them. One unit may fence and then complete the same record without waiting on itself.
 - `FenceAsync` holds the record until the unit ends, so no admission in this process can take the key over under the unit. It guards nothing outside the process and is not coupled to any database transaction.
 - `PeekAsync`, `GetResultAsync`, and `InspectAsync` read the committed record without the lock and never see a unit's uncommitted writes. `RenewAsync` takes the lock and commits at once.
 - There is no deadlock detection. Units that lock several keys must lock them in one consistent order. Pass a cancellation token that bounds the wait.
@@ -636,16 +638,17 @@ app.MapPost("/disbursements", async (HttpContext http, IUnitOfWorkFactory factor
 {
     var idem = http.GetHttpIdempotencyContext()!; // set by the middleware once the request is admitted
 
-    return await factory.RunAsync(
+    await factory.RunAsync(
         db,
         async (unit, innerCt) =>
         {
             await unit.Idempotency.FenceAsync(idem.Admission, innerCt); // throws StaleAdmissionException past takeover
             // ... business writes ...
-            return Results.Ok();
         },
         cancellationToken: ct
     );
+
+    return Results.Ok(); // after the block: the unit does not see an error inside an ASP.NET Core result
 });
 ```
 

@@ -96,6 +96,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
                 BatchMiddleware = consumer.BatchMiddleware,
                 RateLimit = consumer.RateLimit,
                 Sequential = consumer.Sequential,
+                Rehearse = consumer.Rehearse,
                 TransportName = consumer.TransportName,
                 // The registry resolves a policy for every competing consumer; an every-instance one never retries.
                 FailurePolicy = consumer.FailurePolicy ?? FailurePolicyDefinition.None,

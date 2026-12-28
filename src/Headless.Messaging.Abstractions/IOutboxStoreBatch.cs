@@ -23,9 +23,16 @@ namespace Headless.Messaging;
 /// </remarks>
 internal interface IOutboxStoreBatch : IAsyncDisposable
 {
-    /// <summary>Publishes a broadcast (bus lane) message into the batch's unit, as <c>unit.Outbox.PublishAsync</c> does.</summary>
+    /// <summary>
+    /// Publishes a broadcast (bus lane) message into the batch's unit, as <c>unit.Outbox.PublishAsync</c> does. The
+    /// caller knows the message only as an object, so its topic is the one this host knows for its type.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The host knows no topic for the type, or knows a <see cref="SignalTopic{T}"/>.
+    /// </exception>
     /// <returns>A receipt with the resolved message identity and the identifier its row is, or will be, stored under.</returns>
-    Task<PublishReceipt> PublishAsync<T>(T? contentObj, OutboxOptions? options, CancellationToken cancellationToken);
+    Task<PublishReceipt> PublishAsync<T>(T? contentObj, OutboxOptions? options, CancellationToken cancellationToken)
+        where T : class;
 
     /// <summary>Writes the rows held so far, in publish order, and hands them to the unit's post-commit dispatch.</summary>
     Task FlushAsync(CancellationToken cancellationToken);

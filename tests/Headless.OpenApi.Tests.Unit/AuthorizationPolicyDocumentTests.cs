@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Threading.RateLimiting;
 using Headless.Api;
 using Headless.OpenApi;
+using Headless.Permissions;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -104,7 +105,7 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
         ]!["error"]!
             .ToJsonString()
             .Should()
-            .Be("""{"code":"g:tenant_required","description":"This operation requires a tenant, but none was set."}""");
+            .Be("""{"code":"g:tenant_required","message":"This operation requires a tenant, but none was set."}""");
 
         // No fallback policy: an endpoint without authorization metadata stays anonymous.
         _ResponseCodes(document.Operation("/plain", "get")).Should().Equal("200", "404", "409", "422");
@@ -140,6 +141,37 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
 
         _ResponseCodes(operation).Should().Equal("200", "401", "403", "404", "409", "422");
         operation["security"]!.ToJsonString().Should().Be("""[{"Bearer":[]}]""");
+    }
+
+    [Fact]
+    public async Task should_document_a_required_permission_as_able_to_forbid()
+    {
+        var edit = Permission.FromRuntimeName("Orders.Edit");
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/endpoint", () => TypedResults.Ok("ok")).RequirePermission(edit);
+                var group = app.MapGroup("/group").RequirePermission(edit);
+                group.MapGet("/member", () => TypedResults.Ok("ok"));
+                group.MapGet("/public", () => TypedResults.Ok("ok")).AllowAnonymous();
+                app.MapGet("/any-of", () => TypedResults.Ok("ok"))
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(new PermissionsRequirement([edit], requiresAll: false))
+                    );
+            },
+            "v1",
+            AbortToken
+        );
+
+        foreach (var path in (string[])["/endpoint", "/group/member", "/any-of"])
+        {
+            _ResponseCodes(document.Operation(path, "get"))
+                .Should()
+                .Equal(["200", "401", "403", "404", "409", "422"], "{0} requires a permission", path);
+        }
+
+        _ResponseCodes(document.Operation("/group/public", "get")).Should().Equal("200", "404", "409", "422");
     }
 
     [Fact]

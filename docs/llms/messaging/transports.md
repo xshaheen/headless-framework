@@ -87,14 +87,13 @@ services.AddHeadlessMessaging(setup =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<OrderChanged>("orders.changed", MessageLanes.Queue)
+        .Message(OrderTopics.Changed, MessageLanes.Queue)
         .OnQueue(queue => queue.RequireRoutingAffinity())
 );
 
-await queue.EnqueueAsync(order, new QueueOptions
+await unit.Outbox.EnqueueAsync(OrderTopics.Changed, order, new OutboxOptions
 {
     RoutingAffinityKey = order.OrderId.ToString(),
-    DeliveryMode = DeliveryMode.Durable,
 }, cancellationToken);
 ```
 
@@ -171,19 +170,25 @@ services.AddHeadlessMessaging(setup =>
 });
 
 // Publish through the partner broker.
-public sealed record OrderShipped(Guid OrderId);
+public sealed record ParcelLocated(Guid OrderId, string Depot);
+
+public static class PartnerTopics
+{
+    // A position hint outside any transaction. The next one replaces a lost one.
+    public static readonly SignalTopic<ParcelLocated> ParcelLocated = new("partner.parcel-located");
+}
 
 public sealed class PartnerNotifier([FromKeyedServices("partner")] IBus partnerBus)
 {
-    public Task NotifyAsync(OrderShipped message, CancellationToken cancellationToken) =>
-        partnerBus.PublishAsync(message, cancellationToken);
+    public Task NotifyAsync(ParcelLocated message, CancellationToken cancellationToken) =>
+        partnerBus.PublishAsync(PartnerTopics.ParcelLocated, message, cancellationToken);
 }
 ```
 
 - **Name.** `AddTransport(name)` takes letters, digits, `-`, and `_`, at most 64 characters (`MessagingSetupBuilder.TransportNameMaxLength`), unique within the host, compared case-insensitively. `default` (`MessagingSetupBuilder.DefaultTransportName`) is reserved for the default transport. `AddHeadlessMessaging` throws for a duplicate, malformed, or `default` name, for an `AddTransport(name)` without a provider, and for a second provider on one `AddTransport(name)`. Choose the name once and keep it: every durable row stores it.
 - **Providers.** `AddTransport(name)` returns a `MessagingTransportBuilder`. Only `UseInMemory()` and `UseRabbitMq(...)` (the parameterless overload binding `Headless:Messaging:RabbitMq:{name}` in isolation, the `string` host name, and the standard overload trio) register a named transport today. Each named transport has its own named options (validated at start), connection pool, consumer clients, and topology provisioner, so two transports never share a connection or a setting, even two of one provider. A named in-memory transport is a broker of its own: its messages never reach the default in-memory broker.
 - **What is shared.** One storage, one inbox, one retry relay, one failure-policy model, and one dashboard serve every transport. [Additional outboxes](storage.md#additional-outboxes) are independent of transports: any unit of work's outbox can hold rows for any transport.
-- **Publishing.** The unkeyed `IBus` and `IQueue` publish through the default transport. The keyed `IBus` and `IQueue` (`[FromKeyedServices("partner")]`, `GetRequiredKeyedService<IBus>("partner")`) publish through the named one, keyed by the name exactly as `AddTransport` spelled it. Inside a unit of work, `unit.Outbox.PublishAsync(message, new OutboxOptions { TransportName = "partner" }, ct)` (and `EnqueueAsync`) picks the transport. `TransportName = null` or `"default"` is the default transport. A name the host does not register throws `MessagingConfigurationException` before any row is written. Each publish is checked against its own transport's capabilities, so that transport refuses a lane, a schedule, or a [routing affinity](#routing-affinity) key its broker does not support, and accepts a key that only the default transport would refuse.
+- **Publishing.** The unkeyed `IBus` and `IQueue` publish through the default transport. The keyed `IBus` and `IQueue` (`[FromKeyedServices("partner")]`, `GetRequiredKeyedService<IBus>("partner")`) publish through the named one, keyed by the name exactly as `AddTransport` spelled it. Inside a unit of work, `unit.Outbox.PublishAsync(topic, message, new OutboxOptions { TransportName = "partner" }, ct)` (and `EnqueueAsync`) picks the transport. `TransportName = null` or `"default"` is the default transport. A name the host does not register throws `MessagingConfigurationException` before any row is written. Each publish is checked against its own transport's capabilities, so that transport refuses a lane, a schedule, or a [routing affinity](#routing-affinity) key its broker does not support, and accepts a key that only the default transport would refuse.
 - **Durable rows remember their transport.** The published row stores the transport name (`transport` / `Transport`, `NULL` for the default), so the relay, a retry, a delayed claim, and a dead-owner reclaim send the row through the broker it was published through, also after a restart. Every host that shares the storage must register the same named transports. A host that picks up a row naming a transport it does not register fails the row with `MessageTerminalReason.NoTransport`. `MediumMessage.TransportName`, `MessageView.TransportName`, and the dashboard row's `transport` carry the name.
 - **Consuming.** A consumer subscribes on the default transport unless `Tune(identity, c => c.Transport("partner"))` or `Headless:Messaging:Consumers:{identity}:Transport` binds it to a named one; `Transport("default")` binds it back. It then subscribes on that broker only, and a `Sequential()` consumer picks its [one reading host](ordering.md#order-across-feeds-and-hosts) by what that broker offers. Startup fails, naming the identity, for a binding to a name the host does not register and for a responder bound to a named transport. `ConsumerMetadata.TransportName` carries the binding, spelled as in `AddTransport`.
 - **Failure isolation.** Each transport reports into its own broker check (`messaging-broker-{name}`; see [Health checks](operations.md#health-checks)), and its consumer clients are rebuilt alone. When a named broker is down at startup, the host starts, the default transport's consumers run, and the transport check creates the missing subscriptions once the broker answers. Publishes to the named transport are stored and wait for the relay. Its topology is its own resource, `topology-{name}`, with the default `GateReadiness` startup check, so a named broker that is down holds readiness without stopping the host.

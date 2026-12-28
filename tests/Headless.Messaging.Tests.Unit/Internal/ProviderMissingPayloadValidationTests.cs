@@ -20,7 +20,7 @@ public sealed class ProviderMissingPayloadValidationTests : TestBase
         var factory = _CreateFactory(MessageLane.Queue, config);
 
         // when
-        factory.Create<TestMessage>(null, lane: MessageLane.Queue);
+        factory.Create<TestMessage>(TestMessage.Topic, null, lane: MessageLane.Queue);
 
         // then
         config.Calls.Should().ContainSingle().Which.Should().Be(("test.message", MessageLane.Queue));
@@ -33,7 +33,7 @@ public sealed class ProviderMissingPayloadValidationTests : TestBase
         var factory = _CreateFactory(MessageLane.Bus, new RefusingConfig());
 
         // when
-        var act = () => factory.Create<TestMessage>(null);
+        var act = () => factory.Create<TestMessage>(TestMessage.Topic, null);
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("refused test.message on Bus");
@@ -47,7 +47,7 @@ public sealed class ProviderMissingPayloadValidationTests : TestBase
         var factory = _CreateFactory(MessageLane.Bus, config);
 
         // when
-        factory.Create(new TestMessage("k"));
+        factory.Create(TestMessage.Topic, new TestMessage("k"));
 
         // then
         config.Calls.Should().BeEmpty();
@@ -55,12 +55,10 @@ public sealed class ProviderMissingPayloadValidationTests : TestBase
 
     private static MessagePublishRequestFactory _CreateFactory(MessageLane lane, object providerConfig)
     {
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(TestMessage), "test.message");
         var registration = new MessageRegistration(
             typeof(TestMessage),
             lane,
-            null,
+            TestMessage.Topic.Name,
             null,
             new Dictionary<Type, object> { [providerConfig.GetType()] = providerConfig },
             []
@@ -70,13 +68,16 @@ public sealed class ProviderMissingPayloadValidationTests : TestBase
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             Options.Create(new MessagingOptions()),
-            registry,
+            new ConsumerRegistry(),
             new NullCurrentTenant(),
-            new MessageMetadataRegistry([registration], registry)
+            new MessageMetadataRegistry([registration], new ConsumerRegistry())
         );
     }
 
-    private sealed record TestMessage(string Key);
+    private sealed record TestMessage(string Key)
+    {
+        public static readonly CommittedTopic<TestMessage> Topic = new("test.message");
+    }
 
     private sealed class RecordingConfig : IProviderMissingPayloadValidation
     {

@@ -30,6 +30,8 @@ The affected and project-scoped targets are `test-class`, `test-project`, `build
 | A file outside the directory that the project file names as an item | That project; see [Files a test reads](#files-a-test-reads) |
 | A project nested in another project's directory (a probe its host builds or reads at test time), or a package the probe references | The host |
 | A rule in an analyzer project that `Headless.Checks` carries (`src/Headless.Analyzers`) | Every project that reaches `Headless.Checks`, because the root `Directory.Build.targets` runs the rule in each one |
+| The module generator (`src/Headless.Modules.SourceGenerator`), which `Headless.Checks` carries too | `Headless.Checks`, and every project that sets `GenerateHeadlessAppModule` |
+| The app map tool (`src/Headless.AppMap.Generator`), which `Headless.Checks` packs | `Headless.Checks`, and every project that has an `AppMap.txt` |
 | A build-wide file (`global.json`, `Directory.*.props`, `.editorconfig`), or a file a `Directory.Build` file links into every project (`eng/BannedSymbols.*.txt`, `tests/xunit.runner.json`) | Every project below it |
 | `Directory.Packages.props`, when the change only adds, removes, or moves `<PackageVersion>` versions | The projects whose `packages.lock.json` resolves those packages, and any project without a lock file |
 

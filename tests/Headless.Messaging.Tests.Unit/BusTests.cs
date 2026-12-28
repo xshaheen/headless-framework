@@ -13,9 +13,10 @@ namespace Tests;
 
 public sealed class BusTests : TestBase
 {
-    private sealed record TestMessage(string Value);
-
-    private sealed record UnmappedMessage(int Id);
+    private sealed record TestMessage(string Value)
+    {
+        public static readonly SignalTopic<TestMessage> Topic = new("test.messageName");
+    }
 
     [Fact]
     public async Task should_use_auto_for_empty_fluent_publish_without_storage()
@@ -23,13 +24,13 @@ public sealed class BusTests : TestBase
         await using var transport = new TestTransport();
         var bus = _CreateBus(transport, new MessagingOptions());
 
-        await bus.PublishAsync(new TestMessage("test"), static _ => { }, AbortToken);
+        await bus.PublishAsync(TestMessage.Topic, new TestMessage("test"), static _ => { }, AbortToken);
 
         transport.SentMessages.Should().ContainSingle();
     }
 
     [Fact]
-    public async Task should_resolve_topic_from_mapping()
+    public async Task should_send_the_name_the_topic_holds()
     {
         // given
         await using var testTransport = new TestTransport();
@@ -39,6 +40,7 @@ public sealed class BusTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test-value"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -50,78 +52,17 @@ public sealed class BusTests : TestBase
     }
 
     [Fact]
-    public async Task should_resolve_publish_message_name_from_registry_mapping()
-    {
-        // given — registry maps TestMessage to a domain-specific name; publish path must agree
-        await using var testTransport = new TestTransport();
-        var options = new MessagingOptions();
-
-        var publisher = _CreateBus(testTransport, options, mappedMessageName: "orders.placed");
-
-        // when
-        await publisher.PublishAsync(
-            new TestMessage("test-value"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            cancellationToken: AbortToken
-        );
-
-        // then — transport message name must equal the registry-sourced mapping, not a convention-derived fallback
-        testTransport.SentMessages.Should().ContainSingle();
-        testTransport.SentMessages[0].Name.Should().Be("orders.placed");
-    }
-
-    [Fact]
-    public async Task should_resolve_topic_from_conventions_when_no_explicit_mapping()
-    {
-        // given
-        await using var testTransport = new TestTransport();
-        var options = new MessagingOptions { Conventions = { MessageNaming = MessageNamingConvention.KebabCase } };
-
-        var publisher = _CreateBus(testTransport, options, mappedMessageName: null);
-
-        // when
-        await publisher.PublishAsync(
-            new TestMessage("test-value"),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            cancellationToken: AbortToken
-        );
-
-        // then
-        testTransport.SentMessages.Should().ContainSingle();
-        testTransport.SentMessages[0].Name.Should().Be("test-message");
-    }
-
-    [Fact]
-    public async Task should_resolve_topic_from_default_convention_when_no_mapping_exists()
-    {
-        // given
-        await using var testTransport = new TestTransport();
-        var options = new MessagingOptions();
-        var publisher = _CreateBus(testTransport, options, mappedMessageName: null);
-
-        // when
-        await publisher.PublishAsync(
-            new UnmappedMessage(42),
-            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
-            cancellationToken: AbortToken
-        );
-
-        // then
-        testTransport.SentMessages.Should().ContainSingle();
-        testTransport.SentMessages[0].Name.Should().Be(nameof(UnmappedMessage));
-    }
-
-    [Fact]
     public async Task should_allow_null_payload()
     {
         // given
         await using var testTransport = new TestTransport();
         var options = new MessagingOptions();
 
-        var publisher = _CreateBus(testTransport, options, mappedMessageName: "events");
+        var publisher = _CreateBus(testTransport, options);
 
         // when
         await publisher.PublishAsync<TestMessage>(
+            TestMessage.Topic,
             null,
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -139,10 +80,11 @@ public sealed class BusTests : TestBase
         await using var testTransport = new TestTransport();
         var options = new MessagingOptions { MessageNamePrefix = "myapp" };
 
-        var publisher = _CreateBus(testTransport, options, mappedMessageName: "events");
+        var publisher = _CreateBus(testTransport, options);
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -150,7 +92,7 @@ public sealed class BusTests : TestBase
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
-        testTransport.SentMessages[0].Name.Should().Be("myapp.events");
+        testTransport.SentMessages[0].Name.Should().Be("myapp.test.messageName");
     }
 
     [Fact]
@@ -163,8 +105,9 @@ public sealed class BusTests : TestBase
         // when
         var act = () =>
             publisher.PublishAsync(
+                SignalTopic.FromRuntimeName<TestMessage>(new string('a', 195)),
                 new TestMessage("test"),
-                new PublishOptions { DeliveryMode = DeliveryMode.Direct, MessageName = new string('a', 195) },
+                new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
             );
 
@@ -185,6 +128,7 @@ public sealed class BusTests : TestBase
         // when
         var act = () =>
             publisher.PublishAsync(
+                TestMessage.Topic,
                 new TestMessage("test"),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -210,6 +154,7 @@ public sealed class BusTests : TestBase
         // when
         var act = () =>
             publisher.PublishAsync(
+                TestMessage.Topic,
                 new TestMessage("test"),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -230,6 +175,7 @@ public sealed class BusTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -263,7 +209,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -288,7 +234,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -311,7 +257,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -333,7 +279,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -353,7 +299,7 @@ public sealed class BusTests : TestBase
         var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, MessageId = "msg\r\n1" };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -362,21 +308,22 @@ public sealed class BusTests : TestBase
     }
 
     [Fact]
-    public async Task should_allow_explicit_topic_from_publish_options()
+    public async Task should_send_a_name_that_exists_only_at_run_time()
     {
         // given
         await using var testTransport = new TestTransport();
         var options = new MessagingOptions();
 
         var publisher = _CreateBus(testTransport, options);
-        var publishOptions = new PublishOptions
-        {
-            DeliveryMode = DeliveryMode.Direct,
-            MessageName = "explicit.messageName",
-        };
+        var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(
+            SignalTopic.FromRuntimeName<TestMessage>("explicit.messageName"),
+            new TestMessage("test"),
+            publishOptions,
+            AbortToken
+        );
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -388,18 +335,24 @@ public sealed class BusTests : TestBase
     [InlineData("trailing-dot.")]
     [InlineData("double..dot")]
     [InlineData("bad/slash")]
-    public async Task should_reject_invalid_explicit_message_name_from_publish_options(string messageName)
+    public async Task should_reject_an_invalid_run_time_name(string messageName)
     {
         // given
         await using var testTransport = new TestTransport();
         var publisher = _CreateBus(testTransport, new MessagingOptions());
-        var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, MessageName = messageName };
+        var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () =>
+            publisher.PublishAsync(
+                SignalTopic.FromRuntimeName<TestMessage>(messageName),
+                new TestMessage("test"),
+                publishOptions,
+                AbortToken
+            );
 
         // then
-        await act.Should().ThrowAsync<ArgumentException>().WithParameterName(nameof(messageName));
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("name");
         testTransport.SentMessages.Should().BeEmpty();
     }
 
@@ -422,7 +375,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*reserved*");
@@ -447,7 +400,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*printable ASCII*");
@@ -468,7 +421,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*x-custom*control characters*");
@@ -485,7 +438,7 @@ public sealed class BusTests : TestBase
         var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, TenantId = "acme" };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -508,7 +461,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -530,7 +483,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -555,7 +508,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -580,7 +533,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'acme'*'acme-evil'*");
@@ -598,6 +551,7 @@ public sealed class BusTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -623,7 +577,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -641,7 +595,7 @@ public sealed class BusTests : TestBase
         var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, TenantId = "   " };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ArgumentException>().WithParameterName("tenantId");
@@ -659,7 +613,7 @@ public sealed class BusTests : TestBase
         var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, TenantId = "acme\r\ncorp" };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -683,7 +637,7 @@ public sealed class BusTests : TestBase
         };
 
         // when
-        var act = () => publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        var act = () => publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         await act.Should()
@@ -705,7 +659,7 @@ public sealed class BusTests : TestBase
         var publishOptions = new PublishOptions { DeliveryMode = DeliveryMode.Direct, TenantId = maxTenantId };
 
         // when
-        await publisher.PublishAsync(new TestMessage("test"), publishOptions, AbortToken);
+        await publisher.PublishAsync(TestMessage.Topic, new TestMessage("test"), publishOptions, AbortToken);
 
         // then
         testTransport.SentMessages.Should().ContainSingle();
@@ -723,6 +677,7 @@ public sealed class BusTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test-value"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -750,6 +705,7 @@ public sealed class BusTests : TestBase
         // when
         var act = () =>
             publisher.PublishAsync(
+                TestMessage.Topic,
                 new TestMessage("test"),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: cts.Token
@@ -771,6 +727,7 @@ public sealed class BusTests : TestBase
 
         // when
         await publisher.PublishAsync(
+            TestMessage.Topic,
             new TestMessage("test"),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -838,6 +795,7 @@ public sealed class BusTests : TestBase
         // when
         var act = () =>
             publisher.PublishAsync(
+                TestMessage.Topic,
                 new TestMessage("test"),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -850,12 +808,11 @@ public sealed class BusTests : TestBase
     private static IBus _CreateBusWithSerializer(
         IMessageSerializer serializer,
         MessagingOptions options,
-        IBusTransport transport,
-        string? mappedMessageName = "test.messageName"
+        IBusTransport transport
     )
     {
         var optionsAccessor = Options.Create(options);
-        var registry = _CreateRegistry(mappedMessageName);
+        var registry = new ConsumerRegistry();
         var publishRequestFactory = new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
@@ -871,13 +828,12 @@ public sealed class BusTests : TestBase
     private static Bus _CreateBus(
         IBusTransport transport,
         MessagingOptions options,
-        ICurrentTenant? currentTenant = null,
-        string? mappedMessageName = "test.messageName"
+        ICurrentTenant? currentTenant = null
     )
     {
         var optionsAccessor = Options.Create(options);
         var serializer = new JsonUtf8Serializer(optionsAccessor);
-        var registry = _CreateRegistry(mappedMessageName);
+        var registry = new ConsumerRegistry();
 
         var publishRequestFactory = new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
@@ -889,17 +845,6 @@ public sealed class BusTests : TestBase
 
         var pipeline = new PublishMiddlewarePipeline(new ServiceCollection().BuildServiceProvider());
         return new Bus(serializer, transport, publishRequestFactory, pipeline, TimeProvider.System);
-    }
-
-    private static ConsumerRegistry _CreateRegistry(string? mappedMessageName)
-    {
-        var registry = new ConsumerRegistry();
-        if (mappedMessageName is not null)
-        {
-            registry.RegisterMessageName(typeof(TestMessage), mappedMessageName);
-        }
-
-        return registry;
     }
 
     /// <summary>

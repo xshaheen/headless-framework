@@ -13,20 +13,13 @@ internal static class ErrorProblemResponse
     // status rather than a guessed 409.
     public static int? GetStatusCode(Error error)
     {
-        return error is MalformedRequestError
-            ? StatusCodes.Status400BadRequest
-            : ErrorProblemDetails.GetStatusCode(error);
+        return ErrorProblemDetails.GetStatusCode(error);
     }
 
     public static Task ExecuteAsync(HttpContext httpContext, Error error)
     {
         var services = httpContext.RequestServices;
         var creator = services.GetRequiredService<IProblemDetailsCreator>();
-
-        if (error is MalformedRequestError)
-        {
-            return TypedResults.Problem(creator.BadRequest()).ExecuteAsync(httpContext);
-        }
 
         var problemDetails = ErrorProblemDetails.Create(
             error,

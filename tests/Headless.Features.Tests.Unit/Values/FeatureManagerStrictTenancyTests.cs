@@ -26,7 +26,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
             services =>
             {
                 services.ConfigureMessaging(static messaging =>
-                    messaging.Message<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
+                    messaging.Message(FeatureTopics.Changed, MessageLanes.Bus, "1")
                 );
                 services.AddHeadlessMessaging(setup =>
                 {
@@ -58,13 +58,20 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
         );
 
         // when
-        await sut.SetAsync(featureName, "true", "Edition", "pro", cancellationToken: AbortToken);
+        await sut.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
+            "true",
+            "Edition",
+            "pro",
+            cancellationToken: AbortToken
+        );
 
         // then - the announcement goes out tenantless, while an application publish without a tenant is still refused
         var published = await harness.WaitForPublishedAsync<FeatureChangedMessage>(cancellationToken: AbortToken);
         published.Headers.Should().NotContainKey(Headers.TenantId);
         var applicationPublish = () =>
             harness.Publisher.PublishAsync(
+                FeatureTopics.Changed,
                 new FeatureChangedMessage
                 {
                     FeatureNames = [featureName],

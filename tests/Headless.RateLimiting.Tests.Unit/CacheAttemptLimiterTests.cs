@@ -211,16 +211,18 @@ public sealed class CacheAttemptLimiterTests : TestBase
         // given
         var limiter = _CreateLimiter();
         var quota = new AttemptQuota(1, TimeSpan.FromMinutes(1));
-        var error = new ErrorDescriptor("otp_attempts_exceeded", "Too many codes.");
         await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
         var rejected = await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
 
         // when
-        var act = () => rejected.ThrowIfRejected(error);
+        var act = () =>
+            rejected.ThrowIfRejected(wait => new RateLimitedError("otp_attempts_exceeded", "Too many codes.", wait));
 
         // then
         var exception = act.Should().ThrowExactly<RateLimitedException>().Which;
-        exception.Error.Should().Be(Error.RateLimited(TimeSpan.FromSeconds(50), error));
+        exception
+            .Error.Should()
+            .Be(new RateLimitedError("otp_attempts_exceeded", "Too many codes.", TimeSpan.FromSeconds(50)));
     }
 
     [Fact]

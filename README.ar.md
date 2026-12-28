@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-266 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+264 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,7 +53,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 266.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 264.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
 **الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
@@ -297,7 +297,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 266 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 264 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -327,9 +327,9 @@ Building blocks مشتركة عبر الـ framework: domain primitives، وbase
 | [Headless.Hashing.Abstractions](src/Headless.Hashing.Abstractions/README.md) | الـ contracts والـ options بتاعة الـ secret hashing |
 | [Headless.Hashing](src/Headless.Hashing/README.md) | الـ secret hashing (PBKDF2) |
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Secret hashing بـ Argon2id، وهو الـ algorithm الافتراضي لـ `ISecretHasher` |
-| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses وvalidation للـ arguments، والـ build rules اللي بتوصل لكل project بيستخدم Headless |
+| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses وvalidation للـ arguments، والـ application module اللي بيتولّد وقت الـ build، والـ build rules اللي بتوصل لكل project بيستخدم Headless |
 | [Headless.Domain](src/Headless.Domain/README.md) | Entities وevents بتاعة الـ domain، و`IDomainEventDispatcher` بيشغّل الـ handlers بتاعتها جوه نفس الـ process |
-| [Headless.Mediator](src/Headless.Mediator/README.md) | Pipeline behaviors للـ mediator (FluentValidation، وlogging للـ request والـ response) |
+| [Headless.Mediator](src/Headless.Mediator/README.md) | Requests لكل واحد فيها handler واحد، مع validation في كل send، وbehaviors حواليها |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | الـ contracts بتاعة الـ tenant context، ومعاها الـ store SPI والـ models بتاعة الـ tenant catalog الاختياري |
 | [Headless.MultiTenancy](src/Headless.MultiTenancy/README.md) | تركيب الـ tenant posture عبر packages الـ Headless |
 | [Headless.MultiTenancy.Storage.EntityFramework](src/Headless.MultiTenancy.Storage.EntityFramework/README.md) | `ITenantStore` على EF Core للـ tenant catalog الاختياري |
@@ -522,7 +522,6 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Messaging.Bus.Abstractions](src/Headless.Messaging.Bus.Abstractions/README.md) | الـ contracts بتاعة الـ publisher بنمط pub/sub |
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | الـ contracts بتاعة الـ publisher والـ request client بنمط point-to-point |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | الـ runtime engine: outbox، وretries، وdelayed delivery، وorchestration للـ consumers |
-| [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | تسجيل وtyped dispatch وقت الـ compile للـ classes المعلّمة بـ `[BusConsumer]` و `[QueueConsumer]` |
 | [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | بتخزّن الـ message body اللي أكبر من الـ threshold بتاع الـ lane في blob storage وبتبعت reference بس |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | الـ Messaging module في الـ dashboard: الـ messages من كل outbox والـ failures والـ commands |
 | [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | اكتشاف الـ nodes وتسجيلها في Consul |
@@ -560,7 +559,6 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 |---------|-------|
 | [Headless.Jobs.Abstractions](src/Headless.Jobs.Abstractions/README.md) | الـ interfaces بتاعة الـ job scheduling |
 | [Headless.Jobs](src/Headless.Jobs/README.md) | الـ job engine: cron، وdelays، وretries، وmonitoring |
-| [Headless.Jobs.SourceGenerator](src/Headless.Jobs.SourceGenerator/README.md) | توليد كود وقت الـ compile للـ job classes المعلّمة بـ `[Job]` |
 | [Headless.Jobs.Dashboard](src/Headless.Jobs.Dashboard/README.md) | الـ Jobs module بتاع الـ Headless dashboard |
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | تخزين حالة الـ jobs على EF Core؛ بيستخدم `Headless.Caching.ICache` اختيارياً لـ caching الـ cron expressions |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | Atomic claims في PostgreSQL بـ `FOR UPDATE SKIP LOCKED` |
@@ -750,14 +748,13 @@ Idempotent admission دائم ومتقسّم حسب الـ tenant: اقبل ال
 
 ### Unit of Work
 
-Unit of work صريح: تبدأه من singleton factory في السطر اللي تختاره، وتعمل شغل الـ business، وتكمّله. الرسايل اللي بتتنشر عن طريق `unit.Outbox` والـ durable jobs اللي بتتجدول جواه بيتعملهم commit مع الـ transaction، ويتبعتوا بعد الـ commit، ويتلغوا عند الـ rollback.
+Unit of work صريح: تشغّل شغل الـ business كـ block جوه `RunAsync` من singleton factory، وبيتعمله commit لما الـ block يرجع. الرسايل اللي بتتنشر عن طريق `unit.Outbox` والـ durable jobs اللي بتتجدول جواه بيتعملهم commit مع الـ transaction، ويتبعتوا بعد الـ commit، ويتلغوا عند الـ rollback.
 
 | Package | الوصف |
 |---------|-------|
 | [Headless.UnitOfWork.Abstractions](src/Headless.UnitOfWork.Abstractions/README.md) | الـ contracts بتاعة الـ unit of work: `IUnitOfWorkFactory` (singleton)، `IUnitOfWork`، `IUnitOfWorkResource`، `IUnitOfWorkFeature` (من غير dependencies) |
 | [Headless.UnitOfWork](src/Headless.UnitOfWork/README.md) | الـ singleton factory والـ engine وتسجيل `AddUnitOfWork()` |
-| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | Provider للـ EF Core: `BeginAsync(db)` / `Enlist(db, tx)` / `RunAsync(db, ...)` |
-| [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers و code fixes بتنبّه لأي write autonomous بيحصل والـ unit of work موجود، وبتقولك الـ enlisted receiver اللي تستخدمه (`unit.Outbox`، `unit.Jobs`)، وبتنبّه كمان لو الـ unit بدأت على `DbContext` ممكن يكون بيعمل track لـ entities |
+| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | Provider للـ EF Core: `RunAsync(db, ...)` / `Enlist(db, tx)` |
 
 الـ providers بتاعة الـ ADO الخام (`NpgsqlConnection` و `SqlConnection` و `SqliteConnection`) موجودة في الـ `Headless.Sql.*` package المقابلة؛ شوف [SQL](#sql).
 
@@ -857,6 +854,7 @@ Base classes وbuilders وfixtures وتكامل Testcontainers لـ integration 
 |---------|-------|
 | [Headless.Dashboard](src/Headless.Dashboard/README.md) | Dashboard shell للـ feature modules، وauthentication primitives للـ dashboards اللي الـ host بيكتبها |
 | [Headless.DevInbox.Dashboard](src/Headless.DevInbox.Dashboard/README.md) | الـ Dev inbox module في الـ dashboard: الـ emails والـ SMS والـ push notifications اللي الـ host التقطها في الـ Development |
+| [Headless.Docs](src/Headless.Docs/README.md) | guides الـ framework كـ files جوه package، عشان الـ coding agent يقراها offline |
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | Extensions لـ FluentValidation |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Source generator للـ primitive types |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | الـ abstractions بتاعة الـ generator |

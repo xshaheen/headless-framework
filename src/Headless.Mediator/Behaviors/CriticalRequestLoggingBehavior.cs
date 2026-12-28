@@ -3,56 +3,47 @@
 using System.Diagnostics;
 using Headless.Checks;
 using Headless.Context;
-using Mediator;
+using Headless.Mediator.Internal;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Mediator.Behaviors;
 
 /// <summary>
-/// Logs Mediator requests that take longer than the configured critical threshold. Registered as an
-/// open-generic pipeline behavior by <see cref="Headless.Mediator.SetupMediator"/>; not intended for direct consumer use.
+/// Logs a warning for every request that takes a second or longer. Registered by <see cref="SetupMediator"/>.
 /// </summary>
-internal sealed class CriticalRequestLoggingBehavior<TMessage, TResponse>(
-    ICurrentUser currentUser,
-    ILogger<CriticalRequestLoggingBehavior<TMessage, TResponse>> logger,
+/// <remarks>
+/// The warning carries only the request and response type names. The payloads are a separate Debug entry, because they may
+/// carry credentials or other sensitive data that must not reach production logs.
+/// </remarks>
+internal sealed class CriticalRequestLoggingBehavior(
+    ILogger<CriticalRequestLoggingBehavior> logger,
     MediatorPayloadLogging payloadLogging
-) : IPipelineBehavior<TMessage, TResponse>
-    where TMessage : IRequest<TResponse>
+) : IRequestBehavior
 {
     private static readonly TimeSpan _CriticalThreshold = TimeSpan.FromSeconds(1);
 
-    private readonly ICurrentUser _currentUser = Argument.IsNotNull(currentUser);
-    private readonly ILogger<CriticalRequestLoggingBehavior<TMessage, TResponse>> _logger = Argument.IsNotNull(logger);
+    private readonly ILogger<CriticalRequestLoggingBehavior> _logger = Argument.IsNotNull(logger);
     private readonly bool _logPayloads = Argument.IsNotNull(payloadLogging).Enabled;
 
-    /// <summary>
-    /// Executes the next handler in the pipeline and emits a warning-level log entry when the
-    /// elapsed time exceeds the critical threshold (1 second). The warning carries only the
-    /// message/response type names; the full payloads are logged separately at Debug level
-    /// because requests and responses may carry credentials or other sensitive data that must
-    /// not reach production logs.
-    /// </summary>
-    /// <param name="message">The Mediator message being processed.</param>
-    /// <param name="next">The delegate that invokes the next pipeline stage or the final handler.</param>
-    /// <param name="cancellationToken">A token that can be used to cancel the operation.</param>
-    /// <returns>The response produced by the downstream pipeline.</returns>
-    public async ValueTask<TResponse> Handle(
-        TMessage message,
-        MessageHandlerDelegate<TMessage, TResponse> next,
+    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+        TRequest request,
+        RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken
     )
+        where TRequest : IBaseRequest
     {
         var timestamp = Stopwatch.GetTimestamp();
-        var response = await next.Invoke(message, cancellationToken).ConfigureAwait(false);
+        var response = await next.Invoke(request, cancellationToken).ConfigureAwait(false);
         var elapsed = Stopwatch.GetElapsedTime(timestamp);
 
         if (elapsed >= _CriticalThreshold)
         {
             _LogMediatorSlowResponse(
                 _logger,
-                userId: _currentUser.UserId?.ToString(),
+                userId: next.Services.GetService<ICurrentUser>()?.UserId?.ToString(),
                 elapsed: elapsed,
-                messageName: typeof(TMessage).Name,
+                messageName: typeof(TRequest).Name,
                 responseName: typeof(TResponse).Name
             );
 
@@ -60,8 +51,8 @@ internal sealed class CriticalRequestLoggingBehavior<TMessage, TResponse>(
             {
                 _LogMediatorSlowResponsePayload(
                     _logger,
-                    messageName: typeof(TMessage).Name,
-                    message: message,
+                    messageName: typeof(TRequest).Name,
+                    message: request,
                     responseName: typeof(TResponse).Name,
                     response: response
                 );

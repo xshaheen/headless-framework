@@ -10,8 +10,8 @@ namespace Headless.Permissions;
 public interface ICanAddChildPermission
 {
     /// <summary>Creates a permission under this container and returns it so further children can be chained onto it.</summary>
-    /// <param name="name">Unique permission name.</param>
-    /// <param name="displayName">Optional localized display name; defaults to <paramref name="name"/> when omitted.</param>
+    /// <param name="permission">The key, which gives the definition its name.</param>
+    /// <param name="displayName">Optional localized display name; defaults to the permission's name when omitted.</param>
     /// <param name="isEnabled">Whether the permission starts enabled. A disabled permission can never be granted.</param>
-    PermissionDefinition AddChild(string name, string? displayName = null, bool isEnabled = true);
+    PermissionDefinition AddChild(Permission permission, string? displayName = null, bool isEnabled = true);
 }

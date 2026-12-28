@@ -32,7 +32,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     where TContext : DbContext
 {
     private const string _ReplayPreventedReason =
-        "A feature value write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A feature value write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The feature values changed after the version was read.";
 
@@ -202,7 +202,8 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
 
         await dbFactory
             .WriteInTransactionAsync(
-                async (db, ct) => await _WriteAsync(db, inserted, updated, deleted, ct).ConfigureAwait(false),
+                async (db, ct) =>
+                    await _WriteAsync(db, inserted, updated, deleted, beforeWrite: null, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -260,6 +261,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                                             updated,
                                             deleted,
                                             holdScope: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
+                                            beforeWrite: null,
                                             ct
                                         )
                                         .ConfigureAwait(false);
@@ -377,14 +379,14 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                         return Task.FromResult(0);
                     }
 
-                    // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline)
-                    // cannot restore this write on replay; only an owned unit re-runs the caller's block.
-                    if (unitOfWork.Resource is { IsOwned: false })
-                    {
-                        unitOfWork.PreventRetry(_ReplayPreventedReason);
-                    }
-
-                    return _WriteAsync(db, inserted, updated, deleted, ct);
+                    return _WriteAsync(
+                        db,
+                        inserted,
+                        updated,
+                        deleted,
+                        beforeWrite: () => _PreventRetryWhenObserved(unitOfWork),
+                        ct
+                    );
                 },
                 cancellationToken
             )
@@ -421,17 +423,10 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                 _Owner,
                 _Operation,
                 (db, ct) =>
-                {
-                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
-                    // version check.
-                    if (unitOfWork.Resource is { IsOwned: false })
-                    {
-                        unitOfWork.PreventRetry(_ReplayPreventedReason);
-                    }
-
                     // Held even when nothing changes, because the unit's other writes rely on the version until it
-                    // commits.
-                    return _SaveGroupAsync(
+                    // commits. Marked then too: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    _SaveGroupAsync(
                         db,
                         names,
                         providerName,
@@ -441,9 +436,9 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                         updated,
                         deleted,
                         holdScope: true,
+                        beforeWrite: () => _PreventRetryWhenObserved(unitOfWork),
                         ct
-                    );
-                },
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -453,18 +448,37 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         return version;
     }
 
+    // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline) cannot restore this
+    // write on replay; only an owned unit re-runs the caller's block. Marked once the write's keys fit their columns.
+    private static void _PreventRetryWhenObserved(IUnitOfWork unitOfWork)
+    {
+        if (unitOfWork.Resource is { IsOwned: false })
+        {
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
+        }
+    }
+
     /// <summary>Holds the scopes of the records, then writes them.</summary>
     private async Task<int> _WriteAsync(
         TContext db,
         IReadOnlyCollection<FeatureValueRecord> inserted,
         IReadOnlyCollection<FeatureValueRecord> updated,
         IReadOnlyCollection<FeatureValueRecord> deleted,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
         // First, because a write that skips it can change a group a versioned save has already checked.
         var scopes = inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
-        await EfScopeHold.TakeAsync<FeatureValueScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+        await EfScopeHold
+            .TakeAsync<FeatureValueScope>(
+                db,
+                scopes,
+                FeaturesStorageOptionsRules.ScopeLengthOptions,
+                beforeWrite,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         var set = db.Set<FeatureValueRecord>();
 
@@ -500,6 +514,7 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         IReadOnlyCollection<FeatureValueRecord> updated,
         IReadOnlyCollection<FeatureValueRecord> deleted,
         bool holdScope,
+        Action? beforeWrite,
         CancellationToken cancellationToken
     )
     {
@@ -516,6 +531,8 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                     [
                         [providerName, providerKey],
                     ],
+                    FeaturesStorageOptionsRules.ScopeLengthOptions,
+                    beforeWrite,
                     cancellationToken
                 )
                 .ConfigureAwait(false);

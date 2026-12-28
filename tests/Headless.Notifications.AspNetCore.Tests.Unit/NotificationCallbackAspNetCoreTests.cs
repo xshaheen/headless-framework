@@ -2,6 +2,8 @@
 
 using System.Net;
 using System.Text;
+using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -26,6 +28,13 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         builder.WebHost.UseTestServer();
         builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
         builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
         builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var app = builder.Build();

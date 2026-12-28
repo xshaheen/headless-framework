@@ -80,16 +80,16 @@ public sealed class PermissionGrantProviderRegistrationTests : TestBase
         // then
         groups.Should().ContainSingle(g => string.Equals(g.Name, "Sample", StringComparison.Ordinal));
         provider
-            .GetRequiredService<IOptions<PermissionManagementProvidersOptions>>()
-            .Value.DefinitionProviders.Should()
-            .ContainSingle(t => t == typeof(SamplePermissionDefinitionProvider));
+            .GetServices<IPermissionDefinitionProvider>()
+            .Should()
+            .ContainSingle(p => p is SamplePermissionDefinitionProvider);
     }
 
     private sealed class SamplePermissionDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Sample").AddChild("Sample.Read");
+            context.AddGroup("Sample").AddChild(Permission.FromRuntimeName("Sample.Read"));
         }
     }
 

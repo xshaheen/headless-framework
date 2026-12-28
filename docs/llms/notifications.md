@@ -23,10 +23,11 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 | Test harness and assertions | `Headless.Notifications.Testing` | `services.AddNotificationTestHarness()` |
 
 ```csharp
+builder.Services.AddHeadlessJobs(); // the recurring sweep is a job under either delivery
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(); // uses AddPostgreSqlSql(), or pass a connection string / configuration section
-    setup.UseMessagingDelivery(); // or UseJobsDelivery() when the application has no message broker
+    setup.UseMessagingDelivery(); // needs AddHeadlessMessaging; or UseJobsDelivery() when the application has no message broker
     setup.UseRecipientResolver<AppNotificationRecipientResolver>();
     setup.UseRenderer<AppNotificationRenderer>();
     setup.UsePreferenceProvider<AppNotificationPreferenceProvider>();
@@ -40,6 +41,7 @@ Dispatch inside your business transaction with `unit.Notifications` so ledger ro
 ```csharp
 await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
 {
+    var order = Order.Place(command); // inside, because the block can run again
     db.Orders.Add(order);
     await db.SaveChangesAsync(ct);
 
@@ -138,12 +140,13 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | | `UseMessagingDelivery()` | `UseJobsDelivery()` |
 | --- | --- | --- |
 | Choose it when | the application already runs Headless Messaging | the application has no message broker |
-| Needs | `AddHeadlessMessaging` | `AddHeadlessJobs` |
+| Needs | `AddHeadlessMessaging`, before or after; without it the host fails to start | `AddHeadlessJobs` |
 | `unit.Notifications` writes | an outbox message in the unit's transaction | a job in the unit's transaction |
+| `INotificationDispatcher` writes | a stored message, whatever `DefaultDeliveryMode` the host sets | a stored job |
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
-| In-memory unit (`BeginAsync()` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
+| In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
-The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Without it the host does not start. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
 
 ### Send-time steps
 
@@ -232,6 +235,7 @@ dotnet add package Headless.Notifications
 ```
 
 ```csharp
+builder.Services.AddHeadlessJobs(); // the recurring sweep is a job under either delivery
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UseInMemory(); // Development and Test only; a deployed host registers a database provider
@@ -404,12 +408,14 @@ dotnet add package Headless.Notifications.Dashboard
 
 ```csharp
 using Headless.Dashboard;
+using Headless.Jobs;
 using Headless.Notifications;
 
+builder.Services.AddHeadlessJobs(); // runs the deliveries and the recurring sweep
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
-    setup.UseMessagingDelivery();
+    setup.UseJobsDelivery();
 });
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => host.ViewPolicy = "ops.view")

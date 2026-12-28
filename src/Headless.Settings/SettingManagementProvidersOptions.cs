@@ -4,15 +4,9 @@ using Headless.Collections;
 
 namespace Headless.Settings;
 
-/// <summary>Options that register the definition providers, value providers, and deleted settings for the settings management system.</summary>
+/// <summary>Options that register the value providers and the deleted settings for the settings management system.</summary>
 public sealed class SettingManagementProvidersOptions
 {
-    /// <summary>
-    /// Gets the ordered list of <see cref="ISettingDefinitionProvider"/> types that supply static setting definitions.
-    /// Providers are invoked in list order; a later provider may overwrite a definition with the same name.
-    /// </summary>
-    public TypeList<ISettingDefinitionProvider> DefinitionProviders { get; } = [];
-
     /// <summary>
     /// Gets the ordered list of <see cref="ISettingValueReadProvider"/> types used to resolve setting values,
     /// lowest priority first — the last entry wins. <see cref="ISettingValueProviderManager"/> reverses this

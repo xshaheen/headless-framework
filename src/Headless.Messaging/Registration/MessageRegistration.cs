@@ -7,7 +7,7 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// One message route the consumer registry folds when it is built: either an active lane of a
-/// <c>Message&lt;T&gt;(name, lanes, version)</c> contract, which declares the route's settings, or one generated consumer,
+/// <c>Message(topic, lanes, version)</c> contract, which declares the route's settings, or one generated consumer,
 /// which joins the route of its message. Neither is registered in the container; the frozen registry holds the
 /// contract routes as <see cref="ConsumerRegistry.DeclaredRoutes"/>.
 /// </summary>

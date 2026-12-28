@@ -50,7 +50,7 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
-    /// <c>IFeatureManager.SetAsync</c> routes every write through this member. The default implementation calls
+    /// <c>IFeatureManager.SetAndCommitAsync</c> routes every write through this member. The default implementation calls
     /// <see cref="SetAsync"/> and <see cref="ClearAsync"/> once per entry, so a failure part-way leaves the earlier
     /// entries written; override it when the backing source can apply the whole batch atomically, as
     /// <see cref="StoreFeatureValueProvider"/> does.

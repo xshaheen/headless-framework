@@ -7,12 +7,13 @@
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <!--
-    Every package that owns a public *ErrorCodes class or HttpHeaderNames, each referenced directly so a change to any
-    of them selects this project in the affected run.
+    Every package that owns a public *ErrorCodes class, an error catalog, or HttpHeaderNames, each referenced directly
+    so a change to any of them selects this project in the affected run.
   -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.Identity\Headless.Api.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Authentication.Abstractions\Headless.Authentication.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Captcha.AspNetCore\Headless.Captcha.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.Abstractions\Headless.DistributedLocks.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Extensions\Headless.Extensions.csproj" />
@@ -20,15 +21,18 @@
     <ProjectReference Include="..\..\src\Headless.FluentValidation\Headless.FluentValidation.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
     <ProjectReference Include="..\..\src\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
     <ProjectReference Include="..\..\src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Tabular.Imports.Abstractions\Headless.Tabular.Imports.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
   <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
-    <RepositoryScans>src/**/*.cs</RepositoryScans>
+    <RepositoryScans>src/**/*.cs;src/**/*.en.res.json</RepositoryScans>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />

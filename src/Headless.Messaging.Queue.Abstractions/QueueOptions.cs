@@ -3,7 +3,7 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Configures a point-to-point (queue) enqueue operation with delivery behavior, explicit message name,
+/// Configures a point-to-point (queue) enqueue operation with delivery behavior,
 /// correlation, custom headers, and an optional delivery delay.
 /// </summary>
 /// <remarks>

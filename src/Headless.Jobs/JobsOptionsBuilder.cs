@@ -12,7 +12,7 @@ namespace Headless.Jobs;
 /// <summary>
 /// Fluent builder for configuring the Jobs subsystem, returned by the operational-store registration
 /// extension (e.g., <c>UseEntityFramework</c>) and passed to optional add-ons such as <c>AddDashboard</c>.
-/// Generated job modules are added with <see cref="AddModule{TModule}"/>.
+/// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>, not here.
 /// </summary>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
@@ -29,16 +29,15 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     private TimeSpan? _defaultTimeout;
 
     /// <summary>
-    /// Adds one assembly's generated job functions and middleware, for example
-    /// <c>AddModule&lt;Billing.JobsModule&gt;()</c>. Add every assembly the host runs jobs or middleware from, including
-    /// the host's own assembly. Adding a module more than once is harmless.
+    /// Adds one hand-written <see cref="IJobsModule"/>. A project with <c>[Job]</c> classes needs no call here: its
+    /// generated <c>AppModule</c> adds them. Adding a module more than once is harmless.
     /// </summary>
     /// <remarks>
     /// Modules register into this host's catalog when its job registry is built, so a module can also arrive through
     /// <c>services.ConfigureJobs(...)</c> before or after this call. Each host builds its own catalog, so hosts in one
     /// process may add different modules.
     /// </remarks>
-    /// <typeparam name="TModule">The generated <see cref="IJobsModule"/> of the assembly.</typeparam>
+    /// <typeparam name="TModule">The module to add.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     public JobsOptionsBuilder<TTimeJob, TCronJob> AddModule<TModule>()
         where TModule : IJobsModule
@@ -159,7 +158,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
     {
-        _jobDefaults = JobSchedulingPolicies.Snapshot(options);
+        _jobDefaults = JobOptionsRules.Snapshot(options);
         return this;
     }
 
@@ -192,7 +191,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
     {
-        _jobOptionsByRequest[typeof(TRequest)] = JobSchedulingPolicies.Snapshot(options);
+        _jobOptionsByRequest[typeof(TRequest)] = JobOptionsRules.Snapshot(options);
         return this;
     }
 

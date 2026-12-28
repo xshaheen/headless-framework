@@ -178,7 +178,7 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
 
     private static string _Source(string statement) => $$"""
         using Headless.Api;
-        using Mediator;
+        using Headless.Mediator;
         using Microsoft.AspNetCore.Builder;
         using Microsoft.AspNetCore.Http;
         using Microsoft.AspNetCore.Http.HttpResults;

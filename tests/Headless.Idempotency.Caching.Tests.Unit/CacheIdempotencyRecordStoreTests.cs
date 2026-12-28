@@ -33,40 +33,60 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         var key = _Key();
         var admitted = await _AdmitAsync(operations, key);
 
-        await using var unit = await factory.BeginAsync(cancellationToken: AbortToken);
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                Func<Task>[] enlisted =
+                [
+                    async () => await unit.Idempotency.AdmitAsync(_Key(), _Fingerprint, cancellationToken: AbortToken),
+                    async () => await unit.Idempotency.FenceAsync(admitted, AbortToken),
+                    async () =>
+                        await unit.Idempotency.SetRecoveryPointAsync(
+                            admitted,
+                            "step",
+                            _Bytes("x"),
+                            _Contract,
+                            AbortToken
+                        ),
+                    async () =>
+                        await unit.Idempotency.CompleteAsync(
+                            admitted,
+                            _Bytes("r"),
+                            _Contract,
+                            cancellationToken: AbortToken
+                        ),
+                    async () => await unit.Idempotency.ReleaseAsync(admitted, AbortToken),
+                    async () => await unit.Idempotency.AddTagsAsync(admitted, ["subject:1"], AbortToken),
+                    async () =>
+                        await unit.Idempotency.ReplaceResultAsync(
+                            key,
+                            _Bytes("r"),
+                            _Contract,
+                            cancellationToken: AbortToken
+                        ),
+                    async () =>
+                        await unit.Idempotency.ReplaceResultsByTagAsync(
+                            "subject:1",
+                            _Bytes("r"),
+                            _Contract,
+                            cancellationToken: AbortToken
+                        ),
+                ];
 
-        Func<Task>[] enlisted =
-        [
-            async () => await unit.Idempotency.AdmitAsync(_Key(), _Fingerprint, cancellationToken: AbortToken),
-            async () => await unit.Idempotency.FenceAsync(admitted, AbortToken),
-            async () =>
-                await unit.Idempotency.SetRecoveryPointAsync(admitted, "step", _Bytes("x"), _Contract, AbortToken),
-            async () =>
-                await unit.Idempotency.CompleteAsync(admitted, _Bytes("r"), _Contract, cancellationToken: AbortToken),
-            async () => await unit.Idempotency.ReleaseAsync(admitted, AbortToken),
-            async () => await unit.Idempotency.AddTagsAsync(admitted, ["subject:1"], AbortToken),
-            async () =>
-                await unit.Idempotency.ReplaceResultAsync(key, _Bytes("r"), _Contract, cancellationToken: AbortToken),
-            async () =>
-                await unit.Idempotency.ReplaceResultsByTagAsync(
-                    "subject:1",
-                    _Bytes("r"),
-                    _Contract,
-                    cancellationToken: AbortToken
-                ),
-        ];
+                foreach (var call in enlisted)
+                {
+                    (await call.Should().ThrowAsync<InvalidOperationException>())
+                        .Which.Message.Should()
+                        .Contain("cannot commit or roll back with a unit of work");
+                }
 
-        foreach (var call in enlisted)
-        {
-            (await call.Should().ThrowAsync<InvalidOperationException>())
-                .Which.Message.Should()
-                .Contain("cannot commit or roll back with a unit of work");
-        }
-
-        unit.IsRetryPrevented.Should().BeFalse("a refused call never marks the unit");
-        (await operations.RenewAsync(admitted, _Lease, AbortToken))
-            .IsRenewed.Should()
-            .BeTrue("the refused calls left the attempt's record as it was");
+                unit.IsRetryPrevented.Should().BeFalse("a refused call never marks the unit");
+                (await operations.RenewAsync(admitted, _Lease, AbortToken))
+                    .IsRenewed.Should()
+                    .BeTrue("the refused calls left the attempt's record as it was");
+            },
+            AbortToken
+        );
     }
 
     [Fact]

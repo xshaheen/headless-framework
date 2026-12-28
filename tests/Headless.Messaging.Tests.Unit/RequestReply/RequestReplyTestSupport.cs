@@ -14,7 +14,10 @@ namespace Tests.RequestReply;
 
 public sealed record PriceQuoteRequest(string Sku);
 
-public sealed record PriceQuote(decimal Price);
+public sealed record PriceQuote(decimal Price)
+{
+    public static readonly SignalTopic<PriceQuote> Topic = new("tests.quote");
+}
 
 /// <summary>
 /// A polymorphic response contract: the responder declares the abstract base, and each outcome is a subtype the
@@ -30,13 +33,6 @@ public sealed record PriceNotFound(string Sku) : PriceLookup;
 
 /// <summary>A subtype the base's <c>[JsonDerivedType]</c> list leaves out, so no reader of the base could name it.</summary>
 public sealed record PriceUnlisted(string Reason) : PriceLookup;
-
-/// <summary>The contract a request/reply test host declares for <see cref="PriceLookup"/>.</summary>
-internal static class PriceLookupContract
-{
-    public const string Name = "tests.price-lookup";
-    public const string Version = "1";
-}
 
 /// <summary>
 /// The contract every request/reply test host declares for <see cref="PriceQuote"/>, so a reply's contract headers are

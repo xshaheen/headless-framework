@@ -17,7 +17,7 @@ internal sealed class UnitOfWorkLeasesFeature(
 ) : IUnitOfWorkLeases
 {
     private const string _ReplayPreventedReason =
-        "A lease write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A lease write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     /// <summary>What an enlisted lease call is called in refusal messages; relational stores reuse it.</summary>
     internal const string Operation = "fenced lease";

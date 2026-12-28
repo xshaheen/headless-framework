@@ -990,6 +990,18 @@ internal static partial class LoggerExtensions
     internal static partial void InboxPostCommitDrainFaulted(this ILogger logger, Exception exception, Guid messageId);
 
     [LoggerMessage(
+        EventId = 4166,
+        EventName = "InboxFlushFaultedAfterRollbackOnly",
+        Level = LogLevel.Warning,
+        Message = "Saving the handler's changes for message {MessageId} faulted after a command it ran returned an error. The attempt ends with that error, and nothing was committed."
+    )]
+    internal static partial void InboxFlushFaultedAfterRollbackOnly(
+        this ILogger logger,
+        Exception exception,
+        Guid messageId
+    );
+
+    [LoggerMessage(
         EventId = 99,
         EventName = "ReceiveMessageSkipped",
         Level = LogLevel.Information,
@@ -1490,4 +1502,24 @@ internal static partial class LoggerExtensions
         Message = "Message header '{HeaderName}' carries an invalid culture tag '{CultureTag}'; leaving host default culture unchanged."
     )]
     internal static partial void CultureHeaderRejected(this ILogger logger, string headerName, string cultureTag);
+
+    [LoggerMessage(
+        EventId = 4167,
+        EventName = "ConsumerFailedAfterRehearsal",
+        Level = LogLevel.Error,
+        Message = "Consumer '{Consumer}' succeeded in its rehearsal and failed when it ran again. In Development and Test a consumer on the transactional inbox runs twice for each attempt, and the first run is rolled back. Production runs it once and would meet this failure on its first retry. Look for state the consumer changes outside its transaction, such as a static or singleton field, a file, or another service. To run this consumer once, tune it with consumer.Rehearse(false). To turn the rehearsal off for the host, set UnitOfWorkRehearsalOptions.Enabled to false."
+    )]
+    internal static partial void ConsumerFailedAfterRehearsal(
+        this ILogger logger,
+        Exception? exception,
+        string consumer
+    );
+
+    [LoggerMessage(
+        EventId = 4168,
+        EventName = "ConsumeBatchNotRehearsed",
+        Level = LogLevel.Warning,
+        Message = "A batch for consumer '{Consumer}' ran once, without a rehearsal, because a message body could not be read a second time."
+    )]
+    internal static partial void ConsumeBatchNotRehearsed(this ILogger logger, Exception exception, string consumer);
 }

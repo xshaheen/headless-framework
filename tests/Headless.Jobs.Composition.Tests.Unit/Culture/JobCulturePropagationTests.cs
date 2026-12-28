@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
+using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
 using Headless.Reliability;
@@ -307,8 +308,8 @@ public sealed class JobCulturePropagationTests : TestBase
     [Fact]
     public void scheduling_policy_rejects_culture_and_ui_culture_as_startup_defaults()
     {
-        var withCulture = () => JobSchedulingPolicies.Snapshot(new JobOptions { Culture = "fr-FR" });
-        var withUICulture = () => JobSchedulingPolicies.Snapshot(new JobOptions { UICulture = "ar-EG" });
+        var withCulture = () => JobOptionsRules.Snapshot(new JobOptions { Culture = "fr-FR" });
+        var withUICulture = () => JobOptionsRules.Snapshot(new JobOptions { UICulture = "ar-EG" });
 
         withCulture.Should().Throw<ArgumentException>();
         withUICulture.Should().Throw<ArgumentException>();

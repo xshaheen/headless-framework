@@ -15,6 +15,9 @@ public abstract class DistributedLockTestsBase : TestBase
     protected static readonly TimeProvider TimeProvider = TimeProvider.System;
     protected static readonly DistributedLockOptions Options = new() { KeyPrefix = "test:" };
 
+    private static readonly LockKey<Guid> _Orders = new("typed:orders");
+    private static readonly LockKey _Seed = new("typed-seed");
+
     protected abstract IDistributedLock GetLockProvider();
 
     /// <summary>
@@ -119,6 +122,30 @@ public abstract class DistributedLockTestsBase : TestBase
 
         (await lockProvider.IsLockedAsync(first, AbortToken)).Should().BeFalse();
         (await lockProvider.IsLockedAsync(second, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public virtual async Task should_hold_the_same_lock_by_its_typed_key_and_its_string()
+    {
+        var lockProvider = GetLockProvider();
+        var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero };
+        var id = Guid.NewGuid();
+        var resource = $"typed:orders:{id}";
+
+        await using (var handle = await lockProvider.AcquireAsync(_Orders, id, cancellationToken: AbortToken))
+        {
+            handle.Resource.Should().Be(resource);
+            (await lockProvider.IsLockedAsync(_Orders, id, AbortToken)).Should().BeTrue();
+            (await lockProvider.TryAcquireAsync(resource, options, AbortToken)).Should().BeNull();
+            (await lockProvider.TryAcquireAsync(_Orders, id, options, AbortToken)).Should().BeNull();
+            (await lockProvider.IsLockedAsync(_Orders, Guid.NewGuid(), AbortToken)).Should().BeFalse();
+        }
+
+        (await lockProvider.IsLockedAsync(resource, AbortToken)).Should().BeFalse();
+
+        await using var held = await lockProvider.TryAcquireAsync(_Seed, options, AbortToken);
+        held.Should().NotBeNull();
+        (await lockProvider.TryAcquireAsync(_Seed.Name, options, AbortToken)).Should().BeNull();
     }
 
     [Fact]

@@ -8,6 +8,7 @@ using Headless.Messaging.Testing.Internal;
 using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -175,6 +176,36 @@ public sealed class RecordingInfrastructureTests : TestBase
         recorded.MessageName.Should().Be(name);
         recorded.CorrelationId.Should().Be(correlationId);
         recorded.MessageType.Should().Be<SimplePayload>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task recording_consume_middleware_pipeline_records_a_rehearsal_only_when_it_faults(bool faults)
+    {
+        // given: the unit of the pass that is rolled back before the consumer runs again
+        await using var unit = (UnitOfWorkHandle)new UnitOfWorkFactory().Enlist(Substitute.For<IUnitOfWorkResource>());
+        unit.IsRehearsal = true;
+        var (store, inner, pipeline) = _CreatePipeline(faults ? new InvalidOperationException("boom") : null);
+        var context = _MakeConsumerContext(_MakeMediumMessage(), typeof(SimplePayload), unit);
+
+        // when
+        var act = () => pipeline.ExecuteAsync(context, new SimplePayload { Value = "ok" }, AbortToken);
+
+        // then: a wait for Consumed must not end before the pass that commits
+        if (faults)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>();
+        }
+        else
+        {
+            await act();
+        }
+
+        inner.CallCount.Should().Be(1);
+        store.Consumed.Should().BeEmpty();
+        store.Faulted.Should().HaveCount(faults ? 1 : 0);
+        await unit.RollbackAsync();
     }
 
     [Theory]
@@ -434,7 +465,7 @@ public sealed class RecordingInfrastructureTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<QueueOrderContract>("shared.orders", MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<QueueOrderContract>("shared.orders"), MessageLanes.Queue);
         });
 
         using var sp = services.BuildServiceProvider();
@@ -598,7 +629,11 @@ public sealed class RecordingInfrastructureTests : TestBase
     private static ConsumerContext _MakeConsumerContext(MediumMessage medium) =>
         _MakeConsumerContext(medium, typeof(SimplePayload));
 
-    private static ConsumerContext _MakeConsumerContext(MediumMessage medium, Type? messageType) =>
+    private static ConsumerContext _MakeConsumerContext(
+        MediumMessage medium,
+        Type? messageType,
+        IUnitOfWork? unitOfWork = null
+    ) =>
         new(
             new ConsumerExecutorDescriptor
             {
@@ -608,7 +643,8 @@ public sealed class RecordingInfrastructureTests : TestBase
                 SubscriptionName = "test-group",
                 MessageType = messageType,
             },
-            medium
+            medium,
+            unitOfWork: unitOfWork
         );
 
     // ─── fakes & fixtures ────────────────────────────────────────────────────

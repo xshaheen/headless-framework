@@ -516,6 +516,51 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
     }
 
     [Fact]
+    public async Task should_roll_back_the_attempt_and_replay_it_when_the_factory_cannot_enlist()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            _ConfigureRetries(options, strategyRetries: true)
+        );
+        await using var session = host.CreateSession();
+        var enlistCalls = 0;
+        var factory = Substitute.For<IUnitOfWorkFactory>();
+        factory
+            .Enlist(Arg.Any<IUnitOfWorkResource>())
+            .Returns(call =>
+                ++enlistCalls == 1
+                    ? throw new TransientMarkerException()
+                    : session.Factory.Enlist(call.Arg<IUnitOfWorkResource>())
+            );
+
+        await factory.RunAsync(
+            session.Db,
+            async (_, ct) =>
+            {
+                session.Db.Probes.Add(new ProbeRow { Name = "saved-after-the-second-enlist" });
+                await session.Db.SaveChangesAsync(ct);
+            },
+            AbortToken
+        );
+
+        enlistCalls.Should().Be(2, "a transaction left open by the first attempt would refuse the second");
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+        (await host.CountProbeRowsAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_missing_factory_before_it_begins_a_transaction()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+        IUnitOfWorkFactory factory = null!;
+
+        var act = () => factory.RunAsync(session.Db, (_, _) => Task.CompletedTask, AbortToken);
+
+        await act.Should().ThrowExactlyAsync<ArgumentNullException>().WithParameterName("factory");
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_warn_that_a_second_context_stopped_the_replay_when_it_still_tracks_an_entity()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>

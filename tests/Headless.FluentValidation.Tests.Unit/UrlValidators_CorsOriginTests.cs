@@ -79,13 +79,13 @@ public sealed class UrlValidatorsCorsOriginTests
     {
         var formatError = _Validator
             .TestValidate(new Box<string?>("not-an-origin"))
-            .Errors.ToErrorDescriptors()["value"]
+            .Errors.ToValidationErrors()["value"]
             .Single();
         formatError.Params.Should().BeNull();
 
         var schemeError = _Validator
             .TestValidate(new Box<string?>("ftp://example.com"))
-            .Errors.ToErrorDescriptors()["value"]
+            .Errors.ToValidationErrors()["value"]
             .Single();
         schemeError.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
         schemeError.Params.Should().ContainKey("scheme").WhoseValue.Should().Be("ftp");

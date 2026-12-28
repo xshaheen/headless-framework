@@ -4,6 +4,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Features.Internal;
 
@@ -84,6 +85,21 @@ internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider 
             nameof(FeatureGroupDefinitionRecord.Name),
             nameof(HeadlessFeaturesModelBuilderExtensions.ConfigureHeadlessFeatures)
         );
+
+        // The seeder saves the definitions of the host. Without definitions, or with the seeder off, the host may only
+        // read, and then no save raises an event.
+        if (
+            services.GetRequiredService<IOptions<FeatureManagementOptions>>().Value.SaveStaticFeaturesToDatabase
+            && (
+                await services
+                    .GetRequiredService<IStaticFeatureDefinitionStore>()
+                    .GetGroupsAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count != 0
+        )
+        {
+            DomainEventDispatcherCheck.EnsureRegistered(context, services, "Headless.Features");
+        }
     }
 
     /// <summary>

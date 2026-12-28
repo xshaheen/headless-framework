@@ -25,9 +25,15 @@ setup.UseAws(options =>
 
 services.ConfigureMessaging(messaging =>
     messaging
-        .Message<PlaceOrder>("orders-place.fifo", MessageLanes.Queue)
+        .Message(OrderTopics.Place, MessageLanes.Queue)
         .OnQueue(queue => queue.UseAws(aws => aws.MessageGroupId(order => order.CustomerId.ToString())))
 );
+
+public static class OrderTopics
+{
+    // The .fifo suffix makes the queue a FIFO queue.
+    public static readonly CommittedTopic<PlaceOrder> Place = new("orders-place.fifo");
+}
 
 [QueueConsumer("orders.place-order")]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>

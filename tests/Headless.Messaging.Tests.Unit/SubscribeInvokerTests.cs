@@ -148,9 +148,7 @@ public sealed class SubscribeInvokerTests : TestBase
         var (mediumMessage, claimCheck) = await _CreateClaimedMediumMessageAsync("claim-unrelated-oce");
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
         services.AddSingleton<IMessageClaimCheck>(claimCheck);
         services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
@@ -178,9 +176,7 @@ public sealed class SubscribeInvokerTests : TestBase
         using var cts = new CancellationTokenSource();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
         services.AddSingleton<IMessageClaimCheck>(claimCheck);
         services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
@@ -406,9 +402,7 @@ public sealed class SubscribeInvokerTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<TConsumer>();
@@ -552,7 +546,10 @@ public sealed class SubscribeInvokerTests : TestBase
 }
 
 // Test message and consumers
-public sealed record InvokerTestMessage(string Id);
+public sealed record InvokerTestMessage(string Id)
+{
+    public static readonly SignalTopic<InvokerTestMessage> Topic = new("test.messageName");
+}
 
 public sealed record InvokerResponse(string Status);
 

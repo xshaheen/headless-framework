@@ -8,16 +8,8 @@
     <InternalsVisibleTo Include="Headless.Api.MinimalApi.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Mediator.Abstractions" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <None
-      Include="..\Headless.Api.MinimalApi.SourceGenerator\bin\$(Configuration)\netstandard2.0\Headless.Api.MinimalApi.SourceGenerator.dll"
-      Pack="true"
-      PackagePath="analyzers/dotnet/cs"
-    />
+    <ProjectReference Include="..\Headless.Mediator\Headless.Mediator.csproj" />
+    <ProjectReference Include="..\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
   </ItemGroup>
 </Project>

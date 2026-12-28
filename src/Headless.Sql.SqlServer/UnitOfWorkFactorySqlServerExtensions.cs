@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork.Internal;
 using Microsoft.Data.SqlClient;
 using Polly.Retry;
@@ -11,10 +12,9 @@ using Polly.Retry;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// SqlClient entry points for the unit of work: <c>BeginAsync(connection)</c> (owned mode — the unit
-/// begins the transaction eagerly and owns commit), <c>Enlist(connection, transaction)</c> (observed mode — the
-/// caller commits, then calls <c>CompleteAsync</c>), <c>RunAsync(connection, …)</c> (begin → operation → complete
-/// in one call, never replayed), and <c>RunAsync(connectionFactory, …)</c> (the same on a connection of its own per
+/// SqlClient entry points for the unit of work: <c>Enlist(connection, transaction)</c> (observed mode — the caller
+/// commits, then calls <c>CompleteAsync</c>), <c>RunAsync(connection, …)</c> (begin → operation → complete in one
+/// call, never replayed), and <c>RunAsync(connectionFactory, …)</c> (the same on a connection of its own per
 /// attempt, replayable).
 /// </summary>
 /// <remarks>
@@ -30,16 +30,23 @@ namespace Headless.UnitOfWork;
 /// <c>RunAsync(connection, …)</c> takes a connection the caller owns, so it never replays.
 /// </para>
 /// <para>
-/// Begin and enlist bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
+/// Enlist and run bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
 /// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it by default: the block runs
 /// inside the owner's unit and neither commits nor rolls back, so a service that wraps its own work in
-/// <c>RunAsync</c> composes under a caller that already opened the transaction. A second <c>BeginAsync</c> or
-/// <c>Enlist</c> on a bound connection is refused instead, because two units cannot own one transaction.
+/// <c>RunAsync</c> composes under a caller that already opened the transaction. An <c>Enlist</c> on a bound
+/// connection is refused instead, because two units cannot own one transaction.
 /// </para>
 /// <para>
 /// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
 /// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
+/// </para>
+/// <para>
+/// A block that returns a failed <see cref="Result" /> or <see cref="Result{T}" /> rolls back as one that throws does,
+/// and its result is returned without a replay. A block that joined a live unit cannot roll back, so its failure marks
+/// the unit rollback-only (<see cref="IUnitOfWork.RollbackOnlyError" />): the owner then rolls back too, and throws
+/// <see cref="UnitOfWorkRollbackOnlyException" /> when it returned a success. A failure inside a tuple, a record, or an
+/// ASP.NET Core result is not seen.
 /// </para>
 /// </remarks>
 public static class UnitOfWorkFactorySqlServerExtensions
@@ -49,17 +56,12 @@ public static class UnitOfWorkFactorySqlServerExtensions
     extension(IUnitOfWorkFactory factory)
     {
         /// <summary>
-        /// Begins an owned unit of work on <paramref name="connection" />: the transaction starts on this line and
-        /// <c>CompleteAsync</c> commits it, then drains.
+        /// Opens an owned unit on <paramref name="connection" /> at <see cref="IsolationLevel.ReadCommitted" /> that
+        /// the caller ends by hand, opening the connection when it is closed. Framework stores and tests that hold a
+        /// unit across calls use it; applications run a block through <c>RunAsync</c>.
         /// </summary>
-        /// <param name="connection">The connection whose transaction the unit owns; opened when closed.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the open and begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The connection already carries an active unit of work: join it with <c>RunAsync</c> or pass it along.
-        /// </exception>
-        /// <remarks>Begins every unit at <see cref="IsolationLevel.ReadCommitted" />.</remarks>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <exception cref="InvalidOperationException">The connection already carries an active unit of work.</exception>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             SqlConnection connection,
             CancellationToken cancellationToken = default
         )
@@ -67,18 +69,8 @@ public static class UnitOfWorkFactorySqlServerExtensions
             return factory.BeginAsync(connection, IsolationLevel.ReadCommitted, cancellationToken);
         }
 
-        /// <summary>
-        /// Begins an owned unit of work on <paramref name="connection" />: the transaction starts on this line and
-        /// <c>CompleteAsync</c> commits it, then drains.
-        /// </summary>
-        /// <param name="connection">The connection whose transaction the unit owns; opened when closed.</param>
-        /// <param name="isolation">Transaction isolation level.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the open and begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The connection already carries an active unit of work: join it with <c>RunAsync</c> or pass it along.
-        /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <summary>Opens a hand-ended owned unit on <paramref name="connection" /> at <paramref name="isolation" />.</summary>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             SqlConnection connection,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default
@@ -208,7 +200,14 @@ public static class UnitOfWorkFactorySqlServerExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
+            return _Driver.RunAsync<VoidBlock, bool>(
+                factory,
+                connection,
+                new VoidBlock(operation),
+                scopeOption,
+                isolation,
+                cancellationToken
+            );
         }
 
         /// <summary>
@@ -219,7 +218,7 @@ public static class UnitOfWorkFactorySqlServerExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
         /// <remarks>Begins every unit at <see cref="IsolationLevel.ReadCommitted" />.</remarks>
         public Task<TResult> RunAsync<TResult>(
@@ -244,7 +243,7 @@ public static class UnitOfWorkFactorySqlServerExtensions
         /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
         /// transaction runs at a weaker isolation level than <paramref name="isolation" />.
@@ -306,7 +305,14 @@ public static class UnitOfWorkFactorySqlServerExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
+            return _Driver.RunAsync<ResultBlock<TResult>, TResult>(
+                factory,
+                connection,
+                new ResultBlock<TResult>(operation),
+                scopeOption,
+                isolation,
+                cancellationToken
+            );
         }
 
         /// <summary>

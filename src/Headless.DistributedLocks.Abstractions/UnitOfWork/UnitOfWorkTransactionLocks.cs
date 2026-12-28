@@ -55,7 +55,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Acquires an exclusive transaction-scoped lock on <paramref name="resource" /> inside the bound unit's
     /// transaction, waiting up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> waits up to 30 seconds;
     /// <see cref="Timeout.InfiniteTimeSpan" /> waits without bound; <see cref="TimeSpan.Zero" /> is one attempt.
@@ -92,7 +92,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Attempts to acquire an exclusive transaction-scoped lock on <paramref name="resource" /> inside the bound
     /// unit's transaction, waiting up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> and <see cref="TimeSpan.Zero" /> are
     /// one attempt; <see cref="Timeout.InfiniteTimeSpan" /> waits without bound.
@@ -129,7 +129,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// transaction, waiting up to <paramref name="acquireTimeout" />. Concurrent shared holders coexist; exclusive
     /// acquirers wait until every shared holder ends.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> waits up to 30 seconds;
     /// <see cref="Timeout.InfiniteTimeSpan" /> waits without bound; <see cref="TimeSpan.Zero" /> is one attempt.
@@ -167,7 +167,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// unit's transaction, waiting up to <paramref name="acquireTimeout" />. Concurrent shared holders coexist;
     /// exclusive holders block this acquire.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> and <see cref="TimeSpan.Zero" /> are
     /// one attempt; <see cref="Timeout.InfiniteTimeSpan" /> waits without bound.
@@ -483,7 +483,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Synchronous form of <see cref="AcquireAsync" /> for callers that cannot await, such as an EF Core
     /// <c>SavingChanges</c> interceptor. Blocks the calling thread for up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> waits up to 30 seconds;
     /// <see cref="Timeout.InfiniteTimeSpan" /> waits without bound; <see cref="TimeSpan.Zero" /> is one attempt.
@@ -515,7 +515,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Synchronous form of <see cref="TryAcquireAsync" /> for callers that cannot await, such as an EF Core
     /// <c>SavingChanges</c> interceptor. Blocks the calling thread for up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> and <see cref="TimeSpan.Zero" /> are
     /// one attempt; <see cref="Timeout.InfiniteTimeSpan" /> waits without bound.
@@ -546,7 +546,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Synchronous form of <see cref="AcquireSharedAsync" /> for callers that cannot await, such as an EF Core
     /// <c>SavingChanges</c> interceptor. Blocks the calling thread for up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> waits up to 30 seconds;
     /// <see cref="Timeout.InfiniteTimeSpan" /> waits without bound; <see cref="TimeSpan.Zero" /> is one attempt.
@@ -578,7 +578,7 @@ public sealed class UnitOfWorkTransactionLocks
     /// Synchronous form of <see cref="TryAcquireSharedAsync" /> for callers that cannot await, such as an EF Core
     /// <c>SavingChanges</c> interceptor. Blocks the calling thread for up to <paramref name="acquireTimeout" />.
     /// </summary>
-    /// <param name="resource">The logical resource name, such as one built by <see cref="LockKey" />.</param>
+    /// <param name="resource">The logical resource name, such as one from <see cref="LockKey{TKey}.GetResource" />.</param>
     /// <param name="acquireTimeout">
     /// How long the engine waits for a contended lock. <see langword="null" /> and <see cref="TimeSpan.Zero" /> are
     /// one attempt; <see cref="Timeout.InfiniteTimeSpan" /> waits without bound.

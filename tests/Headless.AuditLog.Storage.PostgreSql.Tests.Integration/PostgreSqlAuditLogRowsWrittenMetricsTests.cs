@@ -77,13 +77,17 @@ public sealed class PostgreSqlAuditLogRowsWrittenMetricsTests(PostgreSqlAuditLog
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        await using (var unit = await factory.BeginAsync(db, AbortToken))
-        {
-            await auditLog.LogAsync(new AuditLogWriteRequest { Action = "metrics.first" }, AbortToken);
-            db.Notes.Add(new MetricsAuditedNote { Id = Guid.NewGuid(), Title = "rolled back" });
-            await db.SaveChangesAsync(AbortToken);
-            await unit.RollbackAsync();
-        }
+        await factory.RunAsync(
+            db,
+            async (unit, _) =>
+            {
+                await auditLog.LogAsync(new AuditLogWriteRequest { Action = "metrics.first" }, AbortToken);
+                db.Notes.Add(new MetricsAuditedNote { Id = Guid.NewGuid(), Title = "rolled back" });
+                await db.SaveChangesAsync(AbortToken);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then
         _RowsCounted(capture).Should().Be(0);

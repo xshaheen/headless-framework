@@ -1,20 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
-using Headless.Jobs.SourceGenerator;
-using Headless.Messaging.SourceGenerator;
+using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Tests;
 
 /// <summary>
-/// Compiles one guide example on its own, against the guide's prelude, with the Messaging and Jobs source generators
+/// Compiles one guide example on its own, against the guide's prelude, with the module source generator
 /// running, and returns the diagnostics that make it wrong.
 /// </summary>
 /// <remarks>
@@ -127,11 +128,9 @@ public static partial class ExampleCompiler
 
         CSharpGeneratorDriver
             .Create(
-                [
-                    new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
-                    new JobsIncrementalSourceGenerator().AsSourceGenerator(),
-                ],
-                parseOptions: _ParseOptions
+                [new AppModuleGenerator().AsSourceGenerator()],
+                parseOptions: _ParseOptions,
+                optionsProvider: new BuildOptionsProvider()
             )
             .RunGeneratorsAndUpdateCompilation(
                 compilation,
@@ -270,29 +269,21 @@ public static partial class ExampleCompiler
             .AppendLine("#line default");
     }
 
-    private static List<(string Namespace, string FullName, string Kind)> _ModuleReferences(string code)
+    private static List<(string Namespace, string FullName)> _ModuleReferences(string code)
     {
-        return
-        [
-            .. _ModuleReference
-                .Matches(code)
-                .Select(match => (match.Groups["ns"].Value, match.Value, match.Groups["kind"].Value))
-                .Distinct(),
-        ];
+        return [.. _ModuleReference.Matches(code).Select(match => (match.Groups["ns"].Value, match.Value)).Distinct()];
     }
 
-    private static string _Stub((string Namespace, string FullName, string Kind) module)
+    private static string _Stub((string Namespace, string FullName) module)
     {
-        var (contract, catalog) = string.Equals(module.Kind, "MessagingModule", StringComparison.Ordinal)
-            ? ("global::Headless.Messaging.IMessagingModule", "global::Headless.Messaging.MessagingCatalogBuilder")
-            : ("global::Headless.Jobs.IJobsModule", "global::Headless.Jobs.JobsCatalogBuilder");
-
+        // The other project may hold consumers, which adds the contract that ConfigureMessaging takes.
         return $$"""
             namespace {{module.Namespace}}
             {
-                public sealed class {{module.Kind}} : {{contract}}
+                public sealed class AppModule : global::Headless.Hosting.IModule, global::Headless.Messaging.IMessagingModule
                 {
-                    static void {{contract}}.Register({{catalog}} catalog) { }
+                    static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
+                    static void global::Headless.Messaging.IMessagingModule.Register(global::Headless.Messaging.MessagingCatalogBuilder catalog) { }
                 }
             }
             """;
@@ -308,9 +299,31 @@ public static partial class ExampleCompiler
     private static partial Regex _UsingDeclaration { get; }
 
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule)\b",
+        @"\b(?<ns>[A-Za-z_][\w.]*)\.AppModule\b",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]
     private static partial Regex _ModuleReference { get; }
+
+    // What the build of an application hands the generators: the package turns the module of the project on.
+    private sealed class BuildOptionsProvider : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new BuildOptions();
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class BuildOptions : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+        {
+            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
+                ? "true"
+                : null;
+
+            return value is not null;
+        }
+    }
 }

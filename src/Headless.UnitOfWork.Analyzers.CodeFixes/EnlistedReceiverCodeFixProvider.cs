@@ -14,22 +14,25 @@ namespace Headless.UnitOfWork.Analyzers.CodeFixes;
 
 /// <summary>
 /// Rewrites a flagged call onto the enlisted receiver of the unit of work in scope, for example
-/// <c>bus.PublishAsync(message, ct)</c> to <c>unit.Outbox.PublishAsync(message, ct)</c>.
+/// <c>scheduler.EnqueueAsync(request, cancellationToken: ct)</c> to the same call on <c>unit.Jobs</c>, or
+/// <c>settings.SetAndCommitAsync(…)</c> to <c>unit.Settings.SetAsync(…)</c>.
 /// </summary>
 /// <remarks>
-/// The analyzer decides whether a call is one-to-one and records the unit and receiver in the diagnostic's properties;
-/// this assembly only rewrites. It carries the rule IDs and property names as literals because it does not reference
-/// the analyzer assembly: the analyzer packs this assembly, so a reference back would be a cycle.
+/// The analyzer decides whether a call is one-to-one and records the unit, receiver, and renamed member in the
+/// diagnostic's properties; this assembly only rewrites. It carries the rule IDs and property names as literals, because an
+/// editor loads it on its own and it references no assembly but Roslyn's.
 /// </remarks>
 [ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(EnlistedReceiverCodeFixProvider)), Shared]
 public sealed class EnlistedReceiverCodeFixProvider : CodeFixProvider
 {
     private const string _UnitProperty = "Unit";
     private const string _ReceiverProperty = "Receiver";
+    private const string _MemberProperty = "Member";
     private const string _UnitOfWorkNamespace = "Headless.UnitOfWork";
     private const string _EquivalenceKey = "Headless.UnitOfWork.Analyzers.EnlistedReceiver";
 
-    public override ImmutableArray<string> FixableDiagnosticIds { get; } = ["HF2001", "HF2002", "HF2004", "HF2005"];
+    public override ImmutableArray<string> FixableDiagnosticIds { get; } =
+    ["HF2001", "HF2002", "HF2004", "HF2005", "HF2010"];
 
     public override FixAllProvider GetFixAllProvider() =>
         FixAllProvider.Create(
@@ -92,6 +95,14 @@ public sealed class EnlistedReceiverCodeFixProvider : CodeFixProvider
 
             var enlisted = SyntaxFactory.ParseExpression(unit + "." + receiver);
             replacements[memberAccess.Expression] = enlisted.WithTriviaFrom(memberAccess.Expression);
+
+            if (diagnostic.Properties.TryGetValue(_MemberProperty, out var member) && !string.IsNullOrEmpty(member))
+            {
+                var identifier = memberAccess.Name.Identifier;
+                replacements[memberAccess.Name] = memberAccess.Name.WithIdentifier(
+                    SyntaxFactory.Identifier(member!).WithTriviaFrom(identifier)
+                );
+            }
 
             // The accessors are extension members in Headless.UnitOfWork; they bind only where that namespace is imported.
             needsImport |=

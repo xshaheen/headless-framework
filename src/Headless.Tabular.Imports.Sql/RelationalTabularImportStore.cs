@@ -752,7 +752,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             async (connection, transaction, ct) =>
             {
                 var locked = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 var (stored, dbNow) = locked;
                 var run = stored.Run;
@@ -847,7 +847,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     )
     {
         var locked = await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var (stored, dbNow) = locked;
         var run = stored.Run;
@@ -910,7 +910,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             async (connection, transaction, ct) =>
             {
                 var (stored, _) = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 var run = stored.Run;
 
@@ -948,7 +948,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         ct
                     )
                     .ConfigureAwait(false)
-                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(key.ImportId));
+                    ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
                 if (grant.Status is LeaseGrantStatus.Granted or LeaseGrantStatus.Takeover)
                 {

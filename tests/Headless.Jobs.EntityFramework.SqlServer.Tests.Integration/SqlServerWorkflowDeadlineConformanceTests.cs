@@ -69,15 +69,21 @@ public sealed class SqlServerWorkflowDeadlineConformanceTests(SqlServerJobsCoord
             .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var unit = await uowFactory.BeginAsync(db, ct);
-        await unit.Jobs.EnqueueAsync(uncommittedWf.Build(), ct);
+        await uowFactory.RunAsync(
+            db,
+            async (unit, _) =>
+            {
+                await unit.Jobs.EnqueueAsync(uncommittedWf.Build(), ct);
 
-        // Peek must skip the uncommitted row via READPAST on WorkflowInstances and return the committed deadline fast.
-        using var peekTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        peekTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-        var peek = await store.GetNextWorkflowDeadlineAsync(peekTimeout.Token);
-        peek.NextWakeAt.Should().Be(committedDeadline);
+                // Peek must skip the uncommitted row via READPAST on WorkflowInstances and return the committed deadline fast.
+                using var peekTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                peekTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                var peek = await store.GetNextWorkflowDeadlineAsync(peekTimeout.Token);
+                peek.NextWakeAt.Should().Be(committedDeadline);
 
-        await unit.RollbackAsync();
+                await unit.RollbackAsync();
+            },
+            ct
+        );
     }
 }

@@ -113,7 +113,7 @@ internal sealed class SettingEncryptionService(
         {
             logger.LogMalformedEncryptedSettingValue(settingDefinition.Name);
 
-            throw Error.Conflict(errorsDescriptor.DecryptionFailed(settingDefinition.Name));
+            throw errorsDescriptor.DecryptionFailed(settingDefinition.Name);
         }
 
         try
@@ -130,7 +130,7 @@ internal sealed class SettingEncryptionService(
         {
             logger.LogFailedToDecryptSettingValue(e, settingDefinition.Name);
 
-            throw Error.Conflict(errorsDescriptor.DecryptionFailed(settingDefinition.Name)).ToException(e);
+            throw errorsDescriptor.DecryptionFailed(settingDefinition.Name).ToException(e);
         }
     }
 

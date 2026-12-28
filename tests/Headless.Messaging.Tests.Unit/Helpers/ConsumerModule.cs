@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests.Helpers;
 
 /// <summary>
-/// Registers one attribute-declared consumer class the way the generated <c>MessagingModule</c> does: one catalog entry
+/// Registers one attribute-declared consumer class the way the generated <c>AppModule</c> does: one catalog entry
 /// per <see cref="IConsume{TMessage}"/> the class implements, under the identity, lane, and policy of its
 /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/>, dispatched to a fresh instance built from
 /// the delivery's scope.
@@ -50,6 +50,13 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
         where TClass : class, IConsume<TMessage>
         where TMessage : class
     {
+        // The generated module adds the topics it can reach. A message whose tests share one name keeps its topic in a
+        // Topic field; a message without one gets its name from the test's own contract.
+        if (typeof(TMessage).GetField("Topic")?.GetValue(null) is Topic<TMessage> topic)
+        {
+            catalog.AddTopic(topic, $"{typeof(TMessage).Name}.Topic");
+        }
+
         if (attribute is BusConsumerAttribute bus)
         {
             // The generator hands messaging the hook only for an every-instance class that implements it.

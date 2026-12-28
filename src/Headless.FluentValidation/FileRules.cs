@@ -20,7 +20,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes: 1, maxBytes: null, formatSizes: false))
-            .WithErrorDescriptor(() => FluentValidatorErrors.FileNotEmpty());
+            .WithError(() => FluentValidatorErrors.FileNotEmpty());
     }
 
     public static IRuleBuilderOptions<T, TFile?> MinSize<T, TFile>(
@@ -32,7 +32,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes, maxBytes: null, formatSizes: true))
-            .WithErrorDescriptor(() => FluentValidatorErrors.FileGreaterThanOrEqualTo());
+            .WithError(() => FluentValidatorErrors.FileGreaterThanOrEqualTo());
     }
 
     public static IRuleBuilderOptions<T, TFile?> MaxSize<T, TFile>(
@@ -44,7 +44,7 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileSizeValidator<T, TFile>(getLength, minBytes: null, maxBytes, formatSizes: true))
-            .WithErrorDescriptor(() => FluentValidatorErrors.FileLessThanOrEqualTo());
+            .WithError(() => FluentValidatorErrors.FileLessThanOrEqualTo());
     }
 
     public static IRuleBuilderOptions<T, TFile?> ContentTypes<T, TFile>(
@@ -56,6 +56,6 @@ internal static class FileRules
     {
         return builder
             .SetValidator(new FileContentTypeValidator<T, TFile>(getContentType, contentTypes))
-            .WithErrorDescriptor(() => FluentValidatorErrors.FileUnexpectedContentType());
+            .WithError(() => FluentValidatorErrors.FileUnexpectedContentType());
     }
 }

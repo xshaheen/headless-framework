@@ -29,6 +29,7 @@ public sealed class InMemoryCultureFlowTests : TestBase
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         await using var runtimeHandle = await runtimeSubscriber.SubscribeAsync<LocalizedEvent>(
+            LocalizedEvent.Topic,
             (ctx, _, _) =>
             {
                 runtimeObserved.TrySetResult(
@@ -51,8 +52,16 @@ public sealed class InMemoryCultureFlowTests : TestBase
         // when
         using (CultureHelper.Use("fr-FR", "ar-EG"))
         {
-            await bus.PublishAsync(new LocalizedEvent("bus-ambient"), cancellationToken: AbortToken);
-            await queue.EnqueueAsync(new LocalizedCommand("queue-ambient"), cancellationToken: AbortToken);
+            await bus.PublishAsync(
+                LocalizedEvent.Topic,
+                new LocalizedEvent("bus-ambient"),
+                cancellationToken: AbortToken
+            );
+            await queue.EnqueueAsync(
+                LocalizedCommand.Topic,
+                new LocalizedCommand("queue-ambient"),
+                cancellationToken: AbortToken
+            );
         }
 
         var busSnapshot = await probe.WaitForBusAsync("bus-ambient", AbortToken);
@@ -87,12 +96,14 @@ public sealed class InMemoryCultureFlowTests : TestBase
         using (CultureHelper.Use("fr-FR", "ar-EG"))
         {
             ambientReply = await client.RequestAsync<EchoCultureRequest, CultureReply>(
+                EchoCultureRequest.Topic,
                 new EchoCultureRequest("ambient"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
                 AbortToken
             );
 
             overrideReply = await client.RequestAsync<EchoCultureRequest, CultureReply>(
+                EchoCultureRequest.Topic,
                 new EchoCultureRequest("override"),
                 new RequestOptions
                 {
@@ -129,6 +140,7 @@ public sealed class InMemoryCultureFlowTests : TestBase
         using (CultureHelper.Use("es-ES", "ar-EG"))
         {
             await bus.PublishAsync(
+                FlakyCallbackTrigger.Topic,
                 new FlakyCallbackTrigger("cb-1"),
                 new PublishOptions { CallbackName = "culture.callback.reply" },
                 AbortToken
@@ -163,11 +175,13 @@ public sealed class InMemoryCultureFlowTests : TestBase
 
         // when — publish two items with different cultures; both must land in the same batch (or with intact member cultures)
         await bus.PublishAsync(
+            BatchCultureItem.Topic,
             new BatchCultureItem("item-1"),
             new PublishOptionsBuilder().WithCulture("fr-FR", "ar-EG").Build(),
             AbortToken
         );
         await bus.PublishAsync(
+            BatchCultureItem.Topic,
             new BatchCultureItem("item-2"),
             new PublishOptionsBuilder().WithCulture("de-DE").Build(),
             AbortToken
@@ -189,13 +203,13 @@ public sealed class InMemoryCultureFlowTests : TestBase
         services.AddSingleton<CultureFlowProbe>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<LocalizedEvent>("culture.localized.event", MessageLanes.Bus);
-            messaging.Message<LocalizedCommand>("culture.localized.command", MessageLanes.Queue);
-            messaging.Message<EchoCultureRequest>("culture.echo.request", MessageLanes.Queue);
-            messaging.Message<CultureReply>("culture.echo.reply", MessageLanes.Queue);
-            messaging.Message<FlakyCallbackTrigger>("culture.callback.trigger", MessageLanes.Bus);
-            messaging.Message<FlakyCallbackReply>("culture.callback.reply", MessageLanes.Bus);
-            messaging.Message<BatchCultureItem>("culture.batch.item", MessageLanes.Bus);
+            messaging.Message(LocalizedEvent.Topic, MessageLanes.Bus);
+            messaging.Message(LocalizedCommand.Topic, MessageLanes.Queue);
+            messaging.Message(EchoCultureRequest.Topic, MessageLanes.Queue);
+            messaging.Message(CultureReply.Topic, MessageLanes.Queue);
+            messaging.Message(FlakyCallbackTrigger.Topic, MessageLanes.Bus);
+            messaging.Message(FlakyCallbackReply.Topic, MessageLanes.Bus);
+            messaging.Message(BatchCultureItem.Topic, MessageLanes.Bus);
             messaging.AddModule<CultureFlowModule>();
             messaging.Tune("culture.batch", c => c.Batch(2, TimeSpan.FromSeconds(5)));
         });
@@ -214,24 +228,45 @@ public sealed class InMemoryCultureFlowTests : TestBase
     }
 }
 
-public sealed record LocalizedEvent(string Key);
+public sealed record LocalizedEvent(string Key)
+{
+    public static readonly SignalTopic<LocalizedEvent> Topic = new("culture.localized.event");
+}
 
-public sealed record LocalizedCommand(string Key);
+public sealed record LocalizedCommand(string Key)
+{
+    public static readonly SignalTopic<LocalizedCommand> Topic = new("culture.localized.command");
+}
 
-public sealed record EchoCultureRequest(string Key);
+public sealed record EchoCultureRequest(string Key)
+{
+    public static readonly SignalTopic<EchoCultureRequest> Topic = new("culture.echo.request");
+}
 
 public sealed record CultureReply(
     string CurrentCulture,
     string CurrentUICulture,
     string? ContextCulture,
     string? ContextUICulture
-);
+)
+{
+    public static readonly SignalTopic<CultureReply> Topic = new("culture.echo.reply");
+}
 
-public sealed record FlakyCallbackTrigger(string Key);
+public sealed record FlakyCallbackTrigger(string Key)
+{
+    public static readonly SignalTopic<FlakyCallbackTrigger> Topic = new("culture.callback.trigger");
+}
 
-public sealed record FlakyCallbackReply(string Key);
+public sealed record FlakyCallbackReply(string Key)
+{
+    public static readonly SignalTopic<FlakyCallbackReply> Topic = new("culture.callback.reply");
+}
 
-public sealed record BatchCultureItem(string Key);
+public sealed record BatchCultureItem(string Key)
+{
+    public static readonly SignalTopic<BatchCultureItem> Topic = new("culture.batch.item");
+}
 
 public sealed record CultureSnapshot(
     string Key,
@@ -469,6 +504,13 @@ public sealed class CultureFlowModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(LocalizedEvent.Topic);
+        catalog.AddTopic(LocalizedCommand.Topic);
+        catalog.AddTopic(EchoCultureRequest.Topic);
+        catalog.AddTopic(FlakyCallbackTrigger.Topic);
+        catalog.AddTopic(FlakyCallbackReply.Topic);
+        catalog.AddTopic(BatchCultureItem.Topic);
+
         catalog.AddBusConsumer<LocalizedBusConsumer, LocalizedEvent>(
             "culture.bus",
             everyInstance: false,

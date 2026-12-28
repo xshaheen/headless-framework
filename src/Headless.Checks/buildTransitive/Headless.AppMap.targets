@@ -1,0 +1,102 @@
+<Project>
+  <!--
+    Compares the committed AppMap.txt of a host with what the host and the projects it references declare. A project
+    without the file does no work here.
+
+    Properties:
+      UpdateAppMap         Default false. -p:UpdateAppMap=true creates or rewrites the file of each host in the build.
+      HeadlessAppMapPath   Default AppMap.txt beside the project. A host whose target frameworks or configurations
+                           declare different things sets another file for one of them, and so does the second of two
+                           projects in one folder.
+  -->
+  <PropertyGroup>
+    <HeadlessAppMapPath Condition="'$(HeadlessAppMapPath)' == ''">AppMap.txt</HeadlessAppMapPath>
+  </PropertyGroup>
+  <Target Name="_PrepareHeadlessAppMap">
+    <PropertyGroup>
+      <_HeadlessAppMapFile>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(HeadlessAppMapPath)'))</_HeadlessAppMapFile>
+      <_HeadlessAppMapFolder>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_HeadlessAppMapFolder>
+      <_HeadlessAppMapOutput>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.txt</_HeadlessAppMapOutput>
+      <_HeadlessAppMapArguments>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.rsp</_HeadlessAppMapArguments>
+      <_HeadlessAppMapStamp>$(_HeadlessAppMapFolder)$(MSBuildProjectName).AppMap.stamp</_HeadlessAppMapStamp>
+      <_HeadlessAppMapIsApplication>false</_HeadlessAppMapIsApplication>
+      <_HeadlessAppMapIsApplication
+        Condition="('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe' or '$(OutputType)' == 'AppContainerExe') and '$(IsTestProject)' != 'true' and '$(IsTestingPlatformApplication)' != 'true'"
+        >true</_HeadlessAppMapIsApplication>
+      <_HeadlessAppMapFramework Condition="'$(TargetFrameworks)' != ''">$(TargetFramework)</_HeadlessAppMapFramework>
+    </PropertyGroup>
+    <!--
+      Reference assemblies, of the host as of the projects it references. They hold every declaration, and the SDK
+      replaces one only when something public or a declaration changed, so an edit inside a method does not run the tool.
+      The first condition is the one of CopyRefAssembly in the SDK, which writes the file of the host. None of the
+      assemblies of .NET declares anything.
+    -->
+    <ItemGroup>
+      <_HeadlessAppMapAssembly
+        Include="$([MSBuild]::Escape('$(TargetRefPath)'))"
+        Condition="'$(ProduceReferenceAssembly)' == 'true' and '$(CopyBuildOutputToOutputDirectory)' == 'true' and '$(SkipCopyBuildProduct)' != 'true'"
+      />
+      <_HeadlessAppMapAssembly Include="@(IntermediateAssembly)" Condition="'@(_HeadlessAppMapAssembly)' == ''" />
+      <_HeadlessAppMapReference
+        Include="@(ReferencePathWithRefAssemblies)"
+        Condition="'%(ReferencePathWithRefAssemblies.FrameworkReferenceName)' == ''"
+      />
+      <_HeadlessAppMapArgument Include="@(_HeadlessAppMapAssembly->'assembly=%(FullPath)')" />
+      <_HeadlessAppMapArgument Include="map=$([MSBuild]::Escape('$(_HeadlessAppMapFile)'))" />
+      <_HeadlessAppMapArgument Include="output=$([MSBuild]::Escape('$(_HeadlessAppMapOutput)'))" />
+      <_HeadlessAppMapArgument Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
+      <_HeadlessAppMapArgument Include="framework=$(_HeadlessAppMapFramework)" />
+      <_HeadlessAppMapArgument Include="configuration=$([MSBuild]::Escape('$(Configuration)'))" />
+      <_HeadlessAppMapArgument Include="application=$(_HeadlessAppMapIsApplication)" />
+      <_HeadlessAppMapArgument Include="@(_HeadlessAppMapReference->'reference=%(FullPath)')" />
+      <FileWrites Include="$(_HeadlessAppMapOutput);$(_HeadlessAppMapArguments);$(_HeadlessAppMapStamp)" />
+    </ItemGroup>
+    <WriteLinesToFile
+      File="$(_HeadlessAppMapArguments)"
+      Lines="@(_HeadlessAppMapArgument)"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true"
+    />
+  </Target>
+  <!-- The stamp follows only a map that is right, so a build repeats the error until someone fixes the cause. -->
+  <Target
+    Name="CheckHeadlessAppMap"
+    AfterTargets="CopyFilesToOutputDirectory"
+    DependsOnTargets="$(HeadlessAppMapDependsOn);_PrepareHeadlessAppMap"
+    Condition="Exists('$(HeadlessAppMapPath)') or '$(UpdateAppMap)' == 'true'"
+    Inputs="@(_HeadlessAppMapAssembly);@(_HeadlessAppMapReference);$(_HeadlessAppMapFile);$(_HeadlessAppMapArguments);$(HeadlessAppMapTool)"
+    Outputs="$(_HeadlessAppMapStamp)"
+  >
+    <PropertyGroup>
+      <_HeadlessAppMapDotNet>$(DOTNET_HOST_PATH)</_HeadlessAppMapDotNet>
+      <_HeadlessAppMapDotNet Condition="'$(_HeadlessAppMapDotNet)' == ''">dotnet</_HeadlessAppMapDotNet>
+      <_HeadlessAppMapUpdate Condition="'$(UpdateAppMap)' == 'true'">--update</_HeadlessAppMapUpdate>
+      <_HeadlessAppMapCommand>"$HEADLESS_APP_MAP_DOTNET" exec "$HEADLESS_APP_MAP_TOOL" "$HEADLESS_APP_MAP_ARGUMENTS"</_HeadlessAppMapCommand>
+      <_HeadlessAppMapCommand Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+        >"%25HEADLESS_APP_MAP_DOTNET%25" exec "%25HEADLESS_APP_MAP_TOOL%25" "%25HEADLESS_APP_MAP_ARGUMENTS%25"</_HeadlessAppMapCommand>
+    </PropertyGroup>
+    <!-- A shell replaces $NAME or %NAME% in a path it reads, and leaves alone what is in a variable. -->
+    <Exec
+      Command="$(_HeadlessAppMapCommand) $(_HeadlessAppMapUpdate)"
+      ConsoleToMSBuild="true"
+      EchoOff="true"
+      EnvironmentVariables="HEADLESS_APP_MAP_DOTNET=$([MSBuild]::Escape('$(_HeadlessAppMapDotNet)'));HEADLESS_APP_MAP_TOOL=$([MSBuild]::Escape('$(HeadlessAppMapTool)'));HEADLESS_APP_MAP_ARGUMENTS=$([MSBuild]::Escape('$(_HeadlessAppMapArguments)'))"
+      IgnoreExitCode="true"
+      IgnoreStandardErrorWarningFormat="true"
+      StandardErrorImportance="low"
+      StandardOutputImportance="low"
+      StdErrEncoding="utf-8"
+      StdOutEncoding="utf-8"
+    >
+      <Output TaskParameter="ConsoleOutput" ItemName="_HeadlessAppMapMessage" />
+      <Output TaskParameter="ExitCode" PropertyName="_HeadlessAppMapExitCode" />
+    </Exec>
+    <Error
+      Condition="'$(_HeadlessAppMapExitCode)' != '0'"
+      File="$(_HeadlessAppMapFile)"
+      HelpLink="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/core.md#app-map"
+      Text="@(_HeadlessAppMapMessage, '%0a')"
+    />
+    <Touch Files="$(_HeadlessAppMapStamp)" AlwaysCreate="true" />
+  </Target>
+</Project>

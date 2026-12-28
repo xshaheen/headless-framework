@@ -26,6 +26,7 @@ internal sealed class RequestClient(
     private readonly TimeSpan _defaultTimeout = messagingOptions.Value.RequestReply.DefaultTimeout;
 
     public async Task<TResponse> RequestAsync<TRequest, TResponse>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
         CancellationToken cancellationToken = default
@@ -33,11 +34,13 @@ internal sealed class RequestClient(
         where TRequest : class
         where TResponse : class
     {
-        var reply = await GetReplyAsync<TRequest, TResponse>(request, options, cancellationToken).ConfigureAwait(false);
+        var reply = await GetReplyAsync<TRequest, TResponse>(topic, request, options, cancellationToken)
+            .ConfigureAwait(false);
         return reply.Message;
     }
 
     public async Task<Reply<TResponse>> GetReplyAsync<TRequest, TResponse>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
         CancellationToken cancellationToken = default
@@ -45,7 +48,9 @@ internal sealed class RequestClient(
         where TRequest : class
         where TResponse : class
     {
+        Argument.IsNotNull(topic);
         Argument.IsNotNull(request);
+        topic.EnsureCarries(request);
         cancellationToken.ThrowIfCancellationRequested();
 
         var inbound = consumeContextAccessor.Current;
@@ -68,6 +73,7 @@ internal sealed class RequestClient(
             var sentAt = timeProvider.GetUtcNow();
             var timeout = _ResolveTimeout(options, inbound, sentAt);
             var reply = await _RequestAsync<TRequest, TResponse>(
+                    topic,
                     request,
                     options,
                     timeout,
@@ -123,6 +129,7 @@ internal sealed class RequestClient(
     }
 
     private async Task<Reply<TResponse>> _RequestAsync<TRequest, TResponse>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options,
         TimeSpan timeout,
@@ -135,7 +142,7 @@ internal sealed class RequestClient(
     {
         // Reject an excluded Queue request immediately, before waiting for reply listener readiness or registering a
         // pending call. Reply lookup reads the response contract schema independently of messaging lanes.
-        publishRequestFactory.EnsureLaneAllowed(typeof(TRequest), MessageLane.Queue, options: null);
+        publishRequestFactory.EnsureLaneAllowed(typeof(TRequest), topic.Name, MessageLane.Queue, options: null);
         var (expectedName, expectedVersion) = publishRequestFactory.ResolveReplyContract(typeof(TResponse));
         var replyTo = await _WaitForAddressAsync(timeout, cancellationToken).ConfigureAwait(false);
 
@@ -180,7 +187,13 @@ internal sealed class RequestClient(
             }
         });
 
-        var sending = publisher.PublishRequestAsync(request, _CreateQueueOptions(options), stamp, cancellationToken);
+        var sending = publisher.PublishRequestAsync(
+            topic,
+            request,
+            _CreateQueueOptions(options),
+            stamp,
+            cancellationToken
+        );
         _ = await Task.WhenAny(sending, pending.Closed).ConfigureAwait(false);
 
         if (pending.IsClosed && call.IsPrepared)

@@ -95,14 +95,14 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_compiled_regional_variant_without_satellite_assemblies()
     {
         // when: compiled catalogs resolve ar-EG directly from each assembly with no satellite DLL lookup
-        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited).Description;
-        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimited).Description;
-        var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Description;
-        var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Description;
-        var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Description;
-        var validationAr = _InCulture(_Arabic, () => FluentValidatorErrors.InvalidSlug()).Description;
-        var tenancyEg = _InCulture(_EgyptianArabic, () => TenancyErrors.TenantRequired()).Description;
-        var tenancyAr = _InCulture(_Arabic, () => TenancyErrors.TenantRequired()).Description;
+        var apiEg = _InCulture(_EgyptianArabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var apiAr = _InCulture(_Arabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Message;
+        var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Message;
+        var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Message;
+        var validationAr = _InCulture(_Arabic, () => FluentValidatorErrors.InvalidSlug()).Message;
+        var tenancyEg = _InCulture(_EgyptianArabic, () => TenancyErrors.TenantRequired()).Message;
+        var tenancyAr = _InCulture(_Arabic, () => TenancyErrors.TenantRequired()).Message;
 
         // then
         apiEg.Should().NotBe(apiAr);
@@ -115,15 +115,14 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_each_register_under_its_own_culture()
     {
         // when
-        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited);
-        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimited);
-        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimited);
+        var egyptian = _InCulture(_EgyptianArabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var arabic = _InCulture(_Arabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), () => ApiMessagesText.Problem.TooManyRequests());
 
         // then
-        egyptian.Code.Should().Be(arabic.Code);
-        egyptian.Description.Should().Be("عدد الطلبات كتير. جرّب تاني بعد شوية.");
-        arabic.Description.Should().Be("عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.");
-        saudi.Description.Should().Be(arabic.Description, "an Arabic region without its own file falls back to ar");
+        egyptian.Should().Be("عدد الطلبات كتير. جرّب تاني بعد شوية.");
+        arabic.Should().Be("عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.");
+        saudi.Should().Be(arabic, "an Arabic region without its own file falls back to ar");
     }
 
     [Theory]
@@ -141,12 +140,12 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         );
 
         // then: Humanizer falls back from the region to the Arabic resources the package ships
-        descriptor.Description.Should().StartWith(prefix);
+        descriptor.Message.Should().StartWith(prefix);
         descriptor
-            .Description.Should()
+            .Message.Should()
             .Contain(remaining.Humanize(culture: _Arabic))
             .And.Contain(cooldown.Humanize(culture: _Arabic));
-        descriptor.Description.Should().NotContainAny("minute", "Minute");
+        descriptor.Message.Should().NotContainAny("minute", "Minute");
     }
 
     [Fact]

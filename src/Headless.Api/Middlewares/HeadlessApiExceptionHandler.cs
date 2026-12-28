@@ -60,7 +60,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         CancellationToken cancellationToken
     )
     {
-        // The exception has unwound past any request localization, so the descriptors and the default detail
+        // The exception has unwound past any request localization, so the errors and the default detail
         // below would otherwise resolve under the server culture.
         using var cultureScope = RequestCultureScope.Enter(httpContext);
 
@@ -128,7 +128,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     break;
 
                 case ValidationException validation:
-                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToErrorDescriptors());
+                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToValidationErrors());
                     statusCode = StatusCodes.Status422UnprocessableEntity;
                     break;
 
@@ -154,7 +154,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         break;
                     }
 
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.ConcurrencyFailure());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -165,7 +165,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // value itself ("The duplicate key value is (...)"), which is often an email or phone number.
                 case not null when _IsUniqueConstraintViolation(exception, out var dbException):
                     _LogUniqueConstraintViolation(logger, dbException.GetType().Name, dbException.SqlState);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.UniqueViolation()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.UniqueViolation());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
@@ -240,7 +240,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // application's own, wrapping the driver's.
                 case not null when _IsTransactionConflict(exception):
                     _LogDbConcurrencyException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
+                    problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.ConcurrencyFailure());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 

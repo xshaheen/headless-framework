@@ -142,7 +142,9 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawRun>(name, MessageLanes.Queue, "2").OnQueue(queue => queue.RawPayload());
+            messaging
+                .Message(SignalTopic.FromRuntimeName<RawRun>(name), MessageLanes.Queue, "2")
+                .OnQueue(queue => queue.RawPayload());
             messaging.AddModule<RawRunModule>();
         });
 

@@ -54,7 +54,7 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
                     context.Database.CurrentTransaction.Should().BeNull();
                     (await context.Members.AnyAsync(x => x.Id == earlier.Id, ct)).Should().BeFalse("it rolled back");
                     var taken = await context.Members.SingleAsync(x => x.Email == email, ct);
-                    return new ErrorDescriptor("members:email_taken", taken.Id.ToString());
+                    return new ConflictError("members:email_taken", taken.Id.ToString());
                 },
                 AbortToken
             );
@@ -124,7 +124,7 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
                 {
                     // Find answers from the change tracker first, so a loser still tracked would be returned here.
                     var taken = await context.Members.FindAsync([id], ct);
-                    return new ErrorDescriptor("members:id_taken", taken!.Email);
+                    return new ConflictError("members:id_taken", taken!.Email);
                 },
                 AbortToken
             );
@@ -154,7 +154,7 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
                 (_, _) =>
                 {
                     resolved = true;
-                    return Task.FromResult<ErrorDescriptor?>(null);
+                    return Task.FromResult<ConflictError?>(null);
                 },
                 AbortToken
             );

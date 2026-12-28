@@ -22,9 +22,9 @@ public sealed class ResetTimeoutDrainTests : TestBase
         await using var harness = await _CreateHarnessAsync();
         var consumer = harness.GetRequiredService<FirstHeldConsumer>();
 
-        await harness.Publisher.PublishAsync(new HeldEvent("first"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(HeldEvent.Topic, new HeldEvent("first"), cancellationToken: AbortToken);
         await consumer.FirstStarted.WaitAsync(AbortToken);
-        await harness.Publisher.PublishAsync(new HeldEvent("queued"), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(HeldEvent.Topic, new HeldEvent("queued"), cancellationToken: AbortToken);
         await harness.WaitForPublishedAsync<HeldEvent>(
             e => string.Equals(e.Id, "queued", StringComparison.Ordinal),
             cancellationToken: AbortToken
@@ -69,7 +69,7 @@ public sealed class ResetTimeoutDrainTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<HeldEvent>("held-messageName", MessageLanes.Bus);
+                    messaging.Message(HeldEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FirstHeldModule>();
                 });
             },
@@ -79,9 +79,9 @@ public sealed class ResetTimeoutDrainTests : TestBase
         var consumer = harness.GetRequiredService<FirstHeldConsumer>();
         var namedBus = harness.ServiceProvider.GetRequiredKeyedService<IBus>(partner);
 
-        await namedBus.PublishAsync(new HeldEvent("first"), cancellationToken: AbortToken);
+        await namedBus.PublishAsync(HeldEvent.Topic, new HeldEvent("first"), cancellationToken: AbortToken);
         await consumer.FirstStarted.WaitAsync(AbortToken);
-        await namedBus.PublishAsync(new HeldEvent("queued"), cancellationToken: AbortToken);
+        await namedBus.PublishAsync(HeldEvent.Topic, new HeldEvent("queued"), cancellationToken: AbortToken);
         await harness.WaitForPublishedAsync<HeldEvent>(
             e => string.Equals(e.Id, "queued", StringComparison.Ordinal),
             cancellationToken: AbortToken
@@ -118,14 +118,17 @@ public sealed class ResetTimeoutDrainTests : TestBase
             });
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<HeldEvent>("held-messageName", MessageLanes.Bus);
+                messaging.Message(HeldEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<FirstHeldModule>();
             });
         });
     }
 }
 
-public sealed record HeldEvent(string Id);
+public sealed record HeldEvent(string Id)
+{
+    public static readonly SignalTopic<HeldEvent> Topic = new("held-messageName");
+}
 
 /// <summary>Holds the first delivery open until the test releases it, and records every delivery it runs.</summary>
 public sealed class FirstHeldConsumer : IConsume<HeldEvent>
@@ -156,10 +159,14 @@ public sealed class FirstHeldConsumer : IConsume<HeldEvent>
 
 public sealed class FirstHeldModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(HeldEvent.Topic);
+
         catalog.AddBusConsumer<FirstHeldConsumer, HeldEvent>(
             "tests.messaging-testing.held",
             everyInstance: false,
             TestDispatch.FromServices<FirstHeldConsumer, HeldEvent>()
         );
+    }
 }

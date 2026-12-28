@@ -73,10 +73,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
 
         var factory = sp.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeRelationalResource(connection, transaction)),
-            AbortToken
-        );
+        await using var unit = factory.Enlist(new FakeRelationalResource(connection, transaction));
 
         var key = new TabularImportRunKey(string.Empty, "imp-cancel");
         var act = () =>
@@ -129,10 +126,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
 
         var factory = sp.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeRelationalResource(connection, transaction)),
-            AbortToken
-        );
+        await using var unit = factory.Enlist(new FakeRelationalResource(connection, transaction));
 
         var checkpoint = new TabularImportCheckpoint
         {

@@ -14,6 +14,8 @@ packages: Caching.Bcl, Caching.OutputCache
 For opaque bytes, use `IBufferCache` instead of `GetAsync<byte[]>` and `UpsertEntryAsync<byte[]>`. Redis, InMemory, and Hybrid implement it. It reads the payload straight into a caller's `IBufferWriter<byte>` and writes from a `ReadOnlySequence<byte>`, which removes the intermediate `byte[]` copies of the generic path: a read drops from three payload copies to one, and a write from two to one. The one copy left is the network I/O itself.
 
 ```csharp
+using System.Buffers;
+
 public interface IBufferCache
 {
     ValueTask<bool> TryGetToAsync(string key, IBufferWriter<byte> destination, CancellationToken ct = default);
@@ -45,6 +47,8 @@ dotnet add package Headless.Caching.Bcl
 ```
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
@@ -107,6 +111,8 @@ Do not back `AddOutputCache()` with `IDistributedCache`; ASP.NET Core rejects th
 Redis-backed store, distributed and tag-aware across instances:
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var mux = ConnectionMultiplexer.Connect("localhost:6379");
 

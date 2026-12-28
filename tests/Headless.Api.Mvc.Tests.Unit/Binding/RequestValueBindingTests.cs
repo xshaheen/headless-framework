@@ -69,7 +69,7 @@ public sealed class RequestValueBindingTests : TestBase
     {
         var localizer = Substitute.For<IErrorDescriptionLocalizer>();
         localizer
-            .Localize(Arg.Is<Headless.Primitives.ErrorDescriptor>(e => e.Code == "g:invalid_parameter_value"))
+            .Localize(Arg.Is<Headless.Primitives.Error>(e => e.Code == "g:invalid_parameter_value"))
             .Returns("Localized invalid parameter.");
         await using var app = await _StartAsync(configureServices: services => services.AddSingleton(localizer));
 
@@ -79,7 +79,7 @@ public sealed class RequestValueBindingTests : TestBase
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
         body.RootElement.GetProperty("detail").GetString().Should().Be("Localized invalid parameter.");
         body.RootElement.GetProperty("error")
-            .GetProperty("description")
+            .GetProperty("message")
             .GetString()
             .Should()
             .Be("Localized invalid parameter.");
@@ -158,7 +158,7 @@ public sealed class RequestValueBindingTests : TestBase
             .GetString()
             .Should()
             .Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
-        body.RootElement.TryGetProperty("error", out _).Should().BeFalse();
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
     }
 
     [Fact]
