@@ -15,7 +15,7 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     /// <param name="displayName">Human-readable display name. Defaults to <paramref name="name"/> when <see langword="null"/>.</param>
     internal FeatureGroupDefinition(string name, string? displayName = null)
     {
-        Name = name;
+        Name = Argument.IsNotNullOrWhiteSpace(name);
         DisplayName = displayName ?? Name;
         _features = [];
     }
@@ -28,7 +28,7 @@ public sealed class FeatureGroupDefinition : ICanAddChildFeature, IHasExtraPrope
     public string DisplayName
     {
         get;
-        set => field = Argument.IsNotNull(value);
+        set => field = Argument.IsNotNullOrWhiteSpace(value);
     }
 
     /// <summary>List of features in this group.</summary>

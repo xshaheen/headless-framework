@@ -7,6 +7,23 @@ namespace Headless.Permissions;
 /// <summary>Shared scope and record key checks for relational and EF Core permission grant repositories.</summary>
 internal static class PermissionGrantScopeValidation
 {
+    public static void ValidateName(string name)
+    {
+        Argument.IsNotNull(name);
+        Argument.IsPortableKey(name);
+    }
+
+    public static void ValidateNames(IReadOnlyCollection<string> names)
+    {
+        Argument.IsNotNull(names);
+
+        foreach (var name in names)
+        {
+            Argument.IsNotNull(name, paramName: nameof(names));
+            Argument.IsPortableKey(name, paramName: nameof(names));
+        }
+    }
+
     public static string? ValidateTenantId(string? tenantId)
     {
         return Argument.IsPortableKey(tenantId);
@@ -78,6 +95,7 @@ internal static class PermissionGrantScopeValidation
         foreach (var permissionGrant in permissionGrants)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            Argument.IsPortableKey(permissionGrant.Name);
             Argument.IsPortableKey(permissionGrant.ProviderName);
             Argument.IsPortableKey(permissionGrant.ProviderKey);
             Argument.IsPortableKey(permissionGrant.TenantId);

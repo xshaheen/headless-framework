@@ -119,6 +119,31 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         _feature.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_reject_null_setting_name_with_public_parameter_name()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkSettings>().Returns(_feature);
+        var settings = _unit.Settings;
+
+        Func<Task>[] cases =
+        [
+            () => settings.SetAsync(null!, "value", "Global", null, AbortToken),
+            () => settings.SetAsync<int>(null!, 1, "Global", null, AbortToken),
+            () => settings.SetGlobalAsync(null!, "value", AbortToken),
+            () => settings.SetForTenantAsync(null!, "value", "t1", AbortToken),
+            () => settings.SetForUserAsync(null!, "value", "u1", AbortToken),
+        ];
+
+        // when / then
+        foreach (var call in cases)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>().WithParameterName("settingName");
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
     private static IReadOnlyDictionary<string, string?> _One(string name, string value)
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>

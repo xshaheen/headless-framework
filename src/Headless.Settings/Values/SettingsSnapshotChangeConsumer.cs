@@ -23,9 +23,10 @@ namespace Headless.Settings;
 /// </para>
 /// </remarks>
 [BusConsumer(Identity, EveryInstance = true)]
-internal sealed class SettingsSnapshotChangeConsumer(IEnumerable<ISettingsSnapshotEntry> snapshots)
-    : IConsume<SettingChangedMessage>,
-        IOnSubscriptionEstablished
+internal sealed class SettingsSnapshotChangeConsumer(
+    IEnumerable<ISettingsSnapshotEntry> snapshots,
+    ISettingValueProviderManager? valueProviderManager = null
+) : IConsume<SettingChangedMessage>, IOnSubscriptionEstablished
 {
     /// <summary>The consumer identity that <c>Tune</c> refers to.</summary>
     public const string Identity = "headless.settings.snapshot";
@@ -39,8 +40,9 @@ internal sealed class SettingsSnapshotChangeConsumer(IEnumerable<ISettingsSnapsh
 
         var message = context.Message;
 
-        // A tenant or user override never changes the Global value a snapshot is bound from.
-        if (!string.Equals(message.ProviderName, SettingValueProviderNames.Global, StringComparison.Ordinal))
+        // A tenant or user override never changes the Global value a snapshot is bound from, while a custom writable
+        // provider placed below Global participates in Global fallback resolution.
+        if (!_AffectsGlobalResolution(message.ProviderName))
         {
             return;
         }
@@ -57,6 +59,41 @@ internal sealed class SettingsSnapshotChangeConsumer(IEnumerable<ISettingsSnapsh
                     .ConfigureAwait(false);
             }
         }
+    }
+
+    private bool _AffectsGlobalResolution(string providerName)
+    {
+        if (string.Equals(providerName, SettingValueProviderNames.Global, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (valueProviderManager is null)
+        {
+            return false;
+        }
+
+        var reachedGlobal = false;
+
+        foreach (var provider in valueProviderManager.Providers)
+        {
+            if (string.Equals(provider.Name, SettingValueProviderNames.Global, StringComparison.Ordinal))
+            {
+                reachedGlobal = true;
+                continue;
+            }
+
+            if (
+                reachedGlobal
+                && provider is ISettingValueProvider
+                && string.Equals(provider.Name, providerName, StringComparison.Ordinal)
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public async ValueTask OnSubscriptionEstablishedAsync(

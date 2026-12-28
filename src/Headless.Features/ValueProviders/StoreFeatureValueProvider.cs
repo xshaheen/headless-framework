@@ -17,14 +17,17 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
 
     /// <summary>
     /// Whether this provider requires a non-null resolved key. When <see langword="true"/>, reads with a null resolved
-    /// key return empty results without calling the store, and writes, clears, or deletes throw
-    /// <see cref="InvalidOperationException"/>.
+    /// key return empty results without calling the store, and writes, clears, or deletes throw.
     /// </summary>
-    private protected virtual bool RequiresProviderKey => false;
+    internal virtual bool RequiresProviderKey => false;
 
     /// <summary>Error message used when <see cref="RequiresProviderKey"/> is <see langword="true"/> and the resolved key is null.</summary>
     private protected virtual string MissingProviderKeyMessage =>
         $"No provider key is active for provider '{Name}'. Pass an explicit provider key.";
+
+    /// <summary>Creates the exception thrown when <see cref="RequiresProviderKey"/> is <see langword="true"/> and the resolved key is null.</summary>
+    private protected virtual Exception CreateMissingProviderKeyException() =>
+        new InvalidOperationException(MissingProviderKeyMessage);
 
     /// <inheritdoc/>
     public abstract string Name { get; }
@@ -279,7 +282,7 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
 
         if (pk is null && RequiresProviderKey)
         {
-            throw new InvalidOperationException(MissingProviderKeyMessage);
+            throw CreateMissingProviderKeyException();
         }
 
         return pk;

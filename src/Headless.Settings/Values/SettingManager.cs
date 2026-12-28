@@ -258,27 +258,57 @@ internal sealed class SettingManager(
             (setting.IsInherited ? inherited : notInherited).Add(setting);
         }
 
-        // SkipWhile guarantees the head of the chain is the requested provider, so it takes providerKey.
-        var headProvider = providerList[0];
-        notInherited = notInherited.FindAll(setting => _AllowsProvider(setting, headProvider.Name));
+        // SkipWhile guarantees the leading providers match providerName, so every one takes providerKey.
+        var pendingNotInherited = notInherited.FindAll(setting => _AllowsProvider(setting, providerName));
 
-        if (notInherited.Count != 0)
+        if (pendingNotInherited.Count != 0)
         {
-            var provider = headProvider;
-            var notInheritedArray = notInherited.ToArray();
-            var values = await provider
-                .GetAllAsync(notInheritedArray, providerKey, cancellationToken)
-                .ConfigureAwait(false);
-
-            var resolved = _ToResolvedValues(values);
-
-            foreach (var setting in notInherited)
+            foreach (
+                var provider in providerList.TakeWhile(c =>
+                    string.Equals(c.Name, providerName, StringComparison.Ordinal)
+                )
+            )
             {
-                if (resolved.TryGetValue(setting.Name, out var value))
+                if (pendingNotInherited.Count == 0)
                 {
-                    await _AddSettingValueAsync(settingValues, setting, value, provider, providerKey, cancellationToken)
-                        .ConfigureAwait(false);
+                    break;
                 }
+
+                var notInheritedArray = pendingNotInherited.ToArray();
+                var values = await provider
+                    .GetAllAsync(notInheritedArray, providerKey, cancellationToken)
+                    .ConfigureAwait(false);
+
+                var resolved = _ToResolvedValues(values);
+
+                if (resolved.Count == 0)
+                {
+                    continue;
+                }
+
+                var stillPending = new List<SettingDefinition>(pendingNotInherited.Count);
+
+                foreach (var setting in pendingNotInherited)
+                {
+                    if (resolved.TryGetValue(setting.Name, out var value))
+                    {
+                        await _AddSettingValueAsync(
+                                settingValues,
+                                setting,
+                                value,
+                                provider,
+                                providerKey,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        stillPending.Add(setting);
+                    }
+                }
+
+                pendingNotInherited = stillPending;
             }
         }
 
@@ -694,7 +724,11 @@ internal sealed class SettingManager(
         }
 
         var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
-        if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
+        if (
+            expectedVersion is not null
+            && writeProviders[0].StoresEncryptedValues
+            && requested.Exists(static item => item.Key.IsEncrypted && item.Value is not null)
+        )
         {
             IReadOnlyList<SettingValue> stored;
 
@@ -723,26 +757,33 @@ internal sealed class SettingManager(
             }
         }
 
-        var writes = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
-        foreach (var (setting, value) in requested)
+        List<KeyValuePair<SettingDefinition, string?>>? encryptedWrites = null;
+        if (writeProviders.Exists(static p => p.StoresEncryptedValues))
         {
-            var storedValue = await _ResolveStoredValueAsync(
-                    setting,
-                    value,
-                    providerName,
-                    providerKey,
-                    currentEncrypted.GetValueOrDefault(setting.Name),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            encryptedWrites = [];
 
-            writes.Add(new(setting, storedValue));
+            foreach (var (setting, value) in requested)
+            {
+                var storedValue = await _ResolveStoredValueAsync(
+                        setting,
+                        value,
+                        providerName,
+                        providerKey,
+                        currentEncrypted.GetValueOrDefault(setting.Name),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                encryptedWrites.Add(new(setting, storedValue));
+            }
         }
 
         var committedVersion = string.Empty;
 
         foreach (var provider in writeProviders)
         {
+            var writes = provider.StoresEncryptedValues ? encryptedWrites! : requested;
+
             if (expectedVersion is not null)
             {
                 try
@@ -808,6 +849,11 @@ internal sealed class SettingManager(
     {
         if (setting.IsEncrypted)
         {
+            if (value is null)
+            {
+                return null;
+            }
+
             if (existingCiphertext is not null)
             {
                 var plaintext = await encryptionService
@@ -1194,14 +1240,17 @@ internal sealed class SettingManager(
                 return null;
             }
 
-            sharedStore = store;
             var pk = _KeyFor(storeProvider.Name, providerName, providerKey, tenantKey);
+            var resolvedKey = storeProvider.ResolveProviderKey(pk);
+
+            if (resolvedKey is null && storeProvider.RequiresProviderKey)
+            {
+                continue;
+            }
+
+            sharedStore = store;
             cacheKeys ??= new string?[chain.Length];
-            cacheKeys[i] = SettingValueCacheItem.CalculateCacheKey(
-                settingName,
-                storeProvider.Name,
-                storeProvider.ResolveProviderKey(pk)
-            );
+            cacheKeys[i] = SettingValueCacheItem.CalculateCacheKey(settingName, storeProvider.Name, resolvedKey);
             count++;
         }
 
@@ -1270,11 +1319,18 @@ internal sealed class SettingManager(
                 return null;
             }
 
-            sharedStore = store;
             var pk = _KeyFor(storeProvider.Name, providerName, providerKey, tenantKey);
+            var resolvedKey = storeProvider.ResolveProviderKey(pk);
+
+            if (resolvedKey is null && storeProvider.RequiresProviderKey)
+            {
+                continue;
+            }
+
+            sharedStore = store;
             resolvedKeys ??= new string?[chain.Count];
             prefetched ??= new bool[chain.Count];
-            resolvedKeys[i] = storeProvider.ResolveProviderKey(pk);
+            resolvedKeys[i] = resolvedKey;
             prefetched[i] = true;
             count++;
         }

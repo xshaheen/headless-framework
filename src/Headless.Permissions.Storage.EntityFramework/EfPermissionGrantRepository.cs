@@ -4,6 +4,8 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.Domain;
+using Headless.EntityFramework;
 using Headless.EntityFramework.Internal;
 using Headless.MultiTenancy;
 using Headless.UnitOfWork;
@@ -56,7 +58,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     ICurrentTenant currentTenant,
     IOptions<PermissionManagementOptions> managementOptions,
     ILogger<EfPermissionGrantRepository<TContext>> logger,
-    ITenantWriteGuardBypass? writeGuardBypass = null
+    ITenantWriteGuardBypass? writeGuardBypass = null,
+    TimeProvider? timeProvider = null
 ) : IPermissionGrantRepository, IPermissionGrantRepositoryForStore
     where TContext : DbContext
 {
@@ -70,6 +73,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
 
     private readonly TimeSpan _cacheExpiration = managementOptions.Value.GrantCacheExpiration;
     private readonly IOptions<PermissionManagementOptions> _managementOptions = managementOptions;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private bool WritesCache { get; init; } = true;
 
     IPermissionGrantRepository IPermissionGrantRepositoryForStore.ForStore(ICache<PermissionGrantCacheItem> storeCache)
@@ -81,7 +85,8 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 currentTenant,
                 _managementOptions,
                 logger,
-                writeGuardBypass
+                writeGuardBypass,
+                _timeProvider
             )
             {
                 WritesCache = false,
@@ -100,6 +105,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateName(name);
         var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
 
         return await dbFactory
@@ -207,6 +213,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
 
         if (names.Count == 0)
@@ -238,6 +245,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = PermissionGrantScopeValidation.ValidateNamesAndProviderKeysScope(
             providerName,
             providerKeys,
@@ -355,6 +363,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
         var records = PermissionGrantScopeValidation.Materialize(inserted, cancellationToken);
@@ -523,6 +532,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         CancellationToken cancellationToken
     )
     {
+        PermissionGrantScopeValidation.ValidateNames(names);
         var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
 
         return EntityFrameworkEnlistment.RunAsync(
@@ -627,6 +637,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     )
     {
         Argument.IsNotNullOrEmpty(names);
+        PermissionGrantScopeValidation.ValidateNames(names);
         Argument.IsNotNull(expectedVersion);
         var tenantId = PermissionGrantScopeValidation.ValidateReadScope(providerName, providerKey, currentTenant.Id);
         var records = PermissionGrantScopeValidation.Materialize(inserted, cancellationToken);
@@ -824,8 +835,27 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             }
 
             set.AddRange(inserted);
+            _StampCreatedAt(db, inserted);
 
             return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void _StampCreatedAt(TContext db, IReadOnlyCollection<PermissionGrantRecord> inserted)
+    {
+        if (inserted.Count == 0 || db is IHeadlessDbContextRuntimeOwner)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var record in inserted)
+        {
+            if (record.CreatedAt == default)
+            {
+                db.Entry(record).Property(nameof(ICreateAudit.CreatedAt)).CurrentValue = now;
+            }
         }
     }
 

@@ -59,9 +59,11 @@ public static class SetupPermissions
         public IServiceCollection AddPermissionDefinitionProvider<T>()
             where T : class, IPermissionDefinitionProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<PermissionManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
+            services.Configure<PermissionManagementProvidersOptions>(options =>
+                options.DefinitionProviders.TryAdd<T>()
+            );
 
             return services;
         }
@@ -75,15 +77,9 @@ public static class SetupPermissions
         public IServiceCollection AddPermissionGrantProvider<T>()
             where T : class, IPermissionGrantProvider
         {
-            services.AddSingleton<T>();
+            services.TryAddSingleton<T>();
 
-            services.Configure<PermissionManagementProvidersOptions>(options =>
-            {
-                if (!options.GrantProviders.Contains<T>())
-                {
-                    options.GrantProviders.Add<T>();
-                }
-            });
+            services.Configure<PermissionManagementProvidersOptions>(options => options.GrantProviders.TryAdd<T>());
 
             return services;
         }
@@ -109,11 +105,11 @@ public static class SetupPermissions
     )
     {
         // Register the management core as part of storage setup so AddHeadlessPermissions is the
-        // single entry point. Guarded on IPermissionGrantStore so a repeated AddHeadlessPermissions
-        // stays safe (no duplicate value providers / authorization handlers from the non-idempotent
-        // registrations in _AddCore).
-        if (!serviceCollection.Any(static s => s.ServiceType == typeof(IPermissionGrantStore)))
+        // single entry point. Guarded on a private marker so a repeated AddHeadlessPermissions stays
+        // safe without skipping core setup when the app pre-registers its own replaceable services.
+        if (!serviceCollection.Any(static s => s.ServiceType == typeof(PermissionsCoreRegistration)))
         {
+            serviceCollection.AddSingleton<PermissionsCoreRegistration>();
             serviceCollection.Configure<PermissionManagementOptions, PermissionManagementOptionsValidator>(_ => { });
             _AddCore(serviceCollection, setup);
         }
@@ -267,6 +263,8 @@ public static class SetupPermissions
             OptionalAnnouncementBus.Resolve(sp),
             sp.GetService<ILogger<PermissionManager>>()
         );
+
+    private sealed class PermissionsCoreRegistration;
 
     private sealed record PermissionsStorageProviderRegistration(string Provider);
 }

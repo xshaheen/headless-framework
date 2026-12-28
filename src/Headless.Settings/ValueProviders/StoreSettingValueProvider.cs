@@ -15,6 +15,12 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
 
     internal ISettingValueStore Store { get; } = store;
 
+    /// <summary>
+    /// Whether this provider requires a non-null resolved key. When <see langword="true"/>, reads with a null resolved
+    /// key return empty results without calling the store, and writes, clears, or deletes throw.
+    /// </summary>
+    internal virtual bool RequiresProviderKey => false;
+
     /// <inheritdoc/>
     public async Task<string?> GetOrDefaultAsync(
         SettingDefinition setting,
@@ -22,9 +28,14 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        return await Store
-            .GetOrDefaultAsync(setting.Name, Name, NormalizeProviderKey(providerKey), cancellationToken)
-            .ConfigureAwait(false);
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return null;
+        }
+
+        return await Store.GetOrDefaultAsync(setting.Name, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -34,14 +45,15 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        return await Store
-            .GetAllAsync(
-                settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
-                Name,
-                NormalizeProviderKey(providerKey),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var names = settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return _EmptyValues(names);
+        }
+
+        return await Store.GetAllAsync(names, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -52,9 +64,9 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        await Store
-            .SetAsync(setting.Name, value, Name, NormalizeProviderKey(providerKey), cancellationToken)
-            .ConfigureAwait(false);
+        var pk = _RequireProviderKey(providerKey);
+
+        await Store.SetAsync(setting.Name, value, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -64,15 +76,17 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        await Store
-            .DeleteAsync(setting.Name, Name, NormalizeProviderKey(providerKey), cancellationToken)
-            .ConfigureAwait(false);
+        var pk = _RequireProviderKey(providerKey);
+
+        await Store.DeleteAsync(setting.Name, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken)
     {
-        return Store.DeleteAsync(Name, NormalizeProviderKey(providerKey), cancellationToken);
+        var pk = _RequireProviderKey(providerKey);
+
+        return Store.DeleteAsync(Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -82,6 +96,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
+        var pk = _RequireProviderKey(providerKey);
         var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
 
         foreach (var (setting, value) in values)
@@ -89,9 +104,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
             valuesByName[setting.Name] = value;
         }
 
-        await Store
-            .SetAllAsync(valuesByName, Name, NormalizeProviderKey(providerKey), cancellationToken)
-            .ConfigureAwait(false);
+        await Store.SetAllAsync(valuesByName, Name, pk, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -102,13 +115,14 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
-        return Store.GetOrDefaultEnlistedAsync(
-            unitOfWork,
-            setting.Name,
-            Name,
-            NormalizeProviderKey(providerKey),
-            cancellationToken
-        );
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        return Store.GetOrDefaultEnlistedAsync(unitOfWork, setting.Name, Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -119,13 +133,15 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
-        return Store.GetAllEnlistedAsync(
-            unitOfWork,
-            settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
-            Name,
-            NormalizeProviderKey(providerKey),
-            cancellationToken
-        );
+        var names = settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return Task.FromResult(_EmptyValues(names));
+        }
+
+        return Store.GetAllEnlistedAsync(unitOfWork, names, Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -136,6 +152,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
+        var pk = _RequireProviderKey(providerKey);
         var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
 
         foreach (var (setting, value) in values)
@@ -143,13 +160,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
             valuesByName[setting.Name] = value;
         }
 
-        return Store.SetAllEnlistedAsync(
-            unitOfWork,
-            valuesByName,
-            Name,
-            NormalizeProviderKey(providerKey),
-            cancellationToken
-        );
+        return Store.SetAllEnlistedAsync(unitOfWork, valuesByName, Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -159,7 +170,9 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
-        return Store.DeleteEnlistedAsync(unitOfWork, Name, NormalizeProviderKey(providerKey), cancellationToken);
+        var pk = _RequireProviderKey(providerKey);
+
+        return Store.DeleteEnlistedAsync(unitOfWork, Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -169,12 +182,20 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
-        return Store.GetAllVersionedAsync(
-            settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal),
-            Name,
-            NormalizeProviderKey(providerKey),
-            cancellationToken
-        );
+        var names = settings.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            return Task.FromResult(
+                new VersionedSettingValues(
+                    _EmptyValues(names),
+                    SettingValueVersion.Compute(Name, providerKey: null, names, [])
+                )
+            );
+        }
+
+        return Store.GetAllVersionedAsync(names, Name, pk, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -185,6 +206,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken = default
     )
     {
+        var pk = _RequireProviderKey(providerKey);
         var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
 
         foreach (var (setting, value) in values)
@@ -192,13 +214,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
             valuesByName[setting.Name] = value;
         }
 
-        return Store.SetAllVersionedAsync(
-            valuesByName,
-            Name,
-            NormalizeProviderKey(providerKey),
-            expectedVersion,
-            cancellationToken
-        );
+        return Store.SetAllVersionedAsync(valuesByName, Name, pk, expectedVersion, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -210,6 +226,7 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         CancellationToken cancellationToken
     )
     {
+        var pk = _RequireProviderKey(providerKey);
         var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
 
         foreach (var (setting, value) in values)
@@ -221,10 +238,33 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
             unitOfWork,
             valuesByName,
             Name,
-            NormalizeProviderKey(providerKey),
+            pk,
             expectedVersion,
             cancellationToken
         );
+    }
+
+    /// <summary>Creates the exception thrown when <see cref="RequiresProviderKey"/> is <see langword="true"/> and no key resolves.</summary>
+    private protected virtual Exception CreateMissingProviderKeyException() =>
+        new InvalidOperationException(
+            $"No provider key is active for provider '{Name}'. Pass an explicit provider key."
+        );
+
+    private string? _RequireProviderKey(string? providerKey)
+    {
+        var pk = NormalizeProviderKey(providerKey);
+
+        if (pk is null && RequiresProviderKey)
+        {
+            throw CreateMissingProviderKeyException();
+        }
+
+        return pk;
+    }
+
+    private static List<SettingValue> _EmptyValues(HashSet<string> names)
+    {
+        return [.. names.Select(static name => new SettingValue(name, Value: null))];
     }
 
     /// <summary>The key <see cref="GetOrDefaultAsync"/> reads the store with for <paramref name="providerKey"/>.</summary>

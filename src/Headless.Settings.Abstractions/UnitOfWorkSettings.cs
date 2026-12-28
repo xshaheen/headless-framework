@@ -34,6 +34,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="providerKey">The provider-specific key, such as a tenant or user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="settingName" /> is <see langword="null" />.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined, or the provider is not registered or is read-only.</exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
@@ -45,6 +46,8 @@ public sealed class UnitOfWorkSettings
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(settingName);
+
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [settingName] = value };
 
         return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, cancellationToken);
@@ -58,6 +61,7 @@ public sealed class UnitOfWorkSettings
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="settingName" /> is <see langword="null" />.</exception>
     public Task SetAsync<T>(
         string settingName,
         T? value,
@@ -66,6 +70,8 @@ public sealed class UnitOfWorkSettings
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(settingName);
+
         var valueJson = JsonSerializer.Serialize(value, StorageJson.For(_settings));
 
         return SetAsync(settingName, valueJson, providerName, providerKey, cancellationToken);

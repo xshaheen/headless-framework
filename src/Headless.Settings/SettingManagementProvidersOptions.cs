@@ -30,6 +30,9 @@ public sealed class SettingManagementProvidersOptions
     /// </summary>
     public HashSet<string> DeletedSettings { get; } = [];
 
+    /// <summary>Relative provider placements registered via <c>AddSettingValueProviderBelow</c>.</summary>
+    internal List<(Type Provider, Type Higher)> RelativePlacements { get; } = [];
+
     private static TypeList<ISettingValueReadProvider> _CreateBuiltInChain()
     {
         var providers = new TypeList<ISettingValueReadProvider>();
