@@ -372,7 +372,7 @@ internal sealed partial class RelationalDataStorage
 
                     return (_ToScheduledResult(receipt, isReplay: false), row);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);

@@ -203,6 +203,87 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public async Task should_report_stale_when_a_newer_generation_already_settled_the_row()
+    {
+        // given: four leased rows under owner A; three are taken over and settled by owner B, and one is settled by owner A
+        var storage = GetStorage();
+        var rows = await _AdmitFreshAsync(storage, 4, "bulk-stale-settled");
+        var lostOwner = NodeMembership.OwnerTag(NodeMembership.SetIdentity("bulk-stale-settled-owner-a"));
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, _BatchLease, AbortToken))
+            .Select(r => r.Outcome)
+            .Should()
+            .AllBeEquivalentTo(ReceivedRowOutcome.Applied);
+
+        var staleReserve = _CopyLease(rows[0]);
+        var staleRelease = _CopyLease(rows[1]);
+        var staleChange = _CopyLease(rows[2]);
+        var ownSettled = _CopyLease(rows[3]);
+
+        // Settle row[3] under owner A's own generation first.
+        (
+            await storage.ChangeReceiveRetryStatesAsync(
+                [
+                    new ReceiveRetryStateChange
+                    {
+                        Message = rows[3],
+                        State = StatusName.Succeeded,
+                        RetryDelay = null,
+                        KeepLease = false,
+                        OriginalRetries = rows[3].Retries,
+                        OriginalInlineAttempts = rows[3].InlineAttempts,
+                    },
+                ],
+                transaction: null,
+                AbortToken
+            )
+        )
+            .Single()
+            .Outcome.Should()
+            .Be(ReceivedRowOutcome.Applied);
+
+        // Reclaim owner A's leases on rows[0..2] and settle them under owner B's newer generation.
+        (await storage.ReclaimDeadReceivedOwnersAsync([lostOwner], AbortToken)).Should().Be(3);
+        NodeMembership.SetIdentity("bulk-stale-settled-owner-b");
+        for (var i = 0; i < 3; i++)
+        {
+            await _FinishAsync(storage, rows[i]);
+        }
+
+        // when: owner A calls each bulk operation with its stale generation copy vs its own settled copy
+        var reserveResults = await storage.ReserveReceiveAttemptsAsync([staleReserve, ownSettled], AbortToken);
+        var releaseResults = await storage.ReleaseReceiveLeasesAsync([staleRelease, ownSettled], AbortToken);
+        var changeResults = await storage.ChangeReceiveRetryStatesAsync(
+            [
+                new ReceiveRetryStateChange
+                {
+                    Message = staleChange,
+                    State = StatusName.Succeeded,
+                    RetryDelay = null,
+                    KeepLease = false,
+                    OriginalRetries = staleChange.Retries,
+                    OriginalInlineAttempts = staleChange.InlineAttempts,
+                },
+                new ReceiveRetryStateChange
+                {
+                    Message = ownSettled,
+                    State = StatusName.Succeeded,
+                    RetryDelay = null,
+                    KeepLease = false,
+                    OriginalRetries = ownSettled.Retries,
+                    OriginalInlineAttempts = ownSettled.InlineAttempts,
+                },
+            ],
+            transaction: null,
+            AbortToken
+        );
+
+        // then: a row settled under a newer generation is Stale; a row settled under the caller's own generation is Terminal
+        reserveResults.Select(r => r.Outcome).Should().Equal(ReceivedRowOutcome.Stale, ReceivedRowOutcome.Terminal);
+        releaseResults.Select(r => r.Outcome).Should().Equal(ReceivedRowOutcome.Stale, ReceivedRowOutcome.Terminal);
+        changeResults.Select(r => r.Outcome).Should().Equal(ReceivedRowOutcome.Stale, ReceivedRowOutcome.Terminal);
+    }
+
+    [Fact]
     public async Task should_reserve_already_leased_received_rows_in_bulk_and_classify_refusals()
     {
         // given: four leased rows — two stay active, one is finished, one is taken by another node

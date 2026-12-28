@@ -11,6 +11,9 @@ internal static class DataStorageConstants
     // which node holds a row.
     public const int MinimumLeaseHolderMaxLength = NodeOwnerTag.MaxLength;
 
+    // Matches FencedRowTable.MaxHolderMaxLength (SQL Server's 1,700-byte nonclustered index key limit on nvarchar(850)).
+    public const int MaximumLeaseHolderMaxLength = 850;
+
     public const int LeaseHolderMaxLength = 512;
 
     /// <summary>The row-lease holder that stands for this node: its owner tag, or null with no membership identity.</summary>

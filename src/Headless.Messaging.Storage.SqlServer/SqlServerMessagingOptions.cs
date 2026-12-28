@@ -78,6 +78,10 @@ internal sealed class SqlServerMessagingOptionsValidator : AbstractValidator<Sql
                     + "Configure via UseSqlServer(connectionString) or UseSqlServer(options => options.ConnectionString = ...)"
             );
 
-        RuleFor(x => x.LeaseHolderMaxLength).GreaterThanOrEqualTo(DataStorageConstants.MinimumLeaseHolderMaxLength);
+        RuleFor(x => x.LeaseHolderMaxLength)
+            .InclusiveBetween(
+                DataStorageConstants.MinimumLeaseHolderMaxLength,
+                DataStorageConstants.MaximumLeaseHolderMaxLength
+            );
     }
 }

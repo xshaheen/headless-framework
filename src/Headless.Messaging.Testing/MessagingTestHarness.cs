@@ -106,13 +106,53 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // provider and outliving the scope it was meant to belong to.
         var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
-        // Bootstrap without hosted-service infrastructure
-        var bootstrapper = sp.GetRequiredService<IBootstrapper>();
-        await bootstrapper.BootstrapAsync(cancellationToken).ConfigureAwait(false);
+        IBootstrapper? bootstrapper = null;
+        try
+        {
+            // Bootstrap without hosted-service infrastructure
+            bootstrapper = sp.GetRequiredService<IBootstrapper>();
+            await bootstrapper.BootstrapAsync(cancellationToken).ConfigureAwait(false);
 
-        var store = sp.GetRequiredService<MessageObservationStore>();
+            var store = sp.GetRequiredService<MessageObservationStore>();
 
-        return new MessagingTestHarness(sp, store, ownsSp: true);
+            return new MessagingTestHarness(sp, store, ownsSp: true);
+        }
+        catch (Exception bootstrapException)
+        {
+            List<Exception>? cleanupExceptions = null;
+
+            if (bootstrapper is not null)
+            {
+                try
+                {
+                    await bootstrapper.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (Exception disposeException)
+                {
+                    cleanupExceptions ??= [bootstrapException];
+                    cleanupExceptions.Add(disposeException);
+                }
+            }
+
+            try
+            {
+                await sp.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception disposeException)
+            {
+                cleanupExceptions ??= [bootstrapException];
+                cleanupExceptions.Add(disposeException);
+            }
+
+            if (cleanupExceptions is not null)
+            {
+                throw new AggregateException(cleanupExceptions);
+            }
+
+            throw;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -227,6 +267,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(predicate);
+
         return _store.WaitForAsync(
             typeof(T),
             MessageObservationType.Published,
@@ -291,6 +333,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(predicate);
+
         return _store.WaitForAsync(
             typeof(T),
             MessageObservationType.Consumed,
@@ -355,6 +399,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(predicate);
+
         return _store.WaitForAsync(
             typeof(T),
             MessageObservationType.Faulted,
@@ -420,6 +466,8 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(predicate);
+
         return _store.WaitForAsync(
             typeof(T),
             MessageObservationType.Terminal,
@@ -756,7 +804,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // The transport hands a message to its consumer before the consumer stores the received row, so between the
         // two only the transport knows the message is still in flight.
         return _FlushBatchesAsync(
-            ServiceProvider.GetService<MemoryQueue>(),
+            _GetMemoryQueues(),
             _GetHostStorageWork(storageWait),
             dropPausedConsumerMessages: false,
             nameof(FlushBatchesAsync),
@@ -863,19 +911,19 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         // The transport hands a message to its consumer before the consumer stores the received row, so between the
         // two only the transport knows the message is still in flight; a drain there would drop it. A paused consumer
         // takes nothing in until it resumes, so what it holds is dropped on each pass instead of holding the reset.
-        var transport = ServiceProvider.GetService<MemoryQueue>();
+        var transports = _GetMemoryQueues();
 
         // A rejected message waits out its redelivery delay outside the transport, so nothing below waits on it; left
         // pending, a delay that ends during the wait hands it to its consumer again, and the reset then waits for a
         // message it promised to drop.
-        transport?.DropPendingRedeliveries();
+        _DropPendingRedeliveries(transports);
 
         try
         {
             // Batches first: their buffered rows stay in flight until the batch runs, which a frozen clock never
             // allows. With a monitoring API this is also the wait for in-flight work to settle.
             await _FlushBatchesAsync(
-                    transport,
+                    transports,
                     hostWork,
                     dropPausedConsumerMessages: true,
                     nameof(ResetAsync),
@@ -885,7 +933,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                 )
                 .ConfigureAwait(false);
 
-            transport?.DrainAllPendingMessages();
+            _DrainAllPendingMessages(transports);
 
             if (monitoring is not null)
             {
@@ -895,7 +943,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                         monitoring,
                         hostClock,
                         _Dispatcher(),
-                        transport,
+                        transports,
                         hostWork,
                         dropPausedConsumerMessages: true,
                         nameof(ResetAsync),
@@ -911,7 +959,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             // A caller whose reset is best effort catches the timeout and moves on, for example to truncate a shared
             // database; a delivery still queued in the transport would then run against the next test's state.
-            transport?.DrainAllPendingMessages();
+            _DrainAllPendingMessages(transports);
             throw;
         }
 
@@ -1147,13 +1195,77 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     private HostStorageWork? _GetHostStorageWork(StorageWaitScope storageWait) =>
         storageWait is StorageWaitScope.ThisHost ? ServiceProvider.GetRequiredService<HostStorageWork>() : null;
 
+    // Collects the default unkeyed in-memory queue plus every named in-memory transport's keyed queue so flush and
+    // reset observe and drain every in-memory transport the host registered.
+    private List<MemoryQueue> _GetMemoryQueues()
+    {
+        List<MemoryQueue> queues = [];
+        if (ServiceProvider.GetService<MemoryQueue>() is { } defaultQueue)
+        {
+            queues.Add(defaultQueue);
+        }
+
+        foreach (var marker in ServiceProvider.GetServices<MessageQueueMarkerService>())
+        {
+            if (
+                marker.TransportName is { } transportName
+                && ServiceProvider.GetKeyedService<MemoryQueue>(transportName) is { } namedQueue
+                && !queues.Contains(namedQueue)
+            )
+            {
+                queues.Add(namedQueue);
+            }
+        }
+
+        return queues;
+    }
+
+    private static InMemoryDeliveryCounts _ReadDeliveryCounts(List<MemoryQueue> transports)
+    {
+        long handedOver = 0;
+        long outstanding = 0;
+
+        for (var i = 0; i < transports.Count; i++)
+        {
+            var counts = transports[i].ReadDeliveryCounts();
+            handedOver += counts.HandedOver;
+            outstanding += counts.Outstanding;
+        }
+
+        return new InMemoryDeliveryCounts(handedOver, outstanding);
+    }
+
+    private static void _DropPendingRedeliveries(List<MemoryQueue> transports)
+    {
+        for (var i = 0; i < transports.Count; i++)
+        {
+            transports[i].DropPendingRedeliveries();
+        }
+    }
+
+    private static void _DrainPausedConsumers(List<MemoryQueue> transports)
+    {
+        for (var i = 0; i < transports.Count; i++)
+        {
+            transports[i].DrainPausedConsumers();
+        }
+    }
+
+    private static void _DrainAllPendingMessages(List<MemoryQueue> transports)
+    {
+        for (var i = 0; i < transports.Count; i++)
+        {
+            transports[i].DrainAllPendingMessages();
+        }
+    }
+
     /// <summary>
-    /// Flushes the open batches, then waits for the storage, and <paramref name="transport"/> when given, to go idle
+    /// Flushes the open batches, then waits for the storage, and <paramref name="transports"/> when present, to go idle
     /// while flushing every batch that opens meanwhile, or, on a storage with no monitoring API, for the flushed batches
     /// to finish. With <paramref name="hostWork"/>, only the rows this host took on count as in flight.
     /// </summary>
     private async Task _FlushBatchesAsync(
-        MemoryQueue? transport,
+        List<MemoryQueue> transports,
         HostStorageWork? hostWork,
         bool dropPausedConsumerMessages,
         string operation,
@@ -1173,7 +1285,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     monitoring,
                     hostClock,
                     dispatcher,
-                    transport,
+                    transports,
                     hostWork,
                     dropPausedConsumerMessages,
                     operation,
@@ -1199,18 +1311,18 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     }
 
     /// <summary>
-    /// Waits until the storage holds no row in flight and, when <paramref name="transport"/> is given, the transport
-    /// holds no message a consumer has not taken in, or throws <see cref="TimeoutException"/> naming
-    /// <paramref name="operation"/> once <paramref name="timeout"/> passes. With
-    /// <paramref name="dropPausedConsumerMessages"/>, each pass first drops what paused consumers hold, so only
-    /// consumers that will take their messages in are waited on, and every redelivery still waiting out its delay. With <paramref name="hostWork"/>, a stored row counts
-    /// only when this host took it on, so a row another host stored and abandoned does not hold the wait.
+    /// Waits until the storage holds no row in flight and <paramref name="transports"/> hold no message a consumer has
+    /// not taken in, or throws <see cref="TimeoutException"/> naming <paramref name="operation"/> once
+    /// <paramref name="timeout"/> passes. With <paramref name="dropPausedConsumerMessages"/>, each pass first drops
+    /// what paused consumers hold, so only consumers that will take their messages in are waited on, and every
+    /// redelivery still waiting out its delay. With <paramref name="hostWork"/>, a stored row counts only when this
+    /// host took it on, so a row another host stored and abandoned does not hold the wait.
     /// </summary>
     private static async Task _WaitForStorageIdleAsync(
         IMonitoringApi monitoring,
         TimeProvider hostClock,
         Dispatcher? dispatcher,
-        MemoryQueue? transport,
+        List<MemoryQueue> transports,
         HostStorageWork? hostWork,
         bool dropPausedConsumerMessages,
         string operation,
@@ -1231,17 +1343,17 @@ public sealed class MessagingTestHarness : IAsyncDisposable
 
             if (dropPausedConsumerMessages)
             {
-                transport?.DrainPausedConsumers();
+                _DrainPausedConsumers(transports);
 
                 // A consumer that rejects a message during the wait schedules a redelivery the reset's first drop
                 // never saw.
-                transport?.DropPendingRedeliveries();
+                _DropPendingRedeliveries(transports);
             }
 
             // The transport is read on both sides of the storage probe: a message no consumer has taken in yet has no
             // received row the probe could see, and its published row may already read Succeeded. Outstanding nothing
             // before, and handed over nothing new after, means every message sent before the probe has its row there.
-            var transportBefore = transport?.ReadDeliveryCounts() ?? default;
+            var transportBefore = _ReadDeliveryCounts(transports);
             var remaining = timeout - TimeProvider.System.GetElapsedTime(startedAt);
             var probe = await _ReadAsync(
                     remaining,
@@ -1267,7 +1379,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            var transportAfter = transport?.ReadDeliveryCounts() ?? default;
+            var transportAfter = _ReadDeliveryCounts(transports);
             var transportInFlight = _DescribeTransportInFlight(transportBefore, transportAfter);
 
             if (probe is { Completed: true, Value: false } && transportInFlight is null)
@@ -1692,19 +1804,41 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             var original = opt.RetryPolicy.OnTerminal;
             opt.RetryPolicy.OnTerminal = async (info, ct) =>
             {
-                // Record FIRST so a hanging or throwing user callback doesn't lose the observation.
-                var payload = info.Message.Value ?? info.Message;
-                store.Record(
-                    RecordedMessage.FromHeaders(
+                // Record FIRST so a hanging or throwing user callback doesn't lose the observation, unless a reset
+                // already cleared this message's round.
+                var generation = store.Generation;
+                if (!RecordingHeaders.IsFromClearedRound(info.Message.Headers, generation))
+                {
+                    var serializer = info.ServiceProvider.GetService<IMessageSerializer>();
+                    var metadata = info.ServiceProvider.GetService<IMessageMetadataRegistry>();
+                    var consumers = info.ServiceProvider.GetService<IConsumerRegistry>();
+                    var resolvedType = ObservedPayloadResolver.ResolveType(
                         info.Message.Headers,
-                        payload,
-                        payload.GetType(),
-                        store.GetUtcNow(),
                         info.Lane,
-                        info.Exception
-                    ),
-                    MessageObservationType.Terminal
-                );
+                        metadata,
+                        consumers,
+                        direction: info.MessageType
+                    );
+                    var (payload, payloadType) = ObservedPayloadResolver.ResolvePayload(
+                        info.Message.Value,
+                        resolvedType,
+                        info.Message,
+                        serializer
+                    );
+
+                    store.Record(
+                        RecordedMessage.FromHeaders(
+                            info.Message.Headers,
+                            payload,
+                            payloadType,
+                            store.GetUtcNow(),
+                            info.Lane,
+                            info.Exception
+                        ),
+                        MessageObservationType.Terminal,
+                        expectedGeneration: generation
+                    );
+                }
 
                 if (original is not null)
                 {
@@ -1721,7 +1855,16 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             var serializer = sp.GetRequiredService<IMessageSerializer>();
             var methodMatcherCache = sp.GetService<MethodMatcherCache>();
             var logger = sp.GetService<ILogger<RecordingMessageStateObserver>>();
-            return new RecordingMessageStateObserver(store, serializer, methodMatcherCache, logger);
+            var metadata = sp.GetService<IMessageMetadataRegistry>();
+            var consumers = sp.GetService<IConsumerRegistry>();
+            return new RecordingMessageStateObserver(
+                store,
+                serializer,
+                methodMatcherCache,
+                logger,
+                metadata,
+                consumers
+            );
         });
     }
 
@@ -1731,7 +1874,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             var serializer = sp.GetRequiredService<IMessageSerializer>();
             var logger = sp.GetService<ILogger<RecordingBusTransport>>();
-            return inner => new RecordingBusTransport(inner, store, serializer, logger);
+            var metadata = sp.GetService<IMessageMetadataRegistry>();
+            var consumers = sp.GetService<IConsumerRegistry>();
+            return inner => new RecordingBusTransport(inner, store, serializer, logger, metadata, consumers);
         });
     }
 
@@ -1741,7 +1886,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         {
             var serializer = sp.GetRequiredService<IMessageSerializer>();
             var logger = sp.GetService<ILogger<RecordingQueueTransport>>();
-            return inner => new RecordingQueueTransport(inner, store, serializer, logger);
+            var metadata = sp.GetService<IMessageMetadataRegistry>();
+            var consumers = sp.GetService<IConsumerRegistry>();
+            return inner => new RecordingQueueTransport(inner, store, serializer, logger, metadata, consumers);
         });
     }
 

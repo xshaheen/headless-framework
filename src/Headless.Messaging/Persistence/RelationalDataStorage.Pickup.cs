@@ -190,7 +190,7 @@ internal sealed partial class RelationalDataStorage
 
                     return (IEnumerable<MediumMessage>)claimed;
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -654,7 +654,7 @@ internal sealed partial class RelationalDataStorage
                         },
                         ct
                     ),
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -766,7 +766,7 @@ internal sealed partial class RelationalDataStorage
 
                     return candidates;
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1220,7 +1220,7 @@ internal sealed partial class RelationalDataStorage
 
                     return messages;
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);

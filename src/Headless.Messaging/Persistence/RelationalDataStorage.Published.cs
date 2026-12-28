@@ -164,7 +164,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -208,7 +208,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -261,7 +261,7 @@ internal sealed partial class RelationalDataStorage : IAdditionalOutboxOperation
 
                     return _ToPublishedResult(receipt, isReplay: false);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
