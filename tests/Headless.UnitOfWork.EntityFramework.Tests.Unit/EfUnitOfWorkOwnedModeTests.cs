@@ -272,8 +272,7 @@ public sealed class EfUnitOfWorkOwnedModeTests : TestBase
     [Fact]
     public void should_keep_ended_provider_transaction_db_exception_in_doubt_when_commit_event_was_not_observed()
     {
-        var endedTransaction = Substitute.For<DbTransaction>();
-        endedTransaction.Connection.Returns((DbConnection?)null);
+        using var endedTransaction = new EndedDbTransaction();
         var dbFault = new Microsoft.Data.Sqlite.SqliteException("post-commit error", 19);
 
         // Unobserved caller (e.g. a save pipeline not subscribed to TransactionCommitted): errs toward InDoubt.
@@ -289,6 +288,16 @@ public sealed class EfUnitOfWorkOwnedModeTests : TestBase
             .ClassifyCommitFault(endedTransaction, dbFault, cancelledBeforeCommit: false, transactionCommitted: false)
             .Should()
             .BeSameAs(dbFault);
+    }
+
+    private sealed class EndedDbTransaction : DbTransaction
+    {
+        public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
+        protected override DbConnection? DbConnection => null;
+
+        public override void Commit() { }
+
+        public override void Rollback() { }
     }
 
     private sealed class IsolationLevelRecorder(List<IsolationLevel> requested) : DbTransactionInterceptor
