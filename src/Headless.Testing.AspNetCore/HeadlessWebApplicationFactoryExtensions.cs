@@ -107,7 +107,7 @@ public static class HeadlessWebApplicationFactoryExtensions
     public static async Task ValidateCompositionAsync<TEntryPoint>(
         this WebApplicationFactory<TEntryPoint> factory,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Action<IServiceProvider>? validateScope = null,
+        Func<IServiceProvider, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
         where TEntryPoint : class
@@ -172,7 +172,7 @@ public static class HeadlessWebApplicationFactoryExtensions
     public static async Task ValidateCompositionAsync<TEntryPoint>(
         Action<IWebHostBuilder>? configure = null,
         IReadOnlyCollection<Type>? scopedServiceTypes = null,
-        Action<IServiceProvider>? validateScope = null,
+        Func<IServiceProvider, Task>? validateScope = null,
         CancellationToken cancellationToken = default
     )
         where TEntryPoint : class
@@ -191,7 +191,7 @@ public static class HeadlessWebApplicationFactoryExtensions
 
     private sealed class CompositionValidationGate(
         IReadOnlyCollection<Type>? scopedServiceTypes,
-        Action<IServiceProvider>? validateScope,
+        Func<IServiceProvider, Task>? validateScope,
         CancellationToken cancellationToken
     )
     {

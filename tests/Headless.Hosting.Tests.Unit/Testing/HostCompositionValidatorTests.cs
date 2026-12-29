@@ -157,7 +157,11 @@ public sealed class HostCompositionValidatorTests : TestBase
         // when
         await HostCompositionValidator.ValidateAsync(
             host,
-            validateScope: scope => resolved = scope.GetService<ScopedDisposable>() is not null,
+            validateScope: async scope =>
+            {
+                await Task.Yield();
+                resolved = scope.GetService<ScopedDisposable>() is not null;
+            },
             cancellationToken: AbortToken
         );
 
@@ -201,13 +205,41 @@ public sealed class HostCompositionValidatorTests : TestBase
         // when
         await HostCompositionValidator.ValidateAsync(
             builder,
-            validateScope: static scope => scope.GetRequiredService<ScopedDisposable>(),
+            validateScope: static scope =>
+            {
+                scope.GetRequiredService<ScopedDisposable>();
+
+                return Task.CompletedTask;
+            },
             cancellationToken: AbortToken
         );
 
         // then
         worker.Started.Should().BeFalse();
         tracker.Disposed.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_surface_an_asynchronous_failure_of_the_scope_callback()
+    {
+        // given
+        using var host = _Build(static _ => { });
+
+        // when
+        var act = () =>
+            HostCompositionValidator.ValidateAsync(
+                host,
+                validateScope: static async _ =>
+                {
+                    await Task.Yield();
+
+                    throw new NotSupportedException("late");
+                },
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("late");
     }
 
     private static IHost _Build(Action<IServiceCollection> configure)
