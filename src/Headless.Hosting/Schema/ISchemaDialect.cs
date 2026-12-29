@@ -83,6 +83,14 @@ public interface ISchemaDialect
     /// <summary>Returns <see langword="true"/> when <paramref name="exception"/> means the history table or its schema does not exist.</summary>
     bool IsObjectNotFound(Exception exception);
 
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="exception"/> means <see cref="TryAcquireLockSql"/> could not
+    /// run because another connection holds the database. The runner then polls again until its lock timeout, and
+    /// reports the last such exception as the inner exception of the timeout. Return <see langword="false"/> when the
+    /// statement never fails that way.
+    /// </summary>
+    bool IsLockBusy(Exception exception);
+
     /// <summary>Returns the statement that deletes every row of <paramref name="table"/> in <paramref name="schema"/>.</summary>
     /// <param name="schema">The contribution's schema.</param>
     /// <param name="table">The unquoted table name, as <see cref="SchemaObject.Name"/> declares it.</param>

@@ -35,7 +35,10 @@ namespace Headless.Hosting.Schema;
 /// <param name="logger">Logs applied steps, absorbed races, and lock release failures.</param>
 /// <param name="timeProvider">Clock for the lock-wait bound and poll delay. Defaults to the system clock.</param>
 /// <param name="lockTimeout">How long to wait for another runner's lock. Defaults to <see cref="DefaultLockTimeout"/>.</param>
-/// <param name="commandTimeout">Timeout of every statement the runner sends. Defaults to <see cref="DefaultCommandTimeout"/>.</param>
+/// <param name="commandTimeout">
+/// Timeout of every statement the runner sends. Defaults to <see cref="DefaultCommandTimeout"/>. A statement that takes
+/// the lock is also capped at what is left of <paramref name="lockTimeout"/>, rounded up to whole seconds.
+/// </param>
 /// <exception cref="ArgumentNullException"><paramref name="contributions"/> is null.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="lockTimeout"/> is negative, or <paramref name="commandTimeout"/> is not positive or exceeds
@@ -433,15 +436,26 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
-        var started = _timeProvider.GetTimestamp();
+        // A substitute TimeProvider can report a zero timestamp frequency, which makes GetElapsedTime throw, so such a
+        // clock is measured by its UTC time instead.
+        var useTimestamps = _timeProvider.TimestampFrequency > 0;
+        var started = useTimestamps ? _timeProvider.GetTimestamp() : 0;
+        var startedAt = useTimestamps ? default : _timeProvider.GetUtcNow();
+        Exception? lastBusyException = null;
 
         while (true)
         {
+            var remaining = _lockTimeout - elapsed();
+
             await using var command = _CreateCommand(connection);
+
+            // A driver can wait out another writer inside the command (Microsoft.Data.Sqlite does), so the command must
+            // not outlast the lock wait. The floor of one second keeps the value from reading as "no timeout".
+            command.CommandTimeout = (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, _commandTimeoutSeconds);
             command.CommandText = dialect.TryAcquireLockSql;
             command.Parameters.Add(dialect.CreateStringParameter("LockResource", lockResource));
 
-            object? acquired;
+            object? acquired = false;
 
             try
             {
@@ -454,6 +468,10 @@ public sealed partial class SchemaRunner(
                     ex,
                     cancellationToken
                 );
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && dialect.IsLockBusy(ex))
+            {
+                lastBusyException = ex;
             }
             catch (DbException ex)
             {
@@ -470,21 +488,30 @@ public sealed partial class SchemaRunner(
                 return;
             }
 
-            if (_timeProvider.GetElapsedTime(started) >= _lockTimeout)
+            remaining = _lockTimeout - elapsed();
+
+            if (remaining <= TimeSpan.Zero)
             {
                 lockWait?.End(SchemaRunnerTelemetry.LockTimedOut);
 
-                throw new SchemaRunnerException(
+                var message =
                     $"Headless schema runner: timed out after {_lockTimeout} waiting for the schema lock "
-                        + $"'{lockResource}'. Another runner is applying steps to this database, or a crashed one "
-                        + "still holds the session."
-                );
+                    + $"'{lockResource}'. Another runner is applying steps to this database, a crashed one still holds "
+                    + "the session, or another connection holds a write transaction.";
+
+                throw lastBusyException is null
+                    ? new SchemaRunnerException(message)
+                    : new SchemaRunnerException(message, lastBusyException);
             }
 
             // Between polls this connection runs no statement and holds no snapshot, so a lock holder running
             // CREATE INDEX CONCURRENTLY never waits on it.
-            await Task.Delay(_LockPollInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
+            var delay = remaining < _LockPollInterval ? remaining : _LockPollInterval;
+            await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
+
+        TimeSpan elapsed() =>
+            useTimestamps ? _timeProvider.GetElapsedTime(started) : _timeProvider.GetUtcNow() - startedAt;
     }
 
     private async Task _ReleaseLockAsync(DbConnection connection, ISchemaDialect dialect, string lockResource)

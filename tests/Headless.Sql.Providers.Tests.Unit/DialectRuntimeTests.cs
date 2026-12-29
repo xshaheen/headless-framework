@@ -25,6 +25,27 @@ public sealed class DialectRuntimeTests : TestBase
         SqlServerDialect.Instance.Name("PK_FencingLeases").Should().Be("PK_FencingLeases");
     }
 
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    [InlineData(1, false)]
+    public void should_classify_a_busy_or_locked_sqlite_error_as_a_busy_schema_lock(int errorCode, bool busy)
+    {
+        var error = new SqliteException("error", errorCode);
+
+        SqliteSchemaDialect.Instance.IsLockBusy(error).Should().Be(busy);
+        SqliteSchemaDialect.Instance.IsLockBusy(new InvalidOperationException("wrapped", error)).Should().Be(busy);
+    }
+
+    [Fact]
+    public void should_never_report_a_busy_schema_lock_where_the_lock_statement_does_not_wait()
+    {
+        var error = new SqliteException("database is locked", 5);
+
+        PostgreSqlSchemaDialect.Instance.IsLockBusy(error).Should().BeFalse();
+        SqlServerSchemaDialect.Instance.IsLockBusy(error).Should().BeFalse();
+    }
+
     [Fact]
     public void should_quote_and_escape_identifiers()
     {

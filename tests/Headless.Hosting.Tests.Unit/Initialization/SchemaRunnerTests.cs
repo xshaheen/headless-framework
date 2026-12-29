@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Hosting.Schema;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests.Initialization;
@@ -140,7 +141,9 @@ public sealed class SchemaRunnerTests : TestBase
 
         var act = () => runner.ApplyAsync(AbortToken);
 
-        (await act.Should().ThrowAsync<SchemaRunnerException>()).WithInnerException<FakeDbException>();
+        (await act.Should().ThrowAsync<SchemaRunnerException>())
+            .WithMessage("*failed to acquire the schema lock*")
+            .WithInnerException<FakeDbException>();
     }
 
     [Fact]
@@ -301,6 +304,175 @@ public sealed class SchemaRunnerTests : TestBase
         (await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken)).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(5, 600, 5)]
+    [InlineData(60, 3, 3)]
+    public async Task should_cap_the_lock_command_timeout_at_the_time_left_of_the_lock_timeout(
+        int lockSeconds,
+        int commandSeconds,
+        int expectedSeconds
+    )
+    {
+        var commandTimeouts = new List<int>();
+        var runner = _LockRunner(
+            command =>
+            {
+                commandTimeouts.Add(command.CommandTimeout);
+                return true;
+            },
+            TimeSpan.FromSeconds(lockSeconds),
+            commandTimeout: TimeSpan.FromSeconds(commandSeconds)
+        );
+
+        await runner.ApplyAsync(AbortToken);
+
+        commandTimeouts.Should().Equal(expectedSeconds);
+    }
+
+    [Fact]
+    public async Task should_try_the_lock_once_without_waiting_when_the_lock_timeout_is_zero()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        var commandTimeouts = new List<int>();
+        var runner = _LockRunner(
+            command =>
+            {
+                commandTimeouts.Add(command.CommandTimeout);
+                return false;
+            },
+            TimeSpan.Zero,
+            clock
+        );
+
+        var act = () => runner.ApplyAsync(AbortToken);
+
+        (await act.Should().ThrowAsync<SchemaRunnerException>())
+            .WithMessage("*timed out*")
+            .Which.InnerException.Should()
+            .BeNull();
+        commandTimeouts.Should().Equal(1);
+        clock.TimersCreated.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_poll_a_busy_lock_until_the_timeout_and_keep_the_last_busy_error(bool wrapped)
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        var errors = new List<Exception>();
+        var runner = _LockRunner(
+            _ =>
+            {
+                var busy = new FakeBusyDbException();
+                errors.Add(wrapped ? new InvalidOperationException("Simulated wrapper", busy) : busy);
+                throw errors[^1];
+            },
+            TimeSpan.FromMilliseconds(250),
+            clock
+        );
+
+        var run = runner.ApplyAsync(AbortToken);
+
+        // The last poll delay is what is left of the lock timeout, not a whole poll interval.
+        foreach (var delay in (int[])[100, 100, 50])
+        {
+            await clock.WaitForTimerAsync(TimeSpan.FromMilliseconds(delay), AbortToken);
+            clock.Advance(TimeSpan.FromMilliseconds(delay));
+        }
+
+        var act = () => run;
+        (await act.Should().ThrowAsync<SchemaRunnerException>())
+            .WithMessage("*timed out*write transaction*")
+            .Which.InnerException.Should()
+            .BeSameAs(errors[^1]);
+        errors.Should().HaveCount(4);
+    }
+
+    [Fact]
+    public async Task should_take_the_lock_on_a_later_poll_after_a_busy_error()
+    {
+        var clock = new TimerSignalingFakeTimeProvider();
+        var attempts = 0;
+        var runner = _LockRunner(
+            _ => ++attempts == 1 ? throw new FakeBusyDbException() : true,
+            TimeSpan.FromSeconds(1),
+            clock
+        );
+
+        var run = runner.ApplyAsync(AbortToken);
+        await clock.AdvanceOnTimerAsync(TimeSpan.FromMilliseconds(100), AbortToken);
+
+        (await run).AppliedSteps.Should().ContainSingle();
+        attempts.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_bound_the_lock_wait_by_utc_time_when_the_clock_has_no_timestamp_frequency(bool lockIsFree)
+    {
+        // A bare substitute reports a zero timestamp frequency. Its timer fires at once and moves UTC time forward.
+        var now = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = Substitute.For<TimeProvider>();
+        clock.GetUtcNow().Returns(_ => now);
+        clock
+            .CreateTimer(default!, default, default, default)
+            .ReturnsForAnyArgs(call =>
+            {
+                now += call.ArgAt<TimeSpan>(2);
+                call.Arg<TimerCallback>().Invoke(call.ArgAt<object?>(1));
+
+                return Substitute.For<ITimer>();
+            });
+        var attempts = 0;
+        var runner = _LockRunner(
+            _ =>
+            {
+                attempts++;
+                return lockIsFree;
+            },
+            TimeSpan.FromMilliseconds(250),
+            clock
+        );
+
+        var act = () => runner.ApplyAsync(AbortToken);
+
+        if (lockIsFree)
+        {
+            (await act()).AppliedSteps.Should().ContainSingle();
+            attempts.Should().Be(1);
+        }
+        else
+        {
+            await act.Should().ThrowAsync<SchemaRunnerException>().WithMessage("*timed out*");
+            attempts.Should().Be(4);
+        }
+    }
+
+    private static SchemaRunner _LockRunner(
+        Func<DbCommand, bool> tryLock,
+        TimeSpan lockTimeout,
+        TimeProvider? timeProvider = null,
+        TimeSpan? commandTimeout = null
+    )
+    {
+        var contribution = new SchemaContribution(
+            "Alpha",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(stage: null, cancelOnFault: null) { TryLock = tryLock },
+            "s1",
+            [new("1", "a", "ALPHA 1;")]
+        );
+
+        return new SchemaRunner(
+            [contribution],
+            timeProvider: timeProvider,
+            lockTimeout: lockTimeout,
+            commandTimeout: commandTimeout
+        );
+    }
+
     private static SchemaContribution _Contribution(
         string feature,
         string schema,
@@ -350,6 +522,8 @@ public sealed class SchemaRunnerTests : TestBase
 
         public bool IsObjectNotFound(Exception exception) => false;
 
+        public bool IsLockBusy(Exception exception) => false;
+
         public string DeleteRowsSql(string schema, string table) => throw new NotSupportedException();
 
         public string DropObjectSql(string schema, SchemaObject schemaObject) => throw new NotSupportedException();
@@ -367,7 +541,9 @@ public sealed class SchemaRunnerTests : TestBase
         RecordHistory,
     }
 
-    private sealed class FakeDbException(string message) : DbException(message);
+    private class FakeDbException(string message) : DbException(message);
+
+    private sealed class FakeBusyDbException() : FakeDbException("Simulated busy database");
 
     private sealed class FakeDbFaultDialect : ISchemaDialect
     {
@@ -396,6 +572,9 @@ public sealed class SchemaRunnerTests : TestBase
 
         public bool IsObjectNotFound(Exception exception) => false;
 
+        public bool IsLockBusy(Exception exception) =>
+            exception is FakeBusyDbException or InvalidOperationException { InnerException: FakeBusyDbException };
+
         public string DeleteRowsSql(string schema, string table) => "DELETE_ROWS";
 
         public string DropObjectSql(string schema, SchemaObject schemaObject) => "DROP_OBJECT";
@@ -403,9 +582,11 @@ public sealed class SchemaRunnerTests : TestBase
         public string DeleteFeatureHistorySql(string schema) => "DELETE_HISTORY";
     }
 
-    private sealed class FakeFaultingDbConnection(FakeDbFaultStage stage, CancellationTokenSource? cancelOnFault)
+    private sealed class FakeFaultingDbConnection(FakeDbFaultStage? stage, CancellationTokenSource? cancelOnFault)
         : DbConnection
     {
+        public Func<DbCommand, bool>? TryLock { get; init; }
+
         private System.Data.ConnectionState _state = System.Data.ConnectionState.Closed;
 
         [AllowNull]
@@ -513,6 +694,8 @@ public sealed class SchemaRunnerTests : TestBase
             if (string.Equals(CommandText, "LOCK_TRY", StringComparison.Ordinal))
             {
                 await connection.FailAsync(FakeDbFaultStage.AcquireLock).ConfigureAwait(false);
+
+                return connection.TryLock?.Invoke(this) ?? true;
             }
 
             return true;
