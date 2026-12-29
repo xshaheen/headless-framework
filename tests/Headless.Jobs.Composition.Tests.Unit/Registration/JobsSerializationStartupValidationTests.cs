@@ -99,6 +99,61 @@ public sealed partial class JobsSerializationStartupValidationTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
+    [Fact]
+    public async Task should_report_a_type_with_an_invalid_contract_and_still_check_the_types_after_it()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        );
+        builder.Services.AddLogging();
+        builder.Services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+            jobs.ConfigureRequestJsonOptions(json => json.TypeInfoResolver = new ResolverWithoutMissingArgs());
+            jobs.AddModule<UnusableArgumentsModule>();
+        });
+        using var host = builder.Build();
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        var error = (await start.Should().ThrowExactlyAsync<InvalidOperationException>()).Which;
+        error
+            .Message.Should()
+            .ContainAll(
+                typeof(CollidingArgs).ToString(),
+                UnusableArgumentsModule.CollidingJob,
+                typeof(MissingArgs).ToString(),
+                UnusableArgumentsModule.MissingJob
+            );
+    }
+
+    [Fact]
+    public async Task should_leave_a_catalog_that_cannot_be_built_to_the_check_that_owns_it()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        );
+        builder.Services.AddLogging();
+        builder.Services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+            jobs.AddModule<ConflictingCatalogModule>();
+        });
+        using var host = builder.Build();
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        await start.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*mapped more than once*");
+    }
+
     private static IHost _CreateHost(
         Action<JsonSerializerOptions> configureJson,
         bool disableInitialization,
@@ -131,6 +186,52 @@ public sealed partial class JobsSerializationStartupValidationTests : TestBase
         public const string Reason = "another check failed";
 
         public Task ValidateAsync(CancellationToken cancellationToken) => throw new InvalidOperationException(Reason);
+    }
+
+    private sealed record CollidingArgs
+    {
+        [JsonPropertyName("value")]
+        public string? First { get; init; }
+
+        [JsonPropertyName("value")]
+        public string? Second { get; init; }
+    }
+
+    private sealed record MissingArgs(string Value);
+
+    private sealed class ResolverWithoutMissingArgs : IJsonTypeInfoResolver
+    {
+        private readonly DefaultJsonTypeInfoResolver _reflection = new();
+
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) =>
+            type == typeof(MissingArgs) ? null : _reflection.GetTypeInfo(type, options);
+    }
+
+    private sealed class UnusableArgumentsModule : IJobsModule
+    {
+        // Ordered so the invalid contract is checked first.
+        public const string CollidingJob = "tests.arguments.a-colliding";
+        public const string MissingJob = "tests.arguments.b-missing";
+
+        private UnusableArgumentsModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            TestJobs.Add(catalog, CollidingJob, typeof(CollidingArgs), typeof(CollidingArgs));
+            TestJobs.Add(catalog, MissingJob, typeof(MissingArgs), typeof(MissingArgs));
+        }
+    }
+
+    private sealed class ConflictingCatalogModule : IJobsModule
+    {
+        private ConflictingCatalogModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            // Two jobs under one job type is a catalog the registry refuses to build.
+            TestJobs.Add(catalog, "tests.conflict.first", typeof(ConflictingCatalogModule));
+            TestJobs.Add(catalog, "tests.conflict.second", typeof(ConflictingCatalogModule));
+        }
     }
 
     [JsonSerializable(typeof(GeneratedFixture.DiscoveryRequest))]

@@ -274,12 +274,9 @@ public static class SetupJobs
         var maxDecompressedBytes = optionInstance.RequestGZipMaxDecompressedBytes;
         services.AddSingleton(sp => new JobsRequestSerializationOptions
         {
-            // Prepared here so options the app configured without a resolver are complete before the startup check.
-            SerializerOptions = JobsRequestJson.Prepare(
-                JobsRequestJson.WithEnumNaming(
-                    requestJsonOptions ?? JobsRequestJson.DefaultOptions,
-                    sp.GetService<EnumNaming>()
-                )
+            SerializerOptions = JobsRequestJson.WithEnumNaming(
+                requestJsonOptions ?? JobsRequestJson.DefaultOptions,
+                sp.GetService<EnumNaming>()
             ),
             UseGZipCompression = useGZipCompression,
             MaxDecompressedRequestBytes = maxDecompressedBytes,

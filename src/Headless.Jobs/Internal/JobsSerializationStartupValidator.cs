@@ -20,20 +20,49 @@ internal sealed class JobsSerializationStartupValidator(IServiceProvider service
     {
         var options = services.GetRequiredService<JobsRequestSerializationOptions>().SerializerOptions;
 
-        var missing = services
-            .GetRequiredService<JobFunctionRegistry>()
-            .RequestTypes.Where(entry => !options.TryGetTypeInfo(entry.Value.Item2, out _))
-            .OrderBy(static entry => entry.Key, StringComparer.Ordinal)
-            .Select(static entry => $"  - {entry.Value.Item2} (job '{entry.Key}')")
-            .ToArray();
+        JobFunctionRegistry registry;
 
-        if (missing.Length == 0)
+        try
+        {
+            registry = services.GetRequiredService<JobFunctionRegistry>();
+        }
+#pragma warning disable ERP022 // Not swallowed: the catalog check, the seed check, or the initializer reports it
+        catch (Exception)
+        {
+            // A catalog that cannot be built has no argument types to check. Failing here too would report one mistake
+            // twice and turn its InvalidOperationException into an aggregate.
+            return Task.CompletedTask;
+        }
+#pragma warning restore ERP022
+
+        var missing = new List<string>();
+
+        foreach (
+            var (functionName, (_, requestType)) in registry.RequestTypes.OrderBy(x => x.Key, StringComparer.Ordinal)
+        )
+        {
+            try
+            {
+                if (!options.TryGetTypeInfo(requestType, out _))
+                {
+                    missing.Add($"  - {requestType} (job '{functionName}')");
+                }
+            }
+            catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
+            {
+                // TryGetTypeInfo throws for a contract it cannot build, such as two properties with one JSON name. That
+                // is one more entry in the report, so it must not hide the types after it.
+                missing.Add($"  - {requestType} (job '{functionName}'): {e.Message}");
+            }
+        }
+
+        if (missing.Count == 0)
         {
             return Task.CompletedTask;
         }
 
         throw new InvalidOperationException(
-            "The job request serializer has no JSON metadata for these argument types:"
+            "The job request serializer has no usable JSON metadata for these argument types:"
                 + Environment.NewLine
                 + string.Join(Environment.NewLine, missing)
                 + Environment.NewLine

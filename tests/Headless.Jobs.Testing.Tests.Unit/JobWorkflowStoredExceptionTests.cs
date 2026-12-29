@@ -37,7 +37,7 @@ public sealed class JobWorkflowStoredExceptionTests : TestBase
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
 
         // then
-        var persistence = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = harness.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = await persistence.GetTimeJobByIdAsync(id, AbortToken);
         using var detail = JsonDocument.Parse(job!.ExceptionMessage!);
         var frames = detail
