@@ -3708,7 +3708,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         {
             if (!visited.Add(current))
             {
-                continue;
+                throw new JobValidationException("A time-job chain cannot contain cycles or reuse one child instance.");
             }
 
             if (JobContract.IsWorkflowCompletionFunction(current.Function))

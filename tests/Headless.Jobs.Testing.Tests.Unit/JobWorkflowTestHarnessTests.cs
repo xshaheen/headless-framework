@@ -2289,7 +2289,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     }
 
     [Fact]
-    public void should_remove_handler_timer_when_callback_fires_before_create_timer_returns_and_update_on_change()
+    public async Task should_remove_handler_timer_when_callback_fires_before_create_timer_returns_and_update_on_change()
     {
         var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var clock = new Headless.Jobs.Testing.Internal.HarnessTimeProvider(start);
@@ -2341,6 +2341,37 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
             rescheduledTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan).Should().BeTrue();
             hook.GetNextTimerWakeAt(baseTime).Should().BeNull();
+
+            // Concurrent Change and Dispose must never re-insert a disposed timer entry into the hook.
+            for (var i = 0; i < 100; i++)
+            {
+                var racingTimer = clock.CreateTimer(
+                    _ => { },
+                    state: null,
+                    TimeSpan.FromSeconds(30),
+                    Timeout.InfiniteTimeSpan
+                );
+                using var barrier = new Barrier(2);
+                var changeTask = Task.Run(
+                    () =>
+                    {
+                        barrier.SignalAndWait(AbortToken);
+                        racingTimer.Change(TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+                    },
+                    AbortToken
+                );
+                var disposeTask = Task.Run(
+                    () =>
+                    {
+                        barrier.SignalAndWait(AbortToken);
+                        racingTimer.Dispose();
+                    },
+                    AbortToken
+                );
+
+                await Task.WhenAll(changeTask, disposeTask).WaitAsync(AbortToken);
+                hook.GetNextTimerWakeAt(baseTime).Should().BeNull("a disposed timer must never leak a wake entry");
+            }
         }
     }
 

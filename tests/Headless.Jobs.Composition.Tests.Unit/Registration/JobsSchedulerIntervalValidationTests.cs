@@ -50,6 +50,7 @@ public sealed class JobsSchedulerIntervalValidationTests : TestBase
         var upperBound = _Add(scheduler =>
         {
             scheduler.FallbackIntervalChecker = maxTimer;
+            scheduler.DeadNodeReconcileInterval = maxTimer;
             scheduler.ProgressReportInterval = maxTimer;
         });
 
@@ -71,6 +72,14 @@ public sealed class JobsSchedulerIntervalValidationTests : TestBase
             .Should()
             .Throw<InvalidOperationException>()
             .WithMessage("*FallbackIntervalChecker*");
+        _Add(scheduler => scheduler.DeadNodeReconcileInterval = tooLarge)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*DeadNodeReconcileInterval*");
+        _Add(scheduler => scheduler.DeadNodeReconcileInterval = TimeSpan.MaxValue)
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*DeadNodeReconcileInterval*");
         _Add(scheduler => scheduler.ProgressReportInterval = tooLarge)
             .Should()
             .Throw<InvalidOperationException>()

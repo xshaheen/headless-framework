@@ -105,8 +105,8 @@ public static class SetupJobs
         );
         Ensure.True(
             schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
-                || reconcileInterval > TimeSpan.Zero,
-            "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
+                || (reconcileInterval > TimeSpan.Zero && reconcileInterval <= maxTimerInterval),
+            $"SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero and at most {maxTimerInterval} when it is set."
         );
         _ = schedulerOptionsBuilder.ResolveLeaseRenewalInterval();
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();

@@ -235,6 +235,23 @@ public sealed class JobsInMemoryIdempotentInsertTests : TestBase
         withChildMetadata.Id.Should().Be(originalChildJobId);
     }
 
+    [Fact]
+    public async Task should_reject_cyclic_time_job_chain_with_seeder_in_idempotent_insert()
+    {
+        // given: a cyclic child tree passed with a non-null seeder
+        var store = _CreateStore();
+        var root = _CreateJob();
+        var child = _CreateJob();
+        child.Children = [root];
+        root.Children = [child];
+
+        // when
+        var act = () => store.AddIdempotentTimeJobAsync(root, _Key, _Window, _InOneHour, AbortToken);
+
+        // then: throws JobValidationException instead of looping forever in TimeJobDueTimeSeeding.Apply
+        await act.Should().ThrowAsync<JobValidationException>();
+    }
+
     private static DateTimeOffset? _InOneHour(BaseJobEntity job, DateTimeOffset storeNow) => storeNow.AddHours(1);
 
     private static TimeJobEntity _CreateJob(string function = "orders.export") =>

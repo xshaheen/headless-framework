@@ -925,6 +925,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private async Task _AdmitAndStartLongRunningAsync(LongRunningAdmission admission)
     {
         var drained = false;
+        var yielded = false;
         bool dropped;
         LongRunningWork? admittedWork;
 
@@ -941,7 +942,13 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                     waitedFor.CapacityCancellationToken,
                     waitedFor.Lifetime.Token
                 );
-                await _longRunningSlots.WaitAsync(admissionCts.Token).ConfigureAwait(false);
+                var waitTask = _longRunningSlots.WaitAsync(admissionCts.Token);
+                if (!waitTask.IsCompleted)
+                {
+                    yielded = true;
+                }
+
+                await waitTask.ConfigureAwait(false);
                 // Counted active before the backlog slot is freed, so a drain never sees a gap between the two.
                 Interlocked.Increment(ref _activeTasks);
             }
@@ -959,6 +966,15 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
             admittedWork = _TryEndLongRunningWait(admission, waitedFor, dropped);
         } while (admittedWork is null);
+
+        // If WaitAsync completed synchronously (e.g. a concurrent drain, cancellation, or slot release raced
+        // between admission and WaitAsync), we are still on the queueing caller's thread inside SuppressFlow.
+        // Force a yield onto the thread pool while flow is suppressed so drop logs, drain hand-backs, and
+        // notAdmitted callbacks never observe the caller's ExecutionContext, AsyncLocal, or Activity.Current.
+        if (!yielded)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
 
         // The slot can come to a claim whose caller has given up: the wait may have watched the caller of the claim
         // that this one replaced. During a drain the work runs anyway, because it only hands its row back.

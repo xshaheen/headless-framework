@@ -58,10 +58,6 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
 
         public void Attach(HandlerTimerRegistration registration)
         {
-            Action? remove = null;
-            Action<DateTimeOffset>? update = null;
-            DateTimeOffset nextWakeAt = default;
-
             lock (_lock)
             {
                 _registration = registration;
@@ -70,26 +66,18 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                 {
                     _pendingRemoval = false;
                     _pendingWakeAt = null;
-                    remove = registration.Remove;
+                    registration.Remove();
                 }
                 else if (_pendingWakeAt is { } wakeAt)
                 {
                     _pendingWakeAt = null;
-                    update = registration.UpdateWakeAt;
-                    nextWakeAt = wakeAt;
+                    registration.UpdateWakeAt(wakeAt);
                 }
             }
-
-            remove?.Invoke();
-            update?.Invoke(nextWakeAt);
         }
 
         public void NotifyFired()
         {
-            Action? remove = null;
-            Action<DateTimeOffset>? update = null;
-            DateTimeOffset nextWakeAt = default;
-
             lock (_lock)
             {
                 if (_disposed)
@@ -101,10 +89,10 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
 
                 if (_period > TimeSpan.Zero && _period != Timeout.InfiniteTimeSpan)
                 {
-                    nextWakeAt = clock.GetUtcNow() + _period;
+                    var nextWakeAt = clock.GetUtcNow() + _period;
                     if (_registration is { } registration)
                     {
-                        update = registration.UpdateWakeAt;
+                        registration.UpdateWakeAt(nextWakeAt);
                     }
                     else
                     {
@@ -114,7 +102,7 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                 }
                 else if (_registration is { } registration)
                 {
-                    remove = registration.Remove;
+                    registration.Remove();
                 }
                 else
                 {
@@ -122,9 +110,6 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                     _pendingWakeAt = null;
                 }
             }
-
-            remove?.Invoke();
-            update?.Invoke(nextWakeAt);
         }
 
         public bool Change(ITimer inner, TimeSpan dueTime, TimeSpan newPeriod)
@@ -146,20 +131,16 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                 return false;
             }
 
-            Action? remove = null;
-            Action<DateTimeOffset>? update = null;
-            DateTimeOffset nextWakeAt = default;
-
             if (dueTime > TimeSpan.Zero && dueTime != Timeout.InfiniteTimeSpan)
             {
-                nextWakeAt = clock.GetUtcNow() + dueTime;
+                var nextWakeAt = clock.GetUtcNow() + dueTime;
                 lock (_lock)
                 {
                     if (!_disposed && _generation == generation)
                     {
                         if (_registration is { } registration)
                         {
-                            update = registration.UpdateWakeAt;
+                            registration.UpdateWakeAt(nextWakeAt);
                         }
                         else
                         {
@@ -177,7 +158,7 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                     {
                         if (_registration is { } registration)
                         {
-                            remove = registration.Remove;
+                            registration.Remove();
                         }
                         else
                         {
@@ -188,14 +169,11 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                 }
             }
 
-            remove?.Invoke();
-            update?.Invoke(nextWakeAt);
             return true;
         }
 
         public void Dispose()
         {
-            Action? remove;
             lock (_lock)
             {
                 if (_disposed)
@@ -207,10 +185,8 @@ internal sealed class HarnessTimeProvider(DateTimeOffset startDateTime) : FakeTi
                 _generation++;
                 _pendingRemoval = false;
                 _pendingWakeAt = null;
-                remove = _registration?.Remove;
+                _registration?.Remove();
             }
-
-            remove?.Invoke();
         }
     }
 
