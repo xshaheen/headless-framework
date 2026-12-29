@@ -174,13 +174,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             """;
 
         return new SchemaContribution(
-            feature: SchemaContribution.FeatureId(
-                "Authentication",
-                (options.ChallengesTableName, PostgreSqlAuthenticationOptions.DefaultChallengesTableName),
-                (options.SessionsTableName, PostgreSqlAuthenticationOptions.DefaultSessionsTableName),
-                (options.AuthenticatorsTableName, PostgreSqlAuthenticationOptions.DefaultAuthenticatorsTableName),
-                (options.RecoveryCodesTableName, PostgreSqlAuthenticationOptions.DefaultRecoveryCodesTableName)
-            ),
+            feature: options.SchemaHistoryFeatureId(),
             dialect: PostgreSqlSchemaDialect.Instance,
             createConnection: () => dialect.CreateConnection(options.ConnectionString),
             schema: options.Schema,

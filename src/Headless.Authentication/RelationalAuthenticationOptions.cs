@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using FluentValidation;
 using Headless.Hosting;
+using Headless.Hosting.Schema;
 
 namespace Headless.Authentication;
 
@@ -15,6 +17,11 @@ public abstract class RelationalAuthenticationOptions(
     string defaultRecoveryCodesTableName
 )
 {
+    private readonly string _defaultChallengesTableName = defaultChallengesTableName;
+    private readonly string _defaultSessionsTableName = defaultSessionsTableName;
+    private readonly string _defaultAuthenticatorsTableName = defaultAuthenticatorsTableName;
+    private readonly string _defaultRecoveryCodesTableName = defaultRecoveryCodesTableName;
+
     /// <summary>Connection string of the database that holds the authentication tables. Required.</summary>
     public string ConnectionString { get; set; } = string.Empty;
 
@@ -37,11 +44,22 @@ public abstract class RelationalAuthenticationOptions(
     public string RecoveryCodesTableName { get; set; } = defaultRecoveryCodesTableName;
 
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
+
+    internal string SchemaHistoryFeatureId() =>
+        SchemaContribution.FeatureId(
+            "Authentication",
+            (ChallengesTableName, _defaultChallengesTableName),
+            (SessionsTableName, _defaultSessionsTableName),
+            (AuthenticatorsTableName, _defaultAuthenticatorsTableName),
+            (RecoveryCodesTableName, _defaultRecoveryCodesTableName)
+        );
 }
 
 internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : AbstractValidator<TOptions>
     where TOptions : RelationalAuthenticationOptions
 {
+    private const int _SchemaHistoryFeatureMaxLength = 200;
+
     protected RelationalAuthenticationOptionsValidator(StorageProvider provider, string displayName)
     {
         RuleFor(x => x.ConnectionString)
@@ -49,11 +67,45 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
             .Must(static value => !string.IsNullOrWhiteSpace(value))
             .WithMessage($"A {displayName} connection string is required.");
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
+        // Every provider measures derived constraint and index names against PostgreSQL's 63-byte limit, which is
+        // stricter than SQL Server's 128-character limit, so a table name valid on one database stays valid on the other.
         RuleFor(x => x.Schema).IsValidIdentifierFor(provider);
-        RuleFor(x => x.ChallengesTableName).IsValidIdentifierFor(provider);
-        RuleFor(x => x.SessionsTableName).IsValidIdentifierFor(provider);
-        RuleFor(x => x.AuthenticatorsTableName).IsValidIdentifierFor(provider);
-        RuleFor(x => x.RecoveryCodesTableName).IsValidIdentifierFor(provider);
+        RuleFor(x => x.ChallengesTableName)
+            .IsValidIdentifierFor(provider)
+            .FitsDerivedPostgreSqlNames(
+                ["PurposeTarget"],
+                ["PurposeSubject"],
+                ["ExpiresAt"],
+                ["ConsumedAt"],
+                ["RevokedAt"],
+                ["ExpRet"]
+            );
+        RuleFor(x => x.SessionsTableName)
+            .IsValidIdentifierFor(provider)
+            .FitsDerivedPostgreSqlNames(
+                ["SubjectId"],
+                ["SubjectAccount"],
+                ["Impersonator"],
+                ["AbsoluteExpiresAt"],
+                ["IdleExpiresAt"],
+                ["RevokedAt"],
+                ["IdleRet"],
+                ["AbsRet"]
+            );
+        RuleFor(x => x.AuthenticatorsTableName).IsValidIdentifierFor(provider).FitsDerivedPostgreSqlNames();
+        RuleFor(x => x.RecoveryCodesTableName)
+            .IsValidIdentifierFor(provider)
+            .Must(static tableName =>
+                string.IsNullOrWhiteSpace(tableName)
+                || Encoding.UTF8.GetByteCount($"fk_{tableName}_authenticator")
+                    <= StorageIdentifier.PostgreSql.IdentifierMaxLength
+            )
+            .WithMessage(
+                static (_, tableName) =>
+                    $"Table name '{tableName}' is too long: PostgreSQL truncates identifiers longer than "
+                    + $"{StorageIdentifier.PostgreSql.IdentifierMaxLength} bytes, and the name "
+                    + $"'fk_{tableName}_authenticator' derived from it would exceed that."
+            );
         RuleFor(x => x)
             .Must(static options =>
             {
@@ -68,6 +120,13 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
             })
             .WithMessage(
                 "ChallengesTableName, SessionsTableName, AuthenticatorsTableName, and RecoveryCodesTableName must all be distinct."
+            );
+        // headless_schema_history stores SchemaContribution.FeatureId in a 200-character column on both PostgreSQL
+        // (varchar(200)) and SQL Server (nvarchar(200)); reject combinations that would overflow it during provisioning.
+        RuleFor(x => x)
+            .Must(static options => options.SchemaHistoryFeatureId().Length <= _SchemaHistoryFeatureMaxLength)
+            .WithMessage(
+                $"The combined length of customized authentication table names exceeds the {_SchemaHistoryFeatureMaxLength}-character schema history feature identifier limit."
             );
     }
 }

@@ -7,6 +7,7 @@ using System.Text.Json;
 using Headless.Api;
 using Headless.Authentication;
 using Headless.Authentication.AspNetCore;
+using Headless.Authentication.AspNetCore.Internal;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Authorization;
@@ -729,6 +730,97 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             )
             .IsValid.Should()
             .BeTrue();
+    }
+
+    [Theory]
+    [InlineData("https://@app.example.com", "user info")]
+    [InlineData("https://@app.example.com:8443", "user info")]
+    [InlineData("https://:@app.example.com", "user info")]
+    [InlineData("capacitor://@localhost", "user info")]
+    [InlineData("https://user:pass@app.example.com", "user info")]
+    [InlineData("https://example.com\\@evil.com", "absolute origin")]
+    [InlineData("https://app.example.com\\", "absolute origin")]
+    [InlineData("https://app.example.com\\foo", "absolute origin")]
+    [InlineData("capacitor://localhost\\foo", "absolute origin")]
+    [InlineData("https://app.example.com/\\", "path")]
+    [InlineData("https://app.example.com/@user", "path")]
+    [InlineData("https:///app.example.com", "absolute origin")]
+    [InlineData("https:\\\\app.example.com/://foo", "absolute origin")]
+    [InlineData("https:/\\app.example.com/://foo", "absolute origin")]
+    [InlineData("https:\\//example.com", "absolute origin")]
+    [InlineData("https://app.example.com:", "default port")]
+    [InlineData("http://[::1]:", "default port")]
+    [InlineData("http://[::1]:80", "default port")]
+    [InlineData("https://[::1]:443", "default port")]
+    [InlineData("https://app.example.com?user=@host", "query")]
+    [InlineData("https://app.example.com?", "query")]
+    [InlineData("https://app.example.com#user=@host", "fragment")]
+    [InlineData("https://app.example.com#", "fragment")]
+    public void should_reject_malformed_userinfo_and_backslash_origins_in_http_syntax_and_same_origin_options(
+        string origin,
+        string expectedReason
+    )
+    {
+        HttpSyntax.DescribeOriginProblem(origin).Should().NotBeNull().And.Contain(expectedReason);
+
+        var validator = new SameOriginOptionsValidator();
+        var result = validator.Validate(new SameOriginOptions { AllowedOrigins = [origin] });
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle().Which.ErrorMessage.Should().Contain(expectedReason);
+    }
+
+    [Theory]
+    [InlineData("https://app.example.com")]
+    [InlineData("HTTPS://app.example.com")]
+    [InlineData("http://localhost:5173")]
+    [InlineData("http://[::1]:5173")]
+    [InlineData("http://[::1]")]
+    [InlineData("capacitor://localhost")]
+    public void should_accept_bare_serialized_origins_in_http_syntax(string origin)
+    {
+        HttpSyntax.DescribeOriginProblem(origin).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("https://@app.example.com")]
+    [InlineData("https://@app.example.com:8443")]
+    [InlineData("https://example.com\\@evil.com")]
+    [InlineData("https://app.example.com\\foo")]
+    [InlineData("https://app.example.com\\")]
+    [InlineData("https:\\\\app.example.com/://foo")]
+    [InlineData("https:/\\app.example.com/://foo")]
+    [InlineData("https:\\//example.com")]
+    public async Task should_reject_malformed_origin_headers_on_mvc_and_minimal_api_even_with_permissive_predicate(
+        string malformedOrigin
+    )
+    {
+        var predicateCalled = false;
+        await using var app = await _BuildSameOriginAppAsync(
+            configureSameOrigin: options =>
+            {
+                options.IsOriginAllowed = _ =>
+                {
+                    predicateCalled = true;
+                    return true;
+                };
+            },
+            registerProblemDetailsCreator: true
+        );
+        using var client = app.GetTestClient();
+
+        foreach (var route in new[] { "/mvc-csrf/refresh", "/minimal-csrf/refresh" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"https://api.example.com{route}");
+            request.Headers.TryAddWithoutValidation("Origin", malformedOrigin);
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-site");
+
+            var response = await client.SendAsync(request, AbortToken);
+
+            response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+
+        predicateCalled.Should().BeFalse();
     }
 
     private sealed record CookieNameSource(string Suffix);

@@ -2,6 +2,7 @@
 
 using System.Data;
 using Headless.Authentication;
+using Headless.Authentication.SqlServer;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Sql;
@@ -9,6 +10,7 @@ using Headless.Sql.SqlServer;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -21,6 +23,138 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
     {
         await using var host = await CreateHostAsync();
         var runner = new SchemaRunner(host.Services.GetServices<SchemaContribution>());
+
+        await runner.ApplyAsync(AbortToken);
+        var issues = await runner.VerifyAsync(AbortToken);
+        issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
+    {
+        var tooLongRecovery = new string('r', 47);
+        var invalidServices = new ServiceCollection();
+        invalidServices.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.RecoveryCodesTableName = tooLongRecovery;
+            })
+        );
+        await using var invalidProvider = invalidServices.BuildServiceProvider();
+        var invalidOptions = invalidProvider.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>();
+
+        invalidOptions
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage($"*63 bytes*fk_{tooLongRecovery}_authenticator*");
+
+        var combinedOverflowServices = new ServiceCollection();
+        combinedOverflowServices.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = new string('C', 44);
+                options.SessionsTableName = new string('S', 40);
+                options.AuthenticatorsTableName = new string('A', 60);
+                options.RecoveryCodesTableName = new string('R', 46);
+            })
+        );
+        await using var combinedOverflowProvider = combinedOverflowServices.BuildServiceProvider();
+        combinedOverflowProvider
+            .GetRequiredService<IOptions<SqlServerAuthenticationOptions>>()
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .WithMessage("*200-character*");
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var maxChallenges = $"C_{new string('x', 34)}{suffix}"; // 44 chars
+        var maxSessions = $"S_{new string('x', 30)}{suffix}"; // 40 chars
+        var maxAuthenticators = $"A_{new string('x', 50)}{suffix}"; // 60 chars
+        var maxRecoveryCodes = $"R_{new string('x', 36)}{suffix}"; // 46 chars
+
+        await _ProvisionAndVerifyAsync(
+            challengesTable: maxChallenges,
+            sessionsTable: maxSessions,
+            authenticatorsTable: $"Au1_{suffix}",
+            recoveryCodesTable: $"Rc1_{suffix}"
+        );
+        await _ProvisionAndVerifyAsync(
+            challengesTable: $"Ch2_{suffix}",
+            sessionsTable: $"Se2_{suffix}",
+            authenticatorsTable: maxAuthenticators,
+            recoveryCodesTable: maxRecoveryCodes
+        );
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        var expectedObjects = new[]
+        {
+            $"IX_{maxChallenges}_ExpiredRetention",
+            $"IX_{maxSessions}_AbsoluteExpiresAt",
+            $"PK_{maxAuthenticators}",
+            $"FK_{maxRecoveryCodes}_Authenticator",
+        };
+        await using var cmd = new SqlCommand(
+            """
+            SELECT i.name
+            FROM sys.indexes i
+            JOIN sys.objects o ON o.object_id = i.object_id
+            JOIN sys.schemas s ON s.schema_id = o.schema_id
+            WHERE s.name = N'headless' AND i.name IN (@N0, @N1)
+            UNION ALL
+            SELECT kc.name
+            FROM sys.key_constraints kc
+            JOIN sys.schemas s ON s.schema_id = kc.schema_id
+            WHERE s.name = N'headless' AND kc.name = @N2
+            UNION ALL
+            SELECT fk.name
+            FROM sys.foreign_keys fk
+            JOIN sys.schemas s ON s.schema_id = fk.schema_id
+            WHERE s.name = N'headless' AND fk.name = @N3;
+            """,
+            connection
+        );
+        cmd.Parameters.AddWithValue("@N0", expectedObjects[0]);
+        cmd.Parameters.AddWithValue("@N1", expectedObjects[1]);
+        cmd.Parameters.AddWithValue("@N2", expectedObjects[2]);
+        cmd.Parameters.AddWithValue("@N3", expectedObjects[3]);
+
+        var foundObjects = new List<string>();
+        await using (var reader = await cmd.ExecuteReaderAsync(AbortToken))
+        {
+            while (await reader.ReadAsync(AbortToken))
+            {
+                foundObjects.Add(reader.GetString(0));
+            }
+        }
+
+        foundObjects.Should().BeEquivalentTo(expectedObjects);
+    }
+
+    private async Task _ProvisionAndVerifyAsync(
+        string challengesTable,
+        string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+            {
+                options.ConnectionString = Fixture.ConnectionString;
+                options.ChallengesTableName = challengesTable;
+                options.SessionsTableName = sessionsTable;
+                options.AuthenticatorsTableName = authenticatorsTable;
+                options.RecoveryCodesTableName = recoveryCodesTable;
+            })
+        );
+        await using var provider = services.BuildServiceProvider();
+        var runner = new SchemaRunner(provider.GetServices<SchemaContribution>());
 
         await runner.ApplyAsync(AbortToken);
         var issues = await runner.VerifyAsync(AbortToken);
