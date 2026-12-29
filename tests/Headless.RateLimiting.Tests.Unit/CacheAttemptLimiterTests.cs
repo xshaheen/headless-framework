@@ -6,6 +6,7 @@ using Headless.Primitives;
 using Headless.RateLimiting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -628,6 +629,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var limiter = _CreateLimiter();
         var seeded = await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
         var cacheKey = seeded.RollingReset!.Value.Key;
+        cacheKey.Should().Contain(":rolling-v2:");
         await _cache.UpsertAsync(cacheKey, "corrupted-payload", TimeSpan.FromMinutes(5), AbortToken);
 
         // when
@@ -639,6 +641,30 @@ public sealed class CacheAttemptLimiterTests : TestBase
             await acquireAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()
         ).WithInnerException<FormatException>();
         (await peekAct.Should().ThrowAsync<AttemptLimiterUnavailableException>()).WithInnerException<FormatException>();
+    }
+
+    [Fact]
+    public async Task should_miss_cleanly_on_legacy_rolling_key_and_charge_under_rolling_v2_key()
+    {
+        // given - a pre-deploy serialized RollingAttempt living under the legacy :rolling: key segment
+        var rollingQuota = new AttemptQuota(3, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromMinutes(5) };
+        var limiter = _CreateLimiter();
+        var fingerprinter = new AttemptSubjectFingerprinter(
+            Options.Create(new AttemptLimiterOptions { SubjectKey = _SubjectKey })
+        );
+        var fingerprint = fingerprinter.Compute(_Purpose, _Subject);
+        var legacyKey = $"attempts:{AttemptSubjectFingerprinter.KeyVersion}:{_Purpose}:60:rolling:{fingerprint}";
+        await _cache.UpsertAsync(legacyKey, "{\"Count\":2}", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var peek = await limiter.PeekAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+        var acquired = await limiter.AcquireAsync(_Purpose, _Subject, rollingQuota, AbortToken);
+
+        // then - legacy payload is ignored cleanly and new writes use the :rolling-v2: key
+        peek.Count.Should().Be(0);
+        acquired.IsAllowed.Should().BeTrue();
+        acquired.Count.Should().Be(1);
+        acquired.RollingReset!.Value.Key.Should().Contain(":rolling-v2:");
     }
 
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.

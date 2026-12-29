@@ -729,11 +729,9 @@ internal sealed class InMemoryIdempotencyRecordStore(
             record.RetentionUntil,
             IsRetentionElapsed: record.RetentionUntil <= now,
             IsLeaseLive: leaseExpiresAt > now,
+            LastGeneration: lease.Generation,
             record.RecoveryPoint
-        )
-        {
-            LastGeneration = lease.Generation,
-        };
+        );
     }
 
     private static bool _IsLive(RowLeaseSnapshot lease, DateTimeOffset now)

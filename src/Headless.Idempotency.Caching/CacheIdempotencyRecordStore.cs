@@ -824,6 +824,7 @@ internal sealed class CacheIdempotencyRecordStore(
             record.RetentionUntil,
             IsRetentionElapsed: record.RetentionUntil <= now,
             IsLeaseLive: record.LeaseExpiresAt > now,
+            LastGeneration: record.HighestGeneration,
             record.RecoveryPoint is null
                 ? null
                 : new IdempotentRecoveryPoint(
@@ -831,10 +832,7 @@ internal sealed class CacheIdempotencyRecordStore(
                     record.RecoveryState ?? [],
                     record.RecoveryContract ?? string.Empty
                 )
-        )
-        {
-            LastGeneration = record.HighestGeneration,
-        };
+        );
     }
 
     private static IdempotentLeaseStatus _Classify(CacheIdempotencyEntry? record, DateTimeOffset now, long generation)

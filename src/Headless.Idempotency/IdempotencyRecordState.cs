@@ -32,6 +32,10 @@ namespace Headless.Idempotency;
 /// Whether <paramref name="LeaseExpiresAt" /> is after the database clock read with <paramref name="IsRetentionElapsed" />;
 /// <see langword="false" /> when there is no lease.
 /// </param>
+/// <param name="LastGeneration">
+/// The last generation admitted on this record, even after it was released, so <see cref="ClassifyFor" /> can tell the
+/// generation that released the record from an earlier superseded generation.
+/// </param>
 /// <param name="RecoveryPoint">
 /// The last recovery point an attempt recorded, or <see langword="null" /> when none did since the record was inserted,
 /// completed, or reset after its retention.
@@ -46,15 +50,10 @@ public sealed record IdempotencyRecordState(
     DateTimeOffset RetentionUntil,
     bool IsRetentionElapsed,
     bool IsLeaseLive,
+    long? LastGeneration,
     IdempotentRecoveryPoint? RecoveryPoint = null
 )
 {
-    /// <summary>
-    /// Gets the last generation admitted on this record, even after it was released, so <see cref="ClassifyFor" /> can
-    /// tell the generation that released the record from an earlier superseded generation.
-    /// </summary>
-    public long? LastGeneration { get; init; }
-
     /// <summary>
     /// Gets whether a live attempt holds the record: it is pending, names a generation, and that attempt's lease has
     /// not expired.

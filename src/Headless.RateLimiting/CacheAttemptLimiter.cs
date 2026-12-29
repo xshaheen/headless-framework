@@ -227,7 +227,7 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
             // Place the discriminator where a fixed key always has a numeric window id, even for colon-separated purposes.
             var key = string.Create(
                 CultureInfo.InvariantCulture,
-                $"{store.KeyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:rolling:{fingerprint}"
+                $"{store.KeyPrefix}:{AttemptSubjectFingerprinter.KeyVersion}:{purpose}:{windowSeconds}:rolling-v2:{fingerprint}"
             );
             return new CounterLocation(key, fingerprint, default, default, default);
         }

@@ -1723,7 +1723,182 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         context2.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(original2);
     }
 
+    [Fact]
+    public async Task should_capture_and_settle_unflushed_body_writer_bytes_when_request_aborted_is_signaled_before_handler_returns()
+    {
+        byte[]? capturedPayload = null;
+        var operations = CreateAdmittingOperations();
+        operations
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Do<ReadOnlyMemory<byte>>(payload => capturedPayload = payload.ToArray()),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.CompletedTask);
+        var middleware = CreateMiddleware(operations: operations);
+        using var abortedCts = new CancellationTokenSource();
+        var originalBody = new MemoryStream();
+        var originalFeature = new StreamResponseBodyFeature(originalBody);
+        var context = CreateContext(idempotencyKey: "k-bodywriter-aborted");
+        context.RequestAborted = abortedCts.Token;
+        context.Features.Set<IHttpResponseBodyFeature>(originalFeature);
+
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            ctx.Response.StatusCode = StatusCodes.Status201Created;
+            var payload = "committed-after-abort"u8;
+            payload.CopyTo(ctx.Response.BodyWriter.GetSpan(payload.Length));
+            ctx.Response.BodyWriter.Advance(payload.Length);
+            await abortedCts.CancelAsync();
+        });
+
+        await operations.DidNotReceive().ReleaseAsync(Arg.Any<IdempotentAdmission>(), Arg.Any<CancellationToken>());
+        capturedPayload.Should().NotBeNull();
+        var snapshot = IdempotencyResponseSnapshot.Decode(capturedPayload!);
+        snapshot.StatusCode.Should().Be(StatusCodes.Status201Created);
+        Encoding.UTF8.GetString(snapshot.Body.Span).Should().Be("committed-after-abort");
+        Encoding.UTF8.GetString(originalBody.ToArray()).Should().Be("committed-after-abort");
+        context.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(originalFeature);
+    }
+
+    [Fact]
+    public async Task should_settle_unreplayable_response_instead_of_releasing_when_body_writer_flush_throws_after_handler_succeeds()
+    {
+        byte[]? capturedPayload = null;
+        var operations = CreateAdmittingOperations();
+        operations
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Do<ReadOnlyMemory<byte>>(payload => capturedPayload = payload.ToArray()),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.CompletedTask);
+        var middleware = CreateMiddleware(operations: operations);
+        await using var failingTransport = new ThrowingWriteStream(new IOException("transport reset"));
+        var originalFeature = new StreamResponseBodyFeature(failingTransport);
+        var context = CreateContext(idempotencyKey: "k-bodywriter-transport-fail");
+        context.Features.Set<IHttpResponseBodyFeature>(originalFeature);
+
+        var act = () => middleware.InvokeAsync(context, ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status201Created;
+                var payload = "committed-but-unflushable"u8;
+                payload.CopyTo(ctx.Response.BodyWriter.GetSpan(payload.Length));
+                ctx.Response.BodyWriter.Advance(payload.Length);
+                return Task.CompletedTask;
+            });
+
+        await act.Should().ThrowAsync<IOException>().WithMessage("transport reset");
+        await operations.DidNotReceive().ReleaseAsync(Arg.Any<IdempotentAdmission>(), Arg.Any<CancellationToken>());
+        capturedPayload.Should().NotBeNull();
+        var snapshot = IdempotencyResponseSnapshot.Decode(capturedPayload!);
+        snapshot.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        Encoding
+            .UTF8.GetString(snapshot.Body.Span)
+            .Should()
+            .Contain(HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge);
+        context.Features.Get<IHttpResponseBodyFeature>().Should().BeSameAs(originalFeature);
+    }
+
+    [Fact]
+    public async Task should_preserve_byte_order_when_mixing_unflushed_body_writer_with_response_body_and_send_file()
+    {
+        byte[]? capturedPayload = null;
+        var operations = CreateAdmittingOperations();
+        operations
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Do<ReadOnlyMemory<byte>>(payload => capturedPayload = payload.ToArray()),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.CompletedTask);
+        var middleware = CreateMiddleware(operations: operations);
+        var originalBody = new MemoryStream();
+        var originalFeature = new StreamResponseBodyFeature(originalBody);
+        var context = CreateContext(idempotencyKey: "k-mixed-writer-stream-sendfile");
+        context.Features.Set<IHttpResponseBodyFeature>(originalFeature);
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"headless-idem-sendfile-{Guid.NewGuid():N}.txt");
+        await File.WriteAllTextAsync(tempFile, "-FILE-", AbortToken);
+
+        try
+        {
+            await middleware.InvokeAsync(context, async ctx =>
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+
+                // 1. Unflushed BodyWriter write before Response.Body.WriteAsync(byte[])
+                "A"u8.CopyTo(ctx.Response.BodyWriter.GetSpan(1));
+                ctx.Response.BodyWriter.Advance(1);
+                await ctx.Response.Body.WriteAsync("B"u8.ToArray(), AbortToken);
+
+                // 2. Unflushed BodyWriter write before synchronous Response.Body.Write(ReadOnlySpan<byte>)
+                "C"u8.CopyTo(ctx.Response.BodyWriter.GetSpan(1));
+                ctx.Response.BodyWriter.Advance(1);
+                ctx.Response.Body.Write("D"u8);
+
+                // 3. Unflushed BodyWriter write before SendFileAsync
+                "E"u8.CopyTo(ctx.Response.BodyWriter.GetSpan(1));
+                ctx.Response.BodyWriter.Advance(1);
+                await ctx.Response.SendFileAsync(tempFile, 0, null, AbortToken);
+
+                // 4. Unflushed BodyWriter write before Response.Body.WriteAsync(ReadOnlyMemory<byte>)
+                "F"u8.CopyTo(ctx.Response.BodyWriter.GetSpan(1));
+                ctx.Response.BodyWriter.Advance(1);
+                await ctx.Response.Body.WriteAsync("G"u8.ToArray().AsMemory(), AbortToken);
+            });
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+
+        Encoding.UTF8.GetString(originalBody.ToArray()).Should().Be("ABCDE-FILE-FG");
+        capturedPayload.Should().NotBeNull();
+        var snapshot = IdempotencyResponseSnapshot.Decode(capturedPayload!);
+        Encoding.UTF8.GetString(snapshot.Body.Span).Should().Be("ABCDE-FILE-FG");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    private sealed class ThrowingWriteStream(Exception failure) : Stream
+    {
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => throw failure;
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.FromException(failure);
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw failure;
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            Task.FromException(failure);
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromException(failure);
+    }
 
     private static Task _Run(Action action)
     {

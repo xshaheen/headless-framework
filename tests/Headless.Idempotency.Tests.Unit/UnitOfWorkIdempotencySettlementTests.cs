@@ -185,4 +185,16 @@ public sealed class UnitOfWorkIdempotencySettlementTests : TestBase
         // then
         (await act.Should().ThrowAsync<StaleAdmissionException>()).Which.Reason.Should().Be(reason);
     }
+
+    [Fact]
+    public void should_classify_released_record_as_stale_for_superseded_generation_and_released_for_releasing_generation()
+    {
+        // given
+        var releasedBySelf = Pending(generation: null, lastGeneration: Generation);
+        var releasedBySuccessor = Pending(generation: null, lastGeneration: Generation + 1);
+
+        // when / then
+        releasedBySelf.ClassifyFor(Generation).Should().Be(IdempotentLeaseStatus.Released);
+        releasedBySuccessor.ClassifyFor(Generation).Should().Be(IdempotentLeaseStatus.Stale);
+    }
 }

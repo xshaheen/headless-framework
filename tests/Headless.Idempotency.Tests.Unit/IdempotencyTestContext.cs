@@ -79,7 +79,8 @@ internal sealed class IdempotencyTestContext
             Result: null,
             ExpiresAt.AddDays(1),
             IsRetentionElapsed: false,
-            IsLeaseLive: true
+            IsLeaseLive: true,
+            LastGeneration: Generation
         );
     }
 
@@ -87,7 +88,8 @@ internal sealed class IdempotencyTestContext
         long? generation,
         IdempotencyFingerprint? fingerprint = null,
         bool isRetentionElapsed = false,
-        bool isLeaseLive = false
+        bool isLeaseLive = false,
+        long? lastGeneration = null
     )
     {
         return new(
@@ -99,7 +101,8 @@ internal sealed class IdempotencyTestContext
             Result: null,
             ExpiresAt.AddDays(1),
             isRetentionElapsed,
-            IsLeaseLive: generation is not null && isLeaseLive
+            IsLeaseLive: generation is not null && isLeaseLive,
+            LastGeneration: lastGeneration ?? generation
         );
     }
 
@@ -118,7 +121,8 @@ internal sealed class IdempotencyTestContext
             result,
             ExpiresAt.AddDays(1),
             isRetentionElapsed,
-            IsLeaseLive: false
+            IsLeaseLive: false,
+            LastGeneration: Generation
         );
     }
 

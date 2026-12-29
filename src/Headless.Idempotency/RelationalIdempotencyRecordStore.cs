@@ -426,7 +426,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                     insertedRow.RetentionUntil,
                     // Lease and retention are positive and run from the database clock.
                     IsRetentionElapsed: false,
-                    IsLeaseLive: true
+                    IsLeaseLive: true,
+                    LastGeneration: insertedRow.Generation
                 );
             }
 
@@ -498,11 +499,9 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             row.RetentionUntil,
             IsRetentionElapsed: row.RetentionUntil <= now,
             IsLeaseLive: leaseExpiresAt > now,
+            LastGeneration: row.Generation,
             row.RecoveryPoint
-        )
-        {
-            LastGeneration = row.Generation,
-        };
+        );
     }
 
     #endregion

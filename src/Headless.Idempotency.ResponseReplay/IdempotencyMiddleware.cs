@@ -2,6 +2,7 @@
 
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Headless.Api;
@@ -463,13 +464,6 @@ internal sealed partial class IdempotencyMiddleware(
             {
                 using var admissionScope = admissionAccessor.Change(admission);
                 await next(context).ConfigureAwait(false);
-
-                // Flush and complete Response.BodyWriter before restoring the original body feature so buffered bytes
-                // reach CaptureStream and StreamPipeWriter returns rented pool segments and disposes its internal CTS.
-                if (captureBodyFeature is not null)
-                {
-                    await captureBodyFeature.CompleteWriterAsync(context.RequestAborted).ConfigureAwait(false);
-                }
             }
             catch (Exception handlerEx)
             {
@@ -500,6 +494,24 @@ internal sealed partial class IdempotencyMiddleware(
                 throw;
             }
 
+            // Flush and complete Response.BodyWriter outside the handler try/catch once next(context) has returned:
+            // the handler already succeeded, so a client disconnect or transport flush failure must not release the
+            // idempotency key and allow a retry to re-execute the handler.
+            Exception? flushException = null;
+            if (captureBodyFeature is not null)
+            {
+                try
+                {
+                    await captureBodyFeature.CompleteWriterAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // Transport flush failure after handler completion is settled below before propagating.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    flushException = ex;
+                }
+            }
+
             _RestoreResponseBody(context, originalBodyFeature, originalBody);
 
             // Stop renewing before settling, so a renewal cannot race the completion that ends the lease.
@@ -511,20 +523,41 @@ internal sealed partial class IdempotencyMiddleware(
                 ? shouldCacheResponse(context)
                 : DefaultCachePredicate.ShouldCache(context, _EndpointCacheControl(context, captureStream));
 
-            if (cacheable && captureStream.TruncatedCapture)
+            if (cacheable && (captureStream.TruncatedCapture || flushException is not null))
             {
-                // The handler succeeded and its side effects stand, but the body is too large to replay. Releasing
+                // The handler succeeded and its side effects stand, but the body could not be captured completely
+                // (either too large or the transport threw while flushing buffered BodyWriter bytes). Releasing
                 // the key here would let a retry run the handler a second time (a second charge, a second send), so
                 // the key settles on a stored 409 that says the request already ran.
-                await _CompleteAsync(admission, _UnreplayableResponse(context), request.Key, [], context, options)
+                await _CompleteAsync(
+                        admission,
+                        _UnreplayableResponse(context),
+                        request.Key,
+                        [],
+                        context,
+                        options,
+                        rethrowOnFailure: flushException is null
+                    )
                     .ConfigureAwait(false);
+
+                if (flushException is not null)
+                {
+                    ExceptionDispatchInfo.Throw(flushException);
+                }
+
                 return;
             }
 
             if (!cacheable)
             {
-                await _ReleaseAsync(context, admission, request.Key, options, rethrowOnFailure: true)
+                await _ReleaseAsync(context, admission, request.Key, options, rethrowOnFailure: flushException is null)
                     .ConfigureAwait(false);
+
+                if (flushException is not null)
+                {
+                    ExceptionDispatchInfo.Throw(flushException);
+                }
+
                 return;
             }
 
@@ -726,7 +759,8 @@ internal sealed partial class IdempotencyMiddleware(
         string idempotencyKey,
         IReadOnlyList<string> tags,
         HttpContext context,
-        HttpIdempotencyOptions options
+        HttpIdempotencyOptions options,
+        bool rethrowOnFailure = true
     )
     {
         try
@@ -758,7 +792,7 @@ internal sealed partial class IdempotencyMiddleware(
         catch (Exception storeEx)
         {
             LogCompletionFailed(idempotencyKey, storeEx);
-            if (_ShouldRethrowAfterHandler(context, options))
+            if (rethrowOnFailure && _ShouldRethrowAfterHandler(context, options))
             {
                 throw;
             }
@@ -766,7 +800,8 @@ internal sealed partial class IdempotencyMiddleware(
     }
 
     /// <summary>
-    /// The snapshot a retry replays when the original response was too large to capture: a 409 problem response
+    /// The snapshot a retry replays when the original response could not be captured completely (too large or
+    /// interrupted while flushing buffered <see cref="HttpResponse.BodyWriter"/> bytes): a 409 problem response
     /// (<see cref="HttpIdempotencyErrors.Codes.IdempotencyResponseTooLarge"/>), stored under the same contract as any other
     /// response so every store and the replay path handle it unchanged.
     /// </summary>
@@ -905,10 +940,13 @@ internal sealed partial class IdempotencyMiddleware(
         : IHttpResponseBodyFeature
     {
         private static readonly InvalidOperationException _AbortedException = new("Response body capture aborted.");
+        private readonly CaptureStream _captureStream = stream;
         private readonly StreamResponseBodyFeature _inner = new(stream, priorFeature);
+        private BodyWriterFlushingStream? _exposedStream;
         private bool _writerAccessed;
+        private bool _writerFinalized;
 
-        public Stream Stream => _inner.Stream;
+        public Stream Stream => _exposedStream ??= new BodyWriterFlushingStream(_captureStream, this);
 
         public PipeWriter Writer
         {
@@ -919,21 +957,34 @@ internal sealed partial class IdempotencyMiddleware(
             }
         }
 
+        private bool _HasUnflushedWriterBytes() =>
+            _writerAccessed && !_writerFinalized && _inner.Writer.UnflushedBytes > 0;
+
         public void DisableBuffering() => _inner.DisableBuffering();
 
         public Task StartAsync(CancellationToken cancellationToken = default) => _inner.StartAsync(cancellationToken);
 
-        public Task SendFileAsync(
-            string path,
-            long offset,
-            long? count,
-            CancellationToken cancellationToken = default
-        ) => _inner.SendFileAsync(path, offset, count, cancellationToken);
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
+        {
+            if (!_HasUnflushedWriterBytes())
+            {
+                return _inner.SendFileAsync(path, offset, count, cancellationToken);
+            }
+
+            return _FlushWriterThenSendFileAsync(path, offset, count, cancellationToken);
+        }
 
         public Task CompleteAsync() => _inner.CompleteAsync();
 
         public async ValueTask CompleteWriterAsync(CancellationToken cancellationToken)
         {
+            if (_writerFinalized)
+            {
+                return;
+            }
+
+            _writerFinalized = true;
+
             if (!_writerAccessed)
             {
                 _inner.Dispose();
@@ -959,6 +1010,13 @@ internal sealed partial class IdempotencyMiddleware(
 
         public void AbortWriter(Exception? exception = null)
         {
+            if (_writerFinalized)
+            {
+                return;
+            }
+
+            _writerFinalized = true;
+
             if (_writerAccessed)
             {
                 // Passing a non-null exception causes StreamPipeWriter to discard unflushed bytes without touching the
@@ -967,6 +1025,174 @@ internal sealed partial class IdempotencyMiddleware(
             }
 
             _inner.Dispose();
+        }
+
+        private async Task _FlushWriterThenSendFileAsync(
+            string path,
+            long offset,
+            long? count,
+            CancellationToken cancellationToken
+        )
+        {
+            await _inner.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await _inner.SendFileAsync(path, offset, count, cancellationToken).ConfigureAwait(false);
+        }
+
+        private ValueTask<FlushResult> _FlushWriterAsync(CancellationToken cancellationToken)
+        {
+            return _inner.Writer.FlushAsync(cancellationToken);
+        }
+
+        private void _FlushWriterSync()
+        {
+            // PipeWriter exposes only FlushAsync; synchronous Response.Body writes or flushes must drain buffered
+            // BodyWriter bytes into CaptureStream first so response bytes stay in order.
+            _inner.Writer.FlushAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        }
+
+        private sealed class BodyWriterFlushingStream(CaptureStream inner, CaptureResponseBodyFeature owner) : Stream
+        {
+#pragma warning disable CA2213 // inner is owned and disposed by IdempotencyMiddleware
+            private readonly CaptureStream _inner = inner;
+#pragma warning restore CA2213
+
+            public override bool CanRead => _inner.CanRead;
+            public override bool CanSeek => _inner.CanSeek;
+            public override bool CanWrite => _inner.CanWrite;
+            public override long Length => _inner.Length;
+
+            public override long Position
+            {
+                get => _inner.Position;
+                set => _inner.Position = value;
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                if (owner._HasUnflushedWriterBytes())
+                {
+                    owner._FlushWriterSync();
+                }
+
+                _inner.Write(buffer, offset, count);
+            }
+
+            public override void Write(ReadOnlySpan<byte> buffer)
+            {
+                if (owner._HasUnflushedWriterBytes())
+                {
+                    owner._FlushWriterSync();
+                }
+
+                _inner.Write(buffer);
+            }
+
+            public override void WriteByte(byte value)
+            {
+                if (owner._HasUnflushedWriterBytes())
+                {
+                    owner._FlushWriterSync();
+                }
+
+                _inner.WriteByte(value);
+            }
+
+            public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                if (!owner._HasUnflushedWriterBytes())
+                {
+#pragma warning disable CA1835 // Forwarding the byte[] WriteAsync overload directly avoids a ValueTask.AsTask allocation on the fast path.
+                    return _inner.WriteAsync(buffer, offset, count, cancellationToken);
+#pragma warning restore CA1835
+                }
+
+                return _FlushThenWriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+            }
+
+            public override ValueTask WriteAsync(
+                ReadOnlyMemory<byte> buffer,
+                CancellationToken cancellationToken = default
+            )
+            {
+                if (!owner._HasUnflushedWriterBytes())
+                {
+                    return _inner.WriteAsync(buffer, cancellationToken);
+                }
+
+                return _FlushThenWriteAsync(buffer, cancellationToken);
+            }
+
+            public override void Flush()
+            {
+                if (owner._HasUnflushedWriterBytes())
+                {
+                    owner._FlushWriterSync();
+                }
+
+                _inner.Flush();
+            }
+
+            public override Task FlushAsync(CancellationToken cancellationToken)
+            {
+                if (!owner._HasUnflushedWriterBytes())
+                {
+                    return _inner.FlushAsync(cancellationToken);
+                }
+
+                return _FlushThenFlushAsync(cancellationToken);
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+            public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+            public override void SetLength(long value) => _inner.SetLength(value);
+
+            public override ValueTask DisposeAsync()
+            {
+                if (!owner._HasUnflushedWriterBytes())
+                {
+                    return base.DisposeAsync();
+                }
+
+                return _FlushThenDisposeAsync();
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    if (owner._HasUnflushedWriterBytes())
+                    {
+                        owner._FlushWriterSync();
+                    }
+
+                    _inner.Dispose();
+                }
+
+                base.Dispose(disposing);
+            }
+
+            private async ValueTask _FlushThenWriteAsync(
+                ReadOnlyMemory<byte> buffer,
+                CancellationToken cancellationToken
+            )
+            {
+                await owner._FlushWriterAsync(cancellationToken).ConfigureAwait(false);
+                await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            }
+
+            private async Task _FlushThenFlushAsync(CancellationToken cancellationToken)
+            {
+                await owner._FlushWriterAsync(cancellationToken).ConfigureAwait(false);
+                await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            private async ValueTask _FlushThenDisposeAsync()
+            {
+                await owner._FlushWriterAsync(CancellationToken.None).ConfigureAwait(false);
+                await base.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
