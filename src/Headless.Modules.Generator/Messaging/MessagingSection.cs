@@ -61,11 +61,7 @@ internal sealed class MessagingSection : ModuleSection
         var generation = busConsumers
             .CollectEquatable()
             .Join(queueConsumers.CollectEquatable())
-            .Join(context.AssemblyName)
-            .Select(
-                static (source, _) =>
-                    MessagingRegistrationBuilder.Build(source.Left.Left, source.Left.Right, source.Right)
-            )
+            .Select(static (source, _) => MessagingRegistrationBuilder.Build(source.Left, source.Right))
             .WithTrackingName(TrackingNames.GenerationResult);
 
         var registrationModel = generation
@@ -81,7 +77,7 @@ internal sealed class MessagingSection : ModuleSection
 
         var registrations = registrationModel
             .Join(declaredTopics)
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Register(source.Left.Left, source.Left.Right, source.Right))
             .WithTrackingName(TrackingNames.Registrations);
 
@@ -107,21 +103,20 @@ internal sealed class MessagingSection : ModuleSection
     private static SectionOutput _Register(
         MessagingRegistrationModel? consumerModel,
         DeclaredTopics declared,
-        string assemblyName
+        ModuleTarget? module
     )
     {
-        if (consumerModel is null && !declared.IsAny)
+        if (module is null || (consumerModel is null && !declared.IsAny))
         {
             return SectionOutput.Empty;
         }
 
-        var model = consumerModel
-            ?? new MessagingRegistrationModel(assemblyName, EquatableArray<ConsumerRegistrationModel>.Empty);
+        var model = consumerModel ?? new MessagingRegistrationModel(EquatableArray<ConsumerRegistrationModel>.Empty);
         var topics = declared.Topics.Select(topic => topic.Expression).ToEquatableArray();
         var consumers = model.Consumers.SelectMany(registration => _Facts(registration.Consumer));
 
         return new(
-            MessagingSourceEmitter.Emit(_Name, model with { Topics = topics }),
+            MessagingSourceEmitter.Emit(module, _Name, model with { Topics = topics }),
             declared.Topics.Select(_Fact).Concat(consumers).ToEquatableArray(),
             declared.Diagnostics
         )

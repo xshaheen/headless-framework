@@ -1,7 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>Headless.Jobs.GeneratedDiscoveryFixture</RootNamespace>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />

@@ -30,7 +30,7 @@ internal sealed class MediatorWorkload : IAsyncDisposable
     public static MediatorWorkload Create(int behaviors)
     {
         var services = new ServiceCollection();
-        services.AddModule<AppModule>();
+        services.AddModule<BenchmarkModule>();
 
         for (var i = 0; i < behaviors; i++)
         {

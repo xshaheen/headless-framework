@@ -99,7 +99,7 @@ public sealed partial class ValidatorSectionTests : TestBase
         var driver = _Run(declaration, out var compilation);
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
         GeneratorTestHelper.Reported(driver).Should().BeEmpty();
     }
 
@@ -235,7 +235,7 @@ public sealed partial class ValidatorSectionTests : TestBase
         var made = _Run(validator + _Setup("services.AddSingleton<IValidator<Place>>(new V(true));"), out _);
         var named = _Run(validator + _Setup("services.AddScoped<IValidator<Place>, V>();"), out _);
 
-        GeneratorTestHelper.HintNames(made).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(made).Should().Equal("AppModule.g.cs");
         _Registered(named).Should().ContainSingle();
     }
 

@@ -3,7 +3,6 @@
     <Description>Notification dispatch runtime for Headless: at-most-once send ledger with FencedRows leases, enlisted unit.Notifications and autonomous INotificationDispatcher, channel policy and preference merge, delivery through Messaging or Jobs that carries only the send id, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, built-in Email/SMS/Push senders, and shared relational ledger storage.</Description>
     <PackageTags>headless;notifications;dispatch;ledger;outbox;webhooks;dotnet</PackageTags>
     <RootNamespace>Headless.Notifications</RootNamespace>
-    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Notifications.InMemory" />

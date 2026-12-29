@@ -60,12 +60,13 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 
 ## Register jobs
 
-The build writes each `[Job]` class and each Jobs middleware attribute of a project into that project's [generated module](../core.md#generated-module), `<AssemblyName>.AppModule`. Nothing else registers a job: not a call per class, not a separate Jobs generator package. Add the module of every project that declares jobs, the host's own included, and call `AddHeadlessJobs` once:
+The build writes each `[Job]` class and each Jobs middleware attribute of a project into that project's [generated module](../core.md#generated-module): the one `partial` class it declares that implements `IModule`. Nothing else registers a job: not a call per class, not a separate Jobs generator package. Declare the module in every project that has jobs, add each one in the host, the host's own included, and call `AddHeadlessJobs` once:
 
 ```csharp
 using Headless.Hosting;
 using Headless.Jobs;
 
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
@@ -76,17 +77,18 @@ builder.Services.AddHeadlessJobs(options =>
 
 A project that only declares jobs needs `Headless.Jobs.Abstractions`. Only the host needs `Headless.Jobs`.
 
-A library that owns jobs adds its own module in its setup method, so the application never names it. Set `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` in the library, so the application [cannot bind to that module by mistake](../core.md#generated-module). The library may tune its jobs there with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
+A library that owns jobs adds its own module in its setup method, so the application never names it. Declare that module `internal`, so the application [cannot bind to it by mistake](../core.md#generated-module). The library may tune its jobs there with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
 
 ```csharp
 using Headless.Hosting;
 using Headless.Jobs;
 
+// In namespace Billing: internal sealed partial class BillingModule : IModule;
 public static class BillingSetup
 {
     public static IServiceCollection AddBilling(this IServiceCollection services) =>
         services
-            .AddModule<Billing.AppModule>()
+            .AddModule<Billing.BillingModule>()
             .ConfigureJobs(jobs => jobs.Tune("billing.close-day", job => job.Concurrency(1)));
 }
 ```
@@ -95,7 +97,7 @@ public static class BillingSetup
 - **A host with jobs and no `AddHeadlessJobs` does not start.** The error lists the modules and names the call to add. It covers every host that adds such a module or calls `ConfigureJobs`: a worker, a web host, a test host, and a deploy command. A host that must not run jobs still calls `AddHeadlessJobs`, with `options.DisableBackgroundServices()` inside it.
 - **Each host builds its own registry** from the modules it adds and freezes it when the registry is first resolved. Hosts in one process may add different modules and bind different configuration.
 - **Two modules that declare one identity, one argument type, or one job class** fail the build of the host as [HA020](../diagnostics.md#ha020), and otherwise startup, with an error that names both modules. Within one project the build reports the same conflicts as `HF005` and `HF011`.
-- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** leaves the project without a module, so none of its jobs run and no `HF` rule checks them.
+- **A project that declares no module** has none of its jobs registered, so none of them run and no `HF` rule checks them.
 - **No list of job names is generated.** Scheduling code addresses a job by its argument type or its class.
 
 **Verify:** the project compiles with no [`HF` diagnostic](../jobs.md#generator-diagnostics), and `describe` lists its jobs in the `jobs` section. A module that no project adds fails the build of the host as [HA021](../diagnostics.md#ha021). In a host that the [host checks](../core.md#host-checks) leave out, such as a test project, it surfaces as `JobFunctionNotFoundException` on the first `EnqueueAsync` for its argument type, before anything is persisted.
@@ -175,13 +177,13 @@ public sealed class CreateInvoiceJob : IJob<InvoiceRequest>
 }
 ```
 
-To target a job a referenced assembly declares, set `Function` on an assembly-level attribute. The generator reports `HF014` unless the `AppModule` of a referenced project registers that identity:
+To target a job a referenced assembly declares, set `Function` on an assembly-level attribute. The generator reports `HF014` unless the module of a referenced project registers that identity:
 
 ```csharp no-compile
 [assembly: JobExecuteMiddleware<ExternalInvoiceMiddleware>(Function = "external.invoice.create")]
 ```
 
-The `AppModule` of the project registers each middleware class of its own project that its `[JobScheduleMiddleware<T>]` or `[JobExecuteMiddleware<T>]` attributes name, as scoped, and does not walk or auto-register the middleware's constructor dependencies. A middleware resolves from the scheduling or execution scope. Register custom services that a middleware takes in DI yourself, and register the middleware itself in these cases:
+The module of the project registers each middleware class of its own project that its `[JobScheduleMiddleware<T>]` or `[JobExecuteMiddleware<T>]` attributes name, as scoped, and does not walk or auto-register the middleware's constructor dependencies. A middleware resolves from the scheduling or execution scope. Register custom services that a middleware takes in DI yourself, and register the middleware itself in these cases:
 
 - **It needs another lifetime.** Your registration wins, before or after the module.
 - **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws unless it is registered.
@@ -193,7 +195,7 @@ builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 
 - Schedule middleware implements `IJobScheduleMiddleware` and execute middleware `IJobExecuteMiddleware`. Each must call `next` to accept the operation.
 - Declarations run in ascending priority, then by middleware type identity.
-- The `AppModule` of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
+- The module of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
 - Middleware cannot be added after the host's registry freezes. Runtime plugin discovery is unsupported.
 - `AddHeadlessJobs` always adds the tenancy schedule and execute middleware at `JobMiddlewarePriority.Tenancy`. They do nothing until tenancy is enabled ([tenancy.md](tenancy.md)).
 

@@ -13,8 +13,7 @@ internal static class MessagingRegistrationBuilder
 {
     public static MessagingGenerationResult Build(
         EquatableArray<ConsumerResult> busConsumers,
-        EquatableArray<ConsumerResult> queueConsumers,
-        string assemblyName
+        EquatableArray<ConsumerResult> queueConsumers
     )
     {
         // Source order is not stable across partial edits, so every rule that picks "the second" declaration orders by
@@ -38,15 +37,14 @@ internal static class MessagingRegistrationBuilder
         {
             diagnostics.AddRange(collisions);
             return new(
-                new MessagingRegistrationModel(assemblyName, EquatableArray<ConsumerRegistrationModel>.Empty),
+                new MessagingRegistrationModel(EquatableArray<ConsumerRegistrationModel>.Empty),
                 diagnostics.ToEquatableArray()
             );
         }
 
         // A consumer that failed a rule still gives the project its module, so the rule is the only error to fix. A project
         // that declares none adds nothing.
-        var model =
-            consumers.Count == 0 ? null : new MessagingRegistrationModel(assemblyName, _NameDispatchers(consumers));
+        var model = consumers.Count == 0 ? null : new MessagingRegistrationModel(_NameDispatchers(consumers));
 
         return new(model, diagnostics.ToEquatableArray());
     }

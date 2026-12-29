@@ -25,15 +25,11 @@ internal sealed record HostExemption(string Check, HostSubject Subject, bool Has
         CancellationToken cancellationToken
     ) =>
         context
-            .Attributes.Select(attribute => _Parse(attribute, context.SemanticModel.Compilation, cancellationToken))
+            .Attributes.Select(attribute => _Parse(attribute, cancellationToken))
             .OfType<LocatedExemption>()
             .ToEquatableArray();
 
-    private static LocatedExemption? _Parse(
-        AttributeData attribute,
-        Compilation compilation,
-        CancellationToken cancellationToken
-    )
+    private static LocatedExemption? _Parse(AttributeData attribute, CancellationToken cancellationToken)
     {
         // Anything else is an error of the compiler.
         if (
@@ -48,8 +44,8 @@ internal sealed record HostExemption(string Check, HostSubject Subject, bool Has
         var subject = attribute.ConstructorArguments[1].Value;
         var name = subject switch
         {
-            // The project's own module does not exist yet while this generator runs, so its name is read from the source.
-            null or IErrorTypeSymbol => _WrittenType(syntax, subject as IErrorTypeSymbol, compilation),
+            // A type that another generator writes does not exist yet, so its name is read from the source.
+            null or IErrorTypeSymbol => _WrittenType(syntax),
             ITypeSymbol type => TypeNameText.Display(RoleTypeNames.Of(type)),
             var value => value as string,
         };
@@ -66,7 +62,7 @@ internal sealed record HostExemption(string Check, HostSubject Subject, bool Has
             );
     }
 
-    private static string? _WrittenType(AttributeSyntax syntax, IErrorTypeSymbol? unbound, Compilation compilation)
+    private static string? _WrittenType(AttributeSyntax syntax)
     {
         var type = syntax
             .ArgumentList?.Arguments.Select(argument => argument.Expression)
@@ -74,14 +70,6 @@ internal sealed record HostExemption(string Check, HostSubject Subject, bool Has
             .FirstOrDefault()
             ?.Type;
 
-        return type switch
-        {
-            null => null,
-            // The name behind an alias is the one of the error, so using Own = Orders.AppModule counts too.
-            IdentifierNameSyntax name
-                when name.Identifier.ValueText is ModuleSource.ClassName || unbound?.Name is ModuleSource.ClassName =>
-                $"{NamespaceName.From(compilation.AssemblyName ?? "")}.{ModuleSource.ClassName}",
-            _ => TypeNameText.Display(type.ToString()),
-        };
+        return type is null ? null : TypeNameText.Display(type.ToString());
     }
 }

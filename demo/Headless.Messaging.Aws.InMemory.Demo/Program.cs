@@ -1,4 +1,5 @@
 using Amazon;
+using Demo;
 using Headless.Dashboard;
 using Headless.Hosting;
 using Headless.Messaging;
@@ -6,7 +7,7 @@ using Headless.Messaging.Dashboard;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Headless.Messaging.Aws.InMemory.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;

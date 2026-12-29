@@ -38,7 +38,7 @@ public abstract class ApiControllerBase : ControllerBase
         field ??= HttpContext.RequestServices.GetService<ISender>()
             ?? throw new InvalidOperationException(
                 $"{nameof(ISender)} service not registered: add the module of a project that has request handlers with "
-                    + "services.AddModule<AppModule>()"
+                    + "services.AddModule<TModule>()"
             );
 
     /// <summary>Gets the problem-details creator, resolved lazily from the request services on first access.</summary>

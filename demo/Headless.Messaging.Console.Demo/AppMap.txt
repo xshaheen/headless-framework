@@ -2,7 +2,7 @@
 # The build writes it and fails when it is out of date. Update it with: dotnet build -p:UpdateAppMap=true
 
 Headless.Messaging.Console.Demo
-  adds module: Headless.Messaging.Console.Demo.AppModule
+  adds module: Demo.DemoModule
   bus consumer "console.showtime": Demo.EventConsumer for Demo.ShowTimeEvent
   bus consumer "console.showtime-response": Demo.ShowTimeResponseConsumer for Demo.ShowTimeResponse
   configures message: Demo.ShowTimeEvent

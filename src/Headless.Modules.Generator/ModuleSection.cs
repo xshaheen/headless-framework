@@ -13,7 +13,7 @@ namespace Headless.Modules.Generator;
 internal abstract class ModuleSection
 {
     /// <summary>
-    /// The section's name, a valid identifier part. Its source is the file <c>AppModule.{Name}.g.cs</c>, a part of the
+    /// The section's name, a valid identifier part. Its source is the file <c>{Module}.{Name}.g.cs</c>, a part of the
     /// module that declares <c>private static void Register{Name}(IServiceCollection services)</c>, which the module calls
     /// in the order of the section list. <see cref="ModuleSource.OpenSection"/> opens such a part.
     /// </summary>

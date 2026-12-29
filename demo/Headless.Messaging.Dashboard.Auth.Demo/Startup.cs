@@ -171,7 +171,7 @@ public class Startup
 
     private static void _AddMessaging(IServiceCollection services)
     {
-        services.AddModule<Headless.Messaging.Dashboard.Auth.Demo.AppModule>();
+        services.AddModule<DemoModule>();
         services.AddHeadlessMessaging(setup =>
         {
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;

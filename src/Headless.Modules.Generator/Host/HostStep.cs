@@ -18,6 +18,13 @@ namespace Headless.Modules.Generator.Host;
 /// </remarks>
 internal static class HostStep
 {
+    // The .NET SDK and the test frameworks set the first one, and a project on Microsoft.Testing.Platform the second.
+    private static readonly string[] _TestProjectProperties =
+    [
+        "build_property.IsTestProject",
+        "build_property.IsTestingPlatformApplication",
+    ];
+
     /// <summary>The assembly that declares <c>UseHeadless()</c>.</summary>
     private const string _PipelineAssembly = "Headless.Api.ServiceDefaults";
 
@@ -52,20 +59,29 @@ internal static class HostStep
     }
 
     /// <param name="context">The generator's context.</param>
-    /// <param name="request">What the project asks for.</param>
     /// <param name="own">What the project states about itself.</param>
     public static void Register(
         IncrementalGeneratorInitializationContext context,
-        IncrementalValueProvider<ModuleRequest> request,
         IncrementalValueProvider<HostProject> own
     )
     {
+        // The property that makes this a test project, or null. A test project adds the modules it tests, and never all of
+        // them.
+        var testProperty = context.AnalyzerConfigOptionsProvider.Select(
+            static (options, _) =>
+                Array.Find(_TestProjectProperties, property =>
+                    options.GlobalOptions.TryGetValue(property, out var value)
+                    && bool.TryParse(value, out var isTrue)
+                    && isTrue
+                )
+        );
+
         // Null in a project that cannot be a host.
         var references = context
-            .CompilationProvider.Join(request)
+            .CompilationProvider.Join(testProperty)
             .Select(
                 static (source, cancellationToken) =>
-                    source.Right is { IsActive: true, IsTestProject: false }
+                    source.Right is null
                     && source.Left.Options.OutputKind
                         is OutputKind.ConsoleApplication
                             or OutputKind.WindowsApplication
@@ -96,8 +112,7 @@ internal static class HostStep
                 static (_, _) => "UseHeadless"
             )
             .CollectEquatable()
-            .Join(request)
-            .Select(static (source, _) => source.Right.IsActive && source.Left.Count > 0 ? source.Left[0] : null)
+            .Select(static (calls, _) => calls.Count > 0 ? calls[0] : null)
             .WithTrackingName(TrackingNames.HostPipeline);
 
         var located = context
@@ -108,8 +123,6 @@ internal static class HostStep
             )
             .SelectMany(static (exemptions, _) => exemptions)
             .CollectEquatable()
-            .Join(request)
-            .Select(static (source, _) => source.Right.IsActive ? source.Left : EquatableArray<LocatedExemption>.Empty)
             .WithTrackingName(TrackingNames.HostExemptions);
 
         // Its own step, so an edit that only moves an exemption checks nothing again.

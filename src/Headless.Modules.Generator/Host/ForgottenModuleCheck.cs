@@ -39,7 +39,7 @@ internal sealed class ForgottenModuleCheck : HostCheck
                 _LossOf(project, host),
                 module.Assembly is null
                     ? $"add it where the host registers its services, with services.AddModule<{module.Name}>()"
-                    : $"only project '{project.Name}' can name it, so call services.AddModule<{ModuleSource.ClassName}>() in a setup method of that project and call that method in the host"
+                    : $"only project '{project.Name}' can name it, so call services.AddModule<{module.Name}>() in a setup method of that project and call that method in the host"
             );
         }
     }

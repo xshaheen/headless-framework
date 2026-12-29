@@ -63,7 +63,7 @@ public sealed class ModuleUseTests : TestBase
     {
         var source = _HostSource() + "public sealed class Printer : Shop.IPlugin<int>;";
         const string plugin = "namespace Shop; public interface IPlugin<T>;";
-        var contracts = HostTestProjects.Library("Shop.Contracts", plugin, property: "");
+        var contracts = HostTestProjects.Library("Shop.Contracts", plugin, module: "");
 
         HostTestProjects.Host(source, [_Tools, contracts], generator: _UsedByTwo).Should().BeEmpty();
         HostTestProjects
@@ -179,5 +179,5 @@ public sealed class ModuleUseTests : TestBase
 
     /// <summary>A package that states no facts, as the ones that own a setup method do.</summary>
     private static MetadataReference _Package(string name) =>
-        HostTestProjects.Library(name, "public static class Setup;", property: "");
+        HostTestProjects.Library(name, "public static class Setup;", module: "");
 }

@@ -14,7 +14,6 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyModule = Headless.Features.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 

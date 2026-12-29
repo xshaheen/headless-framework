@@ -18,7 +18,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddHeadlessCoordination(setup => setup.UsePostgreSql(connectionString));
 
 // Registers everything this project declares, its [Job] classes included; add one line per project that declares any.
-builder.Services.AddModule<Headless.Jobs.Api.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 
 // Jobs setup with a PostgreSQL operational store.
 builder.Services.AddHeadlessJobs(options =>

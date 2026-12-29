@@ -41,7 +41,7 @@ public static class OrderTopics
     public static readonly CommittedTopic<FulfilOrderCommand> Fulfil = new("orders.fulfil");
 }
 
-services.AddModule<Orders.AppModule>();
+services.AddModule<Orders.OrdersModule>();
 services.AddHeadlessMessaging(setup =>
 {
     setup.UseInMemory();
@@ -177,14 +177,14 @@ services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>(MessageLane.Queue));
 
 ## Modules and registration
 
-The build registers a project's topics and consumers in its generated `<AssemblyName>.AppModule` (see [Generated registration](../messaging.md#generated-registration)). Nothing registers until `services.AddModule<Orders.AppModule>()` adds it. That one call covers everything the project declares, so a new consumer class needs no other line.
+The build registers a project's topics and consumers in the module the project declares, such as `public sealed partial class OrdersModule : IModule;` (see [Generated registration](../messaging.md#generated-registration)). Nothing registers until `services.AddModule<Orders.OrdersModule>()` adds it. That one call covers everything the project declares, so a new consumer class needs no other line.
 
 - The host calls `AddHeadlessMessaging(...)` exactly once, for transport, storage, and options.
-- A module adds its consumers and contracts from its own `Add{Module}` entry point with `services.AddModule<X.AppModule>()` and `services.ConfigureMessaging(m => m.Message(topic, ...))`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
+- A module adds its consumers and contracts from its own `Add{Module}` entry point with `services.AddModule<...>()` and `services.ConfigureMessaging(m => m.Message(topic, ...))`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
 - Adding a module twice registers it once. A framework package registers its own consumers in its setup method, so an application adds nothing for them.
 - Every contribution is folded once per service provider, when messaging first builds its consumer registry: at startup, or at an earlier publish. Identical contributions merge there. One identity on two consumer classes in the same lane, a conflicting contract, two topics for one message type, or a consumer without a topic fails at that point and names both sources.
 - A host that adds a module with consumers and never calls `AddHeadlessMessaging` fails to start, and so do its `check` and `deploy` commands. The error names the module and the missing call. `ConfigureMessaging` alone stays inert in such a host.
-- A library that declares consumers references `Headless.Messaging.Abstractions`, sets `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` so an application [cannot bind to its module by mistake](../core.md#generated-module), and exposes an `Add{Module}` entry point. A library never calls `AddHeadlessMessaging`. `Tune` needs `Headless.Messaging`.
+- A library that declares consumers references `Headless.Messaging.Abstractions`, declares its module `internal` so an application [cannot bind to it by mistake](../core.md#generated-module), and exposes an `Add{Module}` entry point. A library never calls `AddHeadlessMessaging`. `Tune` needs `Headless.Messaging`.
 
 **Verify:** a conflicting contribution throws at startup naming both sources. A missing `AddModule` call shows as an absent consumer in the `describe` output.
 
@@ -193,7 +193,7 @@ The build registers a project's topics and consumers in its generated `<Assembly
 A library that also works in a host without messaging, such as one that refreshes a cache sooner when a message arrives, adds its consumers through `ConfigureMessaging` instead. So does a library where the host chooses which features run, for the consumers of a feature the host chose:
 
 ```csharp
-services.ConfigureMessaging(messaging => messaging.AddModule<Orders.AppModule>());
+services.ConfigureMessaging(messaging => messaging.AddModule<Orders.OrdersModule>());
 ```
 
 This registers the module's consumers and nothing else the project declares. In a host without `AddHeadlessMessaging` it does nothing, so document what the library does there. An application calls `services.AddModule` instead, which reports the missing setup.
@@ -357,7 +357,7 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
     }
 }
 
-builder.Services.AddModule<Inventory.AppModule>();
+builder.Services.AddModule<Inventory.InventoryModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     // ... transport + storage ...

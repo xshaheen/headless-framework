@@ -23,6 +23,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 // The generated module registers OrderPermissionProvider. Then the runtime and its storage in one call.
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbContext>());
 ```
@@ -424,6 +425,7 @@ Register `TimeProvider`, `IGuidGenerator`, a caching provider (`AddHeadlessCachi
 var builder = WebApplication.CreateBuilder(args);
 
 // 1. Add the project's module, which registers its definition providers
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 
 // 2. Register management core + storage

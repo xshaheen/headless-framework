@@ -3,7 +3,6 @@
     <Description>Messaging backplane for the Headless hybrid cache: sends L1 invalidations to every host over the bus.</Description>
     <PackageTags>headless;caching;hybrid;messaging;dotnet</PackageTags>
     <RootNamespace>Headless.Caching</RootNamespace>
-    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Caching.Hybrid\Headless.Caching.Hybrid.csproj" />

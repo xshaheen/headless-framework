@@ -186,7 +186,7 @@ public sealed class ConsumerSequentialTuningTests : TestBase
         {
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
-            setup.AddModule<Fixture.AppModule>();
+            setup.AddModule<Fixture.FixtureModule>();
             configure?.Invoke(setup);
         });
 

@@ -2,7 +2,6 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <RootNamespace>Demo</RootNamespace>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Messaging.Aws\Headless.Messaging.Aws.csproj" />

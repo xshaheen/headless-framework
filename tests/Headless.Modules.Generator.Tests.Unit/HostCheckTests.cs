@@ -78,12 +78,12 @@ public sealed class HostCheckTests : TestBase
             otherFile: "namespace Shop.Linked; public sealed record Ping : IRequest; public sealed record Page<T> : IRequest;"
         );
 
-    private static MetadataReference _Project(string name, string source, string property = "true") =>
+    private static MetadataReference _Project(string name, string source, string module = "public") =>
         HostTestProjects.Library(
             name,
             $"using Shop.Contracts;\nnamespace {name};\n{source}",
             [_ContractsProject],
-            property
+            module
         );
 
     private const string _SendPing =
@@ -218,7 +218,7 @@ public sealed class HostCheckTests : TestBase
             "Headless.Sample",
             _Job("CleanJob", "sample.clean").Replace("public sealed", "internal sealed", StringComparison.Ordinal)
                 + "public static class SetupSample { public static void AddSample(this IServiceCollection services) => services.AddModule<AppModule>(); }",
-            property: "internal"
+            module: "internal"
         );
         const string source = """
             using Headless.Sample;

@@ -11,7 +11,7 @@ var container = new ServiceCollection();
 
 container.AddLogging(x => x.AddConsole());
 
-container.AddModule<Headless.Messaging.Console.Demo.AppModule>();
+container.AddModule<DemoModule>();
 
 container
     .AddHeadlessMessaging(setup =>

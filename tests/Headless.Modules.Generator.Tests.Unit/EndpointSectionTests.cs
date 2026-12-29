@@ -246,7 +246,7 @@ public sealed partial class EndpointSectionTests : TestBase
         var driver = _Run(declaration, out var compilation);
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]
@@ -264,7 +264,7 @@ public sealed partial class EndpointSectionTests : TestBase
         );
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Theory]
@@ -339,7 +339,7 @@ public sealed partial class EndpointSectionTests : TestBase
         );
 
         driver.GetRunResult().Diagnostics.Should().ContainSingle().Which.Id.Should().Be("HE001");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]

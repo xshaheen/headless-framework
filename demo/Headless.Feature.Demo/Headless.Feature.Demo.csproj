@@ -3,7 +3,6 @@
     <IsPackable>false</IsPackable>
     <AssemblyName>Shop.Api</AssemblyName>
     <RootNamespace>Shop.Api</RootNamespace>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />

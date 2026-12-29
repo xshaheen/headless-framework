@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Messaging;
 
 /// <summary>
-/// What a generated <c>AppModule</c> calls for the consumers of its project. The setup method of a package whose host
+/// What a generated module calls for the consumers of its project. The setup method of a package whose host
 /// chooses the features calls it too, to record the consumers of its module and nothing else. Application code never does.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]

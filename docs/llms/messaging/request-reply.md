@@ -63,7 +63,7 @@ public sealed class GetQuoteResponder(IPriceBook prices, TimeProvider clock) : I
     }
 }
 
-builder.Services.AddModule<Pricing.AppModule>();
+builder.Services.AddModule<Pricing.PricingModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseRabbitMq(options =>

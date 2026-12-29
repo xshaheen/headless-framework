@@ -162,7 +162,7 @@ public sealed class RequestCallCheckTests : TestBase
             }
             """;
         var basesReference = _Reference(
-            GeneratorTestHelper.CreateCompilation("Bases", [("Bases.cs", bases)]),
+            GeneratorTestHelper.CreateCompilation("Bases", [("Bases.cs", bases)], module: ""),
             ReferenceForm.Assembly
         );
         var responders = _Reference(_Generate(responder, basesReference), ReferenceForm.Assembly);

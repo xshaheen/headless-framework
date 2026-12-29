@@ -18,7 +18,7 @@ public sealed class JobsContributionTests : TestBase
 
         // when
         services.ConfigureJobs(jobs =>
-            jobs.AddModule<GeneratedFixture.AppModule>().AddModule<MiddlewareFixture.AppModule>()
+            jobs.AddModule<GeneratedFixture.DiscoveryModule>().AddModule<MiddlewareFixture.MiddlewareModule>()
         );
 
         // then
@@ -26,7 +26,7 @@ public sealed class JobsContributionTests : TestBase
             .Where(descriptor => descriptor.ServiceType == typeof(JobsModuleContribution))
             .Select(descriptor => ((JobsModuleContribution)descriptor.ImplementationInstance!).ModuleType)
             .Should()
-            .Equal(typeof(GeneratedFixture.AppModule), typeof(MiddlewareFixture.AppModule));
+            .Equal(typeof(GeneratedFixture.DiscoveryModule), typeof(MiddlewareFixture.MiddlewareModule));
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class JobsContributionTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.DiscoveryModule>());
         services.AddHeadlessJobs();
         await using var provider = services.BuildServiceProvider();
 
@@ -51,7 +51,7 @@ public sealed class JobsContributionTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddHeadlessJobs();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.DiscoveryModule>());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -71,9 +71,9 @@ public sealed class JobsContributionTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
-        services.AddHeadlessJobs(options => options.AddModule<GeneratedFixture.AppModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.DiscoveryModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.DiscoveryModule>());
+        services.AddHeadlessJobs(options => options.AddModule<GeneratedFixture.DiscoveryModule>());
         await using var provider = services.BuildServiceProvider();
 
         // when

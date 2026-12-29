@@ -27,6 +27,7 @@ public sealed class IncrementalCachingTests : TestBase
 
     private static readonly string[] _TrackedSteps =
     [
+        AppModuleGenerator.TrackingNames.DeclaredModules,
         AppModuleGenerator.TrackingNames.RoleClasses,
         .. AppModuleGenerator.Sections.Select(section => AppModuleGenerator.TrackingNames.Output(section.Name)),
         .. _SourceSteps,
@@ -244,10 +245,7 @@ public sealed class IncrementalCachingTests : TestBase
     }
 
     private static GeneratorDriver _CreateDriver(ImmutableArray<ModuleSection> sections) =>
-        GeneratorCompilation.CreateTrackingDriver(
-            new AppModuleGenerator(sections),
-            GeneratorTestHelper.Options("true")
-        );
+        GeneratorCompilation.CreateTrackingDriver(new AppModuleGenerator(sections), GeneratorTestHelper.Options());
 
     private static GeneratorRunResult _Run(GeneratorDriver driver, Compilation compilation)
     {

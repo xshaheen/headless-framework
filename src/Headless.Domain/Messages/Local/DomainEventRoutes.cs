@@ -66,7 +66,7 @@ internal sealed class DomainEventRoutes
             : throw new InvalidOperationException(
                 $"The container holds a handler of the domain event '{payloadType}' that the dispatcher has no route to, "
                     + "because it was registered as a plain service. Add the module of the handler's project with "
-                    + "services.AddModule<AppModule>(), or register the handler with "
+                    + "services.AddModule<TModule>(), or register the handler with "
                     + "services.AddDomainEventHandler<TPayload, THandler>(). A handler of every event is "
                     + "registered with services.AddDomainEventHandler(typeof(THandler<>))."
             );

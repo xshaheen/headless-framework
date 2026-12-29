@@ -51,7 +51,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddHeadlessJobs(options => options.DefaultFailurePolicy<NoRetryFailurePolicy>());
 
 // Registers everything this project declares, its [Job] classes included.
-builder.Services.AddModule<Headless.Jobs.Dashboard.Jwt.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 
 // The Headless dashboard, with the Jobs module at /headless/jobs, signs operators in through the app's JWT.
 builder.Services.AddHeadlessDashboard(dashboard =>

@@ -3,7 +3,7 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Declares a Bus consumer, which the build registers in the project's generated <c>AppModule</c>. The consumer receives
+/// Declares a Bus consumer, which the build registers in the project's <c>IModule</c> class. The consumer receives
 /// messages published on the Bus lane.
 /// </summary>
 /// <remarks>

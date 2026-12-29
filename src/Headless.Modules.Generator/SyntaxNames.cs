@@ -19,7 +19,7 @@ internal static class SyntaxNames
             _ => null,
         };
 
-    /// <summary>The last part of a name, such as <c>AppModule</c> for <c>Orders.AppModule</c>.</summary>
+    /// <summary>The last part of a name, such as <c>OrdersModule</c> for <c>Orders.OrdersModule</c>.</summary>
     public static string? LastPartOf(ExpressionSyntax expression) =>
         (
             expression switch

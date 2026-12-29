@@ -23,19 +23,15 @@ internal static class MessagingSourceEmitter
     private const string _ServiceProvider = "global::System.IServiceProvider";
     private const string _CancellationToken = "global::System.Threading.CancellationToken";
 
-    public static string Emit(string section, MessagingRegistrationModel model)
+    public static string Emit(ModuleTarget module, string section, MessagingRegistrationModel model)
     {
-        var writer = ModuleSource.OpenSection(
-            model.AssemblyName,
-            section,
-            "global::Headless.Messaging.IMessagingModule"
-        );
+        var writer = ModuleSource.OpenSection(module, section, "global::Headless.Messaging.IMessagingModule");
 
         // Topics alone never refuse to start a host without messaging: it may only reference the messages.
         writer.AppendLine(
             model.Consumers.Count > 0
-                ? $"global::Headless.Messaging.GeneratedConsumers.Record<{ModuleSource.ClassName}>(services);"
-                : $"global::Headless.Messaging.MessagingContributionExtensions.ConfigureMessaging(services, static messaging => messaging.AddModule<{ModuleSource.ClassName}>());"
+                ? $"global::Headless.Messaging.GeneratedConsumers.Record<{module.Name}>(services);"
+                : $"global::Headless.Messaging.MessagingContributionExtensions.ConfigureMessaging(services, static messaging => messaging.AddModule<{module.Name}>());"
         );
         writer.CloseBracket();
         writer.NewLine();
@@ -67,10 +63,7 @@ internal static class MessagingSourceEmitter
             }
         }
 
-        writer.CloseBracket();
-        writer.CloseBracket();
-
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 
     private static void _WriteRegister(SourceCodeBuilder writer, MessagingRegistrationModel model)

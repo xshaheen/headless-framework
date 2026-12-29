@@ -21,7 +21,7 @@ The code is one small application: a host, `Shop.Api`, and a project with one fe
 
 ## Rules that hold everywhere
 
-- **Register a project's roles with its module, and custom services explicitly.** The build generates one `AppModule` for each project that declares framework roles, in the namespace named after its assembly, and the host adds it once with `AddModule<Shop.Orders.AppModule>()`. Never register a handler, validator, endpoint group, consumer, job, event handler, or definition provider by hand; register your own application services in DI as usual.
+- **Register a project's roles with its module, and custom services explicitly.** Declare one module in each project that has framework roles (`public sealed partial class OrdersModule : IModule;`), and add it once in the host with `AddModule<Shop.Orders.OrdersModule>()`. The build fills the class; a project without one registers nothing. Never register a handler, validator, endpoint group, consumer, job, event handler, or definition provider by hand; register your own application services in DI as usual.
 - **Add the module of every project the host runs.** A host that calls `UseHeadless()` and misses one, or all of them, fails its build and names the line to add ([HA021](diagnostics.md#ha021)). A worker or console host that adds no module at all gets no error: it builds, starts, and does nothing. Write its `AddModule` line first.
 - **Declare each key once**, in a `static readonly` field with a constant name, and pass the field. A literal name does not compile or fails the build.
 - **Put writes that belong together in one unit.** Call `IUnitOfWorkFactory.RunAsync(db, ...)`, and inside the block publish through `unit.Outbox` and schedule through `unit.Jobs`. What is written there commits together or not at all. The injected `IBus`, `IQueue`, and `IJobScheduler` never join the unit.
@@ -81,7 +81,7 @@ Microsoft.EntityFrameworkCore.Sqlite
 A second feature can live in the same project: add its classes in their own folder and namespace, and the host stays as it is. Give it a project of its own when another team or another host owns it. Then:
 
 1. Put the `DbContext` and the entities of both features in one project that both reference. Keep one `DbContext` for one database, because jobs and messages commit with that context.
-2. To react to another project's message, reference the project that declares the message record and its topic. Never declare the topic a second time ([HA033](diagnostics.md#ha033)). When the consumer must not see the feature's code, move the record and the topic to a project of contracts. That project gets an `AppModule` too, because a topic is a declaration.
+2. To react to another project's message, reference the project that declares the message record and its topic. Never declare the topic a second time ([HA033](diagnostics.md#ha033)). When the consumer must not see the feature's code, move the record and the topic to a project of contracts. That project declares a module too, because a topic is a declaration.
 3. Add each project's module to the host: one `AddModule<...>()` line for each.
 
 ## The host
@@ -113,8 +113,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddHeadless().ConfigureHeadlessMinimalApi();
 
-// One line for each project with features. The build finds everything in it.
-builder.Services.AddModule<Shop.Orders.AppModule>();
+// One line for each project with features. Shop.Orders declares `public sealed partial class OrdersModule : IModule;`,
+// and the build registers everything in that project through it.
+builder.Services.AddModule<Shop.Orders.OrdersModule>();
 
 builder
     .Services.AddHeadlessDbContext<ShopDbContext>(

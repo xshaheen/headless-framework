@@ -85,8 +85,6 @@ class Project:
     shared_inputs: set[str] = field(default_factory=set)
     # Explicit <EnableConfigurationSchema>true|false</EnableConfigurationSchema> override in the project file.
     enable_configuration_schema: bool | None = None
-    # <GenerateHeadlessAppModule>, with any value: the project runs the module generator.
-    generate_app_module: bool = False
 
     @property
     def directory(self) -> PurePosixPath:
@@ -151,9 +149,6 @@ def load_graph() -> dict[str, Project]:
                 elif val == "false":
                     project.enable_configuration_schema = False
                 continue
-            if tag == "GenerateHeadlessAppModule" and element.text:
-                project.generate_app_module = bool(element.text.strip())
-                continue
             if tag != "ProjectReference":
                 continue
             include = element.get("Include")
@@ -193,10 +188,7 @@ PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)
 
 RESOURCES_GENERATOR = "src/Headless.Resources.Generator/Headless.Resources.Generator.csproj"
 ANALYZER_CARRIER = "src/Headless.Checks/Headless.Checks.csproj"
-MODULE_GENERATOR = "src/Headless.Modules.Generator/Headless.Modules.Generator.csproj"
 APP_MAP_TOOL = "src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj"
-# Headless.Checks only packs these two, so a change to one does not reach what references Headless.Checks.
-PACKED_ONLY = (MODULE_GENERATOR, APP_MAP_TOOL)
 CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
 CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
 CONFIGURATION_SCHEMA_LINKED_FILES = {
@@ -250,7 +242,7 @@ def _add_implicit_configuration_schema_references(projects: dict[str, Project]) 
 def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
     """Mirror Directory.Build.targets, which hands the analyzers Headless.Checks carries to every project that reaches
     it. No project file names them, so without this a changed rule would select Headless.Checks and none of the projects
-    whose build can now fail. The module generator runs only in a project that sets GenerateHeadlessAppModule."""
+    whose build can now fail."""
     if ANALYZER_CARRIER not in projects:
         return
     carried = projects[ANALYZER_CARRIER].private_analyzer_references
@@ -264,8 +256,6 @@ def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
                 pending.append(dependent)
     for key in reached - {ANALYZER_CARRIER}:
         for analyzer in carried:
-            if analyzer == MODULE_GENERATOR and not projects[key].generate_app_module:
-                continue
             projects[key].references.add(analyzer)
             projects[key].private_analyzer_references.add(analyzer)
             projects[analyzer].dependents.add(key)
@@ -591,12 +581,12 @@ def select_affected(
                 continue
             expanded.add(key)
             affected.update(projects[key].dependents)
-            # Every project that runs the module generator or the app map tool already depends on it, so a change to one
-            # stops at Headless.Checks instead of reaching each project that references Headless.Checks.
+            # Every project that runs the app map tool already depends on it, and Headless.Checks only packs it, so a
+            # change to the tool stops there instead of reaching each project that references Headless.Checks.
             pending.extend(
                 dependent
                 for dependent in projects[key].dependents
-                if not (key in PACKED_ONLY and dependent == ANALYZER_CARRIER)
+                if not (key == APP_MAP_TOOL and dependent == ANALYZER_CARRIER)
             )
     else:
         for key in changed:

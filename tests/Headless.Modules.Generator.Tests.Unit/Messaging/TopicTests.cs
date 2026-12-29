@@ -185,7 +185,7 @@ public sealed class TopicTests : TestBase
 
         // then
         Tests.GeneratorTestHelper.Errors(diagnostics).Should().BeEmpty();
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        Tests.GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]
@@ -236,7 +236,7 @@ public sealed class TopicTests : TestBase
         );
 
         // then
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        Tests.GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]

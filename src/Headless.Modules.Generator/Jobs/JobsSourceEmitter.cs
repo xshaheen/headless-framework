@@ -22,14 +22,14 @@ internal static class JobsSourceEmitter
     private const string _Task = "global::System.Threading.Tasks.Task";
     private const string _DependencyInjection = "global::Microsoft.Extensions.DependencyInjection.";
 
-    public static string Emit(JobsRegistrationModel model)
+    public static string Emit(ModuleTarget module, JobsRegistrationModel model)
     {
         var jobs = _OrderedByIdentity(model.Jobs).ToList();
-        var writer = ModuleSource.OpenSection(model.AssemblyName, SectionName, _Module);
+        var writer = ModuleSource.OpenSection(module, SectionName, _Module);
 
         _WriteMiddlewareClasses(writer, model);
         writer.AppendLine(
-            $"{_Jobs}JobsContributionExtensions.ConfigureJobs(services, static jobs => jobs.AddModule<{ModuleSource.ClassName}>());"
+            $"{_Jobs}JobsContributionExtensions.ConfigureJobs(services, static jobs => jobs.AddModule<{module.Name}>());"
         );
         writer.CloseBracket();
 
@@ -51,10 +51,7 @@ internal static class JobsSourceEmitter
             member(writer);
         }
 
-        writer.CloseBracket();
-        writer.CloseBracket();
-
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 
     /// <summary>

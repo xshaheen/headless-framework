@@ -8,7 +8,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using TestAssemblyModule = Headless.Permissions.Composition.Tests.Unit.AppModule;
 
 namespace Tests.Definitions;
 

@@ -24,7 +24,7 @@ public sealed class MessagingSetupCheckTests : TestBase
         using var host = _BuildHost(services =>
         {
             services.AddSingleton<IHostedService>(provisioning);
-            services.AddModule<Fixture.AppModule>();
+            services.AddModule<Fixture.FixtureModule>();
             GeneratedConsumers.Record<QueueBatchModule>(services);
         });
 
@@ -37,7 +37,7 @@ public sealed class MessagingSetupCheckTests : TestBase
             .Should()
             .ContainSingle("one missing call is one failure, however many modules need it")
             .Which.Should()
-            .Contain(typeof(Fixture.AppModule).FullName)
+            .Contain(typeof(Fixture.FixtureModule).FullName)
             .And.Contain(typeof(QueueBatchModule).FullName)
             .And.Contain("services.AddHeadlessMessaging(...)");
         await provisioning.DidNotReceiveWithAnyArgs().StartingAsync(AbortToken);
@@ -68,13 +68,13 @@ public sealed class MessagingSetupCheckTests : TestBase
         {
             if (moduleFirst)
             {
-                services.AddModule<Fixture.AppModule>();
+                services.AddModule<Fixture.FixtureModule>();
                 _AddMessaging(services);
             }
             else
             {
                 _AddMessaging(services);
-                services.AddModule<Fixture.AppModule>();
+                services.AddModule<Fixture.FixtureModule>();
             }
         });
 
@@ -93,9 +93,9 @@ public sealed class MessagingSetupCheckTests : TestBase
         // given
         using var host = _BuildHost(static services =>
         {
-            services.AddModule<Fixture.AppModule>();
-            services.AddModule<Fixture.AppModule>();
-            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.AppModule>());
+            services.AddModule<Fixture.FixtureModule>();
+            services.AddModule<Fixture.FixtureModule>();
+            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.FixtureModule>());
             _AddMessaging(services);
         });
 
@@ -115,7 +115,7 @@ public sealed class MessagingSetupCheckTests : TestBase
     public async Task should_fail_a_host_command_when_the_host_has_no_messaging(string command)
     {
         // given
-        var host = _BuildHost(static services => services.AddModule<Fixture.AppModule>());
+        var host = _BuildHost(static services => services.AddModule<Fixture.FixtureModule>());
 
         // when
         var exitCode = await host.RunHeadlessAsync([command], AbortToken);
@@ -129,7 +129,7 @@ public sealed class MessagingSetupCheckTests : TestBase
     {
         // given - ConfigureMessaging records the consumers for a host that may have no messaging
         using var host = _BuildHost(static services =>
-            services.ConfigureMessaging(static messaging => messaging.AddModule<Fixture.AppModule>())
+            services.ConfigureMessaging(static messaging => messaging.AddModule<Fixture.FixtureModule>())
         );
 
         // when

@@ -130,7 +130,7 @@ public sealed class HeadlessTabularImportsSetupBuilder
             JobsConfirmEnabled = true;
             // Only the jobs of the package's module. AddModule would record everything else the module holds too, and a
             // host that never chose that feature would not start.
-            Services.ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>());
+            Services.ConfigureJobs(static jobs => jobs.AddModule<TabularImportsModule>());
         }
 
         return this;
@@ -148,7 +148,7 @@ public sealed class HeadlessTabularImportsSetupBuilder
             Services.ConfigureMessaging(static messaging =>
                 messaging.Message(TabularImportTopics.Confirm, MessageLanes.Queue, "1")
             );
-            GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(Services);
+            GeneratedConsumers.Record<TabularImportsModule>(Services);
         }
 
         return this;

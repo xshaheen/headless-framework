@@ -15,7 +15,7 @@ public static class JobsContributionExtensions
     /// </summary>
     /// <remarks>
     /// <paramref name="configure"/> runs once, synchronously, during this call and only records descriptors. The
-    /// <c>[Job]</c> classes of a project need no call here: its generated <c>AppModule</c> makes it. Use it to tune a job
+    /// <c>[Job]</c> classes of a project need no call here: its generated module makes it. Use it to tune a job
     /// from the module that owns it. A module never calls <c>AddHeadlessJobs</c>, which the host owns. A contribution
     /// counts whether it is added before or after the host's <c>AddHeadlessJobs</c> call, as long as it is added before
     /// the service provider is built.

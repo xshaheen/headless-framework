@@ -30,7 +30,6 @@ internal static class JobsRegistrationBuilder
         {
             return new(
                 new JobsRegistrationModel(
-                    assemblyName,
                     EquatableArray<JobModel>.Empty,
                     EquatableArray<MiddlewareRegistrationModel>.Empty
                 ),
@@ -52,10 +51,7 @@ internal static class JobsRegistrationBuilder
             .ToEquatableArray();
         var registrations = _ResolveMiddleware(jobs, middleware, referencedFunctions, assemblyName, diagnostics);
 
-        return new(
-            new JobsRegistrationModel(assemblyName, jobModels, registrations),
-            diagnostics.Distinct().ToEquatableArray()
-        );
+        return new(new JobsRegistrationModel(jobModels, registrations), diagnostics.Distinct().ToEquatableArray());
     }
 
     /// <summary>

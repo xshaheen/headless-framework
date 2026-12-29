@@ -3,7 +3,7 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Declares a Queue consumer, which the build registers in the project's generated <c>AppModule</c>. The consumer receives
+/// Declares a Queue consumer, which the build registers in the project's <c>IModule</c> class. The consumer receives
 /// messages sent point-to-point on the Queue lane.
 /// </summary>
 /// <remarks>

@@ -8,7 +8,7 @@ namespace Headless.Hosting;
 /// </summary>
 /// <example>
 /// <code>
-/// [assembly: HostCheckExemption("HA021", typeof(Reports.AppModule), "The worker makes no reports.")]
+/// [assembly: HostCheckExemption("HA021", typeof(Reports.ReportsModule), "The worker makes no reports.")]
 /// </code>
 /// </example>
 /// <param name="check">The ID of the check, such as <c>HA020</c>.</param>

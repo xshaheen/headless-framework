@@ -12,7 +12,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Configure services
 builder.Services.AddDbContext<AppDbContext>(opt => opt.UseNpgsql(AppConstants.DbConnectionString));
 
-builder.Services.AddModule<Headless.Messaging.Kafka.PostgreSql.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     //setup.UsePostgreSqlEntityFramework<AppDbContext>();

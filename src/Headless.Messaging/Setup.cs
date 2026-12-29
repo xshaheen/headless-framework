@@ -42,12 +42,12 @@ public static class SetupMessaging
     /// <para>
     /// This method configures messaging infrastructure. Consumers declare themselves with
     /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> and register through their
-    /// project's generated <c>AppModule</c>, added with <c>services.AddModule&lt;Orders.AppModule&gt;()</c>.
+    /// project's <c>IModule</c> class, added with <c>services.AddModule&lt;Orders.OrdersModule&gt;()</c>.
     /// </para>
     /// <para>
     /// <strong>Example:</strong>
     /// <code>
-    /// services.AddModule&lt;Orders.AppModule&gt;();
+    /// services.AddModule&lt;Orders.OrdersModule&gt;();
     /// services.AddHeadlessMessaging(setup =>
     /// {
     ///     // Configure infrastructure

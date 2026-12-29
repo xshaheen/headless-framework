@@ -3,9 +3,8 @@
 # Exercises how scripts/project-graph.py selects projects for a change to a build file that project files <Import>:
 # it selects the importers and their dependents, not every project. Also exercises a file that a Directory.Build file
 # hands to every project below it as an item, such as a banned-API list or the test runner's configuration, and the
-# analyzers the root Directory.Build.targets hands to every project that reaches Headless.Checks, and the module generator,
-# which only a project that sets GenerateHeadlessAppModule runs. The app map tool, which Headless.Checks packs too, runs
-# only in a project that has an AppMap.txt.
+# analyzers and the module generator the root Directory.Build.targets hands to every project that reaches Headless.Checks.
+# The app map tool, which Headless.Checks packs too, runs only in a project that has an AppMap.txt.
 # The project files below hold MSBuild properties such as $(MSBuildThisFileDirectory), which the shell must not expand.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -59,10 +58,6 @@ write_project src/Headless.Checks/Headless.Checks.csproj \
   "  <ItemGroup><ProjectReference Include=\"..\\Headless.Analyzers\\Headless.Analyzers.csproj\" $carried /><ProjectReference Include=\"..\\Headless.Modules.Generator\\Headless.Modules.Generator.csproj\" $carried /><ProjectReference Include=\"..\\Headless.AppMap.Generator\\Headless.AppMap.Generator.csproj\" ReferenceOutputAssembly=\"false\" PrivateAssets=\"all\" /></ItemGroup>"
 write_project src/Headless.Mail/Headless.Mail.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" /></ItemGroup>'
-write_project demo/Mail.Module/Mail.Module.csproj \
-  '  <PropertyGroup><GenerateHeadlessAppModule>true</GenerateHeadlessAppModule></PropertyGroup><ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
-write_project demo/Mail.Package/Mail.Package.csproj \
-  '  <PropertyGroup><GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule></PropertyGroup><ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 write_project demo/Mail.Demo/Mail.Demo.csproj \
   '  <ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 printf '# Map\n' > demo/Mail.Demo/AppMap.txt
@@ -138,41 +133,19 @@ printf 'class Rule;\n' > src/Headless.Analyzers/Rule.cs
 git add -A
 git commit -qm 'Rule'
 affected_by() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected --base HEAD --files-from - --list affected | tr '\n' ' '; }
-[ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj demo/Mail.Module/Mail.Module.csproj demo/Mail.Package/Mail.Package.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
+[ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
   || fail "a changed rule should select every project that reaches Headless.Checks and no other: $(affected_by src/Headless.Analyzers/Rule.cs)"
 echo 'PASS: changed rule selects every project that reaches Headless.Checks'
 
 printf 'class Section;\n' > src/Headless.Modules.Generator/Section.cs
 [ "$(changed_by src/Headless.Modules.Generator/Section.cs)" = "src/Headless.Modules.Generator/Headless.Modules.Generator.csproj " ] \
   || fail "the module generator should own its files: $(changed_by src/Headless.Modules.Generator/Section.cs)"
-[[ "$(affected_by src/Headless.Modules.Generator/Section.cs)" == *demo/Mail.Module/Mail.Module.csproj* ]] \
-  || fail "a changed module generator should select a project that generates a module"
-# CI selects dependents of dependents too. Headless.Checks packs the generator and does not run it, so the projects that
-# reach Headless.Checks stay out unless something else in the change selects them.
+# CI selects dependents of dependents too.
 transitively_affected_by() { printf '%s\n' "$@" | python3 scripts/project-graph.py affected --base HEAD --files-from - --transitive --list affected | tr '\n' ' '; }
-[ "$(transitively_affected_by src/Headless.Modules.Generator/Section.cs)" = "demo/Mail.Module/Mail.Module.csproj demo/Mail.Package/Mail.Package.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Modules.Generator/Headless.Modules.Generator.csproj " ] \
-  || fail "a changed module generator should not reach the projects that run no generator: $(transitively_affected_by src/Headless.Modules.Generator/Section.cs)"
-for pair in "src/Headless.Checks/Checks.cs src/Headless.Modules.Generator/Section.cs" "src/Headless.Analyzers/Rule.cs src/Headless.Modules.Generator/Section.cs"; do
-  read -r -a both <<< "$pair"
-  [[ "$(transitively_affected_by "${both[@]}")" == *demo/Mail.Demo/Mail.Demo.csproj*src/Headless.Mail/Headless.Mail.csproj* ]] \
-    || fail "a changed generator should not hide what ${both[0]} selects: $(transitively_affected_by "${both[@]}")"
-done
+[ "$(transitively_affected_by src/Headless.Modules.Generator/Section.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj src/Headless.Modules.Generator/Headless.Modules.Generator.csproj " ] \
+  || fail "a changed module generator should select every project that reaches Headless.Checks: $(transitively_affected_by src/Headless.Modules.Generator/Section.cs)"
 rm src/Headless.Modules.Generator/Section.cs
-python3 - <<'PY' || fail "only a project that generates a module should reference the module generator"
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("graph", "scripts/project-graph.py")
-graph = importlib.util.module_from_spec(spec)
-sys.modules["graph"] = graph
-spec.loader.exec_module(graph)
-generator = "src/Headless.Modules.Generator/Headless.Modules.Generator.csproj"
-found = {key for key, project in graph.load_graph().items() if generator in project.references}
-sys.exit(found != {
-    "src/Headless.Checks/Headless.Checks.csproj",
-    "demo/Mail.Module/Mail.Module.csproj",
-    "demo/Mail.Package/Mail.Package.csproj",
-})
-PY
-echo 'PASS: module generator runs only in a project that generates a module'
+echo 'PASS: changed module generator selects every project that reaches Headless.Checks'
 
 printf 'class Text;\n' > src/Headless.AppMap.Generator/Text.cs
 [ "$(transitively_affected_by src/Headless.AppMap.Generator/Text.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj src/Headless.Checks/Headless.Checks.csproj " ] \

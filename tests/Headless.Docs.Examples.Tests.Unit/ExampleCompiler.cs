@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
@@ -9,7 +8,6 @@ using Headless.Modules.Generator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Tests;
@@ -126,26 +124,34 @@ public static partial class ExampleCompiler
             )
         );
 
-        CSharpGeneratorDriver
-            .Create(
-                [new AppModuleGenerator().AsSourceGenerator()],
-                parseOptions: _ParseOptions,
-                optionsProvider: new BuildOptionsProvider()
-            )
-            .RunGeneratorsAndUpdateCompilation(
-                compilation,
-                out var generated,
-                out var generatorDiagnostics,
-                cancellationToken
-            );
+        // A module that the example names but does not declare is its project's own when the example's types give the
+        // module a section, so it is declared for the generator to fill. Any other module belongs to a project the
+        // example does not show, and is stubbed, so the example can still name it in AddModule<T>().
+        CSharpCompilation? declared = null;
 
-        // A module from an assembly the example does not show (its own consumers live elsewhere) is stubbed, so the
-        // example can still name it in AddModule<T>(). When the example's own types made the generators emit source,
-        // the first module names that assembly and must be the generated one: it is never stubbed, so a module the
-        // generator stopped emitting, or renamed, fails below instead of compiling against a stand-in.
-        var generatorEmitted = generated.SyntaxTrees.Skip(compilation.SyntaxTrees.Length).Any();
+        if (modules.Count > 0 && !_ModuleDeclaration.IsMatch(example.Code))
+        {
+            declared = compilation.AddSyntaxTrees(
+                CSharpSyntaxTree.ParseText(
+                    _Declaration(modules[0]),
+                    _ParseOptions,
+                    "Module.cs",
+                    Encoding.UTF8,
+                    cancellationToken
+                )
+            );
+        }
+
+        var (generated, generatorDiagnostics) = _Generate(declared ?? compilation, cancellationToken);
+        var isOwnModule = declared is not null && _HasSections(generated, modules[0].Name);
+
+        if (declared is not null && !isOwnModule)
+        {
+            (generated, generatorDiagnostics) = _Generate(compilation, cancellationToken);
+        }
+
         var stubs = modules
-            .Skip(generatorEmitted ? 1 : 0)
+            .Skip(isOwnModule ? 1 : 0)
             .Where(module => generated.GetTypeByMetadataName(module.FullName) is null)
             .Select(module =>
                 CSharpSyntaxTree.ParseText(
@@ -169,6 +175,28 @@ public static partial class ExampleCompiler
                 )
                 .Select(_Format),
         ];
+    }
+
+    private static (Compilation Compilation, ImmutableArray<Diagnostic> Diagnostics) _Generate(
+        CSharpCompilation compilation,
+        CancellationToken cancellationToken
+    )
+    {
+        CSharpGeneratorDriver
+            .Create([new AppModuleGenerator().AsSourceGenerator()], parseOptions: _ParseOptions)
+            .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out var diagnostics, cancellationToken);
+
+        return (generated, diagnostics);
+    }
+
+    // The generator states each section of a module in a file of its own, `<Module>.<Section>.g.cs`.
+    private static bool _HasSections(Compilation generated, string module)
+    {
+        return generated.SyntaxTrees.Any(tree =>
+            Path.GetFileName(tree.FilePath).Split('.') is [var name, var section, "g", "cs"]
+            && string.Equals(name, module, StringComparison.Ordinal)
+            && !string.Equals(section, "Facts", StringComparison.Ordinal)
+        );
     }
 
     // Script syntax, the only kind that takes statements and class members in any order, rejects a top-level `using`
@@ -269,18 +297,40 @@ public static partial class ExampleCompiler
             .AppendLine("#line default");
     }
 
-    private static List<(string Namespace, string FullName)> _ModuleReferences(string code)
+    private static List<(string Namespace, string Name, string FullName)> _ModuleReferences(string code)
     {
-        return [.. _ModuleReference.Matches(code).Select(match => (match.Groups["ns"].Value, match.Value)).Distinct()];
+        return
+        [
+            .. _ModuleReference
+                .Matches(code)
+                .Select(match =>
+                    (
+                        match.Groups["ns"].Value,
+                        match.Groups["name"].Value,
+                        $"{match.Groups["ns"].Value}.{match.Groups["name"].Value}"
+                    )
+                )
+                .Distinct(),
+        ];
     }
 
-    private static string _Stub((string Namespace, string FullName) module)
+    private static string _Declaration((string Namespace, string Name, string FullName) module)
+    {
+        return $$"""
+            namespace {{module.Namespace}}
+            {
+                public sealed partial class {{module.Name}} : global::Headless.Hosting.IModule;
+            }
+            """;
+    }
+
+    private static string _Stub((string Namespace, string Name, string FullName) module)
     {
         // The other project may hold consumers, which adds the contract that ConfigureMessaging takes.
         return $$"""
             namespace {{module.Namespace}}
             {
-                public sealed class AppModule : global::Headless.Hosting.IModule, global::Headless.Messaging.IMessagingModule
+                public sealed class {{module.Name}} : global::Headless.Hosting.IModule, global::Headless.Messaging.IMessagingModule
                 {
                     static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
                     static void global::Headless.Messaging.IMessagingModule.Register(global::Headless.Messaging.MessagingCatalogBuilder catalog) { }
@@ -298,32 +348,18 @@ public static partial class ExampleCompiler
     )]
     private static partial Regex _UsingDeclaration { get; }
 
+    // A module in a type argument or a `typeof`. An interface name (`IModule`, `IMessagingModule`) is not one.
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.AppModule\b",
+        @"(<|\btypeof\()\s*(?<ns>[A-Za-z_][\w.]*)\.(?<name>(?!I[A-Z])[A-Za-z]\w*Module)\s*[>)]",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]
     private static partial Regex _ModuleReference { get; }
 
-    // What the build of an application hands the generators: the package turns the module of the project on.
-    private sealed class BuildOptionsProvider : AnalyzerConfigOptionsProvider
-    {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new BuildOptions();
-
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
-
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
-    }
-
-    private sealed class BuildOptions : AnalyzerConfigOptions
-    {
-        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
-        {
-            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
-                ? "true"
-                : null;
-
-            return value is not null;
-        }
-    }
+    [GeneratedRegex(
+        @"\bclass\s+\w+[^{;]*:[^{;]*\bIModule\b",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _ModuleDeclaration { get; }
 }

@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.Api;
 
-/// <summary>What a generated <c>AppModule</c> calls for the endpoint groups of its project. Application code never does.</summary>
+/// <summary>What a generated module calls for the endpoint groups of its project. Application code never does.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class GeneratedEndpointGroups
 {

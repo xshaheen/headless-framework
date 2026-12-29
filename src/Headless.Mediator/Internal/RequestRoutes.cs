@@ -22,8 +22,8 @@ internal sealed class RequestRoutes(IEnumerable<RequestRoute> routes)
     {
         var message =
             $"No handler is registered for the request '{key.Request}'. Declare one class that implements "
-            + $"{_Contract(key)}, and add the module of its project with services.AddModule<AppModule>(). A project "
-            + "that generates no module registers it with services.AddRequestHandler.";
+            + $"{_Contract(key)}, and add the module of its project with services.AddModule<TModule>(). A project "
+            + "that declares no IModule class registers it with services.AddRequestHandler.";
 
         for (var type = key.Request.BaseType; type is not null; type = type.BaseType)
         {

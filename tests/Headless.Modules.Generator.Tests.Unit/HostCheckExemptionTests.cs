@@ -48,7 +48,7 @@ public sealed partial class HostCheckExemptionTests : TestBase
     [InlineData("typeof(global::Shop.Host.AppModule)", "")]
     public void should_exempt_the_own_module_of_the_host(string subject, string usings)
     {
-        // given a type that does not exist yet while the generator runs
+        // given the host's module, named in each way C# allows
         var source = $$"""
             {{usings}}[assembly: HostCheckExemption("HA021", {{subject}}, "The handlers are for another host.")]
             {{_Add}}
@@ -110,6 +110,29 @@ public sealed partial class HostCheckExemptionTests : TestBase
     }
 
     [Fact]
+    public void should_read_the_written_name_of_a_type_that_does_not_exist_yet()
+    {
+        // given a subject that another generator would write, so the compiler cannot resolve it while this one runs
+        const string source =
+            $"[assembly: HostCheckExemption(\"HA021\", typeof(global::Shop.Gone.Written), \"It is written.\")]\n{_Add}";
+
+        // when
+        var driver = HostTestProjects.Drive(
+            HostTestProjects.Compile("Shop.Host", source, [_Orders], OutputKind.ConsoleApplication),
+            out _
+        );
+
+        // then
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .ContainSingle()
+            .Which.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+            .Should()
+            .StartWith("The exemption of 'Shop.Gone.Written' from HA021 says nothing");
+    }
+
+    [Fact]
     public void should_report_a_mistake_at_the_line_of_the_exemption()
     {
         var source = $"\n[assembly: HostCheckExemption(\"HA021\", \"Gone\", \"It was deleted.\")]\n{_Add}";
@@ -168,7 +191,7 @@ public sealed partial class HostCheckExemptionTests : TestBase
                 [assembly: ModuleFact("job", typeof({{name}}.AppModule), Identity = "{{identity}}")]
                 namespace {{name}} { public sealed class AppModule : IModule { public static void Register(IServiceCollection services) { } } }
                 """,
-                property: ""
+                module: ""
             );
 
         _PastesTheLine(

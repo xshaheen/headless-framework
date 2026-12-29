@@ -3,7 +3,6 @@
     <RootNamespace>Headless.Messaging.GeneratedModuleFixture</RootNamespace>
     <!-- ReferenceTrimmer sees only what the compiler marks used; this project exists to compile the generator's output, which uses these assemblies. -->
     <EnableReferenceTrimmer>false</EnableReferenceTrimmer>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <!-- Only the contracts package: a generated messaging section must call nothing that a consumer project does not get from it. -->

@@ -270,7 +270,7 @@ public sealed class SenderTests : TestBase
             .Which.Message.Should()
             .Contain(typeof(Orphan).ToString())
             .And.Contain("IRequestHandler<Orphan, Int32>")
-            .And.Contain("AddModule<AppModule>()")
+            .And.Contain("AddModule<TModule>()")
             .And.NotContain("base type");
         (await withoutResponse.Should().ThrowExactlyAsync<InvalidOperationException>())
             .Which.Message.Should()
@@ -308,7 +308,7 @@ public sealed class SenderTests : TestBase
     private static ServiceProvider _BuildProvider(Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
-        services.AddModule<global::Headless.Mediator.Tests.Unit.AppModule>();
+        services.AddModule<TestAssemblyModule>();
         services.AddScoped<Trace>();
         services.AddScoped<RequestValidationTests.HandlerCalls>();
         configure?.Invoke(services);

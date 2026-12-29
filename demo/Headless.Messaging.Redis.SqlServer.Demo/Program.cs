@@ -1,3 +1,4 @@
+using Demo;
 using Demo.Controllers;
 using Headless.Dashboard;
 using Headless.Hosting;
@@ -14,7 +15,7 @@ builder.Services.AddSwaggerGen();
 
 builder.Services.ConfigureMessaging(messaging => messaging.Message(Person.Topic, MessageLanes.Queue));
 
-builder.Services.AddModule<Headless.Messaging.Redis.SqlServer.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseRedis(redis =>

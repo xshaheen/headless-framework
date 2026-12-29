@@ -682,7 +682,7 @@ public sealed class ServiceProviderDomainEventDispatcherTests : TestBase
         var ask = () => dispatcher.HasHandler(typeof(TestLocalMessage));
 
         // then
-        const string message = "*TestLocalMessage*AddModule<AppModule>()*AddDomainEventHandler<TPayload, THandler>()*";
+        const string message = "*TestLocalMessage*AddModule<TModule>()*AddDomainEventHandler<TPayload, THandler>()*";
         await typed.Should().ThrowAsync<InvalidOperationException>().WithMessage(message);
         await untyped.Should().ThrowAsync<InvalidOperationException>().WithMessage(message);
         ask.Should().Throw<InvalidOperationException>().WithMessage(message);

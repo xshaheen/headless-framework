@@ -120,7 +120,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
 
     /// <summary>
     /// Adds only the consumers of one generated module. An application calls
-    /// <c>services.AddModule&lt;Billing.AppModule&gt;()</c> instead, which registers everything the project declares. Adding
+    /// <c>services.AddModule&lt;Billing.BillingModule&gt;()</c> instead, which registers everything the project declares. Adding
     /// a module more than once, by either call, is harmless.
     /// </summary>
     /// <typeparam name="TModule">The generated <see cref="IMessagingModule"/> of the assembly.</typeparam>

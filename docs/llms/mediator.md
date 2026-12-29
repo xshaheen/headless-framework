@@ -12,7 +12,7 @@ packages: Mediator
 `Headless.Mediator` sends a request to the one class that handles it, in the same process and the same scope.
 
 - **Declare** a request as `IRequest<TResponse>` or `IRequest`, and its handler as `IRequestHandler<TRequest, TResponse>` or `IRequestHandler<TRequest>`.
-- **Register** nothing per handler. The build adds every handler of a project to that project's `AppModule`, and the host adds the module once. See [Generated module](core.md#generated-module).
+- **Register** nothing per handler. The build adds every handler of a project to the module that project declares (`public sealed partial class AppModule : IModule;`), and the host adds the module once. See [Generated module](core.md#generated-module).
 - **Send** through the scoped `ISender`.
 - **Validate** by writing a FluentValidation `IValidator<TRequest>` beside the request. The module registers it, and every send runs it.
 - **Wrap** every send with an `IRequestBehavior`.
@@ -24,7 +24,7 @@ This domain has one package and no provider choice.
 ## Agent Rules
 
 - Do not install `Mediator`, `Mediator.SourceGenerator`, or `MediatR` beside this package. Their `IRequest` and `IRequestHandler` are other types, and the generated module does not register their handlers.
-- Never register a handler by hand in a project that generates a module. Write the class, and keep the one `services.AddModule<...AppModule>()` call.
+- Never register a handler by hand in a project that declares a module. Write the class, and keep the one `services.AddModule<...>()` call.
 - Inject `ISender`, not a handler. A handler resolved directly skips validation and every behavior.
 - Return nothing with `IRequest` and `IRequestHandler<TRequest>`. Do not invent an empty response type.
 - Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](diagnostics.md#ha006).
@@ -139,6 +139,7 @@ Add the module of the project that declares them, once. It registers the handler
 ```csharp
 using Headless.Hosting;
 
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddMediatorLoggingBehaviors(); // optional
 ```
@@ -237,7 +238,7 @@ using (currentTenant.Change(tenantId))
 
 ### Register handlers without a module
 
-A project that sets `GenerateHeadlessAppModule` to `false` registers each handler with one call. The module makes the same calls. The build of the host counts the project's handlers and does not check that you registered each one.
+A project that declares no module registers each handler with one call. The module makes the same calls. The build of the host counts the project's handlers and does not check that you registered each one, and the project gets none of the build rules below.
 
 ```csharp
 services.AddRequestHandler<CreateOrder, CreateOrderResponse, CreateOrderHandler>();
@@ -258,7 +259,7 @@ The build of the host then checks all projects together: [HA020](diagnostics.md#
 
 A handler whose constructor takes a type that does not exist reports the warning [HA002](diagnostics.md#ha002).
 
-One source generator cannot see what another one writes. When a generator writes the request or response type itself, the build can fail with CS0246 in `AppModule.RequestHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
+One source generator cannot see what another one writes. When a generator writes the request or response type itself, the build can fail with CS0246 in `<Module>.RequestHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 
 ### Design and runtime behavior
 

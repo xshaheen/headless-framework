@@ -52,12 +52,16 @@ public sealed class NotificationJobPolicyTests : TestBase
     public void should_record_only_what_its_delivery_needs_of_the_module(bool jobsDelivery)
     {
         // given what each call records for the package's module
-        var jobs = _Registrations(new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<AppModule>()));
+        var jobs = _Registrations(
+            new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<NotificationsModule>())
+        );
         var recorded = new ServiceCollection();
-        GeneratedConsumers.Record<AppModule>(recorded);
+        GeneratedConsumers.Record<NotificationsModule>(recorded);
         var consumers = _Registrations(recorded);
         var needed = jobsDelivery ? jobs : [.. jobs, .. consumers];
-        var everythingElse = _Registrations(new ServiceCollection().AddModule<AppModule>()).Except(needed).ToArray();
+        var everythingElse = _Registrations(new ServiceCollection().AddModule<NotificationsModule>())
+            .Except(needed)
+            .ToArray();
 
         // when
         var services = new ServiceCollection();
@@ -92,7 +96,7 @@ public sealed class NotificationJobPolicyTests : TestBase
 
         // then
         (await start.Should().ThrowAsync<OptionsValidationException>()).WithMessage(
-            "*Headless.Notifications.AppModule*AddHeadlessJobs*"
+            "*Headless.Notifications.NotificationsModule*AddHeadlessJobs*"
         );
     }
 

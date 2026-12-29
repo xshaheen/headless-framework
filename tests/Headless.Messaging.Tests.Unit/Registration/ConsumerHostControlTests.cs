@@ -25,7 +25,7 @@ public sealed class ConsumerHostControlTests : TestBase
     {
         // given
         using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
 
         // when
@@ -54,7 +54,7 @@ public sealed class ConsumerHostControlTests : TestBase
         {
             services.ConfigureMessaging(messaging =>
             {
-                messaging.AddModule<Fixture.AppModule>();
+                messaging.AddModule<Fixture.FixtureModule>();
                 messaging.Message(Fixture.FixtureTopics.LedgerEntryPosted, MessageLanes.Bus);
                 messaging.Message(Fixture.FixtureTopics.LedgerEntryReversed, MessageLanes.Bus);
             });
@@ -210,7 +210,7 @@ public sealed class ConsumerHostControlTests : TestBase
         using var provider = _BuildProvider(services =>
             services.AddHeadlessMessaging(setup =>
                 setup
-                    .AddModule<Fixture.AppModule>()
+                    .AddModule<Fixture.FixtureModule>()
                     .Tune(Fixture.LedgerProjection.Identity, consumer => consumer.Concurrency(8))
             )
         );

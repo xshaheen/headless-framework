@@ -25,18 +25,6 @@ internal static class DiagnosticDescriptors
 
     private static readonly string[] _CustomTags = [WellKnownDiagnosticTags.Telemetry];
 
-    public static readonly DiagnosticDescriptor ModuleNameTaken = new(
-        "HA001",
-        _Resource("ModuleNameTakenTitle"),
-        _Resource("ModuleNameTakenMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("ModuleNameTakenMessage"),
-        helpLinkUri: _HelpLinkBase + "ha001",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor UnresolvedDependency = new(
         "HA002",
         _Resource("UnresolvedDependencyTitle"),
@@ -46,18 +34,6 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: _Resource("UnresolvedDependencyMessage"),
         helpLinkUri: _HelpLinkBase + "ha002",
-        customTags: _CustomTags
-    );
-
-    public static readonly DiagnosticDescriptor UnknownModuleRequest = new(
-        "HA007",
-        _Resource("UnknownModuleRequestTitle"),
-        _Resource("UnknownModuleRequestMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("UnknownModuleRequestMessage"),
-        helpLinkUri: _HelpLinkBase + "ha007",
         customTags: _CustomTags
     );
 
@@ -118,6 +94,30 @@ internal static class DiagnosticDescriptors
         isEnabledByDefault: true,
         description: _Resource("DecoratorDomainEventHandlerMessage"),
         helpLinkUri: _HelpLinkBase + "ha008",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor UnusableModule = new(
+        "HA009",
+        _Resource("UnusableModuleTitle"),
+        _Resource("UnusableModuleMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("UnusableModuleMessage"),
+        helpLinkUri: _HelpLinkBase + "ha009",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor SecondModule = new(
+        "HA010",
+        _Resource("SecondModuleTitle"),
+        _Resource("SecondModuleMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("SecondModuleMessage"),
+        helpLinkUri: _HelpLinkBase + "ha010",
         customTags: _CustomTags
     );
 

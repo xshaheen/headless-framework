@@ -170,7 +170,7 @@ public sealed class IncrementalCachingTests : TestBase
             [(_ConsumersPath, _ConsumersSource), (_UnrelatedPath, "public sealed class Unrelated { }")]
         );
         var driver = GeneratorCompilation
-            .CreateTrackingDriver(new AppModuleGenerator(), Tests.GeneratorTestHelper.Options("true"))
+            .CreateTrackingDriver(new AppModuleGenerator(), Tests.GeneratorTestHelper.Options())
             .RunGenerators(compilation);
 
         var initial = driver.GetRunResult().Results.Single();

@@ -30,8 +30,8 @@ internal sealed class EndpointGroupMappings
         {
             throw new InvalidOperationException(
                 "MapEndpoints() found no endpoint group. Add the module of each project that declares one, with "
-                    + "services.AddModule<AppModule>(), before the application is built. A project gets an AppModule when "
-                    + "a class in it implements IEndpointGroup."
+                    + "services.AddModule<TModule>(), before the application is built. A project has a module when it "
+                    + "declares a partial class that implements IModule."
             );
         }
 

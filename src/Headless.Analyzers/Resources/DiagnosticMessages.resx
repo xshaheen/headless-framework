@@ -76,10 +76,10 @@
     <value>Endpoint group mapped by hand</value>
   </data>
   <data name="DirectEndpointGroupMapMessage" xml:space="preserve">
-    <value>A direct use of Map maps the endpoint group '{0}' by hand, and MapEndpoints() maps it again; add the project's AppModule with services.AddModule&lt;AppModule&gt;() and call app.MapEndpoints() instead</value>
+    <value>A direct use of Map maps the endpoint group '{0}' by hand, and MapEndpoints() maps it again; add the module of its project with services.AddModule&lt;TModule&gt;() and call app.MapEndpoints() instead</value>
   </data>
   <data name="DirectEndpointGroupMapDescription" xml:space="preserve">
-    <value>MapEndpoints() maps every endpoint group of the added modules once. A direct call to the Map method of a group maps its routes a second time, outside the route group and policies of MapEndpoints(). Add the project's AppModule and call MapEndpoints(). A group may still call the Map method of its own abstract or generic base type, which is no group of its own.</value>
+    <value>MapEndpoints() maps every endpoint group of the added modules once. A direct call to the Map method of a group maps its routes a second time, outside the route group and policies of MapEndpoints(). Add the module of its project and call MapEndpoints(). A group may still call the Map method of its own abstract or generic base type, which is no group of its own.</value>
   </data>
   <data name="MiddlewareOrderTitle" xml:space="preserve">
     <value>Middleware in an order that is never right</value>

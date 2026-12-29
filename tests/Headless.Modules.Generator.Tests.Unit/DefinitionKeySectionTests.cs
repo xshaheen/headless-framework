@@ -133,7 +133,7 @@ public sealed class DefinitionKeySectionTests : TestBase
             """
         );
 
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]
@@ -195,7 +195,7 @@ public sealed class DefinitionKeySectionTests : TestBase
             "Shop.Tools",
             "namespace Shop.Tools; public sealed record Clean : IRequest;" + HostTestProjects.Handler("Clean")
         );
-        var family = HostTestProjects.Library(package, "public static class Setup;", property: "");
+        var family = HostTestProjects.Library(package, "public static class Setup;", module: "");
         const string host = "new ServiceCollection().AddModule<Shop.Tools.AppModule>();";
 
         HostTestProjects.Host(host, [tools, contracts]).Should().BeEmpty();

@@ -12,23 +12,11 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
-  <data name="ModuleNameTakenTitle" xml:space="preserve">
-    <value>Generated module name taken</value>
-  </data>
-  <data name="ModuleNameTakenMessage" xml:space="preserve">
-    <value>The type '{0}' has the name of the module generated for this project, so nothing this project declares can be registered; rename the type, or set the MSBuild property GenerateHeadlessAppModule to false if the project needs no module</value>
-  </data>
   <data name="UnresolvedDependencyTitle" xml:space="preserve">
     <value>Constructor dependency not resolved</value>
   </data>
   <data name="UnresolvedDependencyMessage" xml:space="preserve">
     <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
-  </data>
-  <data name="UnknownModuleRequestTitle" xml:space="preserve">
-    <value>Unknown value of GenerateHeadlessAppModule</value>
-  </data>
-  <data name="UnknownModuleRequestMessage" xml:space="preserve">
-    <value>The MSBuild property GenerateHeadlessAppModule does not accept '{0}'; set it to true for a public module, to internal for a module that only this project can name, or to false for no module</value>
   </data>
   <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
     <value>Two handlers for one request</value>
@@ -46,7 +34,7 @@
     <value>Inaccessible request handler</value>
   </data>
   <data name="InaccessibleRequestHandlerMessage" xml:space="preserve">
-    <value>The request handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+    <value>The request handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or remove the class that implements IModule if this project registers its handlers by hand</value>
   </data>
   <data name="StructRequestTitle" xml:space="preserve">
     <value>Struct as a request or a request handler</value>
@@ -70,7 +58,7 @@
     <value>Inaccessible domain event handler</value>
   </data>
   <data name="InaccessibleDomainEventHandlerMessage" xml:space="preserve">
-    <value>The domain event handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+    <value>The domain event handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or remove the class that implements IModule if this project registers its handlers by hand</value>
   </data>
   <data name="StructDomainEventTitle" xml:space="preserve">
     <value>Struct as a domain event or a domain event handler</value>
@@ -100,12 +88,24 @@
     <value>Inaccessible endpoint group</value>
   </data>
   <data name="InaccessibleEndpointGroupMessage" xml:space="preserve">
-    <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project maps its groups by hand</value>
+    <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local, or remove the class that implements IModule if this project maps its groups by hand</value>
   </data>
   <data name="BorrowedEndpointGroupMapTitle" xml:space="preserve">
     <value>Endpoint group runs the Map method of another type</value>
   </data>
   <data name="BorrowedEndpointGroupMapMessage" xml:space="preserve">
     <value>The endpoint group '{0}' runs the Map method of '{1}', {2}; add IEndpointGroup to the base list of '{0}' and give it a Map method of its own</value>
+  </data>
+  <data name="UnusableModuleTitle" xml:space="preserve">
+    <value>Module cannot be generated</value>
+  </data>
+  <data name="UnusableModuleMessage" xml:space="preserve">
+    <value>The generator cannot complete the module '{0}', because {1}; declare it as a top-level, non-generic, non-abstract partial class, public or internal, with no Register method of its own, or remove IModule from it</value>
+  </data>
+  <data name="SecondModuleTitle" xml:space="preserve">
+    <value>Second module in one project</value>
+  </data>
+  <data name="SecondModuleMessage" xml:space="preserve">
+    <value>'{0}' and '{1}' both implement IModule, and a project has one module; remove IModule from '{0}', or move it to a project of its own</value>
   </data>
 </root>

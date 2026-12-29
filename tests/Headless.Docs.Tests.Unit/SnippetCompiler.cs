@@ -45,7 +45,8 @@ internal static partial class SnippetCompiler
     /// Returns what the build of <paramref name="blocks"/> reports: the diagnostics of the family's generator or
     /// analyzer, and the compiler's errors. With several C# blocks, each earlier one is a referenced project, which has
     /// the name that a first line such as <c>// Orders.Application/CancelOrder.cs</c> gives it. A <c>Program.cs</c> makes
-    /// its project an executable.
+    /// its project an executable. A project of the module generator that declares no module gets one, as a section shows
+    /// the declaration only where its code names the module.
     /// </summary>
     /// <param name="id">The rule the blocks belong to, which picks the family and its usings.</param>
     /// <param name="blocks">The fenced blocks of one side of the section.</param>
@@ -158,6 +159,13 @@ internal static partial class SnippetCompiler
     )]
     private static partial Regex _FileLine { get; }
 
+    [GeneratedRegex(
+        @"\bclass\s+\w+[^{;]*:[^{;]*\bIModule\b",
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _ModuleDeclaration { get; }
+
     private static Compilation _CreateCompilation(
         Family family,
         string assemblyName,
@@ -181,6 +189,16 @@ internal static partial class SnippetCompiler
         if (source is not null)
         {
             sources.Add(("Snippet.cs", source.Code));
+
+            if (family.HasModule && !_ModuleDeclaration.IsMatch(source.Code))
+            {
+                sources.Add(
+                    (
+                        "Module.cs",
+                        $"namespace {assemblyName};\npublic sealed partial class AppModule : global::Headless.Hosting.IModule;"
+                    )
+                );
+            }
         }
 
         return GeneratorCompilation
@@ -270,17 +288,20 @@ internal static partial class SnippetCompiler
                     () => new RawResultEndpointAnalyzer(),
                     () => new DirectEndpointGroupMapAnalyzer(),
                     () => new MiddlewareOrderAnalyzer(),
-                ]
+                ],
+                HasModule: true
             ),
             ['H', 'M', ..] => new(
                 ["Headless.Messaging", "Headless.Reliability"],
                 () => new AppModuleGenerator().AsSourceGenerator(),
-                []
+                [],
+                HasModule: true
             ),
             ['H', 'F', '0', ..] => new(
                 ["Headless.Jobs", "Headless.Reliability"],
                 () => new AppModuleGenerator().AsSourceGenerator(),
-                []
+                [],
+                HasModule: true
             ),
             ['H', 'F', '1', ..] => new(
                 ["Headless.Primitives.Generator", "Headless.Primitives"],
@@ -347,7 +368,8 @@ internal static partial class SnippetCompiler
         string[] Usings,
         Func<ISourceGenerator>? Generator,
         Func<DiagnosticAnalyzer>[] Analyzers,
-        bool SeesRootNamespace = false
+        bool SeesRootNamespace = false,
+        bool HasModule = false
     );
 
     private sealed class CatalogText(string path, string text) : AdditionalText
@@ -364,17 +386,9 @@ internal static partial class SnippetCompiler
         Dictionary<string, string> properties
     ) : AnalyzerConfigOptionsProvider
     {
-        private const string _ModuleProperty = "build_property.GenerateHeadlessAppModule";
-
         private static readonly Options _Empty = new([with(StringComparer.Ordinal)]);
 
-        // Headless.Checks sets this in every project it reaches, and the module generator emits nothing without it.
-        private readonly Options _global = new(
-            new(properties, StringComparer.Ordinal)
-            {
-                [_ModuleProperty] = properties.GetValueOrDefault(_ModuleProperty, "true"),
-            }
-        );
+        private readonly Options _global = new(properties);
 
         public override AnalyzerConfigOptions GlobalOptions => _global;
 

@@ -11,6 +11,7 @@ internal sealed class ModuleSectionContext(
     IncrementalGeneratorInitializationContext generator,
     SyntaxScan syntax,
     IncrementalValueProvider<string> assemblyName,
+    IncrementalValueProvider<ModuleTarget?> module,
     IncrementalValuesProvider<RoleClass> roleClasses,
     IncrementalValueProvider<EquatableArray<HandRegistration>> handRegistrations
 )
@@ -22,6 +23,12 @@ internal sealed class ModuleSectionContext(
     public SyntaxScan Syntax { get; } = syntax;
 
     public IncrementalValueProvider<string> AssemblyName { get; } = assemblyName;
+
+    /// <summary>
+    /// The class that gets the registrations. A section writes no source without one, and the generator then drops
+    /// everything else the section adds.
+    /// </summary>
+    public IncrementalValueProvider<ModuleTarget?> Module { get; } = module;
 
     /// <summary>The classes of the project that are registered by hand, in no fixed order.</summary>
     public IncrementalValueProvider<EquatableArray<HandRegistration>> HandRegistrations { get; } = handRegistrations;

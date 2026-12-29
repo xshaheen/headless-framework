@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Routing;
 namespace Headless.Api;
 
 /// <summary>
-/// A set of Minimal API endpoints that one type maps. The build adds every group of a project to that project's generated
-/// <c>&lt;AssemblyName&gt;.AppModule</c>, so <c>services.AddModule&lt;AppModule&gt;()</c> and
+/// A set of Minimal API endpoints that one type maps. The build adds every group of a project to the class of that project
+/// that declares <c>IModule</c>, so <c>services.AddModule&lt;OrdersModule&gt;()</c> and
 /// <see cref="RouteBuilderExtensions.MapEndpoints(IEndpointRouteBuilder)"/>, each called once, map them all.
 /// </summary>
 /// <remarks>

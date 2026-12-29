@@ -21,10 +21,10 @@ internal sealed class DomainEventHandlerSection : ModuleSection
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
             .RolesOf<DomainEventHandler>()
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left));
 
-    private static SectionOutput _Create(string assemblyName, EquatableArray<DomainEventHandler> all)
+    private static SectionOutput _Create(ModuleTarget? module, EquatableArray<DomainEventHandler> all)
     {
         if (all.Count == 0)
         {
@@ -58,7 +58,7 @@ internal sealed class DomainEventHandlerSection : ModuleSection
             || diagnostics.Exists(diagnostic => diagnostic.Descriptor.DefaultSeverity is DiagnosticSeverity.Error);
 
         return new SectionOutput(
-            hasModule ? _Write(assemblyName, registered) : null,
+            hasModule && module is not null ? _Write(module, registered) : null,
             registered.Select(_FactOf).ToEquatableArray(),
             // A class that handles several events breaks a rule about itself once.
             diagnostics.Distinct().ToEquatableArray()
@@ -117,9 +117,9 @@ internal sealed class DomainEventHandlerSection : ModuleSection
     private static string _OpenNameOf(DomainEventHandler handler) =>
         handler.TypeName.Substring(0, handler.TypeName.LastIndexOf('<')) + "<>";
 
-    private static string _Write(string assemblyName, List<DomainEventHandler> handlers)
+    private static string _Write(ModuleTarget module, List<DomainEventHandler> handlers)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         foreach (var handler in handlers)
         {
@@ -131,9 +131,7 @@ internal sealed class DomainEventHandlerSection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 }

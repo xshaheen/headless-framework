@@ -1,16 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Hosting;
 
 /// <summary>
-/// What one project declares, as one registration. The build generates it: a project with at least one role class, such
-/// as an endpoint group, gets a <c>&lt;AssemblyName&gt;.AppModule</c>. Add it with
-/// <see cref="SetupModules.AddModule{TModule}"/>.
+/// What one project declares, as one registration. Declare a partial class that implements it, such as
+/// <c>public sealed partial class OrdersModule : IModule;</c>, and the build writes its <see cref="Register"/> method from
+/// the project's role classes, such as its endpoint groups. Add it with <see cref="SetupModules.AddModule{TModule}"/>.
 /// </summary>
-[EditorBrowsable(EditorBrowsableState.Never)]
+/// <remarks>
+/// A project declares at most one generated module, and a project that declares none registers nothing by generation. The
+/// class is top-level, non-generic, non-abstract, and partial, and has no <c>Register</c> method of its own. Make it
+/// <see langword="internal"/> when only the project's own setup method adds it. A non-partial type with its own
+/// <see cref="Register"/> method is left alone as a hand-written module.
+/// </remarks>
 public interface IModule
 {
     /// <summary>Registers what the project declares. Call <c>AddModule</c> instead, which runs it once.</summary>

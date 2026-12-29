@@ -896,7 +896,7 @@ public sealed class ConsumerRegistryTests : TestBase
         registry.Register(
             _DurableMetadata(MessageLane.Bus, "orders.created") with
             {
-                DeclaringModule = "Orders.AppModule",
+                DeclaringModule = "Orders.OrdersModule",
             }
         );
 
@@ -905,15 +905,15 @@ public sealed class ConsumerRegistryTests : TestBase
                 _DurableMetadata(MessageLane.Bus, "orders.shipped") with
                 {
                     ConsumerType = typeof(OtherMessageConsumer),
-                    DeclaringModule = "Billing.AppModule",
+                    DeclaringModule = "Billing.BillingModule",
                 }
             );
 
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage(
-                "*'orders-projection'*declared by two consumer classes*TestConsumer in Orders.AppModule*"
-                    + "OtherMessageConsumer in Billing.AppModule*"
+                "*'orders-projection'*declared by two consumer classes*TestConsumer in Orders.OrdersModule*"
+                    + "OtherMessageConsumer in Billing.BillingModule*"
             );
     }
 
@@ -938,18 +938,18 @@ public sealed class ConsumerRegistryTests : TestBase
     public void second_declared_queue_consumer_for_one_message_fails_naming_both()
     {
         var registry = new ConsumerRegistry();
-        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.AppModule"));
+        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.OrdersModule"));
 
         var act = () =>
             registry.Register(
-                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.AppModule")
+                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.BillingModule")
             );
 
         act.Should()
             .Throw<InvalidOperationException>()
             .WithMessage(
                 "Queue message 'orders.issue-invoice-command' has two consumers: 'orders.issue-invoice'*"
-                    + "Orders.AppModule*'billing.issue-invoice'*Billing.AppModule*at most one Queue consumer*"
+                    + "Orders.OrdersModule*'billing.issue-invoice'*Billing.BillingModule*at most one Queue consumer*"
             );
     }
 
@@ -957,11 +957,15 @@ public sealed class ConsumerRegistryTests : TestBase
     public void declared_queue_consumers_for_different_messages_coexist()
     {
         var registry = new ConsumerRegistry();
-        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.AppModule"));
+        registry.Register(_DeclaredQueueMetadata("orders.issue-invoice", typeof(TestConsumer), "Orders.OrdersModule"));
 
         var act = () =>
             registry.Register(
-                _DeclaredQueueMetadata("billing.issue-invoice", typeof(OtherMessageConsumer), "Billing.AppModule") with
+                _DeclaredQueueMetadata(
+                    "billing.issue-invoice",
+                    typeof(OtherMessageConsumer),
+                    "Billing.BillingModule"
+                ) with
                 {
                     MessageName = "billing.close-invoice-command",
                 }

@@ -38,12 +38,12 @@ internal static class HostTestProjects
         string name,
         string source,
         IEnumerable<MetadataReference>? references = null,
-        string property = "true",
+        string module = "public",
         AppModuleGenerator? generator = null,
         string? otherFile = null
     )
     {
-        var compilation = Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary);
+        var compilation = Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary, module);
 
         if (otherFile is not null)
         {
@@ -51,7 +51,7 @@ internal static class HostTestProjects
             compilation = compilation.AddSyntaxTrees(parsed);
         }
 
-        GeneratorTestHelper.Run(compilation, out var output, generator, property);
+        GeneratorTestHelper.Run(compilation, out var output, generator);
 
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream, options: new EmitOptions(metadataOnly: true, includePrivateMembers: false));
@@ -66,12 +66,12 @@ internal static class HostTestProjects
         IEnumerable<MetadataReference>? references = null,
         string name = "Shop.Host",
         OutputKind kind = OutputKind.ConsoleApplication,
-        string property = "true",
+        string module = "public",
         AppModuleGenerator? generator = null,
         params string[] isTrue
     )
     {
-        var driver = Drive(Compile(name, source, references, kind), out var output, property, generator, isTrue);
+        var driver = Drive(Compile(name, source, references, kind, module), out var output, generator, isTrue);
         output.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
 
         return
@@ -87,24 +87,34 @@ internal static class HostTestProjects
     public static GeneratorDriver Drive(
         CSharpCompilation compilation,
         out Compilation output,
-        string property = "true",
         AppModuleGenerator? generator = null,
         params string[] isTrue
     ) =>
         GeneratorCompilation
-            .CreateTrackingDriver(generator ?? new AppModuleGenerator(), GeneratorTestHelper.Options(property, isTrue))
+            .CreateTrackingDriver(generator ?? new AppModuleGenerator(), GeneratorTestHelper.Options(isTrue))
             .RunGeneratorsAndUpdateCompilation(compilation, out output, out _);
 
     public static CSharpCompilation Compile(
         string name,
         string source,
         IEnumerable<MetadataReference>? references,
-        OutputKind kind
+        OutputKind kind,
+        string module = "public"
     )
     {
-        var compilation = GeneratorTestHelper.CreateCompilation(name, [("Usings.cs", _Usings), (name + ".cs", source)]);
+        var compilation = GeneratorTestHelper.CreateCompilation(
+            name,
+            [("Usings.cs", _Usings), (name + ".cs", source)],
+            module
+        );
+
+        // The generator runs in the test assembly too, so that assembly states facts that no project of a solution has.
+        var testAssembly = compilation.References.Where(reference =>
+            string.Equals(reference.Display, typeof(HostTestProjects).Assembly.Location, StringComparison.Ordinal)
+        );
 
         return compilation
+            .RemoveReferences(testAssembly)
             .AddReferences(references ?? [])
             .WithOptions(new CSharpCompilationOptions(kind, nullableContextOptions: NullableContextOptions.Enable));
     }

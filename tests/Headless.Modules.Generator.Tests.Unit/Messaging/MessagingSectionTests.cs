@@ -863,7 +863,8 @@ public sealed class MessagingSectionTests : TestBase
                 """;
         var baseCompilation = GeneratorTestHelper.CreateCompilation(
             "SharedContracts",
-            [("BaseEventHost.cs", baseSource)]
+            [("BaseEventHost.cs", baseSource)],
+            module: ""
         );
         using var baseAssemblyStream = new MemoryStream();
         baseCompilation.Emit(baseAssemblyStream, cancellationToken: AbortToken).Success.Should().BeTrue();
@@ -882,7 +883,7 @@ public sealed class MessagingSectionTests : TestBase
 
         // Verify the consumer code itself compiles cleanly against the referenced assembly before generation.
         var inputCompilation = GeneratorTestHelper
-            .CreateCompilation("Billing.Consumers", [("Billing.Consumers.cs", consumerSource)])
+            .CreateCompilation("Billing.Consumers", [("Billing.Consumers.cs", consumerSource)], module: "")
             .AddReferences(baseReference);
         inputCompilation
             .GetDiagnostics(AbortToken)
@@ -1088,23 +1089,22 @@ public sealed class MessagingSectionTests : TestBase
         var driver = GeneratorTestHelper.Run(_Usings + "namespace Billing; public sealed class Plain;");
 
         // then
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        Tests.GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().BeEmpty();
     }
 
-    [Theory]
-    [InlineData("false")]
-    [InlineData(null)]
-    public void should_register_nothing_and_report_no_rule_when_the_project_opted_out(string? property)
+    [Fact]
+    public void should_register_nothing_and_report_no_rule_when_the_project_declares_no_module()
     {
         // given - a consumer class that breaks HM001
         var compilation = GeneratorTestHelper.CreateCompilation(
             "Billing",
-            [("Billing.cs", _Usings + """[BusConsumer("billing.plain")] public sealed class Plain;""")]
+            [("Billing.cs", _Usings + """[BusConsumer("billing.plain")] public sealed class Plain;""")],
+            module: ""
         );
 
         // when
-        var driver = Tests.GeneratorTestHelper.Run(compilation, out _, property: property);
+        var driver = Tests.GeneratorTestHelper.Run(compilation, out _);
 
         // then
         driver.GetRunResult().GeneratedTrees.Should().BeEmpty();

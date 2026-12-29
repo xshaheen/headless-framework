@@ -4,7 +4,7 @@ ASP.NET Core demo for wiring the AWS messaging transport with in-memory storage.
 
 ## Shows
 
-- A `[BusConsumer]` consumer registered through the generated module with `services.AddModule<…AppModule>()`.
+- A `[BusConsumer]` consumer registered through the generated module with `services.AddModule<DemoModule>()`.
 - AWS transport setup through `UseAws(...)`.
 - `AddDeployStepsOnStartup()`, which creates the SNS topics and SQS queues as the demo starts; a deployed app runs `resources provision` instead.
 - In-memory storage through `UseInMemoryStorage()`.

@@ -47,7 +47,7 @@ internal static class Program
                 options.DeadRetentionWindow = TimeSpan.FromSeconds(30);
             });
         });
-        builder.Services.AddModule<AppModule>();
+        builder.Services.AddModule<FixtureModule>();
         builder.Services.AddHeadlessJobs(options =>
         {
             options.ConfigureScheduler(scheduler =>

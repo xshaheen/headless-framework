@@ -19,15 +19,15 @@ using Microsoft.CodeAnalysis.Text;
 namespace Headless.Modules.Generator;
 
 /// <summary>
-/// Writes one <c>AppModule</c> per project, which registers everything the project declares, and the assembly attributes
-/// that tell the host's build what that is.
+/// Completes the one class of a project that declares <c>IModule</c>, so it registers everything the project declares, and
+/// writes the assembly attributes that tell the host's build what that is.
 /// </summary>
 /// <remarks>
 /// The generator holds no knowledge of a feature: each <see cref="ModuleSection"/> finds its own declarations and writes
 /// its own file, so an edit that changes one section re-emits that file only. It runs in every project that reaches
-/// <c>Headless.Checks</c>, and writes no module where <c>GenerateHeadlessAppModule</c> is <see langword="false"/> or where the
-/// project declares nothing that a section registers. Where the property is absent it does nothing. In a host,
-/// <see cref="HostStep"/> then checks the attributes of every reference.
+/// <c>Headless.Checks</c>. A project that declares no module gets no registration and no rule about one, but still states
+/// what it adds, sends, and handles by hand, because the build of its host would report wrong errors without that. In a
+/// host, <see cref="HostStep"/> then checks the attributes of every reference.
 /// </remarks>
 [Generator]
 public sealed class AppModuleGenerator : IIncrementalGenerator
@@ -62,6 +62,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         public const string RoleClasses = nameof(RoleClasses);
         public const string HandRegistrations = nameof(HandRegistrations);
         public const string ProjectUses = nameof(ProjectUses);
+        public const string DeclaredModules = nameof(DeclaredModules);
         public const string Module = nameof(Module);
         public const string Facts = nameof(Facts);
         public const string Diagnostics = nameof(Diagnostics);
@@ -76,15 +77,19 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
     /// <summary>Registers the incremental pipeline.</summary>
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var request = context.AnalyzerConfigOptionsProvider.Select(
-            static (options, _) => ModuleRequest.Read(options.GlobalOptions)
-        );
         var assemblyName = context.CompilationProvider.SelectAssemblyName();
-        var nameClash = context.CompilationProvider.Select(static (compilation, _) => NameClash.Find(compilation));
 
         var syntax = new SyntaxScan(context);
         var roles = new RoleScan(_sections.SelectMany(section => section.Roles));
         var roleClasses = syntax.Find(RoleScan.IsCandidate, roles.Parse).WithTrackingName(TrackingNames.RoleClasses);
+
+        var declared = syntax
+            .Find(ModuleDeclarationScan.IsCandidate, ModuleDeclarationScan.Parse)
+            .CollectEquatable()
+            .Select(static (declarations, _) => ModuleDeclarationScan.Combine(declarations))
+            .WithTrackingName(TrackingNames.DeclaredModules);
+        var module = declared.Select(static (declared, _) => declared.Module);
+        var hintName = module.Select(static (module, _) => module?.HintName);
 
         var handRegistrations = syntax
             .Find(HandRegistrationScan.IsCandidate, HandRegistrationScan.Parse)
@@ -93,18 +98,26 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             .Select(static (registrations, _) => registrations.Distinct().ToEquatableArray())
             .WithTrackingName(TrackingNames.HandRegistrations);
 
-        var sectionContext = new ModuleSectionContext(context, syntax, assemblyName, roleClasses, handRegistrations);
+        var sectionContext = new ModuleSectionContext(
+            context,
+            syntax,
+            assemblyName,
+            module,
+            roleClasses,
+            handRegistrations
+        );
         var project = roleClasses
             .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
             .WhereNotNull()
             .CollectEquatable()
-            .Join(request)
+            .Join(module)
             .Join(assemblyName)
             .Select(
                 static (source, _) =>
                     ProjectModel.Start(
                         source.Right,
-                        source.Left.Right.IsEnabled ? source.Left.Left : EquatableArray<DiagnosticInfo>.Empty
+                        source.Left.Right,
+                        source.Left.Right is null ? EquatableArray<DiagnosticInfo>.Empty : source.Left.Left
                     )
             );
 
@@ -113,16 +126,16 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             var name = section.Name;
             var output = section
                 .Build(sectionContext)
-                .Join(request)
-                .Select(static (source, _) => source.Right.IsEnabled ? source.Left : SectionOutput.Empty)
+                .Join(module)
+                .Select(static (source, _) => source.Right is null ? SectionOutput.Empty : source.Left)
                 .WithTrackingName(TrackingNames.Output(name));
 
             context.RegisterSourceOutput(
                 output
-                    .Join(nameClash)
-                    .Select(static (source, _) => source.Right is null ? source.Left.Source : null)
-                    .WithTrackingName(TrackingNames.Source(name)),
-                (productionContext, source) => _AddSource(productionContext, $"{ModuleSource.ClassName}.{name}", source)
+                    .Select(static (output, _) => output.Source)
+                    .WithTrackingName(TrackingNames.Source(name))
+                    .Join(hintName),
+                (productionContext, file) => _AddSource(productionContext, $"{file.Right}.{name}", file.Left)
             );
 
             project = project.Join(output).Select((source, _) => source.Left.With(name, source.Right));
@@ -131,91 +144,57 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         var uses = syntax
             .Find(ProjectUseScan.IsCandidate, ProjectUseScan.Parse)
             .CollectEquatable()
-            .Join(request)
-            .Select(
-                static (source, _) =>
-                    source.Right.IsActive ? source.Left.Distinct().ToEquatableArray() : EquatableArray<ProjectUse>.Empty
-            )
+            .Select(static (uses, _) => uses.Distinct().ToEquatableArray())
             .WithTrackingName(TrackingNames.ProjectUses);
         var unregistered = sectionContext
             .RolesOf<RequestHandler>()
-            .Join(request)
-            .Select(
-                static (source, _) =>
-                    source.Right is { IsActive: true, IsEnabled: false }
-                        ? source.Left
-                        : EquatableArray<RequestHandler>.Empty
-            );
+            .Join(module)
+            .Select(static (source, _) => source.Right is null ? source.Left : EquatableArray<RequestHandler>.Empty);
 
         project = project
-            .Join(nameClash)
-            .Select(
-                static (source, _) =>
-                    source.Left with
-                    {
-                        HasModule = source.Right is null && source.Left.Sections.Count > 0,
-                    }
-            )
             .Join(uses)
             .Join(unregistered)
             .Select(static (source, _) => source.Left.Left.With(source.Left.Right, source.Right));
 
         context.RegisterSourceOutput(
             project
-                .Join(request)
+                .Select(static (project, _) => project.Sections)
+                .Join(declared)
                 .Select(
                     static (source, _) =>
-                        source.Left.HasModule
-                            ? ModuleSource.WriteModule(
-                                source.Left.AssemblyName,
-                                source.Left.Sections,
-                                source.Right.IsInternal
-                            )
+                        source.Right.Module is { } module
+                            ? ModuleSource.WriteModule(module, source.Left, source.Right.Extras)
                             : null
                 )
-                .WithTrackingName(TrackingNames.Module),
-            static (productionContext, source) => _AddSource(productionContext, ModuleSource.ClassName, source)
+                .WithTrackingName(TrackingNames.Module)
+                .Join(hintName),
+            static (productionContext, file) => _AddSource(productionContext, file.Right, file.Left)
         );
 
         context.RegisterSourceOutput(
             project
                 .Select(
-                    // Without a section there is no module, so a type that has its name cannot clash with the facts.
                     static (project, _) =>
-                        project.HasModule || (project.Sections.Count == 0 && project.Facts.Count > 0)
-                            ? ModuleSource.WriteFacts(project.AssemblyName, project.HasModule, project.Facts)
+                        project.HasRegistrations || project.Facts.Count > 0
+                            ? ModuleSource.WriteFacts(project.ModuleTypeName, project.Facts)
                             : null
                 )
-                .WithTrackingName(TrackingNames.Facts),
-            static (productionContext, source) =>
-                _AddSource(productionContext, ModuleSource.ClassName + ".Facts", source)
+                .WithTrackingName(TrackingNames.Facts)
+                .Join(hintName),
+            static (productionContext, file) =>
+                _AddSource(productionContext, file.Right is null ? "ModuleFacts" : $"{file.Right}.Facts", file.Left)
         );
 
         context.RegisterDiagnosticsOutput(
-            project
-                .Join(nameClash)
-                .Select(
-                    static (source, _) =>
-                        source.Right is { } clash && source.Left.Sections.Count > 0
-                            ? source.Left.Diagnostics.Append(clash).ToEquatableArray()
-                            : source.Left.Diagnostics
-                )
-                .WithTrackingName(TrackingNames.Diagnostics)
+            project.Select(static (project, _) => project.Diagnostics).WithTrackingName(TrackingNames.Diagnostics)
         );
 
-        context.RegisterDiagnosticsOutput(
-            request.Select(
-                static (request, _) =>
-                    request.Diagnostic is { } diagnostic
-                        ? new[] { diagnostic }.ToEquatableArray()
-                        : EquatableArray<DiagnosticInfo>.Empty
-            )
-        );
+        context.RegisterDiagnosticsOutput(declared.Select(static (declared, _) => declared.Diagnostics));
 
-        HostStep.Register(context, request, project.Select(static (project, _) => project.ToHostProject()));
+        HostStep.Register(context, project.Select(static (project, _) => project.ToHostProject()));
     }
 
-    private static void _AddSource(SourceProductionContext context, string name, string? source)
+    private static void _AddSource(SourceProductionContext context, string? name, string? source)
     {
         if (source is not null)
         {
@@ -226,24 +205,33 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
     /// <summary>What every section together adds to one project.</summary>
     private sealed record ProjectModel(
         string AssemblyName,
+        ModuleTarget? Module,
         EquatableArray<string> Sections,
         EquatableArray<ModuleFact> Facts,
         EquatableArray<DiagnosticInfo> Diagnostics
     )
     {
-        /// <summary>Whether the project gets a module. It gets none when a type of the project has the name.</summary>
-        public bool HasModule { get; init; }
+        /// <summary>
+        /// Whether the module registers something. An empty one is not stated, so no host is asked to add it.
+        /// </summary>
+        public bool HasRegistrations => Module is not null && Sections.Count > 0;
+
+        /// <summary>The module that the facts name, or <see langword="null"/>.</summary>
+        public string? ModuleTypeName => HasRegistrations ? Module!.TypeName : null;
 
         /// <summary>
         /// The packages without which the module has no effect, or <see langword="null"/> when a section always has one.
         /// </summary>
         private EquatableArray<string>? UsedBy { get; init; } = EquatableArray<string>.Empty;
 
-        private string? ModuleTypeName => HasModule ? ModuleSource.TypeNameOf(AssemblyName) : null;
-
-        public static ProjectModel Start(string assemblyName, IEnumerable<DiagnosticInfo> diagnostics) =>
+        public static ProjectModel Start(
+            string assemblyName,
+            ModuleTarget? module,
+            IEnumerable<DiagnosticInfo> diagnostics
+        ) =>
             new(
                 assemblyName,
+                module,
                 EquatableArray<string>.Empty,
                 EquatableArray<ModuleFact>.Empty,
                 diagnostics.ToEquatableArray()
@@ -266,7 +254,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
 
         public ProjectModel With(EquatableArray<ProjectUse> uses, EquatableArray<RequestHandler> unregistered)
         {
-            var facts = ProjectUses.ToFacts(uses, ModuleTypeName, Facts, unregistered).AsEnumerable();
+            var facts = ProjectUses.ToFacts(uses, Facts, unregistered).AsEnumerable();
 
             if (ModuleTypeName is { } module && UsedBy is { } usedBy)
             {
@@ -287,26 +275,5 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
                 ModuleTypeName is { } module ? HostType.OfOwn(module) : null,
                 Facts.Select(HostFact.OfOwn).ToEquatableArray()
             );
-    }
-
-    /// <summary>Finds a type of the project that already has the name of the generated module.</summary>
-    private static class NameClash
-    {
-        public static DiagnosticInfo? Find(Compilation compilation)
-        {
-            var @namespace = NamespaceName.From(compilation.AssemblyName ?? string.Empty);
-            // The assembly, not the compilation: a reference may hold the module of an assembly with a similar name.
-            var existing = compilation.Assembly.GetTypeByMetadataName(
-                $"{@namespace.Replace("@", "")}.{ModuleSource.ClassName}"
-            );
-
-            return existing is null
-                ? null
-                : DiagnosticInfo.Create(
-                    DiagnosticDescriptors.ModuleNameTaken,
-                    existing.Locations.FirstOrDefault(),
-                    existing.ToDisplayString()
-                );
-        }
     }
 }

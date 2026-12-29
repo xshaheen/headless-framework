@@ -98,7 +98,7 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         );
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Theory]
@@ -342,7 +342,7 @@ public sealed partial class DomainEventHandlerSectionTests : TestBase
         );
 
         _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA008 Saver");
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
     }
 

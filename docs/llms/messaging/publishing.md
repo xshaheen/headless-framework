@@ -59,7 +59,7 @@ public sealed class Shop(IUnitOfWorkFactory unitOfWorkFactory, OrdersDb db, IBus
 
 ### Which topics a host knows
 
-`services.AddModule<Orders.AppModule>()` registers the topics that project declares, and no others. So add the module of every project whose messages the host publishes or consumes, a project that holds only contracts included. The build names a module you forgot ([HA021](../diagnostics.md#ha021)). A `Message(topic, ...)` contract registers its topic too.
+`services.AddModule<Orders.OrdersModule>()` registers the topics that project declares, and no others. So add the module of every project whose messages the host publishes or consumes, a project that holds only contracts included. The build names a module you forgot ([HA021](../diagnostics.md#ha021)). A `Message(topic, ...)` contract registers its topic too.
 
 A host that publishes a message and has no consumer or contract for it creates no broker object for it: declare `Message(topic, lanes)` on that host, so `resources provision` creates the destination.
 

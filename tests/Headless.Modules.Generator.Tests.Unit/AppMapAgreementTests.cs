@@ -214,7 +214,7 @@ public sealed class AppMapAgreementTests : TestBase
         string name,
         string source,
         params MetadataReference[] references
-    ) => _Emit(HostTestProjects.Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary));
+    ) => _Emit(HostTestProjects.Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary, module: ""));
 
     private static PortableExecutableReference _Emit(Compilation project, EmitOptions? options = null)
     {

@@ -21,7 +21,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
         context
             .RolesOf<DefinitionProvider>()
             .Join(context.HandRegistrations)
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
     private static RoleInterface _RoleOf(DefinitionFamily family) =>
@@ -33,7 +33,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
         provider.Problem is null && !byHand[provider.ClassName].Any(hand => hand.Makes(provider.Contract));
 
     private static SectionOutput _Create(
-        string assemblyName,
+        ModuleTarget? module,
         EquatableArray<DefinitionProvider> all,
         EquatableArray<HandRegistration> handRegistrations
     )
@@ -72,7 +72,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
         }
 
         return new SectionOutput(
-            registered.Count + diagnostics.Count > 0 ? _Write(assemblyName, registered) : null,
+            registered.Count + diagnostics.Count > 0 && module is not null ? _Write(module, registered) : null,
             registered
                 .Select(provider => new ModuleFact(
                     provider.Family.ToString().ToLowerInvariant() + "-definition-provider",
@@ -100,9 +100,9 @@ internal sealed class DefinitionProviderSection : ModuleSection
         );
     }
 
-    private static string _Write(string assemblyName, List<DefinitionProvider> providers)
+    private static string _Write(ModuleTarget module, List<DefinitionProvider> providers)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         foreach (var provider in providers)
         {
@@ -112,9 +112,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 }

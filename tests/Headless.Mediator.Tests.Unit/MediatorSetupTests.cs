@@ -116,7 +116,7 @@ public sealed class MediatorSetupTests : TestBase
         // then
         await send.Should()
             .ThrowExactlyAsync<InvalidOperationException>()
-            .WithMessage($"*'{typeof(Rename)}'*AddModule<AppModule>()*");
+            .WithMessage($"*'{typeof(Rename)}'*AddModule<TModule>()*");
     }
 
     [Fact]

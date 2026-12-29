@@ -135,7 +135,7 @@ public static class SetupPermissions
         // carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.AddModule<AppModule>();
+            messaging.AddModule<PermissionsModule>();
             messaging.OptionalMessage(PermissionTopics.GrantChanged, MessageLanes.Bus, "1");
             messaging.OptionalMessage(PermissionTopics.DefinitionsChanged, MessageLanes.Bus, "1");
         });

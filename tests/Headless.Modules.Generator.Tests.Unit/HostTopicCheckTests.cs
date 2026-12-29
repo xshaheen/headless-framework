@@ -43,7 +43,7 @@ public sealed class HostTopicCheckTests : TestBase
     private static readonly MetadataReference _Messaging = HostTestProjects.Library(
         "Headless.Messaging",
         "public static class Setup;",
-        property: ""
+        module: ""
     );
 
     private static string _Consumer(string message = "Placed", string name = "Mail") => $$"""
@@ -187,7 +187,7 @@ public sealed class HostTopicCheckTests : TestBase
         var newer = HostTestProjects.Library(
             "Shop.Newer",
             "[assembly: ModuleManifest(99)] namespace Shop.Newer; public static class Nothing;",
-            property: ""
+            module: ""
         );
 
         _Host(_Add, _Placed + _Consumer("Quote", "Letter"), _Job, more: newer)
@@ -227,7 +227,7 @@ public sealed class HostTopicCheckTests : TestBase
             public static class SampleTopics { public static readonly SignalTopic<Changed> Changed = new("sample.changed"); }
             public static class SetupSample { public static void AddSample(this IServiceCollection services) => services.AddModule<AppModule>(); }
             """,
-            property: "internal"
+            module: "internal"
         );
 
         _Host(_Add, _Placed + _Consumer(), _Job, more: package).Should().BeEmpty();

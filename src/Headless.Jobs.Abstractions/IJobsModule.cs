@@ -4,10 +4,10 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// One project's Jobs registration: its <c>[Job]</c> invokers, argument types, descriptors, and middleware. The
-/// <c>AppModule</c> that the build generates for a project with jobs implements it.
+/// build implements it on the <c>IModule</c> class of a project with jobs.
 /// </summary>
 /// <remarks>
-/// A host adds the whole project with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>, before or after
+/// A host adds the whole project with <c>services.AddModule&lt;MyApp.OrdersModule&gt;()</c>, before or after
 /// <c>AddHeadlessJobs</c>. Nothing registers implicitly: a project whose module is not added contributes no jobs or
 /// middleware, even when its assembly is loaded.
 /// </remarks>

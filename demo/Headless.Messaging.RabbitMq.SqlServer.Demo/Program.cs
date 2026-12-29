@@ -40,7 +40,7 @@ await using (var connection = new SqlConnection(AppDbContext.ConnectionString))
     );
 }
 
-builder.Services.AddModule<Headless.Messaging.RabbitMq.SqlServer.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseSqlServerEntityFramework<AppDbContext>();
