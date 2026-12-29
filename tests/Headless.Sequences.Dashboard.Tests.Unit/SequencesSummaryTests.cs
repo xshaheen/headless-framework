@@ -113,4 +113,34 @@ public sealed class SequencesSummaryTests : TestBase
         problem.GetProperty("detail").GetString().Should().Be("The sequence store is unavailable.");
         problem.GetRawText().Should().NotContain("sequence_counters");
     }
+
+    [Theory]
+    [InlineData("/summary")]
+    [InlineData("/counters")]
+    [InlineData("/counter?id=acme%2Finvoice%2F2026")]
+    [InlineData("/counter/partitions?id=acme%2Finvoice%2F2026")]
+    public async Task should_answer_503_when_the_store_throws_an_argument_exception_for_an_unrelated_parameter(
+        string path
+    )
+    {
+        // given: a provider or driver throwing ArgumentException (such as a bad connection string) is a store failure
+        var inspector = Substitute.For<ISequenceInspector>();
+#pragma warning disable MA0015 // Intentionally simulates a driver ArgumentException naming an unrelated provider parameter.
+        var failure = new ArgumentException("Keyword not supported: 'secret_opt'.", "connectionString");
+#pragma warning restore MA0015
+        inspector.GetSummaryAsync(Arg.Any<SequenceSummaryQuery>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        inspector.ListCountersAsync(Arg.Any<SequenceCounterQuery>(), Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        inspector
+            .ListPartitionsAsync(Arg.Any<SequencePartitionQuery>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(failure);
+        await using var host = await SequencesHost.StartAsync(AbortToken, inspector: inspector);
+
+        // when
+        var (status, problem) = await host.GetAsync(path, AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.ServiceUnavailable);
+        problem.GetProperty("detail").GetString().Should().Be("The sequence store is unavailable.");
+        problem.GetRawText().Should().NotContain("secret_opt");
+    }
 }

@@ -24,7 +24,7 @@ internal sealed class DataKeyRing(
     private const int _MaxAcquireRounds = 3;
 
     // Concurrent misses for one key share one unwrap, so a burst of requests for a cold tenant costs one KMS call.
-    private readonly ConcurrentDictionary<Guid, Lazy<Task<StoredDataKey>>> _loading = new();
+    private readonly ConcurrentDictionary<Guid, InFlightLoad> _loading = new();
 
     public async ValueTask<int?> GetActiveVersionAsync(
         string scope,
@@ -167,7 +167,9 @@ internal sealed class DataKeyRing(
             }
         }
 
-        return null;
+        throw new InvalidOperationException(
+            $"The active {kind} data key of scope '{scope}' was repeatedly evicted while it was being read."
+        );
     }
 
     /// <summary>
@@ -181,48 +183,54 @@ internal sealed class DataKeyRing(
         CancellationToken cancellationToken
     )
     {
-        var generation = cache.Generation;
-        var stored = await store.ListScopeAsync(scope, cancellationToken).ConfigureAwait(false);
-        var ordered = stored.Where(k => k.Kind == kind).OrderByDescending(static k => k.Version).ToList();
-        var leases = new List<DataKeyLease>(ordered.Count);
-
-        try
+        for (var round = 0; round < _MaxAcquireRounds; round++)
         {
-            foreach (var key in ordered)
+            var generation = cache.Generation;
+            var stored = await store.ListScopeAsync(scope, cancellationToken).ConfigureAwait(false);
+            var ordered = stored.Where(k => k.Kind == kind).OrderByDescending(static k => k.Version).ToList();
+            var leases = new List<DataKeyLease>(ordered.Count);
+            var missed = false;
+
+            try
             {
-                for (var round = 0; round < _MaxAcquireRounds; round++)
+                foreach (var key in ordered)
                 {
-                    // Null means the key was evicted between caching and leasing, or shredded on this host since the
-                    // store read; a shredded key is skipped once the rounds run out.
                     var lease = cache.TryAcquire(key.KeyId)
                         ?? await _LoadAsync(key, generation, cancellationToken).ConfigureAwait(false);
 
-                    if (lease is not null)
+                    if (lease is null)
                     {
-                        leases.Add(lease);
+                        missed = true;
 
                         break;
                     }
+
+                    leases.Add(lease);
                 }
             }
-        }
-        catch
-        {
-            foreach (var lease in leases)
+            catch
             {
-                lease.Dispose();
+                _DisposeAll(leases);
+
+                throw;
             }
 
-            throw;
+            if (!missed)
+            {
+                if (leases.Count > 0)
+                {
+                    cache.SetActive(scope, kind, leases[0].KeyId, leases[0].Version, generation);
+                }
+
+                return leases;
+            }
+
+            _DisposeAll(leases);
         }
 
-        // Warm the active key only when every version was leased, none skipped as shredded or evicted mid-load.
-        if (leases.Count > 0 && leases.Count == ordered.Count)
-        {
-            cache.SetActive(scope, kind, leases[0].KeyId, leases[0].Version, generation);
-        }
-
-        return leases;
+        throw new InvalidOperationException(
+            $"The {kind} data keys of scope '{scope}' were repeatedly evicted while they were being read."
+        );
     }
 
     /// <summary>Returns the id of the active key of a scope and kind, or <see langword="null" /> when it has none.</summary>
@@ -270,7 +278,7 @@ internal sealed class DataKeyRing(
             }
         }
 
-        return null;
+        throw new InvalidOperationException($"Data key '{keyId}' was repeatedly evicted while it was being read.");
     }
 
     /// <summary>
@@ -382,35 +390,50 @@ internal sealed class DataKeyRing(
     )
     {
         // The shared unwrap runs uncancelled: one caller giving up must not fail the others waiting on it, so a
-        // canceled caller only stops waiting.
-        var loading = _loading.GetOrAdd(
-            stored.KeyId,
-            static (_, state) =>
-                new Lazy<Task<StoredDataKey>>(() => state.Ring._UnwrapIntoCacheAsync(state.Stored, state.Generation)),
-            (Ring: this, Stored: stored, Generation: generation)
-        );
+        // canceled caller only stops waiting and never removes the in-flight slot.
+        var candidate = new InFlightLoad();
+        var flight = _loading.GetOrAdd(stored.KeyId, candidate);
 
+        if (ReferenceEquals(flight, candidate))
+        {
+            _ = _RunUnwrapAsync(stored, generation, flight);
+        }
+
+        var loaded = await flight.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        return cache.TryAcquire(loaded.KeyId);
+    }
+
+    private async Task _RunUnwrapAsync(StoredDataKey stored, long generation, InFlightLoad flight)
+    {
         try
         {
-            var loaded = await loading.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var key = await UnwrapAsync(stored, CancellationToken.None).ConfigureAwait(false);
 
-            return cache.TryAcquire(loaded.KeyId);
+            // The cache owns the array from here, and refuses it when a shred, retirement, or clear on this host began
+            // after the store read; the lease is only needed to publish the entry.
+            using var lease = cache.Add(stored, key, generation);
+
+            // Remove the slot before completing the task so a waiter's continuation or retry never joins a finished run.
+            _loading.TryRemove(KeyValuePair.Create(stored.KeyId, flight));
+            flight.Completion.TrySetResult(stored);
         }
-        finally
+        catch (Exception ex)
         {
-            _loading.TryRemove(KeyValuePair.Create(stored.KeyId, loading));
+            _loading.TryRemove(KeyValuePair.Create(stored.KeyId, flight));
+            flight.Completion.TrySetException(ex);
+            // Observe the faulted task so a background unwrap whose only waiter cancelled never raises
+            // TaskScheduler.UnobservedTaskException.
+            _ = flight.Completion.Task.Exception;
         }
     }
 
-    private async Task<StoredDataKey> _UnwrapIntoCacheAsync(StoredDataKey stored, long generation)
+    private static void _DisposeAll(List<DataKeyLease> leases)
     {
-        var key = await UnwrapAsync(stored, CancellationToken.None).ConfigureAwait(false);
-
-        // The cache owns the array from here, and refuses it when a shred on this host began after the store read;
-        // the lease is only needed to publish the entry.
-        using var lease = cache.Add(stored, key, generation);
-
-        return stored;
+        foreach (var lease in leases)
+        {
+            lease.Dispose();
+        }
     }
 
     public static KeyWrapContext Context(StoredDataKey stored) =>
@@ -421,5 +444,11 @@ internal sealed class DataKeyRing(
             Kind = stored.Kind,
             Version = stored.Version,
         };
+
+    private sealed class InFlightLoad
+    {
+        public TaskCompletionSource<StoredDataKey> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 }
 #pragma warning restore CA2000

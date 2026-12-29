@@ -9,15 +9,15 @@ namespace Tests;
 public sealed class SequenceAdvanceTests : TestBase
 {
     [Theory]
-    [InlineData(0L, 1L, SequenceAdvanceStatus.Next, null)]
-    [InlineData(0L, 4L, SequenceAdvanceStatus.Skipped, null)]
-    [InlineData(0L, 0L, SequenceAdvanceStatus.Stale, null)]
+    [InlineData(null, 1L, SequenceAdvanceStatus.Next, null)]
+    [InlineData(null, 4L, SequenceAdvanceStatus.Skipped, null)]
+    [InlineData(null, 0L, SequenceAdvanceStatus.Stale, null)]
     [InlineData(7L, 8L, SequenceAdvanceStatus.Next, 7L)]
     [InlineData(7L, 10L, SequenceAdvanceStatus.Skipped, 7L)]
     [InlineData(7L, 7L, SequenceAdvanceStatus.Stale, 7L)]
     [InlineData(7L, 3L, SequenceAdvanceStatus.Stale, 7L)]
     public async Task should_classify_a_reported_value_against_the_value_stored_before(
-        long stored,
+        long? stored,
         long reported,
         SequenceAdvanceStatus expected,
         long? previous
@@ -49,13 +49,55 @@ public sealed class SequenceAdvanceTests : TestBase
             Step = 5,
         };
         var (unit, _) = SequenceTestContext.ActiveUnit();
-        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns(95);
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns((long?)null);
 
         // when
         var advance = await context.Feature.AdvanceToAsync(unit, "pos", 100, cancellationToken: AbortToken);
 
         // then
         advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+    }
+
+    [Fact]
+    public async Task should_preserve_previous_when_stored_value_equals_current_baseline()
+    {
+        // given: counter already accepted 95 before Start/Step were raised to baseline 95
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = 100,
+            Step = 5,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 100, 95, AbortToken).Returns(95L);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", 100, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 95L));
+    }
+
+    [Fact]
+    public async Task should_classify_an_advance_above_stored_value_when_reported_value_is_at_or_below_raised_baseline()
+    {
+        // given: counter holds 90 from an earlier policy; Start was raised to 100 (baseline 95) and 95 is reported
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = 100,
+            Step = 5,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 95, 95, AbortToken).Returns(90L);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", 95, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 90L));
     }
 
     [Fact]
@@ -105,6 +147,59 @@ public sealed class SequenceAdvanceTests : TestBase
 
         // then
         unit.Received(1).PreventRetry(Arg.Any<string>());
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue - 5, long.MaxValue, 10L, SequenceAdvanceStatus.Skipped)]
+    [InlineData(long.MaxValue - 1, long.MaxValue, 2L, SequenceAdvanceStatus.Skipped)]
+    [InlineData(long.MaxValue - 5, long.MaxValue, 5L, SequenceAdvanceStatus.Next)]
+    public async Task should_classify_an_advance_near_int64_max_without_overflowing(
+        long stored,
+        long reported,
+        long step,
+        SequenceAdvanceStatus expected
+    )
+    {
+        // given
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = step,
+            Step = step,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context
+            .Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), reported, 0, AbortToken)
+            .Returns((long?)stored);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", reported, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(expected, stored));
+    }
+
+    [Fact]
+    public async Task should_throw_before_preventing_retry_when_reported_baseline_underflows()
+    {
+        // given
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = long.MinValue,
+            Step = 1,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit(isOwned: false);
+
+        // when
+        var act = async () => await context.Feature.AdvanceToAsync(unit, "pos", 1, cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OverflowException>();
+        unit.DidNotReceive().PreventRetry(Arg.Any<string>());
+        context.Store.ReceivedCalls().Should().BeEmpty();
     }
 
     private static SequenceTestContext _Reported(out IUnitOfWork unit)

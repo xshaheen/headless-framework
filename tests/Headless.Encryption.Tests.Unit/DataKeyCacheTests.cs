@@ -197,6 +197,84 @@ public sealed class DataKeyCacheTests : TestBase
         cache.GetActiveVersion("scope-a", DataKeyKind.Lookup).Should().Be(1);
     }
 
+    [Fact]
+    public void should_reject_and_clear_a_stale_load_after_forget_by_key_id()
+    {
+        using var cache = _Cache(size: 10);
+        var stored = _Stored("scope-a");
+        var key = Enumerable.Repeat((byte)7, 32).ToArray();
+        var readBeforeRetire = cache.Generation;
+
+        cache.Forget(stored.KeyId);
+
+        cache.Add(stored, key, readBeforeRetire).Should().BeNull();
+        key.Should().OnlyContain(b => b == 0);
+        cache.TryAcquire(stored.KeyId).Should().BeNull();
+
+        cache.SetActive(stored.Scope, stored.Kind, stored.KeyId, stored.Version, readBeforeRetire);
+        cache.GetActive(stored.Scope, stored.Kind).Should().BeNull();
+
+        // A read started after the retirement is still allowed for other keys.
+        var other = _Stored("scope-a");
+        using var otherLease = cache.Add(other, new byte[32], cache.Generation);
+        otherLease.Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void should_bound_invalidation_watermarks_and_active_entries_across_many_scopes(int size)
+    {
+        using var cache = _Cache(size: size);
+        var staleGeneration = cache.Generation;
+
+        for (var i = 0; i < 40; i++)
+        {
+            var scope = $"scope-{i}";
+            var stored = _Stored(scope);
+            cache.SetActive(scope, DataKeyKind.Data, stored.KeyId, version: 1, cache.Generation);
+            cache.ForgetActive(scope, DataKeyKind.Data);
+            cache.Forget(stored.KeyId);
+            cache.ForgetScope(scope);
+            _clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        // Also exercise _active trimming across many live scopes without calling ForgetScope.
+        for (var i = 0; i < 20; i++)
+        {
+            var scope = $"live-{i}";
+            var stored = _Stored(scope);
+            cache.SetActive(scope, DataKeyKind.Data, stored.KeyId, version: 1, cache.Generation);
+            _clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        // All internal tracking dictionaries must stay bounded by KeyCacheSize rather than growing without limit.
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var shreddedCount = (
+            (System.Collections.ICollection)typeof(DataKeyCache).GetField("_shreddedAt", flags)!.GetValue(cache)!
+        ).Count;
+        var activeInvalidatedCount = (
+            (System.Collections.ICollection)
+                typeof(DataKeyCache).GetField("_activeInvalidatedAt", flags)!.GetValue(cache)!
+        ).Count;
+        var keyInvalidatedCount = (
+            (System.Collections.ICollection)typeof(DataKeyCache).GetField("_keyInvalidatedAt", flags)!.GetValue(cache)!
+        ).Count;
+        var activeCount = (
+            (System.Collections.ICollection)typeof(DataKeyCache).GetField("_active", flags)!.GetValue(cache)!
+        ).Count;
+
+        shreddedCount.Should().BeLessThanOrEqualTo(size);
+        activeInvalidatedCount.Should().BeLessThanOrEqualTo(size);
+        keyInvalidatedCount.Should().BeLessThanOrEqualTo(size);
+        activeCount.Should().BeLessThanOrEqualTo(size);
+
+        // Even an evicted early shred watermark must still reject a stale load from before it.
+        var staleKey = Enumerable.Repeat((byte)5, 32).ToArray();
+        cache.Add(_Stored("scope-0"), staleKey, staleGeneration).Should().BeNull();
+        staleKey.Should().OnlyContain(b => b == 0);
+    }
+
     private DataKeyCache _Cache(int size) =>
         new(_clock, new EncryptionOptions { KeyCacheDuration = TimeSpan.FromMinutes(1), KeyCacheSize = size });
 

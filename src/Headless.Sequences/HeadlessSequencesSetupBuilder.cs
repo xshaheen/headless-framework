@@ -8,7 +8,8 @@ namespace Headless.Sequences;
 
 /// <summary>
 /// Configures sequences during <c>AddHeadlessSequences(setup =&gt; …)</c>: the numbering policies, and exactly
-/// one provider chosen through a <c>Use…</c> call such as <c>UsePostgreSql</c> or <c>UseSqlServer</c>.
+/// one provider chosen through a <c>Use…</c> call such as <c>UsePostgreSql</c>, <c>UseSqlServer</c>, or
+/// <c>UseSqlite</c>.
 /// </summary>
 public sealed class HeadlessSequencesSetupBuilder
 {

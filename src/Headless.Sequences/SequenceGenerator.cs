@@ -44,11 +44,11 @@ internal sealed class SequenceGenerator(
 
     public async ValueTask<SequenceNumber> NextNumberAsync(string name, CancellationToken cancellationToken = default)
     {
-        var policy = resolver.Policy(name);
+        var (tenantId, policy) = resolver.ResolveForNumber(name);
         _EnsureFast(name, policy);
         var issuedOn = SequenceNumberFormat.IssuedOn(policy, timeProvider.GetUtcNow());
         var partition = SequenceNumberFormat.Partition(policy, issuedOn);
-        var (key, _) = resolver.Resolve(name, partition);
+        var key = new SequenceKey(tenantId, name, partition ?? string.Empty);
 
         var value = await _NextValueAsync(key, policy, cancellationToken).ConfigureAwait(false);
 

@@ -121,6 +121,114 @@ public sealed class SqlServerSequencesLockingTests(SqlServerSequencesFixture fix
     }
 
     [Fact]
+    public async Task should_not_hold_a_key_range_lock_when_a_stale_reported_advance_misses_an_absent_key()
+    {
+        var tenant = $"gap-{Guid.NewGuid():N}";
+        const string reportedName = "a";
+        const string fastName = "b";
+        await using var host = await fixture.CreateHostAsync(
+            setup =>
+                setup.Policy(
+                    reportedName,
+                    new SequencePolicy
+                    {
+                        Mode = SequenceMode.Reported,
+                        Start = 100,
+                        Step = 5,
+                    }
+                ),
+            AbortToken
+        );
+
+        using (host.CurrentTenant.Change(tenant))
+        {
+            await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+
+            (await unit.Unit.Sequences.AdvanceToAsync(reportedName, 95, cancellationToken: AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+
+            var spid = ((SqlConnection)unit.Connection).ServerProcessId;
+            var rangeLocks = await fixture.ScalarAsync(
+                """
+                SELECT COUNT(*)
+                FROM sys.dm_tran_locks
+                WHERE request_session_id = @spid
+                  AND resource_type = N'KEY'
+                  AND request_mode LIKE N'Range%';
+                """,
+                AbortToken,
+                ("spid", spid)
+            );
+
+            rangeLocks.Should().Be(0, "a stale read on an absent key must not hold a key-range lock");
+
+            // While the unit is still open, a neighboring key in the same gap must proceed without waiting.
+            (await host.Generator.NextAsync(fastName, cancellationToken: AbortToken)).Should().Be(1);
+
+            await unit.CommitAsync(AbortToken);
+        }
+
+        (await fixture.ReadValueAsync(new SequenceKey(tenant, reportedName, ""), AbortToken)).Should().BeNull();
+        (await fixture.ReadValueAsync(new SequenceKey(tenant, fastName, ""), AbortToken)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_still_lock_an_existing_row_on_a_stale_reported_advance_below_baseline()
+    {
+        var tenant = $"lock-{Guid.NewGuid():N}";
+        const string reportedName = "pos";
+        await using var host = await fixture.CreateHostAsync(
+            setup =>
+                setup.Policy(
+                    reportedName,
+                    new SequencePolicy
+                    {
+                        Mode = SequenceMode.Reported,
+                        Start = 100,
+                        Step = 5,
+                    }
+                ),
+            AbortToken
+        );
+
+        using (host.CurrentTenant.Change(tenant))
+        {
+            await fixture.RunUnitAsync(
+                host,
+                async unit =>
+                {
+                    await unit.Sequences.AdvanceToAsync(reportedName, 100, cancellationToken: AbortToken);
+                },
+                AbortToken
+            );
+
+            await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+
+            (await unit.Unit.Sequences.AdvanceToAsync(reportedName, 95, cancellationToken: AbortToken))
+                .Should()
+                .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 100));
+
+            var spid = ((SqlConnection)unit.Connection).ServerProcessId;
+            var updateLocks = await fixture.ScalarAsync(
+                """
+                SELECT COUNT(*)
+                FROM sys.dm_tran_locks
+                WHERE request_session_id = @spid
+                  AND resource_type = N'KEY'
+                  AND request_mode = N'U';
+                """,
+                AbortToken,
+                ("spid", spid)
+            );
+
+            updateLocks.Should().BePositive("an existing row must remain locked until the unit commits");
+
+            await unit.CommitAsync(AbortToken);
+        }
+    }
+
+    [Fact]
     public async Task should_throw_operation_canceled_when_a_call_is_cancelled_while_its_increment_waits_on_the_server()
     {
         // SqlClient reports a cancel that interrupts a running command as a SqlException, not as the

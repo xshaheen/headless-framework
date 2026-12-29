@@ -79,5 +79,40 @@ public sealed class SetupEncryptionAzureKeyVaultTests : TestBase
         wrapped.KekId.Should().Contain($"/keys/{keyName}/");
     }
 
+    [Theory]
+    [InlineData("pii-kek\n")]
+    [InlineData("pii-kek\r\n")]
+    [InlineData("\npii-kek")]
+    public void should_reject_key_names_with_line_breaks_during_options_validation(string keyName)
+    {
+        var rsaServices = new ServiceCollection();
+        rsaServices.AddSingleton(_vault.Client);
+        rsaServices.AddHeadlessEncryption(setup =>
+        {
+            setup.RegisterKeyStore(new InMemoryDataKeyStore().AsExtension());
+            setup.UseAzureKeyVault(o => o.KeyName = keyName);
+        });
+
+        var aesServices = new ServiceCollection();
+        aesServices.AddSingleton(_vault.Client);
+        aesServices.AddHeadlessEncryption(setup =>
+        {
+            setup.RegisterKeyStore(new InMemoryDataKeyStore().AsExtension());
+            setup.UseAzureKeyVaultAesKey(o => o.KeyName = keyName);
+        });
+
+        using var rsaProvider = rsaServices.BuildServiceProvider();
+        using var aesProvider = aesServices.BuildServiceProvider();
+
+        rsaProvider
+            .Invoking(static sp => sp.GetRequiredService<IKeyEncryptionKeyProvider>())
+            .Should()
+            .Throw<Microsoft.Extensions.Options.OptionsValidationException>();
+        aesProvider
+            .Invoking(static sp => sp.GetRequiredService<IKeyEncryptionKeyProvider>())
+            .Should()
+            .Throw<Microsoft.Extensions.Options.OptionsValidationException>();
+    }
+
     private sealed record KeyNameSource(string Name);
 }

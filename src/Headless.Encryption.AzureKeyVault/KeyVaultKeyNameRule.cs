@@ -10,6 +10,6 @@ internal static class KeyVaultKeyNameRule
     public static IRuleBuilderOptions<T, string> KeyVaultKeyName<T>(this IRuleBuilder<T, string> rule) =>
         rule.NotEmpty()
             .MaximumLength(127)
-            .Matches("^[0-9A-Za-z-]+$")
+            .Matches(@"\A[0-9A-Za-z-]+\z")
             .WithMessage("KeyName must be a Key Vault key name: letters, digits, and dashes.");
 }

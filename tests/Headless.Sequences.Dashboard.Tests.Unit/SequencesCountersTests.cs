@@ -54,7 +54,7 @@ public sealed class SequencesCountersTests : TestBase
             .Single(static item =>
                 string.Equals(item.GetProperty("id").GetString(), "acme/invoice/2026", StringComparison.Ordinal)
             );
-        invoice.GetProperty("value").GetInt64().Should().Be(3);
+        invoice.GetProperty("value").GetString().Should().Be("3");
         invoice.GetProperty("lastNumber").GetString().Should().Be("INV-2026-000003");
         invoice.GetProperty("isCurrentPartition").GetBoolean().Should().BeTrue();
         invoice.GetProperty("mode").GetString().Should().Be("GapFree");
@@ -82,7 +82,7 @@ public sealed class SequencesCountersTests : TestBase
         var (_, second) = await host.GetAsync("/counters", AbortToken);
 
         // then
-        _Item(second, "acme", "adhoc").GetProperty("value").GetInt64().Should().Be(1);
+        _Item(second, "acme", "adhoc").GetProperty("value").GetString().Should().Be("1");
         second.GetRawText().Should().Be(first.GetRawText());
     }
 
@@ -244,6 +244,25 @@ public sealed class SequencesCountersTests : TestBase
     }
 
     [Fact]
+    public async Task should_blame_after_when_cursor_carries_an_invalid_tenant_alongside_a_valid_tenant_filter()
+    {
+        // given
+        await using var host = await SequencesHost.StartAsync(AbortToken);
+        var badCursor = SequenceCounterId.FormatListCursor(new SequenceKey(" ", "invoice", "2026"));
+
+        // when
+        var (status, problem) = await host.GetAsync(
+            $"/counters?scope=tenant&tenant=acme&after={Uri.EscapeDataString(badCursor)}",
+            AbortToken
+        );
+
+        // then
+        status.Should().Be(HttpStatusCode.BadRequest);
+        problem.GetProperty("errors").TryGetProperty("after", out _).Should().BeTrue();
+        problem.GetProperty("errors").TryGetProperty("tenant", out _).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_page_with_the_cursor_it_returned()
     {
         // given
@@ -300,7 +319,7 @@ public sealed class SequencesCountersTests : TestBase
 
         // then
         var shipment = _Item(page, "acme", "shipment");
-        shipment.GetProperty("value").GetInt64().Should().Be(40);
+        shipment.GetProperty("value").GetString().Should().Be("40");
         shipment.GetProperty("lastNumber").ValueKind.Should().Be(JsonValueKind.Null);
         shipment.GetProperty("mode").GetString().Should().Be("Reported");
     }
@@ -344,6 +363,6 @@ public sealed class SequencesCountersTests : TestBase
         put.IsSuccessStatusCode.Should().BeFalse();
         delete.IsSuccessStatusCode.Should().BeFalse();
         var (_, page) = await host.GetAsync("/counters", AbortToken);
-        _Item(page, "acme", "adhoc").GetProperty("value").GetInt64().Should().Be(1);
+        _Item(page, "acme", "adhoc").GetProperty("value").GetString().Should().Be("1");
     }
 }

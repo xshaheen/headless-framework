@@ -2,6 +2,9 @@
 
 using Headless.MultiTenancy;
 using Headless.Sequences;
+using Headless.Sequences.PostgreSql;
+using Headless.Sequences.Sqlite;
+using Headless.Sequences.SqlServer;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,7 +21,9 @@ public sealed class SequencesSetupTests : TestBase
 
         var act = () => services.AddHeadlessSequences(static _ => { });
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*`UsePostgreSql`, or `UseSqlServer`*");
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*`UsePostgreSql`, `UseSqlServer`, or `UseSqlite`*");
     }
 
     [Fact]
@@ -396,6 +401,98 @@ public sealed class SequencesSetupTests : TestBase
             });
 
         act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(long.MinValue, 1)]
+    [InlineData(long.MinValue + 4, 5)]
+    public void should_reject_a_reported_policy_whose_baseline_underflows_int64_min(long start, long step)
+    {
+        var options = _Options(setup =>
+            setup.Policy(
+                "pos",
+                new SequencePolicy
+                {
+                    Mode = SequenceMode.Reported,
+                    Start = start,
+                    Step = step,
+                }
+            )
+        );
+
+        options.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*Start*");
+    }
+
+    [Fact]
+    public void should_accept_a_reported_policy_at_the_lowest_representable_baseline()
+    {
+        var options = _Options(setup =>
+            setup.Policy(
+                "pos",
+                new SequencePolicy
+                {
+                    Mode = SequenceMode.Reported,
+                    Start = long.MinValue + 1,
+                    Step = 1,
+                }
+            )
+        );
+
+        options.Value.Policies["pos"].Start.Should().Be(long.MinValue + 1);
+    }
+
+    [Fact]
+    public void should_reject_relational_table_names_whose_primary_key_exceeds_postgresql_limit()
+    {
+        var tooLong = new string('s', 61); // pk_ + 61 = 64 bytes > 63
+        var atLimit = new string('s', 60); // pk_ + 60 = 63 bytes
+
+        var pgTooLong = new ServiceCollection()
+            .AddHeadlessSequences(s =>
+                s.UsePostgreSql(o =>
+                {
+                    o.ConnectionString = "Host=localhost;Database=app";
+                    o.TableName = tooLong;
+                })
+            )
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<PostgreSqlSequencesOptions>>();
+        var mssqlTooLong = new ServiceCollection()
+            .AddHeadlessSequences(s =>
+                s.UseSqlServer(o =>
+                {
+                    o.ConnectionString = "Server=localhost;Database=app";
+                    o.TableName = tooLong;
+                })
+            )
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<SqlServerSequencesOptions>>();
+        var sqliteTooLong = new ServiceCollection()
+            .AddHeadlessSequences(s =>
+                s.UseSqlite(o =>
+                {
+                    o.ConnectionString = "Data Source=app.db";
+                    o.TableName = tooLong;
+                })
+            )
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<SqliteSequencesOptions>>();
+
+        var pgAtLimit = new ServiceCollection()
+            .AddHeadlessSequences(s =>
+                s.UsePostgreSql(o =>
+                {
+                    o.ConnectionString = "Host=localhost;Database=app";
+                    o.TableName = atLimit;
+                })
+            )
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<PostgreSqlSequencesOptions>>();
+
+        pgTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        mssqlTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        sqliteTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        pgAtLimit.Value.TableName.Should().Be(atLimit);
     }
 
     private static IOptions<SequencesOptions> _Options(Action<HeadlessSequencesSetupBuilder> configure)

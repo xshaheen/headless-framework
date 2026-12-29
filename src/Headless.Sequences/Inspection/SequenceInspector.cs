@@ -29,9 +29,9 @@ internal sealed class SequenceInspector(
         Argument.IsNotNull(query);
         Argument.IsInclusiveBetween(query.Limit, 1, _MaxLimit);
 
-        if (query.After is { } after)
+        if (query.Mode is { } mode)
         {
-            _ValidateKey(after);
+            Argument.IsInEnum(mode, paramName: nameof(query));
         }
 
         var settings = options.CurrentValue;
@@ -45,6 +45,11 @@ internal sealed class SequenceInspector(
             query.CurrentPartitionsOnly,
             now
         );
+
+        if (query.After is { } after)
+        {
+            _ValidateKey(after);
+        }
 
         var rows = await reader
             .ListAsync(
@@ -342,6 +347,10 @@ internal sealed class SequenceInspector(
         }
 
         Argument.HasMaxLength(search, SequenceFieldLimits.NameMaxLength);
+
+        // Leading and trailing spaces are valid in a substring search, so pad both ends while rejecting NUL and
+        // unpaired UTF-16 surrogates that PostgreSQL refuses.
+        Argument.IsPortableKey("x" + search + "x", paramName: nameof(search));
 
         // Passed as typed: the reader folds ASCII case itself, because only ASCII folds the same way on every engine.
         return search;

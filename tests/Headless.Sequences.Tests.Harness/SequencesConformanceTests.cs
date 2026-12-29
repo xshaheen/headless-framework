@@ -820,6 +820,141 @@ public abstract class SequencesConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     [Fact]
+    public virtual async Task should_not_create_a_row_when_a_new_reported_counter_receives_a_stale_value()
+    {
+        var name = CreateName("pos-stale");
+        await using var host = await Fixture.CreateHostAsync(
+            setup =>
+                setup.Policy(
+                    name,
+                    new SequencePolicy
+                    {
+                        Mode = SequenceMode.Reported,
+                        Start = 100,
+                        Step = 5,
+                    }
+                ),
+            AbortToken
+        );
+
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+                (await unit.Sequences.AdvanceToAsync(name, 0, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: null));
+            },
+            AbortToken
+        );
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken))
+            .Should()
+            .BeNull("a rejected first report must leave the database unchanged");
+
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 100, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-0", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 100));
+            },
+            AbortToken
+        );
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-0"), AbortToken)).Should().Be(100);
+    }
+
+    [Fact]
+    public virtual async Task should_advance_an_existing_reported_counter_when_the_reported_value_is_at_or_below_a_raised_baseline()
+    {
+        var name = CreateName("pos-raised-baseline");
+
+        // Seed an existing row at 90 under an earlier policy (baseline 85).
+        await using (
+            var initialHost = await Fixture.CreateHostAsync(
+                setup =>
+                    setup.Policy(
+                        name,
+                        new SequencePolicy
+                        {
+                            Mode = SequenceMode.Reported,
+                            Start = 90,
+                            Step = 5,
+                        }
+                    ),
+                AbortToken
+            )
+        )
+        {
+            await Fixture.RunUnitAsync(
+                initialHost,
+                async unit =>
+                {
+                    (await unit.Sequences.AdvanceToAsync(name, 90, "terminal-1", AbortToken))
+                        .Should()
+                        .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: null));
+                },
+                AbortToken
+            );
+        }
+
+        // Raise Start to 105 (baseline 100): values 95 (Next) and 100 (Next) are at or below the new baseline, yet
+        // still exceed the stored counter value of 90 and must persist.
+        await using var host = await Fixture.CreateHostAsync(
+            setup =>
+                setup.Policy(
+                    name,
+                    new SequencePolicy
+                    {
+                        Mode = SequenceMode.Reported,
+                        Start = 105,
+                        Step = 5,
+                    }
+                ),
+            AbortToken
+        );
+
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 90));
+            },
+            AbortToken
+        );
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-1"), AbortToken))
+            .Should()
+            .Be(95, "an accepted advance below the raised baseline must update the stored row");
+
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.AdvanceToAsync(name, 95, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Stale, Previous: 95));
+                (await unit.Sequences.AdvanceToAsync(name, 100, "terminal-1", AbortToken))
+                    .Should()
+                    .Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 95));
+            },
+            AbortToken
+        );
+
+        (await Fixture.ReadValueAsync(new SequenceKey("", name, "terminal-1"), AbortToken)).Should().Be(100);
+    }
+
+    [Fact]
     public virtual async Task should_leave_a_reported_counter_where_it_was_when_the_unit_rolls_back()
     {
         var name = CreateName("pos-terminal");

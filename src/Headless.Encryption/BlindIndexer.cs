@@ -49,7 +49,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
     )
     {
         Argument.IsNotNull(context);
-        Argument.IsNotNull(value);
+        _EnsureHashable(value);
         Argument.IsPositive(version);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -71,7 +71,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
     )
     {
         Argument.IsNotNull(context);
-        Argument.IsNotNull(value);
+        _EnsureHashable(value);
         var scope = _ResolveScope(context);
 
         using var key = await ring.GetOrCreateActiveAsync(
@@ -93,7 +93,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
     )
     {
         Argument.IsNotNull(context);
-        Argument.IsNotNull(value);
+        _EnsureHashable(value);
         var scope = _ResolveScope(context);
 
         using var key = await ring.GetOrCreateActiveAsync(
@@ -114,7 +114,7 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
     )
     {
         Argument.IsNotNull(context);
-        Argument.IsNotNull(value);
+        _EnsureHashable(value);
         var scope = _ResolveScope(context);
 
         var keys = await ring.LeaseVersionsAsync(scope, DataKeyKind.Lookup, cancellationToken).ConfigureAwait(false);
@@ -194,6 +194,24 @@ internal sealed class BlindIndexer(DataKeyRing ring, ICurrentTenant currentTenan
             {
                 key.Dispose();
             }
+        }
+    }
+
+    private static void _EnsureHashable(string value)
+    {
+        Argument.IsNotNull(value);
+
+        try
+        {
+            _StrictUtf8.GetByteCount(value);
+        }
+        catch (EncoderFallbackException e)
+        {
+            throw new ArgumentException(
+                "The value is not valid UTF-16: it contains a lone surrogate.",
+                nameof(value),
+                e
+            );
         }
     }
 

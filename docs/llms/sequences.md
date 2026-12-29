@@ -15,7 +15,7 @@ Register once with `AddHeadlessSequences` and exactly one provider:
 builder.Services.AddUnitOfWork(); // the gap-free mode needs a unit of work on the same database
 builder.Services.AddHeadlessSequences(setup =>
 {
-    setup.UsePostgreSql(connectionString); // or setup.UseSqlServer(connectionString)
+    setup.UsePostgreSql(connectionString); // or setup.UseSqlServer(connectionString) or setup.UseSqlite(connectionString)
     setup.Policy("invoice", new SequencePolicy { Mode = SequenceMode.GapFree });
     setup.Policy("batch", new SequencePolicy { Start = 1000, Step = 10 });
 });
@@ -124,7 +124,7 @@ if (advance.Status == SequenceAdvanceStatus.Skipped)
 }
 ```
 
-The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
+The counter stores the highest value accepted, starting one `Step` below `Start`, so the first expected value is `Start`. `Next` means the value was the next one expected. `Skipped` means it jumped ahead: the counter moves to it, and the caller decides whether a gap only alerts or refuses the request. `Stale` means it was at or below the stored value: nothing changes, and a stale first report on a new counter creates no row in the database. `Previous` is the value accepted before, or `null` for a counter that had accepted none. The counter's row stays locked until the unit ends, so concurrent requests from one device run one at a time, and a rollback leaves the counter where it was, so the device can send the same value again. A reported name refuses `NextAsync`, `NextNumberAsync`, and `ReserveAsync`, and a non-reported name refuses `AdvanceToAsync`.
 
 ### Ranges
 
@@ -192,7 +192,7 @@ What each counter shows:
 
 Limits and engine differences:
 
-- `Limit` is 1 to 200 (default 50); outside that range the call throws `ArgumentOutOfRangeException`. An invalid tenant id, name, partition, or search term throws `ArgumentException` before any SQL runs.
+- `Limit` is 1 to 200 (default 50); outside that range the call throws `ArgumentOutOfRangeException`. An invalid tenant id, name, partition, or search term (including a search term containing a NUL character or an unpaired UTF-16 surrogate) throws `ArgumentException`, and an undefined `Mode` throws `InvalidEnumArgumentException`, before any SQL runs.
 - `GetSummaryAsync` stops counting at 10,000 counters. Past that, `Capped` is `true` and the counts cover the first 10,000 in key order.
 - On PostgreSQL and SQLite, a counter an open gap-free unit is writing shows its last committed value. SQL Server skips that counter (`READPAST`), so a page or a count can miss it until the unit ends. `READPAST` skips row locks only, so on SQL Server an inspection still waits behind a page or table lock an open unit holds.
 - On SQLite with the default rollback journal, an inspection waits while a writer commits, and a long read delays that commit. Set `PRAGMA journal_mode=WAL` on the database so reads and commits never wait on each other.
@@ -278,7 +278,7 @@ The calls run in the order you write them, and a later call overrides an earlier
 
 `SequencePolicy.BlockSize` (default 1) and `SequencesOptions.MaxCachedBlocks` (default 10,000) control block reservation; see [Blocks](#blocks).
 
-A policy with `Step` of 0 or less, a `BlockSize` below 1 or, on a gap-free or reported policy, above 1, an unknown `Format` token or unbalanced brace, a `Format` without exactly one `{seq}` or without its reset period's date tokens, or a `FiscalYearStartMonth` outside 1 to 12 fails options validation at startup, as does a `MaxCachedBlocks` below 1.
+A policy with `Step` of 0 or less, a reported policy whose `Start - Step` falls below `Int64.MinValue`, a `BlockSize` below 1 or, on a gap-free or reported policy, above 1, an unknown `Format` token or unbalanced brace, a `Format` without exactly one `{seq}` or without its reset period's date tokens, or a `FiscalYearStartMonth` outside 1 to 12 fails options validation at startup, as does a `MaxCachedBlocks` below 1.
 
 ### Design and runtime behavior
 
@@ -382,7 +382,7 @@ Gap-free units begin over a PostgreSQL connection or an EF `DbContext` (`AddUnit
 | `ConnectionString` | required unless `DataSource` is set | The database that holds the counters and that gap-free units must run on |
 | `DataSource` | `null` | Caller-owned `NpgsqlDataSource` (not disposed by Headless). Takes precedence over `ConnectionString`; inherited by parameterless `UsePostgreSql()` when `AddPostgreSqlSql` uses a data source |
 | `CommandTimeout` | 30 seconds | Also bounds how long a gap-free call waits for another unit's row lock |
-| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL identifiers. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
+| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL identifiers, with `pk_<TableName>` within 63 UTF-8 bytes. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
 
 ### Design and runtime behavior
 
@@ -420,7 +420,7 @@ Gap-free units begin over a SQL Server connection or an EF `DbContext` (`AddUnit
 | --- | --- | --- |
 | `ConnectionString` | required | The database that holds the counters and that gap-free units must run on |
 | `CommandTimeout` | 30 seconds | Also bounds how long a gap-free call waits for another unit's locks |
-| `Schema` / `TableName` | `headless` / `Sequences` | Validated as SQL Server identifiers. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
+| `Schema` / `TableName` | `headless` / `Sequences` | Validated as SQL Server identifiers, with `pk_<TableName>` within PostgreSQL's 63-byte cross-provider limit. Sequences has no `ConfigureStorage`; the schema is a provider option. `headless` is the schema every Headless feature shares |
 
 ### Design and runtime behavior
 
@@ -460,7 +460,7 @@ Gap-free units begin over a SQLite connection (`AddUnitOfWork()`).
 | --- | --- | --- |
 | `ConnectionString` | required | The database file that holds the counters and that gap-free units must run on |
 | `CommandTimeout` | 30 seconds | Also bounds how long a call waits for another writer's lock |
-| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL-style identifiers. SQLite has no schemas, so the table is named `<schema>_<table>` (`headless_sequences`) |
+| `Schema` / `TableName` | `headless` / `sequences` | Validated as PostgreSQL-style identifiers, with `pk_<TableName>` within 63 UTF-8 bytes. SQLite has no schemas, so the table is named `<schema>_<table>` (`headless_sequences`) |
 
 ### Design and runtime behavior
 

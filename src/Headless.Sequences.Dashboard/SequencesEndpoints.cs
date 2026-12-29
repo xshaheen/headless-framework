@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Dashboard;
@@ -85,8 +86,16 @@ internal sealed class SequencesEndpoints(
             );
         }
         catch (ArgumentException exception)
+            when (_TryMapField(
+                    exception,
+                    hasSearch: !string.IsNullOrEmpty(q),
+                    hasTenant: tenantId is { Length: > 0 },
+                    cursorField: null,
+                    out var field
+                )
+            )
         {
-            return _Refused(exception, hasTenant: tenantId is { Length: > 0 }, cursorField: null);
+            return DashboardValidation.Problem(field, DashboardValidation.InvalidRule, exception.Message);
         }
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
         {
@@ -178,12 +187,16 @@ internal sealed class SequencesEndpoints(
             return _List(page.Items, page.Next is { } next ? SequenceCounterId.FormatListCursor(next) : null);
         }
         catch (ArgumentException exception)
+            when (_TryMapField(
+                    exception,
+                    hasSearch: !string.IsNullOrEmpty(q),
+                    hasTenant: tenantId is { Length: > 0 },
+                    cursorField: afterKey is null ? null : "after",
+                    out var field
+                )
+            )
         {
-            return _Refused(
-                exception,
-                hasTenant: tenantId is { Length: > 0 },
-                cursorField: afterKey is null ? null : "after"
-            );
+            return DashboardValidation.Problem(field, DashboardValidation.InvalidRule, exception.Message);
         }
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
         {
@@ -216,7 +229,7 @@ internal sealed class SequencesEndpoints(
                 SequencesDashboardJsonContext.Default.SequenceCounterView
             );
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (exception.ParamName is "tenantId" or "name" or "partition")
         {
             return DashboardValidation.Problem("id", DashboardValidation.InvalidRule, exception.Message);
         }
@@ -272,9 +285,8 @@ internal sealed class SequencesEndpoints(
             return _List(page.Items, page.Next is { } next ? SequenceCounterId.FormatPartitionCursor(next) : null);
         }
         catch (ArgumentException exception)
+            when (_TryMapPartitionsField(exception, hasBefore: beforePartition is not null, out var field))
         {
-            var field = string.Equals(exception.ParamName, "partition", StringComparison.Ordinal) ? "before" : "id";
-
             return DashboardValidation.Problem(field, DashboardValidation.InvalidRule, exception.Message);
         }
         catch (Exception exception) when (_IsStoreFailure(exception, cancellationToken))
@@ -412,19 +424,43 @@ internal sealed class SequencesEndpoints(
         DashboardValidation.Problem("id", DashboardValidation.FormatRule, "id is not a counter id this module served.");
 
     /// <summary>
-    /// Answers a key part the inspector refused on the query field that carried it. The inspector names the key part,
-    /// so a part from the cursor is told from the same part in a filter by whether the filter was given.
+    /// Maps an inspector validation failure to the caller-supplied query field that carried it. Any other
+    /// <see cref="ArgumentException" /> (such as a provider or connection failure) returns <see langword="false" /> so
+    /// the endpoint reports a 503 store outage without leaking internal details.
     /// </summary>
-    private static ValidationProblem _Refused(ArgumentException exception, bool hasTenant, string? cursorField)
+    private static bool _TryMapField(
+        ArgumentException exception,
+        bool hasSearch,
+        bool hasTenant,
+        string? cursorField,
+        [NotNullWhen(true)] out string? field
+    )
     {
-        var field = exception.ParamName switch
+        field = exception.ParamName switch
         {
-            "search" => "q",
-            "tenantId" when hasTenant || cursorField is null => "tenant",
-            _ => cursorField ?? "q",
+            "search" when hasSearch => "q",
+            "tenantId" when hasTenant => "tenant",
+            "tenantId" or "name" or "partition" when cursorField is not null => cursorField,
+            _ => null,
         };
 
-        return DashboardValidation.Problem(field, DashboardValidation.InvalidRule, exception.Message);
+        return field is not null;
+    }
+
+    private static bool _TryMapPartitionsField(
+        ArgumentException exception,
+        bool hasBefore,
+        [NotNullWhen(true)] out string? field
+    )
+    {
+        field = exception.ParamName switch
+        {
+            "partition" when hasBefore => "before",
+            "tenantId" or "name" => "id",
+            _ => null,
+        };
+
+        return field is not null;
     }
 
     private JsonHttpResult<SequenceCounterList> _List(IEnumerable<SequenceCounter> counters, string? next)

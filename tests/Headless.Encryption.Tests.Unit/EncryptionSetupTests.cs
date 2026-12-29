@@ -181,6 +181,94 @@ public sealed class EncryptionSetupTests : TestBase
         validator.Validate(new EncryptionOptions { KeyCacheDuration = TimeSpan.Zero }).IsValid.Should().BeFalse();
     }
 
+    [Fact]
+    public void should_report_options_validation_exception_when_local_active_key_id_is_null()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessEncryption(setup =>
+        {
+            setup.RegisterKeyStore(_store.AsExtension());
+            setup.UseLocalKey(o =>
+            {
+                o.Keys[EncryptionTestHost.KeyOne] = EncryptionTestHost.KeyOneValue;
+                o.ActiveKeyId = null!;
+            });
+        });
+        using var provider = services.BuildServiceProvider();
+
+        var act = () => provider.GetRequiredService<IOptions<LocalKeyEncryptionKeyOptions>>().Value;
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*ActiveKeyId*");
+    }
+
+    [Fact]
+    public void should_reject_relational_table_names_whose_derived_constraints_exceed_postgresql_limit()
+    {
+        // uq_{TableName}_version adds 11 bytes (max 52); pk_{ScopesTableName} adds 3 bytes (max 60).
+        var keyTableTooLong = new string('k', 53);
+        var keyTableAtLimit = new string('k', 52);
+        var scopesTableTooLong = new string('s', 61);
+        var scopesTableAtLimit = new string('s', 60);
+
+        var pgKeyTooLong = _PostgreSqlOptions(o => o.TableName = keyTableTooLong);
+        var sqlKeyTooLong = _SqlServerOptions(o => o.TableName = keyTableTooLong);
+        var pgScopesTooLong = _PostgreSqlOptions(o => o.ScopesTableName = scopesTableTooLong);
+        var sqlScopesTooLong = _SqlServerOptions(o => o.ScopesTableName = scopesTableTooLong);
+        var pgAtLimit = _PostgreSqlOptions(o =>
+        {
+            o.TableName = keyTableAtLimit;
+            o.ScopesTableName = scopesTableAtLimit;
+        });
+
+        pgKeyTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        sqlKeyTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        pgScopesTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        sqlScopesTooLong.Invoking(x => x.Value).Should().Throw<OptionsValidationException>().WithMessage("*63 bytes*");
+        pgAtLimit.Value.TableName.Should().Be(keyTableAtLimit);
+        pgAtLimit.Value.ScopesTableName.Should().Be(scopesTableAtLimit);
+    }
+
+    private static IOptions<Headless.Encryption.PostgreSql.PostgreSqlEncryptionKeyStoreOptions> _PostgreSqlOptions(
+        Action<Headless.Encryption.PostgreSql.PostgreSqlEncryptionKeyStoreOptions> configure
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessEncryption(setup =>
+        {
+            setup.UsePostgreSql(o =>
+            {
+                o.ConnectionString = "Host=localhost;Database=app";
+                configure(o);
+            });
+            setup.UseLocalKey(_Keys);
+        });
+
+        return services
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<Headless.Encryption.PostgreSql.PostgreSqlEncryptionKeyStoreOptions>>();
+    }
+
+    private static IOptions<Headless.Encryption.SqlServer.SqlServerEncryptionKeyStoreOptions> _SqlServerOptions(
+        Action<Headless.Encryption.SqlServer.SqlServerEncryptionKeyStoreOptions> configure
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessEncryption(setup =>
+        {
+            setup.UseSqlServer(o =>
+            {
+                o.ConnectionString = "Server=localhost;Database=app";
+                configure(o);
+            });
+            setup.UseLocalKey(_Keys);
+        });
+
+        return services
+            .BuildServiceProvider()
+            .GetRequiredService<IOptions<Headless.Encryption.SqlServer.SqlServerEncryptionKeyStoreOptions>>();
+    }
+
     private static void _Keys(LocalKeyEncryptionKeyOptions options)
     {
         options.Keys[EncryptionTestHost.KeyOne] = EncryptionTestHost.KeyOneValue;

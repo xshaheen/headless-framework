@@ -16,7 +16,8 @@ public static class SetupSequences
         /// <summary>
         /// Registers <see cref="ISequenceGenerator" />, the gap-free <c>unit.Sequences</c> feature, the read-only
         /// <see cref="ISequenceInspector" />, and the chosen
-        /// provider. Exactly one <c>setup.Use…</c> call (<c>UsePostgreSql</c> or <c>UseSqlServer</c>) is required.
+        /// provider. Exactly one <c>setup.Use…</c> call (<c>UsePostgreSql</c>, <c>UseSqlServer</c>, or
+        /// <c>UseSqlite</c>) is required.
         /// </summary>
         /// <param name="configure">Chooses the provider and configures the numbering policies.</param>
         /// <returns>The service collection to support method chaining.</returns>
@@ -35,7 +36,7 @@ public static class SetupSequences
                 setup.Extensions.Count,
                 setup.Extensions.Count == 1 ? setup.Extensions[0].GetType().FullName ?? "unknown" : "unknown",
                 "Headless.Sequences",
-                ["UsePostgreSql", "UseSqlServer"],
+                ["UsePostgreSql", "UseSqlServer", "UseSqlite"],
                 static name => new SequencesProviderRegistration(name)
             );
 

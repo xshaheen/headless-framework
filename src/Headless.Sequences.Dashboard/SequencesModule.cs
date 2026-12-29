@@ -77,7 +77,7 @@ internal sealed class SequencesModule(
         {
             counter = await _endpoints.FindAsync(key, cancellationToken).ConfigureAwait(false);
         }
-        catch (ArgumentException)
+        catch (ArgumentException exception) when (exception.ParamName is "tenantId" or "name" or "partition")
         {
             // Text that parses as an id but holds a key part no counter can have names no counter.
             return [];

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Text;
 using FluentValidation;
 using Headless.Hosting;
 using Headless.Sql;
@@ -58,9 +59,23 @@ internal abstract class RelationalEncryptionKeyStoreOptionsValidator<TOptions> :
             .WithMessage($"A {displayName} connection string is required.")
             .When(static x => !x.HasExternalConnection);
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromHours(1));
+        // Every provider measures derived constraint names against PostgreSQL's 63-byte limit, which is stricter than
+        // SQL Server's 128-character limit, so a table name valid on one database stays valid on the other.
         RuleFor(x => x.Schema).IsValidIdentifierFor(provider);
-        RuleFor(x => x.TableName).IsValidIdentifierFor(provider);
-        RuleFor(x => x.ScopesTableName).IsValidIdentifierFor(provider);
+        RuleFor(x => x.TableName)
+            .IsValidIdentifierFor(provider)
+            .Must(static tableName =>
+                string.IsNullOrWhiteSpace(tableName)
+                || Encoding.UTF8.GetByteCount($"uq_{tableName}_version")
+                    <= StorageIdentifier.PostgreSql.IdentifierMaxLength
+            )
+            .WithMessage(
+                static (_, tableName) =>
+                    $"Table name '{tableName}' is too long: PostgreSQL truncates identifiers longer than "
+                    + $"{StorageIdentifier.PostgreSql.IdentifierMaxLength} bytes, and the name "
+                    + $"'uq_{tableName}_version' derived from it would exceed that."
+            );
+        RuleFor(x => x.ScopesTableName).IsValidIdentifierFor(provider).FitsDerivedPostgreSqlNames();
         RuleFor(x => x.ScopesTableName)
             .Must((options, name) => !string.Equals(name, options.TableName, StringComparison.OrdinalIgnoreCase))
             .WithMessage("The scopes table must differ from the key table.");

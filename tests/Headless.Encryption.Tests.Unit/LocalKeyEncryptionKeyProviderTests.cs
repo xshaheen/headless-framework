@@ -104,6 +104,21 @@ public sealed class LocalKeyEncryptionKeyProviderTests : TestBase
         new LocalKeyEncryptionKeyOptionsValidator().Validate(options).IsValid.Should().BeFalse();
     }
 
+    [Fact]
+    public void should_reject_a_null_active_key_id_without_throwing_argument_null_exception()
+    {
+        var options = new LocalKeyEncryptionKeyOptions { ActiveKeyId = null! };
+        options.Keys[EncryptionTestHost.KeyOne] = EncryptionTestHost.KeyOneValue;
+
+        var result = new LocalKeyEncryptionKeyOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(LocalKeyEncryptionKeyOptions.ActiveKeyId));
+
+        var act = () => new LocalKeyEncryptionKeyProvider(options);
+        act.Should().ThrowExactly<ArgumentException>().WithParameterName("options");
+    }
+
     private static LocalKeyEncryptionKeyProvider _Provider(string active)
     {
         var options = new LocalKeyEncryptionKeyOptions { ActiveKeyId = active };
