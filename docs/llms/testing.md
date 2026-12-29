@@ -44,7 +44,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - To wait for a log line that another thread, a hosted service, or a handler writes, `await logs.WaitForEntryAsync(entry => ..., timeout, AbortToken)`. Do not poll `logs.Entries` with `Eventually` or a delay loop: the wait completes on the `Log` call itself.
 - To assert an error response, `await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, HttpStatusCode.UnprocessableEntity, "g:must_be_not_empty", "name", AbortToken)`. Do not deserialize the body and search `errors` by hand: the framework puts codes in three shapes, and the assertion reads all of them and quotes the body when it fails.
 - Share the test server through an xUnit collection fixture, not a class fixture. Reset shared state from `IntegrationTestBase.InitializeAsync()` so tests run in any order.
-- `ResetDatabaseAsync()` clears database rows only. Reset distributed caches, singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
+- `ResetDatabaseAsync()` clears database rows, the host's in-memory caches, and its cached data keys. Reset distributed caches, other singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
 - Expect a `RunAsync` block and a transactional-inbox consumer to run twice in a `Development` or `Test` host. Assert what was committed, not how many times a fake was called. See [Rehearsed blocks and consumers](#rehearsed-blocks-and-consumers).
@@ -377,10 +377,17 @@ public abstract class IntegrationTestBase(TestFixture fixture) : TestBase
 
 On start, the server does these steps in order:
 
-1. Runs `configureTestServices` with a default fake clock unless you supplied `InitialTimeProvider`. An explicit clock takes precedence over both service and host configuration.
+1. Runs `configureTestServices` with a default fake clock unless you supplied `InitialTimeProvider`. An explicit clock takes precedence over both service and host configuration. It also gives the host its own name (see [Host name](#host-name)).
 2. Runs the deploy steps that `AddDeployStepsOnStartup` runs: it provisions every resource and runs every seeder, through `TryAddDeployStepsOnStartup`. Pass `setupResources: false` or `seed: false` to skip either step. An application that registers the startup deploy steps itself keeps its own choice. To provision only some kinds, such as the broker topology of a host whose login may not create the other resources, configure the steps in `configureTestServices`, which runs after the default: `services.AddDeployStepsOnStartup(o => { o.Resources = ResourceStartupAction.Provision; o.ResourceKinds = ["NatsJetStream"]; o.Seed = false; })`. Set every option there, because each one it leaves keeps the value from `setupResources` and `seed`, or the default when both are `false`. See [utilities.md](utilities.md#resource-provisioning) and [utilities.md](utilities.md#database-seeders).
 3. Waits for every warm-up that gates readiness, up to `warmupTimeout` (default 60 seconds). See [utilities.md](utilities.md#warm-up).
 4. Runs each `AddReadinessCheck` probe in registration order, each under its own timeout (default 30 seconds). A probe that times out throws `TimeoutException`.
+
+### Host name
+
+Every `HeadlessTestServer` has its own `IHostIdentityAccessor.HostName`, so two servers that share a database or Redis are two Coordination cluster nodes. A host that registers no identity gets one.
+
+- When your application and delegates leave the host name to discovery, the server appends `-server-` and a random token to the discovered name.
+- A host name that differs from the discovered one is kept. Two servers you give the same name are one node.
 
 ### API
 
@@ -394,7 +401,7 @@ On start, the server does these steps in order:
 | `CreateClient(remoteIpAddress, options)` | An `HttpClient` whose requests reach the application with `HttpContext.Connection.RemoteIpAddress` set to `remoteIpAddress`. `options` defaults to the options `CreateClient()` uses. Also available as an extension method directly on `WebApplicationFactory<TEntryPoint>` in `Microsoft.AspNetCore.Mvc.Testing`. See [Client IP](#client-ip). |
 | `AddReadinessCheck(check, timeout)` | Adds a post-start probe (accepting `IServiceProvider`, or `IServiceProvider` and a `CancellationToken` cancelled when `timeout` elapses). Call it before `InitializeAsync()`. |
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
-| `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
+| `ResetDatabaseAsync(cancellationToken)` | Clears application tables, then the host's in-memory caches and cached data keys. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
 | `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator and every error code an endpoint answers but does not declare. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
@@ -435,6 +442,7 @@ App.ConfigureDatabaseReset(options =>
 - The first connection open and schema discovery run once. If either fails, the next call tries setup again.
 - The server retries `DbException`, `IOException`, `SocketException`, their wrappers, and failures accepted by `AdditionalTransientExceptionFilter` up to `MaxAttempts`. Cancellation and other failures propagate immediately.
 - Each retry opens a fresh connection. A failed replacement open counts as an attempt. After the last transient failure, `InvalidOperationException` reports the attempt count and carries that failure as its inner exception.
+- After the rows are deleted, the server clears what the process may have cached from them: every `IInMemoryCache` the host registers (the default, the local tier of a hybrid cache, and named instances) and the data keys behind `IDataKeyCacheInvalidator`. It does this on the server, on the server it was derived from, and on every running derived server, so permission grants, settings, and feature values cached only in memory are read from the database again. A server you constructed separately keeps its memory.
 - For engine selection, PostgreSQL strategies (`ReplicaDelete`, `DirtyTruncate`, `OrderedDelete`), SQL Server temporal tables, SQLite foreign keys, logical schema/prefix isolation, and preserved tables, see [Headless.Testing.Database](#headlesstestingdatabase).
 
 #### Allow more time for contention
@@ -456,8 +464,8 @@ App.ConfigureDatabaseReset(options =>
 
 Clear this state in `ResetStateAsync()`, or observations from one test leak into the next:
 
-- **Distributed caches.** Register `Headless.Caching.InMemory` for integration tests so the cache dies with the host. When a test needs Redis, clear it explicitly (`HeadlessRedisFixture.FlushAllAsync()`).
-- **Singleton state.** Caches, registries, and schedulers held by singletons survive. Reset them, or seed them through the public API.
+- **Distributed caches.** The server never flushes one, including the L2 of a hybrid cache, because other tests may share the store. Register `Headless.Caching.InMemory` for integration tests so the reset clears the cache. When a test needs Redis, clear it explicitly (`HeadlessRedisFixture.FlushAllAsync()`).
+- **Other singleton state.** Your own caches, including `IMemoryCache`, registries, and schedulers held by singletons survive. Reset them, or seed them through the public API.
 - **`MessagingTestHarness` observations.** Call `await App.Services.ResetMessagingHarnessAsync()` so `WaitForPublishedAsync<T>()` starts with a clean history. When several hosts share the test database, use `await App.Services.ResetMessagingHarnessAsync(StorageWaitScope.ThisHost)`. See [Share a database across hosts](messaging/test-harness.md#share-a-database-across-hosts).
 - **Ambient `ICurrentTenant` and `ICurrentUser` scopes.** Close each scope inside the test that opened it.
 - **External fakes** such as WireMock. Reset their recorded requests and stubs.

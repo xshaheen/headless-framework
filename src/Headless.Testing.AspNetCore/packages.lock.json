@@ -319,6 +319,13 @@
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.caching.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Primitives": "[1.0.0, )"
+        }
+      },
       "headless.checks": {
         "type": "Project",
         "dependencies": {
@@ -344,6 +351,12 @@
       },
       "headless.docs": {
         "type": "Project"
+      },
+      "headless.encryption.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
+        }
       },
       "headless.extensions": {
         "type": "Project",
