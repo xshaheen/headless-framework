@@ -37,6 +37,8 @@ internal static class GeneratorTestHelper
             typeof(RouteData).Assembly,
             typeof(JobAttribute).Assembly,
             typeof(BusConsumerAttribute).Assembly,
+            // Generated messaging and job registrations reference FailurePolicy from Headless.Reliability.Abstractions.
+            typeof(Headless.Reliability.FailurePolicy).Assembly,
             typeof(IValidator<>).Assembly,
             typeof(IPermissionDefinitionProvider).Assembly,
             typeof(ISettingDefinitionProvider).Assembly,
