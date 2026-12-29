@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.ObjectModel;
+
 namespace Tests.Core;
 
 public sealed class RandomExtensionsTests
@@ -8,6 +10,11 @@ public sealed class RandomExtensionsTests
     {
         ["Pick"] = static (random, items) => random.Pick(items),
         ["GetItem(array)"] = static (random, items) => random.GetItem(items),
+        ["GetItem(List)"] = static (random, items) => random.GetItem(new List<int>(items)),
+        ["GetItem(Collection)"] = static (random, items) => random.GetItem(new Collection<int>(items)),
+        ["GetItem(ReadOnlyCollection)"] = static (random, items) => random.GetItem(new ReadOnlyCollection<int>(items)),
+        ["GetItem(LinkedList)"] = static (random, items) => random.GetItem(new LinkedList<int>(items)),
+        ["GetItem(SortedSet)"] = static (random, items) => random.GetItem(new SortedSet<int>(items)),
         ["GetItem(IList)"] = static (random, items) => random.GetItem((IList<int>)items),
         ["GetItem(ICollection)"] = static (random, items) => random.GetItem((ICollection<int>)items),
         ["GetItem(ReadOnlySpan)"] = static (random, items) => random.GetItem((ReadOnlySpan<int>)items),
@@ -56,5 +63,46 @@ public sealed class RandomExtensionsTests
         FluentActions.Invoking(() => random!.GetRandomOf(1, 2)).Should().Throw<ArgumentNullException>();
         FluentActions.Invoking(() => random!.GetRandomOfList([1, 2])).Should().Throw<ArgumentNullException>();
         FluentActions.Invoking(() => random!.GenerateRandomizedList([1, 2])).Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void should_enumerate_single_pass_sequence_once_when_generating_randomized_list()
+    {
+        // given
+        var random = new Random(12345);
+        var enumerations = 0;
+
+        IEnumerable<int> singlePass()
+        {
+            enumerations++;
+            if (enumerations > 1)
+            {
+                yield break;
+            }
+
+            yield return 10;
+            yield return 20;
+            yield return 30;
+        }
+
+        // when
+        var result = random.GenerateRandomizedList(singlePass());
+
+        // then
+        enumerations.Should().Be(1);
+        result.Should().BeEquivalentTo([10, 20, 30]);
+    }
+
+    [Fact]
+    public void should_throw_argument_exception_with_items_param_name_when_generating_randomized_list_from_empty_sequence()
+    {
+        // given
+        var random = new Random(12345);
+
+        // when
+        var act = () => random.GenerateRandomizedList(Enumerable.Empty<int>());
+
+        // then
+        act.Should().ThrowExactly<ArgumentException>().Which.ParamName.Should().Be("items");
     }
 }

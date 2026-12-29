@@ -88,23 +88,147 @@ internal sealed partial class SchemaProvisionerSource(
         ];
     }
 
-    /// <summary>One database group's verify pass, run at most once and shared by the provisioners of one lookup.</summary>
+    /// <summary>One database group's verify pass, shared by the provisioners of one lookup until invalidated.</summary>
     internal sealed partial class HostVerification(SchemaRunner runner, ILogger? logger)
     {
         private readonly Lock _gate = new();
-        private Task<IReadOnlyList<SchemaMismatch>>? _pass;
+        private VerificationPass? _pass;
 
-        public Task<IReadOnlyList<SchemaMismatch>> GetAsync(CancellationToken cancellationToken)
+        public async Task<IReadOnlyList<SchemaMismatch>> GetAsync(object consumer, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            VerificationPass pass;
+            bool started;
+
+            lock (_gate)
+            {
+                if (
+                    _pass is { IsFaultedOrCanceled: false } existing
+                    && (!existing.Completed || !existing.Consumers.Contains(consumer))
+                )
+                {
+                    pass = existing;
+                    started = false;
+                }
+                else
+                {
+#pragma warning disable CA2000 // False positive: the pass owns the CTS and disposes it when _RunPassAsync finishes.
+                    pass = new VerificationPass(new CancellationTokenSource());
+#pragma warning restore CA2000
+                    _pass = pass;
+                    started = true;
+                }
+
+                pass.Consumers.Add(consumer);
+
+                if (!pass.Disposed)
+                {
+                    pass.Waiters++;
+                }
+            }
+
+            if (started)
+            {
+                _ = _RunPassAsync(pass);
+            }
+
+            try
+            {
+                return await pass.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _Leave(pass);
+
+                throw;
+            }
+        }
+
+        public void Invalidate()
         {
             lock (_gate)
             {
-                // A canceled or faulted pass is not cached, so the next caller (a retried readiness check) runs it again.
-                if (_pass is not { IsCanceled: false, IsFaulted: false })
+                _pass = null;
+            }
+        }
+
+        private async Task _RunPassAsync(VerificationPass pass)
+        {
+            IReadOnlyList<SchemaMismatch>? mismatches = null;
+            Exception? failure = null;
+            var canceled = false;
+            var canceledToken = pass.Cancellation.Token;
+
+            try
+            {
+                // Forced yielding keeps completion cleanup off the thread that cancels pass.Cancellation.
+                mismatches = await _RunAsync(canceledToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            }
+            catch (OperationCanceledException exception)
+            {
+                canceled = true;
+                canceledToken = exception.CancellationToken;
+            }
+#pragma warning disable CA1031 // False positive: the failure is propagated to every caller waiting on the shared pass.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                failure = exception;
+            }
+
+            lock (_gate)
+            {
+                pass.Completed = true;
+                pass.IsFaultedOrCanceled = canceled || failure is not null;
+
+                // Clear a canceled or faulted pass before resuming waiters so retries start a fresh pass.
+                if (pass.IsFaultedOrCanceled && ReferenceEquals(_pass, pass))
                 {
-                    _pass = _RunAsync(cancellationToken);
+                    _pass = null;
                 }
 
-                return _pass;
+                pass.Cancellation.Dispose();
+                pass.Disposed = true;
+            }
+
+            if (failure is not null)
+            {
+                pass.Completion.TrySetException(failure);
+            }
+            else if (mismatches is not null)
+            {
+                pass.Completion.TrySetResult(mismatches);
+            }
+            else
+            {
+                pass.Completion.TrySetCanceled(canceledToken);
+            }
+        }
+
+        private void _Leave(VerificationPass pass)
+        {
+            lock (_gate)
+            {
+                if (pass.Disposed || --pass.Waiters > 0)
+                {
+                    return;
+                }
+
+                if (ReferenceEquals(_pass, pass))
+                {
+                    _pass = null;
+                }
+            }
+
+            // Cancel outside _gate so cancellation callbacks never run while holding the lock.
+            try
+            {
+                pass.Cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The pass completed and disposed its CTS before cancellation ran.
             }
         }
 
@@ -131,6 +255,24 @@ internal sealed partial class SchemaProvisionerSource(
             }
 
             return mismatches;
+        }
+
+        private sealed class VerificationPass(CancellationTokenSource cancellation)
+        {
+            public CancellationTokenSource Cancellation { get; } = cancellation;
+
+            public TaskCompletionSource<IReadOnlyList<SchemaMismatch>> Completion { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public HashSet<object> Consumers { get; } = [with(ReferenceEqualityComparer.Instance)];
+
+            public int Waiters { get; set; }
+
+            public bool Completed { get; set; }
+
+            public bool Disposed { get; set; }
+
+            public bool IsFaultedOrCanceled { get; set; }
         }
 
         [LoggerMessage(
@@ -206,7 +348,14 @@ internal sealed class SchemaContributionProvisioner : IResourceProvisioner
 
     public async Task ProvisionAsync(CancellationToken cancellationToken)
     {
-        await _runner.RunAsync(SchemaRunnerMode.Apply, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _runner.RunAsync(SchemaRunnerMode.Apply, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _hostVerification?.Invalidate();
+        }
     }
 
     public async Task VerifyAsync(CancellationToken cancellationToken)
@@ -228,7 +377,7 @@ internal sealed class SchemaContributionProvisioner : IResourceProvisioner
         {
             mismatches =
             [
-                .. (await _hostVerification.GetAsync(cancellationToken).ConfigureAwait(false)).Where(m =>
+                .. (await _hostVerification.GetAsync(this, cancellationToken).ConfigureAwait(false)).Where(m =>
                     string.Equals(m.Schema, _contribution.Schema, StringComparison.Ordinal)
                     && string.Equals(m.Feature, _contribution.Feature, StringComparison.Ordinal)
                 ),
@@ -263,7 +412,14 @@ internal sealed class SchemaContributionProvisioner : IResourceProvisioner
 
     public async Task DeleteAsync(CancellationToken cancellationToken)
     {
-        await _runner.DeleteAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _runner.DeleteAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _hostVerification?.Invalidate();
+        }
     }
 
     public async Task<IReadOnlyList<KeyValuePair<string, string>>> GetStatusAsync(CancellationToken cancellationToken)

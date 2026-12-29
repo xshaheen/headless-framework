@@ -412,6 +412,29 @@ public sealed class ConsulNodeDiscoveryProviderTests : TestBase
         nodes.Single(n => string.Equals(n.Name, "bad-space", StringComparison.Ordinal)).Address.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_throw_object_disposed_without_reaching_consul_when_disposed()
+    {
+        // given
+        using var handler = new CatalogHandler();
+        using var consul = _CreateConsulClient(handler, out var httpClient);
+        using var http = httpClient;
+        using var provider = _CreateProvider(new ConsulDiscoveryOptions { NodeName = "test-node" }, consul);
+        provider.Dispose();
+        provider.Dispose(); // Dispose is idempotent
+
+        // when
+        var getNode = () => provider.GetNodeAsync("orders", cancellationToken: AbortToken);
+        var getNodes = () => provider.GetNodesAsync(cancellationToken: AbortToken);
+        var registerNode = () => provider.RegisterNodeAsync(AbortToken);
+
+        // then
+        await getNode.Should().ThrowAsync<ObjectDisposedException>();
+        await getNodes.Should().ThrowAsync<ObjectDisposedException>();
+        await registerNode.Should().ThrowAsync<ObjectDisposedException>();
+        handler.RequestedPaths.Should().BeEmpty();
+    }
+
     private sealed class FailingServiceCatalogHandler(
         string servicesJson,
         IReadOnlyCollection<string> failingPaths,

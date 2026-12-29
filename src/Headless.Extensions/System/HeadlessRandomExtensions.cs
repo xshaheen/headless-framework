@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Headless.Checks;
 
@@ -61,6 +62,7 @@ public static class HeadlessRandomExtensions
         /// <returns>A randomly selected element of <paramref name="list"/>.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="random"/> or <paramref name="list"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="list"/> is empty.</exception>
+        [OverloadResolutionPriority(-2)]
         public T GetItem<T>(IList<T> list)
         {
             Argument.IsNotNull(random);
@@ -88,6 +90,7 @@ public static class HeadlessRandomExtensions
         /// For large collections, prefer the <c>IList&lt;T&gt;</c>, array, or <c>ReadOnlySpan&lt;T&gt;</c> overloads,
         /// which index directly in O(1).
         /// </remarks>
+        [OverloadResolutionPriority(-4)]
         public T GetItem<T>(ICollection<T> list)
         {
             Argument.IsNotNull(random);
@@ -149,6 +152,7 @@ public static class HeadlessRandomExtensions
         /// <returns>A randomly selected element of <paramref name="list"/>.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="random"/> or <paramref name="list"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="list"/> is empty.</exception>
+        [OverloadResolutionPriority(-1)]
         public T GetItem<T>(IReadOnlyList<T> list)
         {
             Argument.IsNotNull(random);
@@ -176,6 +180,7 @@ public static class HeadlessRandomExtensions
         /// For large collections, prefer the <c>IReadOnlyList&lt;T&gt;</c>, array, or <c>ReadOnlySpan&lt;T&gt;</c> overloads,
         /// which index directly in O(1).
         /// </remarks>
+        [OverloadResolutionPriority(-3)]
         public T GetItem<T>(IReadOnlyCollection<T> list)
         {
             Argument.IsNotNull(random);
@@ -249,9 +254,11 @@ public static class HeadlessRandomExtensions
         public List<T> GenerateRandomizedList<T>(IEnumerable<T> items)
         {
             Argument.IsNotNull(random);
-            Argument.IsNotNullOrEmpty(items);
+            Argument.IsNotNull(items);
 
             var result = items.ToList();
+            Argument.IsNotEmpty(result, paramName: nameof(items));
+
             random.Shuffle(CollectionsMarshal.AsSpan(result));
 
             return result;

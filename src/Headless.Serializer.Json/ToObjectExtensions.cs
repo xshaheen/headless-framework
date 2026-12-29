@@ -67,7 +67,7 @@ public static class ToObjectExtensions
 
         if (underlyingType.IsEnum)
         {
-            var text = obj.ToString();
+            var text = Convert.ToString(obj, CultureInfo.InvariantCulture);
             Debug.Assert(text is not null);
 
             return (T?)Enum.Parse(underlyingType, text);
@@ -87,7 +87,7 @@ public static class ToObjectExtensions
             JsonElement element => element.GetRawText(),
             JsonValue node when node.TryGetValue<string>(out var text) => text,
             JsonNode node => _GetText(JsonElement.Parse(node.ToJsonString())),
-            _ => value.ToString() ?? string.Empty,
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
         };
     }
 }

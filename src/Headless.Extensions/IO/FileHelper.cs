@@ -39,12 +39,13 @@ public static class FileHelper
         CancellationToken token = default
     )
     {
-        Argument.IsNotNullOrEmpty(blobs);
+        Argument.IsNotNull(blobs);
+        var items = blobs.AsIReadOnlyList();
+        Argument.IsNotEmpty(items, paramName: nameof(blobs));
         Argument.IsNotNullOrEmpty(directoryPath);
 
         Directory.CreateDirectory(directoryPath);
 
-        var items = blobs.AsIReadOnlyList();
         var failures = new Exception?[items.Count];
 
         // Bound concurrency so a large batch does not open unbounded FileStreams at once (amplified by the

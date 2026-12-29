@@ -195,14 +195,9 @@ internal sealed partial class WarmupRunner(
 
     private async Task _RunOneAsync(PlannedWarmup planned, CancellationToken cancellationToken)
     {
-        // Each warm-up runs in its own scope, disposed as soon as it finishes, so concurrent warm-ups never share a
-        // scoped DbContext or hold each other's scoped resources alive.
-        await using var scope = scopes.CreateAsyncScope();
-
         // Real time on purpose: the back-off paces retries against external systems, not an app schedule.
         var backoff = new ReconnectBackoff();
         var started = Stopwatch.GetTimestamp();
-        IWarmup? warmup = null;
 
         for (var attempt = 1; ; attempt++)
         {
@@ -210,13 +205,7 @@ internal sealed partial class WarmupRunner(
 
             try
             {
-                // Construct only this warm-up inside its own scope; fall back to positional lookup only when an
-                // IWarmup was registered directly without AddWarmup.
-                warmup ??= planned.Factory is not null
-                    ? planned.Factory.Create(scope.ServiceProvider)
-                    : scope.ServiceProvider.GetServices<IWarmup>().ElementAt(planned.Index);
-
-                await warmup.WarmUpAsync(cancellationToken).ConfigureAwait(false);
+                await _RunAttemptAsync(planned, cancellationToken).ConfigureAwait(false);
                 HostingTelemetry.WarmupAttemptCompleted(
                     planned.Name,
                     attempt,
@@ -257,6 +246,21 @@ internal sealed partial class WarmupRunner(
                 return;
             }
         }
+    }
+
+    private async Task _RunAttemptAsync(PlannedWarmup planned, CancellationToken cancellationToken)
+    {
+        // Each attempt runs in its own scope, disposed before any back-off wait, so a failed attempt never holds
+        // scoped resources (such as a DbContext) across back-off or poisons the next retry.
+        await using var scope = scopes.CreateAsyncScope();
+
+        // Construct only this warm-up inside its own scope; fall back to positional lookup only when an
+        // IWarmup was registered directly without AddWarmup.
+        var warmup = planned.Factory is not null
+            ? planned.Factory.Create(scope.ServiceProvider)
+            : scope.ServiceProvider.GetServices<IWarmup>().ElementAt(planned.Index);
+
+        await warmup.WarmUpAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void _Complete(PlannedWarmup planned)

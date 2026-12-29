@@ -3,6 +3,7 @@
 using System.Net;
 using System.Runtime.ExceptionServices;
 using Consul;
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
@@ -24,6 +25,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
     // One client for the provider's lifetime: each ConsulClient owns an HttpClient and its handler, so a client per
     // call opens new sockets on every discovery read.
     private readonly ConsulClient _consul;
+    private int _disposed;
 
     public ConsulNodeDiscoveryProvider(ILoggerFactory logger, ConsulDiscoveryOptions options)
         : this(logger, options, _CreateClient(options)) { }
@@ -36,7 +38,13 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
     }
 
     /// <inheritdoc />
-    public void Dispose() => _consul.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _consul.Dispose();
+        }
+    }
 
     internal string ServiceId =>
         string.IsNullOrWhiteSpace(_options.NodeId) ? _options.NodeName ?? string.Empty : _options.NodeId;
@@ -109,6 +117,8 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
         try
         {
             var serviceCatalog = await _consul
@@ -121,6 +131,10 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ObjectDisposedException)
         {
             throw;
         }
@@ -137,6 +151,8 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
         try
         {
             var services = await _consul.Catalog.Services(cancellationToken).ConfigureAwait(false);
@@ -191,6 +207,10 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                         {
                             throw;
                         }
+                        catch (ObjectDisposedException)
+                        {
+                            throw;
+                        }
                         catch (Exception ex)
                         {
                             // Isolate individual service failures so one bad entry does not hide healthy peers.
@@ -230,6 +250,8 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
 
     public async Task RegisterNodeAsync(CancellationToken cancellationToken = default)
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
         try
         {
             // A TCP check for either scheme: the unified dashboard serves no anonymous health route, and an HTTP
@@ -281,6 +303,8 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
 
     internal async Task<bool> IsNodeRegisteredAsync(CancellationToken cancellationToken = default)
     {
+        Ensure.NotDisposed(Volatile.Read(ref _disposed) != 0, this);
+
         var serviceId = ServiceId;
         if (string.IsNullOrWhiteSpace(serviceId))
         {

@@ -329,6 +329,36 @@ public sealed class ToObjectExtensionsTests
         nullDocument.To<WorkState?>(snakeCaseOptions).Should().BeNull();
     }
 
+    [Fact]
+    public void should_convert_negative_number_to_enum_and_string_under_unicode_minus_culture()
+    {
+        // sv-SE formats negative numbers with Unicode minus U+2212 rather than ASCII '-'
+        var previousCulture = CultureInfo.CurrentCulture;
+        var previousUiCulture = CultureInfo.CurrentUICulture;
+
+        try
+        {
+            var swedish = CultureInfo.GetCultureInfo("sv-SE");
+            CultureInfo.CurrentCulture = swedish;
+            CultureInfo.CurrentUICulture = swedish;
+
+            (-1).To<SignedState>().Should().Be(SignedState.Failed);
+            (-1).To<SignedState?>().Should().Be(SignedState.Failed);
+            (-1).To<string>().Should().Be("-1");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+            CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+    }
+
+    private enum SignedState
+    {
+        Failed = -1,
+        Ok = 0,
+    }
+
     private sealed class TestClass
     {
         public string Name { get; set; } = string.Empty;

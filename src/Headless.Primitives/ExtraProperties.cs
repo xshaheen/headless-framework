@@ -161,6 +161,7 @@ public static class HasExtraPropertiesExtensions
         /// <exception cref="InvalidOperationException">Thrown when <typeparamref name="TProperty"/> is not a supported primitive type.</exception>
         /// <exception cref="ArgumentException">Thrown when <typeparamref name="TProperty"/> is an enum and the stored value does not match a defined name or value.</exception>
         /// <exception cref="FormatException">Thrown when the stored value cannot be parsed into <typeparamref name="TProperty"/>.</exception>
+        /// <exception cref="OverflowException">Thrown when the stored numeric value is outside the range of <typeparamref name="TProperty"/>.</exception>
         /// <exception cref="InvalidCastException">Thrown when the stored value's type cannot be converted to <typeparamref name="TProperty"/>.</exception>
         public TProperty? GetProperty<TProperty>(string name, TProperty? defaultValue = default)
         {
@@ -202,9 +203,9 @@ public static class HasExtraPropertiesExtensions
             var properties = source
                 .GetType()
                 .GetProperties()
-                .Where(info =>
-                    source.ExtraProperties.ContainsKey(info.Name) && info.GetSetMethod(nonPublic: true) is not null
-                );
+                .Where(info => info.GetIndexParameters().Length == 0 && source.ExtraProperties.ContainsKey(info.Name))
+                .Select(IncludeExtraPropertiesModifiers.ResolveSettableProperty)
+                .OfType<PropertyInfo>();
 
             foreach (var property in properties)
             {
@@ -259,9 +260,14 @@ public static class HasExtraPropertiesExtensions
 
         if (conversionType.IsEnum)
         {
-            return value is string text
-                ? ExtraPropertyEnum.Parse(conversionType, text)
-                : Enum.ToObject(conversionType, value);
+            var text = value as string ?? Convert.ToString(value, CultureInfo.InvariantCulture);
+
+            return text is null
+                ? throw new ArgumentException(
+                    $"Value cannot be converted to enum '{conversionType.Name}'.",
+                    nameof(value)
+                )
+                : ExtraPropertyEnum.Parse(conversionType, text);
         }
 
         if (value is string s)
@@ -525,16 +531,50 @@ public static class IncludeExtraPropertiesModifiers
             && x.Set is null
         );
 
-        // Only wire a setter when the CLR property actually has one (including a non-public setter). This is the
-        // read-only-property-during-deserialization case the modifier exists to unblock.
+        // Only wire a setter when the CLR property actually has one (including a non-public setter declared on a
+        // base class). This is the read-only-property-during-deserialization case the modifier exists to unblock.
         if (
             propertyJsonInfo?.AttributeProvider is not PropertyInfo clrProperty
-            || clrProperty.GetSetMethod(nonPublic: true) is null
+            || ResolveSettableProperty(clrProperty) is not { } settableProperty
         )
         {
             return;
         }
 
-        propertyJsonInfo.Set = (obj, value) => clrProperty.SetValue(obj, value);
+        propertyJsonInfo.Set = settableProperty.SetValue;
+    }
+
+    [UnconditionalSuppressMessage(
+        "Trimming",
+        "IL2075:UnrecognizedReflectionPattern",
+        Justification = "DeclaringType is an ancestor of a type whose property metadata was already reflected."
+    )]
+    internal static PropertyInfo? ResolveSettableProperty(PropertyInfo propertyInfo)
+    {
+        if (propertyInfo.GetSetMethod(nonPublic: true) is not null)
+        {
+            return propertyInfo;
+        }
+
+        // A private setter declared on a base class is not exposed on the PropertyInfo reflected from a derived type,
+        // so re-query the declaring type directly before treating the property as getter-only.
+        if (propertyInfo.DeclaringType is { } declaringType && declaringType != propertyInfo.ReflectedType)
+        {
+            var declared = declaringType.GetProperty(
+                propertyInfo.Name,
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                binder: null,
+                propertyInfo.PropertyType,
+                Type.EmptyTypes,
+                modifiers: null
+            );
+
+            if (declared?.GetSetMethod(nonPublic: true) is not null)
+            {
+                return declared;
+            }
+        }
+
+        return null;
     }
 }

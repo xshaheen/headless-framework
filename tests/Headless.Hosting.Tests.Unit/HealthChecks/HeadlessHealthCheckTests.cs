@@ -735,6 +735,61 @@ public sealed class HeadlessHealthCheckTests : TestBase
     }
 
     [Fact]
+    public async Task should_keep_app_check_and_deduplicate_contributions_case_insensitively()
+    {
+        // given — app registers uppercase names before Headless contributes lowercase names, plus two contributions
+        // differing only in casing
+        var services = _CreateServices();
+        services
+            .AddHealthChecks()
+            .Add(
+                new HealthCheckRegistration(
+                    "DB",
+                    static _ => new StubHealthCheck(HealthCheckResult.Healthy("app-db")),
+                    failureStatus: HealthStatus.Degraded,
+                    tags: ["app"]
+                )
+            )
+            .Add(
+                new HealthCheckRegistration(
+                    "External",
+                    static _ => new StubHealthCheck(HealthCheckResult.Healthy("app-external")),
+                    failureStatus: HealthStatus.Degraded,
+                    tags: ["app"]
+                )
+            );
+
+        services.AddHeadlessHealthCheck("db", (_, _) => Task.CompletedTask, HeadlessHealthCheckTags.Database);
+        services.AddHeadlessHealthCheck("external", static (builder, name, tags) =>
+            builder.AddCheck(name, static () => HealthCheckResult.Unhealthy("headless"), tags)
+        );
+        services.ConfigureHeadlessHealthCheckDefault("CACHE-REDIS", static o =>
+            o.FailureStatus = HealthStatus.Degraded
+        );
+        services.AddHeadlessHealthCheck("Cache-Redis", (_, _) => Task.CompletedTask, "cache");
+        services.AddHeadlessHealthCheck("cache-redis", (_, _) => Task.CompletedTask, "locks");
+
+        await using var provider = services.BuildServiceProvider();
+
+        // when — DefaultHealthCheckService validates registration names case-insensitively
+        var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync(AbortToken);
+
+        // then
+        var registrations = _Registrations(provider);
+        registrations.Select(static r => r.Name).Should().BeEquivalentTo("DB", "External", "Cache-Redis");
+
+        var cacheRegistration = registrations.Single(static r =>
+            string.Equals(r.Name, "Cache-Redis", StringComparison.Ordinal)
+        );
+        cacheRegistration.Tags.Should().Contain(["cache", "locks"]);
+        cacheRegistration.FailureStatus.Should().Be(HealthStatus.Degraded);
+
+        report.Entries["DB"].Description.Should().Be("app-db");
+        report.Entries["External"].Description.Should().Be("app-external");
+        report.Entries["Cache-Redis"].Status.Should().Be(HealthStatus.Healthy);
+    }
+
+    [Fact]
     public async Task should_not_escalate_degraded_and_should_sanitize_healthy_and_failure_data_on_wrapped_checks()
     {
         // given

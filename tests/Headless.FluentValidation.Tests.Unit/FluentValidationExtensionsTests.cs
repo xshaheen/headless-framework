@@ -49,6 +49,24 @@ public sealed class FluentValidationExtensionsTests
     }
 
     [Fact]
+    public void should_normalize_null_property_name_to_empty_key_when_converting_validation_errors()
+    {
+        var failures = new[]
+        {
+            new ValidationFailure(propertyName: null, errorMessage: "Model invalid."),
+            new ValidationFailure(propertyName: "", errorMessage: "Second model error."),
+        };
+
+        var errors = failures.ToValidationErrors();
+
+        errors.Should().ContainKey(string.Empty);
+        errors[string.Empty].Select(static e => e.Message).Should().Equal("Model invalid.", "Second model error.");
+
+        IEnumerable<ValidationFailure>? nullFailures = null;
+        FluentActions.Invoking(() => nullFailures!.ToValidationErrors()).Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
     public void should_keep_descriptor_params_in_converted_errors_when_custom_rule_adds_descriptor_failure()
     {
         var validator = new InlineValidator<CountModel>();

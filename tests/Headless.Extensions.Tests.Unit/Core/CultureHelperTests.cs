@@ -264,6 +264,88 @@ public sealed class CultureHelperTests
         }
     }
 
+    [Theory]
+    [InlineData("sh", "sr-Latn", 5)]
+    [InlineData("tl", "fil", 2)]
+    public void should_reject_expanding_alias_whose_normalized_name_exceeds_max_length_in_try_resolve_tags(
+        string alias,
+        string expandedName,
+        int tooShortMaxLength
+    )
+    {
+        var expanded = CultureInfo.GetCultureInfo(expandedName);
+
+        bool resolveWithAlias(string? tag, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CultureInfo? culture)
+        {
+            if (string.Equals(tag, alias, StringComparison.OrdinalIgnoreCase))
+            {
+                culture = expanded;
+                return true;
+            }
+
+            return CultureHelper.TryGetCultureInfo(tag, out culture);
+        }
+
+        // Raw alias fits within tooShortMaxLength, but its normalized CultureInfo.Name exceeds it.
+        CultureHelper
+            .TryResolveTags(
+                alias,
+                null,
+                captureAmbient: false,
+                tooShortMaxLength,
+                resolveWithAlias,
+                out var resolvedCulture,
+                out var resolvedUiCulture,
+                out var invalidTag,
+                out var invalidIsUi
+            )
+            .Should()
+            .BeFalse();
+        resolvedCulture.Should().BeNull();
+        resolvedUiCulture.Should().BeNull();
+        invalidTag.Should().Be(alias);
+        invalidIsUi.Should().BeFalse();
+
+        CultureHelper
+            .TryResolveTags(
+                null,
+                alias,
+                captureAmbient: false,
+                tooShortMaxLength,
+                resolveWithAlias,
+                out resolvedCulture,
+                out resolvedUiCulture,
+                out invalidTag,
+                out invalidIsUi
+            )
+            .Should()
+            .BeFalse();
+        resolvedCulture.Should().BeNull();
+        resolvedUiCulture.Should().BeNull();
+        invalidTag.Should().Be(alias);
+        invalidIsUi.Should().BeTrue();
+
+        // Exact normalized length succeeds and returns the normalized tag.
+        CultureHelper
+            .TryResolveTags(
+                alias,
+                null,
+                captureAmbient: false,
+                expanded.Name.Length,
+                resolveWithAlias,
+                out resolvedCulture,
+                out resolvedUiCulture,
+                out invalidTag,
+                out invalidIsUi
+            )
+            .Should()
+            .BeTrue();
+        resolvedCulture.Should().Be(expanded.Name);
+        resolvedUiCulture.Should().Be(expanded.Name);
+        invalidTag.Should().BeNull();
+        invalidIsUi.Should().BeFalse();
+    }
+
     [Fact]
     public void should_capture_only_ambient_cultures_that_resolve_again_in_try_resolve_tags()
     {

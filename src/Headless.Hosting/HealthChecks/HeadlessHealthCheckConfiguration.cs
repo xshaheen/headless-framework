@@ -94,4 +94,4 @@ internal sealed class HeadlessHealthCheckConfiguration(
 
 /// <summary>The defaults each contributing package set for its checks, by check name, in registration order.</summary>
 internal sealed class HeadlessHealthCheckDefaults()
-    : Dictionary<string, List<Action<HeadlessHealthCheckOptions>>>(StringComparer.Ordinal);
+    : Dictionary<string, List<Action<HeadlessHealthCheckOptions>>>(StringComparer.OrdinalIgnoreCase);

@@ -1077,7 +1077,7 @@ A warm-up is work a feature does once after the host starts so its first request
 
 **Verify:** `/health` reports the `warmup` check `Healthy` once the warm-up finishes. In a test, `await host.Services.WaitForWarmupAsync(cancellationToken)` returns.
 
-- **Never delays the start.** Every warm-up runs concurrently in the background after the host starts, each in its own scope, disposed when that warm-up finishes. `Name` and `GatesReadiness` are read from a separate planning scope before execution starts, so keep both free of side effects.
+- **Never delays the start.** Every warm-up runs concurrently in the background after the host starts, each attempt in its own scope, disposed before any back-off wait. `Name` and `GatesReadiness` are read from a separate planning scope before execution starts, so keep both free of side effects.
 - **Readiness waits.** The first `AddWarmup` call adds the `warmup` health check (`HeadlessHealthCheckNames.Warmup`), tagged `ready`, `headless`, and `host-state`. It reports `Unhealthy`, naming each pending warm-up and its last error, until every warm-up whose `GatesReadiness` is `true` (the default) has finished. Liveness is not affected, and the [`check` verb](#health-check-command) skips it.
 - **Failures retry and never crash.** A failed warm-up logs `WarmupFailed` and retries with a jittered back-off from 1 to 30 seconds, in real time, until it succeeds or the host stops. A misconfiguration that must stop the start belongs in an [`IHeadlessStartupValidator`](#startup-validators) instead.
 - **Tests wait for it.** `WaitForWarmupAsync(cancellationToken)` returns once every gating warm-up has finished. Its cancellation message names each pending one. `HeadlessTestServer` calls it before it returns.

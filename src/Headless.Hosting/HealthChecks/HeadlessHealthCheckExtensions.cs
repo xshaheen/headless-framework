@@ -253,7 +253,7 @@ public static class HeadlessHealthCheckExtensions
             // An application check registered under the same name first keeps the name.
             foreach (var registration in options.Registrations)
             {
-                if (string.Equals(registration.Name, name, StringComparison.Ordinal))
+                if (string.Equals(registration.Name, name, StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }
@@ -312,7 +312,7 @@ public static class HeadlessHealthCheckExtensions
 
             foreach (var registration in options.Registrations)
             {
-                if (string.Equals(registration.Name, name, StringComparison.Ordinal))
+                if (string.Equals(registration.Name, name, StringComparison.OrdinalIgnoreCase))
                 {
                     existing.Add(registration);
                 }
@@ -331,7 +331,7 @@ public static class HeadlessHealthCheckExtensions
 
             var added = options
                 .Registrations.Where(r =>
-                    string.Equals(r.Name, name, StringComparison.Ordinal) && !existing.Contains(r)
+                    string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase) && !existing.Contains(r)
                 )
                 .ToList();
 
@@ -642,7 +642,7 @@ public static class HeadlessHealthCheckExtensions
     private sealed class HeadlessHealthCheckResources : Dictionary<string, HeadlessHealthCheckResource>
     {
         public HeadlessHealthCheckResources()
-            : base(StringComparer.Ordinal) { }
+            : base(StringComparer.OrdinalIgnoreCase) { }
     }
 
     private sealed class HeadlessHealthCheckRemovals : List<Func<HealthCheckRegistration, bool>>;
@@ -662,16 +662,17 @@ public static class HeadlessHealthCheckExtensions
 
     private sealed class HealthCheckBuildState
     {
-        public Dictionary<string, HealthCheckRegistration> Contributed { get; } = [with(StringComparer.Ordinal)];
+        public Dictionary<string, HealthCheckRegistration> Contributed { get; } =
+        [with(StringComparer.OrdinalIgnoreCase)];
 
         public Dictionary<string, HashSet<HealthCheckRegistration>> PreExisting { get; } =
-        [with(StringComparer.Ordinal)];
+        [with(StringComparer.OrdinalIgnoreCase)];
     }
 
     private sealed class RegisteredHealthCheckNames : HashSet<string>
     {
         public RegisteredHealthCheckNames()
-            : base(StringComparer.Ordinal) { }
+            : base(StringComparer.OrdinalIgnoreCase) { }
     }
 
     private sealed class HeadlessSanitizedFactory(Func<IServiceProvider, IHealthCheck> inner)

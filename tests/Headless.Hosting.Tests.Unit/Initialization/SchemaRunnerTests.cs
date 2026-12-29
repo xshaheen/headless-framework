@@ -164,6 +164,74 @@ public sealed class SchemaRunnerTests : TestBase
         (await act.Should().ThrowAsync<SchemaRunnerException>()).WithInnerException<FakeDbException>();
     }
 
+    [Theory]
+    [InlineData(FakeDbFaultStage.Open)]
+    [InlineData(FakeDbFaultStage.AcquireLock)]
+    [InlineData(FakeDbFaultStage.BeginTransaction)]
+    [InlineData(FakeDbFaultStage.ExecuteStep)]
+    [InlineData(FakeDbFaultStage.ReadHistory)]
+    [InlineData(FakeDbFaultStage.RecordHistory)]
+    [InlineData(FakeDbFaultStage.PurgeBeginTransaction)]
+    [InlineData(FakeDbFaultStage.PurgeExecute)]
+    public async Task should_throw_operation_canceled_when_driver_reports_cancellation_as_invalid_operation_exception(
+        FakeDbFaultStage faultStage
+    )
+    {
+        using var cts = new CancellationTokenSource();
+        var contribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(faultStage, cts, throwInvalidOperation: true),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")],
+            objects: [SchemaObject.Table("s_widgets")]
+        );
+        var runner = new SchemaRunner([contribution]);
+
+        Func<Task> act = faultStage switch
+        {
+            FakeDbFaultStage.ReadHistory => async () => _ = await runner.VerifyAsync(cts.Token),
+            FakeDbFaultStage.PurgeBeginTransaction or FakeDbFaultStage.PurgeExecute => () =>
+                runner.PurgeAsync(cts.Token),
+            _ => async () => _ = await runner.ApplyAsync(cts.Token),
+        };
+
+        var thrown = (await act.Should().ThrowAsync<OperationCanceledException>()).Which;
+        thrown.CancellationToken.Should().Be(cts.Token);
+        thrown.InnerException.Should().BeOfType<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_not_translate_uncanceled_or_commit_stage_invalid_operation_exception()
+    {
+        using var cts = new CancellationTokenSource();
+        var uncanceledContribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () =>
+                new FakeFaultingDbConnection(
+                    FakeDbFaultStage.ExecuteStep,
+                    cancelOnFault: null,
+                    throwInvalidOperation: true
+                ),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")]
+        );
+        var commitContribution = new SchemaContribution(
+            "Widgets",
+            FakeDbFaultDialect.Instance,
+            () => new FakeFaultingDbConnection(FakeDbFaultStage.CommitStep, cts, throwInvalidOperation: true),
+            "s",
+            [new("1", "widgets", "CREATE TABLE s_widgets (id INT)")]
+        );
+
+        var uncanceledAct = () => new SchemaRunner([uncanceledContribution]).ApplyAsync(AbortToken);
+        var commitAct = () => new SchemaRunner([commitContribution]).ApplyAsync(cts.Token);
+
+        await uncanceledAct.Should().ThrowAsync<InvalidOperationException>();
+        await commitAct.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     [Fact]
     public void should_reject_a_contribution_that_repeats_a_step_version()
     {
@@ -536,9 +604,12 @@ public sealed class SchemaRunnerTests : TestBase
         Open,
         ReadHistory,
         AcquireLock,
+        BeginTransaction,
         ExecuteStep,
         CommitStep,
         RecordHistory,
+        PurgeBeginTransaction,
+        PurgeExecute,
     }
 
     private class FakeDbException(string message) : DbException(message);
@@ -582,8 +653,11 @@ public sealed class SchemaRunnerTests : TestBase
         public string DeleteFeatureHistorySql(string schema) => "DELETE_HISTORY";
     }
 
-    private sealed class FakeFaultingDbConnection(FakeDbFaultStage? stage, CancellationTokenSource? cancelOnFault)
-        : DbConnection
+    private sealed class FakeFaultingDbConnection(
+        FakeDbFaultStage? stage,
+        CancellationTokenSource? cancelOnFault,
+        bool throwInvalidOperation = false
+    ) : DbConnection
     {
         public Func<DbCommand, bool>? TryLock { get; init; }
 
@@ -615,6 +689,19 @@ public sealed class SchemaRunnerTests : TestBase
         protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) =>
             new FakeFaultingTransaction(this);
 
+        protected override async ValueTask<DbTransaction> BeginDbTransactionAsync(
+            System.Data.IsolationLevel isolationLevel,
+            CancellationToken cancellationToken
+        )
+        {
+            if (stage is FakeDbFaultStage.BeginTransaction or FakeDbFaultStage.PurgeBeginTransaction)
+            {
+                await _FailAsync().ConfigureAwait(false);
+            }
+
+            return new FakeFaultingTransaction(this);
+        }
+
         protected override DbCommand CreateDbCommand() => new FakeFaultingCommand(this);
 
         internal async Task FailAsync(FakeDbFaultStage current)
@@ -630,6 +717,11 @@ public sealed class SchemaRunnerTests : TestBase
             if (cancelOnFault is not null)
             {
                 await cancelOnFault.CancelAsync().ConfigureAwait(false);
+            }
+
+            if (throwInvalidOperation)
+            {
+                throw new InvalidOperationException($"Simulated {stage} cancellation");
             }
 
             throw new FakeDbException($"Simulated {stage} failure");
@@ -706,6 +798,10 @@ public sealed class SchemaRunnerTests : TestBase
             if (string.Equals(CommandText, "INSERT_HISTORY", StringComparison.Ordinal))
             {
                 await connection.FailAsync(FakeDbFaultStage.RecordHistory).ConfigureAwait(false);
+            }
+            else if (string.Equals(CommandText, "DELETE_ROWS", StringComparison.Ordinal))
+            {
+                await connection.FailAsync(FakeDbFaultStage.PurgeExecute).ConfigureAwait(false);
             }
             else if (
                 !string.Equals(CommandText, "CREATE_HISTORY", StringComparison.Ordinal)

@@ -5,6 +5,7 @@ using FluentValidation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.EnvironmentVariables;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
@@ -710,6 +711,127 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
             .Throw<OptionsValidationException>()
             .Which.Failures.Should()
             .ContainSingle("Property MyOptions[empty-bad].PropertyName: Name is required.");
+    }
+
+    [Fact]
+    public void should_resolve_scoped_validator_for_named_options_regardless_of_registration_order()
+    {
+        // given — AddOptions before AddOptionValidator(..., Scoped)
+        var optionsFirst = new ServiceCollection();
+        optionsFirst.AddScoped<ScopedRuleDependency>();
+        optionsFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+        optionsFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+
+        // given — AddOptionValidator(..., Scoped) before AddOptions
+        var validatorFirst = new ServiceCollection();
+        validatorFirst.AddScoped<ScopedRuleDependency>();
+        validatorFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+        validatorFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+
+        // given — earlier Singleton IValidator overridden by a later Scoped IValidator before AddOptions
+        var overriddenToScoped = new ServiceCollection();
+        overriddenToScoped.AddScoped<ScopedRuleDependency>();
+        overriddenToScoped.AddSingleton<IValidator<MyOptions>, ScopedMyOptionsValidator>();
+        overriddenToScoped.AddScoped<IValidator<MyOptions>, ScopedMyOptionsValidator>();
+        overriddenToScoped
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>("named")
+            .Configure(static o => o.PropertyName = "ok");
+
+        // given — default options AddOptions before AddOptionValidator(..., Scoped)
+        var defaultOptionsFirst = new ServiceCollection();
+        defaultOptionsFirst.AddScoped<ScopedRuleDependency>();
+        defaultOptionsFirst
+            .AddOptions<MyOptions, ScopedMyOptionsValidator>()
+            .Configure(static o => o.PropertyName = "ok");
+        defaultOptionsFirst.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+
+        var spOptions = new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true };
+
+        using var provider1 = optionsFirst.BuildServiceProvider(spOptions);
+        using var provider2 = validatorFirst.BuildServiceProvider(spOptions);
+        using var provider3 = overriddenToScoped.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true }
+        );
+        using var provider4 = defaultOptionsFirst.BuildServiceProvider(spOptions);
+
+        // when & then
+        provider1.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider2.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider3.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+        provider4.GetRequiredService<IOptions<MyOptions>>().Value.PropertyName.Should().Be("ok");
+
+        // and when — AddOptions before AddOptionValidator(..., Singleton) still honors Singleton lifetime
+        var singletonSync = new ServiceCollection();
+        singletonSync.AddOptions<MyOptions, MyOptionsValidator>("named").Configure(static o => o.PropertyName = "ok");
+        singletonSync.AddOptionValidator<MyOptions, MyOptionsValidator>(ServiceLifetime.Singleton);
+        singletonSync
+            .Single(static d => !d.IsKeyedService && d.ServiceType == typeof(MyOptionsValidator))
+            .Lifetime.Should()
+            .Be(ServiceLifetime.Singleton);
+    }
+
+    [Fact]
+    public void should_update_both_default_and_named_validators_when_default_and_named_options_precede_scoped_add_option_validator()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ScopedRuleDependency>();
+        services.AddOptions<MyOptions, ScopedMyOptionsValidator>().Configure(static o => o.PropertyName = "ok");
+        services.AddOptions<MyOptions, ScopedMyOptionsValidator>("named").Configure(static o => o.PropertyName = "ok");
+        services.AddOptionValidator<MyOptions, ScopedMyOptionsValidator>(ServiceLifetime.Scoped);
+
+        using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
+        );
+
+        provider.GetRequiredService<IOptions<MyOptions>>().Value.PropertyName.Should().Be("ok");
+        provider.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("named").PropertyName.Should().Be("ok");
+    }
+
+    [Fact]
+    public void should_register_validator_when_earlier_auto_descriptor_was_removed()
+    {
+        // given: auto-added IValidator<MyOptions> removed before AddOptionValidator
+        var ifaceRemoved = new ServiceCollection();
+        ifaceRemoved.AddOptions<MyOptions, MyOptionsValidator>().Configure(static o => o.PropertyName = "");
+        ifaceRemoved.RemoveAll<IValidator<MyOptions>>();
+        ifaceRemoved.AddOptionValidator<MyOptions, MyOptionsValidator>(ServiceLifetime.Scoped);
+
+        using var ifaceProvider = ifaceRemoved.BuildServiceProvider();
+        ifaceProvider
+            .Invoking(static p => p.GetRequiredService<IOptions<MyOptions>>().Value)
+            .Should()
+            .Throw<OptionsValidationException>();
+
+        // given: auto-added concrete validator removed before a second named AddOptions call
+        var concreteRemoved = new ServiceCollection();
+        concreteRemoved.AddOptions<MyOptions, MyOptionsValidator>("first").Configure(static o => o.PropertyName = "ok");
+        concreteRemoved.RemoveAll<MyOptionsValidator>();
+        concreteRemoved.AddOptions<MyOptions, MyOptionsValidator>("second").Configure(static o => o.PropertyName = "");
+
+        using var concreteProvider = concreteRemoved.BuildServiceProvider();
+        concreteProvider
+            .Invoking(static p => p.GetRequiredService<IOptionsMonitor<MyOptions>>().Get("second"))
+            .Should()
+            .Throw<OptionsValidationException>();
+    }
+
+    private sealed class ScopedRuleDependency
+    {
+        public string RequiredPrefix => "ok";
+    }
+
+    private sealed class ScopedMyOptionsValidator : AbstractValidator<MyOptions>
+    {
+        public ScopedMyOptionsValidator(ScopedRuleDependency dependency)
+        {
+            RuleFor(x => x.PropertyName)
+                .Must(name => name is not null && name.StartsWith(dependency.RequiredPrefix, StringComparison.Ordinal))
+                .WithMessage("Name must match scoped prefix.");
+        }
     }
 
     private static IConfigurationRoot _BuildConfig(params (string Key, string? Value)[] entries)

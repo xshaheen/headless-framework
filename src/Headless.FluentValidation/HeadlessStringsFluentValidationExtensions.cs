@@ -10,7 +10,7 @@ public static class HeadlessStringsFluentValidationExtensions
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
     /// <summary>
-    /// Validates that the string consists entirely of digit characters (no sign, no decimal point).
+    /// Validates that the string represents an integer number (optional leading minus sign, no decimal point).
     /// Passes <see langword="null"/> values through without failure.
     /// </summary>
     /// <returns>The rule builder options for chaining.</returns>

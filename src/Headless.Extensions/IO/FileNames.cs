@@ -275,7 +275,24 @@ public static class FileNames
         bool trimNormalizedTrail
     )
     {
-        var fixedBytes = Encoding.UTF8.GetByteCount(suffix) + Encoding.UTF8.GetByteCount(extension);
+        if (Encoding.UTF8.GetByteCount(suffix) > _MaxFileNameUtf8Bytes)
+        {
+            suffix = _TruncateUtf8(suffix, _MaxFileNameUtf8Bytes);
+        }
+
+        var suffixBytes = Encoding.UTF8.GetByteCount(suffix);
+        var maxExtensionBytes = _MaxFileNameUtf8Bytes - suffixBytes;
+
+        if (!extension.IsEmpty && Encoding.UTF8.GetByteCount(extension) > maxExtensionBytes)
+        {
+            extension = _TruncateUtf8(extension, maxExtensionBytes).TrimEnd('.');
+            if (extension.Length <= 1)
+            {
+                extension = [];
+            }
+        }
+
+        var fixedBytes = suffixBytes + Encoding.UTF8.GetByteCount(extension);
         var maxStemBytes = Math.Max(0, _MaxFileNameUtf8Bytes - fixedBytes);
 
         stem = _TrimStemTail(_TruncateUtf8(stem, maxStemBytes), trimNormalizedTrail);
