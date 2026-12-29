@@ -172,7 +172,7 @@ Exception messages, stacks, and reasons on spans hold at most 1,024 characters. 
 | `headless.jobs.cron.occurrences.skipped` | Counter | `{occurrence}` | `headless.jobs.skip_reason`, `headless.jobs.function` | Due cron occurrences recorded as skipped instead of running |
 | `headless.jobs.post_commit_signals.dropped` | Counter | `{signal}` | `headless.jobs.drop_reason` | Post-commit signals dropped before the worker ran them; the next poll picks up the row |
 | `headless.jobs.cron.fingerprint_sweep.deferred` | Counter | `{pass}` | `headless.jobs.deferral_reason` | Cron rule sweeps deferred for [fleet agreement](recurring.md#fleet-agreement) |
-| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Observed final workflow transitions (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`); a retried workflow increments once per final transition (use `GetWorkflowEventsAsync` for audit history and `GetWorkflowAsync` for current state) |
+| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Observed final workflow transitions (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, or `Skipped`); a retried workflow increments once per final transition (use `GetWorkflowEventsAsync` for audit history and `GetWorkflowAsync` for current state) |
 | `headless.jobs.workflow.retries` | Counter | `{retry}` | `headless.jobs.function` | Failed workflow instances reopened for forward retry via `RetryWorkflowAsync` |
 | `headless.jobs.signals.early_replies.expired` | Counter | `{reply}` | *(none)* | Unmatched early signal replies that expired before any workflow claimed them (emits warning log event `3245`; a version-mismatched early reply discarded at wait arming logs warning event `3246`) |
 
@@ -232,7 +232,7 @@ options.SetWorkflowRetention(TimeSpan.FromDays(7));
 | `ConfigureRetention`: `MaxBatchesPerRun` | `20` (`1..1_000`) | Maximum batches executed per fallback retention pass |
 | `ConfigureRetention`: `ScheduleCron` | `"0 0 * * * *"` | Cron expression for the built-in `headless.retention` job that runs `IRetentionRunner.RunAllAsync` |
 | `ConfigureRetention`: `EnableRetentionJob` | `true` | Registers `headless.retention` (`CronOverlapPolicy.Skip`) whenever any `IRetentionTarget` is present in DI; set `false` when running `retention run` externally |
-| `SetWorkflowRetention(TimeSpan)` | off (`null`, kept forever) | Workflows in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) once `PurgeAfter` passes |
+| `SetWorkflowRetention(TimeSpan)` | off (`null`, kept forever) | Workflows in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, or `Skipped`) once `PurgeAfter` passes |
 
 ### Standalone jobs and cron occurrences
 
@@ -252,7 +252,7 @@ When a cron occurrence window is set, it replaces the general window for occurre
 ### Workflows
 
 - **Validation.** `SetWorkflowRetention` requires a positive whole-second `TimeSpan` up to `int.MaxValue` seconds.
-- **When a workflow expires.** Enqueuing on a host with `SetWorkflowRetention` stamps `RetentionSeconds` on the workflow instance. When the workflow reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`), the store stamps `PurgeAfter = CompletedAt + RetentionSeconds` on the store's clock. Without `SetWorkflowRetention`, nothing is stamped and nothing is deleted.
+- **When a workflow expires.** Enqueuing on a host with `SetWorkflowRetention` stamps `RetentionSeconds` on the workflow instance. When the workflow reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, or `Skipped`), the store stamps `PurgeAfter = CompletedAt + RetentionSeconds` on the store's clock. Without `SetWorkflowRetention`, nothing is stamped and nothing is deleted.
 - **Kept whatever their age.** Workflows in `Running`, `Compensating`, or `CompensationFailed` are never deleted, regardless of age.
 - **What goes with a workflow.** Every member step, undo job, hidden completion row, attempt history, stored step result and checkpoint, compensation descriptor, and workflow event. Signal keys are detached and kept as tombstones for `SetSignalTombstoneRetention` (default 30 days) so redeliveries keep returning `AlreadyDelivered` or `Conflict`.
 - **Pace and multi-host behavior.** Because `PurgeAfter` lives on each workflow row, any worker host running background services competes for the `jobs.workflow-retention` duty and deletes expired stamped workflows (up to 5 batches of 100 workflows — 500 max — per pass, capped by a 5-second pass time budget checked both between candidates and between batches, one elected node per `FallbackIntervalChecker`), including rows stamped by a scheduling-only host (`DisableBackgroundServices()`). Each batch scans at most 4× its batch size so unpurgeable rows cannot spin a pass indefinitely, and a store outage or command timeout aborts the pass immediately until the next `FallbackIntervalChecker`. When no workflow carries `PurgeAfter`, the probe is one empty filtered-index read per period.

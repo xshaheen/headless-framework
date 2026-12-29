@@ -131,6 +131,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.SignalVersion} {_Key(JobContract.VersionMaxLength)} NULL,
                 {t.SignalOccurrence} {_Key(JobContract.NameMaxLength)} NULL,
                 {t.WaitTimeoutTicks} bigint NULL,
+                {t.MaxLatenessTicks} bigint NULL,
                 {t.WaitArmedAt} timestamptz NULL,
                 {t.HasDirectWaitChild} boolean NOT NULL DEFAULT FALSE,
                 {t.HasStaticCompensation} boolean NOT NULL DEFAULT FALSE,
@@ -422,7 +423,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 t,
                 t.PurgeAfterIndex,
                 $"{t.PurgeAfter}, {t.Id}",
-                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved')"
+                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved', 'Skipped')"
             )}
             {_Index(t, t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             """;

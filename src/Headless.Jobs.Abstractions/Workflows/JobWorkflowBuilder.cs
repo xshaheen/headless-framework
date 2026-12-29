@@ -14,6 +14,7 @@ public sealed class JobWorkflowBuilder
     private bool _hasDeadline;
     private TimeSpan? _deadlineDuration;
     private DateTimeOffset? _deadlineAt;
+    private TimeSpan? _maxLateness;
 
     internal JobWorkflowBuilder(
         Type? jobType,
@@ -93,6 +94,26 @@ public sealed class JobWorkflowBuilder
         );
 
     /// <summary>
+    /// Sets how long past its due time the root's first attempt may still start. A workflow whose root would start
+    /// later ends <see cref="JobWorkflowStatus.Skipped"/> without running any step.
+    /// </summary>
+    /// <param name="maxLateness">Positive limit counted from the root's due time, judged on the store clock.</param>
+    /// <returns>This builder for fluent chaining.</returns>
+    /// <remarks>It applies to the root only. Declare it here or in the root's options, not both.</remarks>
+    public JobWorkflowBuilder MaxLateness(TimeSpan maxLateness)
+    {
+        EnsureNotBuilt();
+
+        if (_maxLateness is not null)
+        {
+            throw new InvalidOperationException("A maximum lateness has already been declared on this builder.");
+        }
+
+        _maxLateness = JobContract.ValidateMaxLateness(maxLateness, nameof(maxLateness));
+        return this;
+    }
+
+    /// <summary>
     /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a
     /// single chain: after the first successful call the builder and its handles are immutable.
     /// </summary>
@@ -112,6 +133,18 @@ public sealed class JobWorkflowBuilder
 
         _EnsureFanOutsJoined(Root);
         _EnsureValidDecisionPaths(Root);
+        _EnsureMaxLatenessOnRootOnly(Root, isRoot: true);
+
+        if (
+            _maxLateness is not null
+            && Root.Options is { } root
+            && (root.MaxLateness is not null || root.DisableMaxLateness)
+        )
+        {
+            throw new InvalidOperationException(
+                "Declare the root's maximum lateness on the workflow builder or in the root step's options, not both."
+            );
+        }
         _EnsureUniqueOutputNames(Root, [with(StringComparer.Ordinal)]);
         _EnsureValidWaits(Root, [with(StringComparer.Ordinal)], [with(SignalOccurrenceKeyComparer.Instance)]);
         var depth = _MaxDepth(Root);
@@ -128,7 +161,7 @@ public sealed class JobWorkflowBuilder
 
         IsBuilt = true;
 
-        return new JobWorkflow(_Freeze(Root), depth, _name, _deadlineDuration, _deadlineAt);
+        return new JobWorkflow(_Freeze(Root), depth, _name, _deadlineDuration, _deadlineAt, _maxLateness);
     }
 
     internal void EnsureNotBuilt()
@@ -158,6 +191,39 @@ public sealed class JobWorkflowBuilder
         }
 
         return 1 + Math.Max(Math.Max(success, failure), Math.Max(branches, decisionDepth));
+    }
+
+    private static void _EnsureMaxLatenessOnRootOnly(JobWorkflowNodeBuilder node, bool isRoot)
+    {
+        if (!isRoot && node.Options?.MaxLateness is not null)
+        {
+            throw new InvalidOperationException(
+                "Only the root step accepts a maximum lateness; a later step starts when its predecessor ends."
+            );
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureMaxLatenessOnRootOnly(node.OnSuccessNode, isRoot: false);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureMaxLatenessOnRootOnly(node.OnFailureNode, isRoot: false);
+        }
+
+        foreach (var branch in node.Branches)
+        {
+            _EnsureMaxLatenessOnRootOnly(branch, isRoot: false);
+        }
+
+        for (var i = 0; i < node.DecisionPaths.Count; i++)
+        {
+            if (node.DecisionPaths[i].Root is { } pathRoot)
+            {
+                _EnsureMaxLatenessOnRootOnly(pathRoot, isRoot: false);
+            }
+        }
     }
 
     private static void _EnsureFanOutsJoined(JobWorkflowNodeBuilder node)

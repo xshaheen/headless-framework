@@ -34,10 +34,12 @@ public sealed class JobWorkflow
         int depth,
         string? name = null,
         TimeSpan? deadlineDuration = null,
-        DateTimeOffset? deadlineAt = null
+        DateTimeOffset? deadlineAt = null,
+        TimeSpan? maxLateness = null
     )
     {
         Root = root;
+        MaxLateness = maxLateness;
         Depth = depth;
         Name = name;
         DeadlineDuration = deadlineDuration;
@@ -64,6 +66,12 @@ public sealed class JobWorkflow
     /// Mutually exclusive with <see cref="DeadlineDuration"/>.
     /// </summary>
     public DateTimeOffset? DeadlineAt { get; }
+
+    /// <summary>
+    /// Optional limit on how late the root's first attempt may start, declared via
+    /// <see cref="JobWorkflowBuilder.MaxLateness(TimeSpan)"/>. A workflow whose root misses it is skipped.
+    /// </summary>
+    public TimeSpan? MaxLateness { get; }
 
     /// <summary>
     /// The number of nodes on the longest root-to-leaf path (on-success and on-failure edges both count). Computed once

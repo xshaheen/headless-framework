@@ -1580,6 +1580,27 @@ public partial interface IJobPersistenceProvider
     );
 
     /// <summary>
+    /// Skips a claimed job that missed its maximum lateness before its first attempt. The store re-checks on its own
+    /// clock, inside the settling transaction, that the row is still held under <paramref name="row"/>'s generation,
+    /// has never been attempted, carries no cancellation request, and is past the limit.
+    /// </summary>
+    /// <remarks>
+    /// A row that roots a workflow finalizes the whole workflow as <see cref="JobWorkflowStatus.Skipped"/> with
+    /// <see cref="JobWorkflowEndReason.MaxLateness"/>: every unfinished member is skipped, the completion row is
+    /// settled, and the workflow's open signal keys are closed. Any other row is settled as
+    /// <see cref="JobStatus.Skipped"/> alone, and the caller applies its children's run conditions.
+    /// </remarks>
+    /// <param name="row">The claimed job row fenced on its active generation.</param>
+    /// <param name="leasedDescendants">Descendants pre-leased under this claim, each fenced on its own generation.</param>
+    /// <param name="cancellationToken">Token that aborts the settlement.</param>
+    /// <returns><see langword="true"/> when the job was skipped; <see langword="false"/> when nothing changed.</returns>
+    Task<bool> SettleMaxLatenessExpiredJobAsync(
+        FencedRow<Guid> row,
+        FencedRow<Guid>[] leasedDescendants,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Settles a claimed forward workflow member row and any leased untimed descendants as
     /// <see cref="JobStatus.Cancelled"/> in <c>Id</c> order when the worker's pre-execution lease renewal observed that
     /// the owning workflow's deadline has passed on the store clock.

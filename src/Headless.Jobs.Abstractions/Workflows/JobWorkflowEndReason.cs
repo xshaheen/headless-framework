@@ -6,8 +6,7 @@ namespace Headless.Jobs;
 /// Stored cause explaining why a workflow ended abnormally or entered compensation.
 /// </summary>
 /// <remarks>
-/// Explicit numeric values are persisted and leave room for future causes (such as workflow deadlines) without
-/// renumbering.
+/// Explicit numeric values are persisted, so they never change.
 /// </remarks>
 public enum JobWorkflowEndReason
 {
@@ -19,4 +18,7 @@ public enum JobWorkflowEndReason
 
     /// <summary>The workflow's deadline elapsed before forward work finished.</summary>
     Deadline = 2,
+
+    /// <summary>The workflow root did not start within its maximum lateness.</summary>
+    MaxLateness = 3,
 }

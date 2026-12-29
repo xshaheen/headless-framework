@@ -249,11 +249,11 @@ public sealed class JobExecutionState
     internal JobsLeaseLossReason? LeaseLossReason { get; private set; }
 
     /// <summary>
-    /// Transient runtime flag indicating this run and its leased untimed descendants were settled
-    /// <see cref="JobStatus.Cancelled"/> because the owning workflow's deadline elapsed before execution started.
-    /// Prevents parent-terminal child dispatch and timed-child release from running past the deadline.
+    /// Transient runtime flag indicating the store settled this run together with its leased descendants before
+    /// execution started: the owning workflow's deadline elapsed, or the workflow root missed its maximum lateness.
+    /// Prevents parent-terminal child dispatch and timed-child release for a workflow that no longer runs.
     /// </summary>
-    internal bool SettledByWorkflowDeadline { get; set; }
+    internal bool SettledWithWorkflow { get; set; }
 
     /// <summary>
     /// Flags the run as lease-lost and keeps the first reason. The renewal loop and the membership callback can race to

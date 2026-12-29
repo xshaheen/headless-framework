@@ -718,6 +718,7 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
             Culture = source.Culture,
             UICulture = source.UICulture,
             OnNodeDeath = source.OnNodeDeath,
+            MaxLatenessTicks = source.MaxLatenessTicks,
         };
 
         // Preserve the source row's exact stored culture pair (including null or single-slot values) so duplicating

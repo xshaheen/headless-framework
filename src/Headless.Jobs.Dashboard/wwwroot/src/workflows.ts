@@ -14,11 +14,12 @@ export const workflowStatuses = [
   'Compensated',
   'CompensationFailed',
   'Resolved',
+  'Skipped',
 ] as const
 
 export type WorkflowStatus = (typeof workflowStatuses)[number]
 
-export type WorkflowEndReason = 'Failure' | 'Cancellation' | 'Deadline'
+export type WorkflowEndReason = 'Failure' | 'Cancellation' | 'Deadline' | 'MaxLateness'
 
 export type CompensationDescriptorState = 'Pending' | 'Scheduled' | 'Completed' | 'Skipped' | 'Resolved'
 
@@ -173,6 +174,7 @@ export function workflowStatusRole(status: WorkflowStatus): DashboardStateRole {
     case 'Resolved':
       return 'sched'
     case 'Cancelled':
+    case 'Skipped':
       return 'off'
   }
 }

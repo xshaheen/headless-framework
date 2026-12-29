@@ -336,6 +336,12 @@ public class TimeJobEntity : BaseJobEntity
     public virtual long? WaitTimeoutTicks { get; set; }
 
     /// <summary>
+    /// How long past <see cref="ScheduledAt"/> the first attempt may still start, in ticks; <see langword="null"/> for
+    /// no limit. Set on a standalone job or a workflow root.
+    /// </summary>
+    public virtual long? MaxLatenessTicks { get; set; }
+
+    /// <summary>
     /// Store-clock UTC instant when a durable workflow wait node was armed (matching its parent's stored terminal
     /// stamp), or <see langword="null"/> before arming or for ordinary jobs.
     /// </summary>

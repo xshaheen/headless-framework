@@ -2704,6 +2704,49 @@ internal sealed partial class InternalJobsManager(
         return settledIds;
     }
 
+    public async Task<bool> SettleMaxLatenessExpiredJobAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row)
+        {
+            return false;
+        }
+
+        var descendants = new List<FencedRow<Guid>>();
+        _CollectLeasedDescendantRows(context, descendants);
+
+        if (
+            !await persistenceProvider
+                .SettleMaxLatenessExpiredJobAsync(row, [.. descendants], cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return false;
+        }
+
+        context.Status = JobStatus.Skipped;
+        context.ExecutedAt = timeProvider.GetUtcNow();
+        context.ExceptionDetails = ChainRunConditionRules.MaxLatenessExceededReason;
+        _NotifyStateChanged(
+            context.JobId,
+            context.Type,
+            JobStatus.Skipped,
+            context.ParentId,
+            context.FunctionName,
+            context.RetryCount,
+            context.ExceptionDetails
+        );
+        await _NotifyBestEffortAsync(
+                () => notificationHubSender.UpdateTimeJobFromExecutionState(context),
+                context.JobId
+            )
+            .ConfigureAwait(false);
+
+        return true;
+    }
+
     public void WakeSchedulerForWorkflowDeadline()
     {
         serviceProvider.GetService<IJobsHostScheduler>()?.Restart();

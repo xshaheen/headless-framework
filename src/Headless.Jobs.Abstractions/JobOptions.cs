@@ -80,4 +80,21 @@ public sealed record JobOptions
     /// supplied; must be at least 1 second and at most 30 days. There is no host-level default.
     /// </summary>
     public TimeSpan? IdempotencyTtl { get; init; }
+
+    /// <summary>
+    /// The longest a standalone job or workflow root may wait past its due time for its first attempt. A first
+    /// attempt that would start later is not run: the job, or the whole workflow, is stored as skipped.
+    /// </summary>
+    /// <remarks>
+    /// The store clock judges the limit. It applies only to the first attempt, so a retry, a run interrupted after
+    /// it started, and an attempted job that is requeued are never skipped by it. Recurring runs and workflow steps
+    /// other than the root ignore an inherited value. <see langword="null"/> inherits the host's per-job policy.
+    /// </remarks>
+    public TimeSpan? MaxLateness { get; init; }
+
+    /// <summary>
+    /// Removes any <see cref="MaxLateness"/> this call would inherit from a host policy. It cannot be combined with
+    /// <see cref="MaxLateness"/>, and a host policy cannot set it.
+    /// </summary>
+    public bool DisableMaxLateness { get; init; }
 }

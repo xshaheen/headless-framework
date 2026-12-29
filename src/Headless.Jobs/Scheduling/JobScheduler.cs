@@ -283,6 +283,10 @@ internal sealed partial class JobScheduler : IJobScheduler
         var staticCompensations = new List<PendingStaticCompensation>();
         var totalCompensationBytes = 0L;
         var root = _BuildChainEntity(chain.Root, runCondition: null, staticCompensations, ref totalCompensationBytes);
+        if (chain.MaxLateness is { } maxLateness)
+        {
+            root.MaxLatenessTicks = maxLateness.Ticks;
+        }
         var persisted = _workflowTimeJobManager is { } workflowManager
             ? await workflowManager
                 .AddWorkflowAsync(
@@ -610,6 +614,7 @@ internal sealed partial class JobScheduler : IJobScheduler
             Culture = resolved.Culture,
             UICulture = resolved.UICulture,
             IsSystemJob = resolved.IsSystemJob,
+            MaxLatenessTicks = resolved.MaxLateness?.Ticks,
         };
 
         // A delayed job keeps ScheduledAt unset and hands its delay to the manager, so the store adds it to its own
@@ -744,6 +749,8 @@ internal sealed partial class JobScheduler : IJobScheduler
                 DeclaredDecisionPaths =
                     node.DecisionPaths.Count == 0 ? null : [.. node.DecisionPaths.Select(static p => p.Path.Name)],
                 HasStaticCompensation = node.StaticCompensation is not null,
+                // Only the root has no run condition; a later step inherits no limit from a host policy.
+                MaxLatenessTicks = runCondition is null ? options.MaxLateness?.Ticks : null,
             };
 
             if (node.StaticCompensation is { } staticComp)

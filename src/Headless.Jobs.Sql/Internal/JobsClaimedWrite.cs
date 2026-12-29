@@ -350,7 +350,10 @@ internal static class JobsClaimedWrite
             string forwardMember(string qualifier) =>
                 $"{qualifier}{timeJobs.WorkflowId} IS NOT NULL AND {qualifier}{timeJobs.CompensationForStepId} IS NULL AND {qualifier}{timeJobs.Function} <> '{JobContract.WorkflowCompletionFunction}'";
 
-            // 0 = no workflow deadline (or not a forward member), 1 = unexpired deadline, 2 = expired deadline.
+            var attempts = tables.TimeJobAttempts;
+
+            // 0 = no workflow deadline (or not a forward member), 1 = unexpired deadline, 2 = expired deadline. The
+            // third column is 1 for a run that has never been attempted and is past its maximum lateness.
             if (joinsWorkflow)
             {
                 // NOLOCK applies only to the workflow's deadline, which never changes once committed, so this update of
@@ -358,7 +361,10 @@ internal static class JobsClaimedWrite
                 sql =
                     $"UPDATE t SET t.{table.LeaseExpiresAt} = {deadline}"
                     + $" OUTPUT inserted.{timeJobs.CancelRequested}, CASE WHEN {forwardMember("inserted.")} AND wf_dl.{workflows.DeadlineAt} IS NOT NULL THEN CASE WHEN wf_dl.{workflows.DeadlineAt} <= {SqlDialectTokens.Now} THEN 2 ELSE 1 END ELSE 0 END"
+                    // OUTPUT takes no subquery, so the attempt history is joined instead.
+                    + $", CASE WHEN {PastMaxLateness(tables, "inserted.", SqlDialectTokens.Now)} AND attempted.n IS NULL THEN 1 ELSE 0 END"
                     + $" FROM {table.Sql} AS t LEFT JOIN {workflows.Sql} AS wf_dl WITH (NOLOCK) ON wf_dl.{workflows.Id} = t.{timeJobs.WorkflowId}"
+                    + $" OUTER APPLY (SELECT TOP (1) 1 AS n FROM {attempts.Sql} WHERE {attempts.RunId} = t.{timeJobs.Id}) AS attempted"
                     + $" WHERE {where};";
             }
             else
@@ -366,7 +372,8 @@ internal static class JobsClaimedWrite
                 bindStoreNow = tables.IsSqlite && sqliteStoreNow is not null;
                 var now = bindStoreNow ? "@JobsRenewStoreNow" : SqlDialectTokens.Now;
                 projected =
-                    $"{timeJobs.CancelRequested}, CASE WHEN {forwardMember(string.Empty)} THEN COALESCE((SELECT CASE WHEN wf_dl.{workflows.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{workflows.DeadlineAt} <= {now} THEN 2 ELSE 1 END FROM {workflows.Sql} AS wf_dl WHERE wf_dl.{workflows.Id} = {timeJobs.WorkflowId}), 0) ELSE 0 END";
+                    $"{timeJobs.CancelRequested}, CASE WHEN {forwardMember(string.Empty)} THEN COALESCE((SELECT CASE WHEN wf_dl.{workflows.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{workflows.DeadlineAt} <= {now} THEN 2 ELSE 1 END FROM {workflows.Sql} AS wf_dl WHERE wf_dl.{workflows.Id} = {timeJobs.WorkflowId}), 0) ELSE 0 END"
+                    + $", CASE WHEN {PastMaxLateness(tables, string.Empty, now)} AND {NeverAttempted(tables)} THEN 1 ELSE 0 END";
                 sql =
                     $"UPDATE {table.Sql} SET {table.LeaseExpiresAt} = {deadline} WHERE {where} RETURNING {projected};";
             }
@@ -402,11 +409,14 @@ internal static class JobsClaimedWrite
                         ? Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture)
                         : 0;
 
+                    var isLate = readDeadline && Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1;
+
                     return new JobLeaseRenewalResult(
                         Renewed: true,
                         CancellationRequested: reader.GetBoolean(0),
                         DeadlineExpired: deadlineState == 2,
-                        HasWorkflowDeadline: deadlineState > 0
+                        HasWorkflowDeadline: deadlineState > 0,
+                        LatenessExpired: isLate && deadlineState != 2
                     );
                 },
                 cancellationToken
@@ -441,6 +451,32 @@ internal static class JobsClaimedWrite
         return written.IsAccepted;
     }
 
+    /// <summary>
+    /// Whether a time job that has charged no retry and carries no cancellation request is past its maximum lateness
+    /// at <paramref name="now" />. Attempts that charge no retry leave the columns untouched, so a caller adds
+    /// <see cref="NeverAttempted" />.
+    /// </summary>
+    public static string PastMaxLateness(JobsRelationalTables tables, string prefix, string now)
+    {
+        var table = tables.TimeJobs;
+        var cutoff = _AttemptCutoff(tables.Engine, prefix + table.ScheduledAt, prefix + table.MaxLatenessTicks);
+
+        return $"{prefix}{table.MaxLatenessTicks} IS NOT NULL AND {prefix}{table.RetryCount} = 0 "
+            + $"AND {prefix}{table.CancelRequested} = {tables.False} AND {prefix}{table.ScheduledAt} IS NOT NULL "
+            + $"AND {now} > {cutoff}";
+    }
+
+    /// <summary>
+    /// Whether the time job of the enclosing statement has no attempt history. The history has no <c>Id</c> column, so
+    /// the unqualified one names the enclosing row.
+    /// </summary>
+    public static string NeverAttempted(JobsRelationalTables tables)
+    {
+        var attempts = tables.TimeJobAttempts;
+
+        return $"NOT EXISTS (SELECT 1 FROM {attempts.Sql} WHERE {attempts.RunId} = {tables.TimeJobs.Id})";
+    }
+
     /// <summary>The instant a requested cancellation outlives its grace.</summary>
     public static string CancelCutoff(JobsSqlEngine engine, string cancelRequestedAt, long graceTicks)
     {
@@ -468,7 +504,7 @@ internal static class JobsClaimedWrite
         }
     }
 
-    // The instant an undo attempt outlives its timeout.
+    // A stored instant shifted by a stored tick count: an undo attempt's timeout, or a job's maximum lateness.
     private static string _AttemptCutoff(JobsSqlEngine engine, string attemptStartedAt, string timeoutTicks)
     {
         return engine switch

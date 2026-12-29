@@ -408,6 +408,75 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         other.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
     }
 
+    [Fact]
+    public async Task max_lateness_resolves_call_then_job_then_application_and_a_call_can_opt_out()
+    {
+        var policies = new JobSchedulingPolicies(
+            new JobOptions { MaxLateness = TimeSpan.FromHours(1) },
+            new() { [typeof(Request)] = new JobOptions { MaxLateness = TimeSpan.FromMinutes(10) } },
+            [],
+            _Registry()
+        );
+        var h = _CreateScheduler(policies);
+
+        await h.Scheduler.EnqueueAsync<RequestlessJob>(AbortToken);
+        h.LastTimeJob!.MaxLatenessTicks.Should().Be(TimeSpan.FromHours(1).Ticks);
+
+        await h.Scheduler.EnqueueAsync(new Request(), AbortToken);
+        h.LastTimeJob!.MaxLatenessTicks.Should().Be(TimeSpan.FromMinutes(10).Ticks);
+
+        await h.Scheduler.EnqueueAsync(new Request(), o => o.WithMaxLateness(TimeSpan.FromSeconds(5)), AbortToken);
+        h.LastTimeJob!.MaxLatenessTicks.Should().Be(TimeSpan.FromSeconds(5).Ticks);
+
+        await h.Scheduler.EnqueueAsync(new Request(), o => o.WithoutMaxLateness(), AbortToken);
+        h.LastTimeJob!.MaxLatenessTicks.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(60, true)]
+    public async Task invalid_max_lateness_is_rejected_before_anything_is_stored(int seconds, bool disabled)
+    {
+        var h = _CreateScheduler();
+
+        var enqueue = () =>
+            h.Scheduler.EnqueueAsync(
+                new Request(),
+                new JobOptions { MaxLateness = TimeSpan.FromSeconds(seconds), DisableMaxLateness = disabled },
+                AbortToken
+            );
+
+        await enqueue.Should().ThrowAsync<ArgumentException>();
+        h.LastTimeJob.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task workflow_max_lateness_applies_to_the_root_only()
+    {
+        var h = _CreateScheduler();
+        var workflow = JobWorkflow.Start(new Request()).MaxLateness(TimeSpan.FromMinutes(3));
+        workflow.Root.Then<RequestlessJob>();
+
+        await h.Scheduler.EnqueueAsync(workflow.Build(), AbortToken);
+
+        h.LastTimeJob!.MaxLatenessTicks.Should().Be(TimeSpan.FromMinutes(3).Ticks);
+        h.LastTimeJob.Children.Should().ContainSingle().Which.MaxLatenessTicks.Should().BeNull();
+    }
+
+    [Fact]
+    public void workflow_max_lateness_is_rejected_on_a_step_and_when_set_twice_on_the_root()
+    {
+        var onStep = JobWorkflow.Start(new Request());
+        onStep.Root.Then<RequestlessJob>(new JobOptions { MaxLateness = TimeSpan.FromMinutes(1) });
+        var twice = JobWorkflow
+            .Start(new Request(), new JobOptions { MaxLateness = TimeSpan.FromMinutes(1) })
+            .MaxLateness(TimeSpan.FromMinutes(2));
+
+        onStep.Invoking(builder => builder.Build()).Should().Throw<InvalidOperationException>();
+        twice.Invoking(builder => builder.Build()).Should().Throw<InvalidOperationException>();
+    }
+
     [Theory]
     [InlineData("defaults")]
     [InlineData("request")]

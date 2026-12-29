@@ -2871,23 +2871,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
         var now = _timeProvider.GetUtcNow();
 
+        // Read before _keyedOperations, which is never held while taking _attemptsLock. Only the claim being renewed can
+        // open this row's next attempt, so the answer cannot change underneath the renewal.
+        var neverAttempted = !_HasTimeJobAttempt(row.Key);
+
         // Serialize workflow-member renewals with cancel/rollback transitions under _keyedOperations so renewal
         // always observes the stamped CancelRequestedAt and hard grace / attempt-timeout cutoffs atomically.
         if (_timeJobs.TryGetValue(row.Key, out var probe) && probe.WorkflowId is not null)
         {
             lock (_keyedOperations)
             {
-                return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, now));
+                return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, neverAttempted, now));
             }
         }
 
-        return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, now));
+        return Task.FromResult(_RenewTimeJobLeaseCore(row, claimOwner, slideDescendants, neverAttempted, now));
     }
 
     private JobLeaseRenewalResult _RenewTimeJobLeaseCore(
         FencedRow<Guid> row,
         string claimOwner,
         bool slideDescendants,
+        bool neverAttempted,
         DateTimeOffset now
     )
     {
@@ -2944,7 +2949,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     Renewed: true,
                     CancellationRequested: updatedTicker.CancelRequested,
                     DeadlineExpired: deadlineExpired,
-                    HasWorkflowDeadline: hasWorkflowDeadline
+                    HasWorkflowDeadline: hasWorkflowDeadline,
+                    LatenessExpired: !deadlineExpired && neverAttempted && _IsPastMaxLateness(updatedTicker, now)
                 );
             }
         }
@@ -4042,6 +4048,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
         job.SignalVersion = stored.SignalVersion;
         job.SignalOccurrence = stored.SignalOccurrence;
         job.WaitTimeoutTicks = stored.WaitTimeoutTicks;
+        job.MaxLatenessTicks = stored.MaxLatenessTicks;
         job.WaitArmedAt = stored.WaitArmedAt;
         job.AuthoredScheduledAt = stored.AuthoredScheduledAt;
         job.HasDirectWaitChild = stored.HasDirectWaitChild;
@@ -7120,6 +7127,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             SignalVersion = job.SignalVersion,
             SignalOccurrence = job.SignalOccurrence,
             WaitTimeoutTicks = job.WaitTimeoutTicks,
+            MaxLatenessTicks = job.MaxLatenessTicks,
             WaitArmedAt = job.WaitArmedAt,
             HasDirectWaitChild = job.HasDirectWaitChild,
             HasStaticCompensation = job.HasStaticCompensation,

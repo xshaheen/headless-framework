@@ -142,6 +142,7 @@ internal static class JobsRowInserts
         row.Text(job.SignalVersion);
         row.Text(job.SignalOccurrence);
         row.Int64(job.WaitTimeoutTicks);
+        row.Int64(job.MaxLatenessTicks);
         row.Instant(job.WaitArmedAt);
         row.Bool(job.HasDirectWaitChild);
         row.Bool(job.HasStaticCompensation);

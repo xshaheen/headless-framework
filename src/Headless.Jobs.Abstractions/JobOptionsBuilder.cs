@@ -21,6 +21,8 @@ public sealed class JobOptionsBuilder
     private bool _isSystemJob;
     private string? _idempotencyKey;
     private TimeSpan? _idempotencyTtl;
+    private TimeSpan? _maxLateness;
+    private bool _disableMaxLateness;
 
     /// <summary>Creates an empty builder that preserves the canonical options defaults.</summary>
     public JobOptionsBuilder() { }
@@ -116,6 +118,24 @@ public sealed class JobOptionsBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets how long past its due time the first attempt may still start; null inherits the host's per-job policy.
+    /// </summary>
+    public JobOptionsBuilder WithMaxLateness(TimeSpan? maxLateness)
+    {
+        _maxLateness = maxLateness;
+        _disableMaxLateness = false;
+        return this;
+    }
+
+    /// <summary>Removes any maximum lateness this call would inherit from a host policy.</summary>
+    public JobOptionsBuilder WithoutMaxLateness()
+    {
+        _maxLateness = null;
+        _disableMaxLateness = true;
+        return this;
+    }
+
     /// <summary>Creates an independent options snapshot, leaving this builder available for sequential reuse.</summary>
     /// <returns>The canonical options record with its own retry array, when supplied.</returns>
     public JobOptions Build() =>
@@ -133,5 +153,7 @@ public sealed class JobOptionsBuilder
             IsSystemJob = _isSystemJob,
             IdempotencyKey = _idempotencyKey,
             IdempotencyTtl = _idempotencyTtl,
+            MaxLateness = _maxLateness,
+            DisableMaxLateness = _disableMaxLateness,
         };
 }

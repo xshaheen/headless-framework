@@ -40,6 +40,11 @@ public enum JobWorkflowStatus
     /// An operator accepted the outstanding rollback risk via <see cref="IJobScheduler.ResolveWorkflowAsync"/>.
     /// </summary>
     Resolved = 7,
+
+    /// <summary>
+    /// The workflow root did not start within its maximum lateness, so no step of the workflow ran.
+    /// </summary>
+    Skipped = 8,
 }
 
 /// <summary>Lifecycle classification helpers for <see cref="JobWorkflowStatus"/>.</summary>
@@ -55,5 +60,6 @@ internal static class JobWorkflowStatusExtensions
                 or JobWorkflowStatus.Failed
                 or JobWorkflowStatus.Cancelled
                 or JobWorkflowStatus.Compensated
-                or JobWorkflowStatus.Resolved;
+                or JobWorkflowStatus.Resolved
+                or JobWorkflowStatus.Skipped;
 }

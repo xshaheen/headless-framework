@@ -147,6 +147,7 @@ internal static class SqlServerJobsSchemaContribution
                     {t.SignalVersion} {_Key(JobContract.VersionMaxLength)} NULL,
                     {t.SignalOccurrence} {_Key(JobContract.NameMaxLength)} NULL,
                     {t.WaitTimeoutTicks} bigint NULL,
+                    {t.MaxLatenessTicks} bigint NULL,
                     {t.WaitArmedAt} datetimeoffset(7) NULL,
                     {t.HasDirectWaitChild} bit NOT NULL {_Default(t, t.HasDirectWaitChild, "0")},
                     {t.HasStaticCompensation} bit NOT NULL {_Default(t, t.HasStaticCompensation, "0")},
@@ -444,7 +445,7 @@ internal static class SqlServerJobsSchemaContribution
                 t,
                 t.PurgeAfterIndex,
                 $"{t.PurgeAfter}, {t.Id}",
-                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved')"
+                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved', 'Skipped')"
             )}
             {_Index(schema, t, t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             """;

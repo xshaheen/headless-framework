@@ -615,7 +615,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         runs.Should().Be(1);
         job.LeaseLost.Should().BeTrue("a store fault settling a deadline-expired retry must stop as lease loss");
         job.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
-        job.SettledByWorkflowDeadline.Should().BeFalse();
+        job.SettledWithWorkflow.Should().BeFalse();
         job.Status.Should().NotBe(JobStatus.Failed);
     }
 
