@@ -148,6 +148,25 @@ jobs:
           set -euo pipefail
           for project in $PROJECTS; do make restore-project PROJECT="$project"; done
 
+      # Pulled before the suites start: an image pulled mid-run competes with the containers already up for disk and
+      # network, which slows storage reads enough to time tests out.
+      - name: "Pre-pull the leg's database images"
+        env:
+          PROJECTS: ${{ join(matrix.leg.projects, ' ') }}
+        run: |
+          set -euo pipefail
+          images=src/Headless.Testing.Testcontainers/TestImages.cs
+          # The reference sits on the constant's line or the one after it.
+          image() { grep -A1 "const string $1 =" "$images" | grep -oE '"[^"]+"' | tr -d '"'; }
+          if [[ "$PROJECTS" =~ PostgreSql|Testing|EntityFramework ]]; then
+            postgres="$(image PostgreSql)"
+            docker pull "$postgres"
+          fi
+          if [[ "$PROJECTS" =~ SqlServer|Testing|EntityFramework ]]; then
+            sqlserver="$(image MsSqlServer)"
+            docker pull "$sqlserver"
+          fi
+
       - name: "Run the integration suite"
         env:
           TZ: ${{ matrix.leg.tz }}
