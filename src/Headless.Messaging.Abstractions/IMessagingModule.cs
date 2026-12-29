@@ -4,8 +4,8 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// One assembly's generated Messaging registration: the topics its project declares or references, and its
-/// <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/> consumers. The build implements it on the project's
-/// <c>&lt;AssemblyName&gt;.AppModule</c>, which a host adds with <c>services.AddModule&lt;AppModule&gt;()</c>.
+/// <see cref="BusConsumerAttribute"/> and <see cref="QueueConsumerAttribute"/> consumers. The build implements it on the class of
+/// the project that declares <c>IModule</c>, which a host adds with <c>services.AddModule&lt;OrdersModule&gt;()</c>.
 /// </summary>
 /// <remarks>
 /// An assembly whose module is not added contributes no consumers even when it is loaded. The settings of a message

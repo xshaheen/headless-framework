@@ -27,10 +27,10 @@ internal sealed class RequestHandlerSection : ModuleSection
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
             .RolesOf<RequestHandler>()
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left));
 
-    private static SectionOutput _Create(string assemblyName, EquatableArray<RequestHandler> all)
+    private static SectionOutput _Create(ModuleTarget? module, EquatableArray<RequestHandler> all)
     {
         if (all.Count == 0)
         {
@@ -65,7 +65,7 @@ internal sealed class RequestHandlerSection : ModuleSection
         var declaresHandler = ordered.Exists(handler => handler.Kind is not RequestHandlerKind.Generic);
 
         return new SectionOutput(
-            declaresHandler ? _Write(assemblyName, registered) : null,
+            declaresHandler && module is not null ? _Write(module, registered) : null,
             registered
                 .Select(handler => new ModuleFact(
                     FactKind,
@@ -116,9 +116,9 @@ internal sealed class RequestHandlerSection : ModuleSection
         params string[] details
     ) => new(descriptor, handler.Location, details.Prepend(TypeNameText.Display(handler.TypeName)).ToEquatableArray());
 
-    private static string _Write(string assemblyName, List<RequestHandler> handlers)
+    private static string _Write(ModuleTarget module, List<RequestHandler> handlers)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         foreach (var handler in handlers)
         {
@@ -130,9 +130,7 @@ internal sealed class RequestHandlerSection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 }

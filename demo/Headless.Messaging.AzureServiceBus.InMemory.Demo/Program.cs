@@ -12,7 +12,7 @@ builder.Services.AddLogging(l => l.AddConsole());
 
 builder.Services.ConfigureMessaging(messaging => messaging.Message(SampleMessage.Topic, MessageLanes.Bus));
 
-builder.Services.AddModule<Headless.Messaging.AzureServiceBus.InMemory.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;

@@ -265,16 +265,21 @@ public sealed class ProjectUseTests : TestBase
 
         // when
         var driver = HostTestProjects.Drive(
-            HostTestProjects.Compile("Shop.App", _Requests + source, [orders], OutputKind.DynamicallyLinkedLibrary),
-            out var output,
-            property: "false"
+            HostTestProjects.Compile(
+                "Shop.App",
+                _Requests + source,
+                [orders],
+                OutputKind.DynamicallyLinkedLibrary,
+                module: ""
+            ),
+            out var output
         );
 
         // then
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
-        GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs").Should().Contain(".ModuleManifest(1)]");
+        GeneratorTestHelper.HintNames(driver).Should().Equal("ModuleFacts.g.cs");
+        GeneratorTestHelper.Source(driver, "ModuleFacts.g.cs").Should().Contain(".ModuleManifest(1)]");
         GeneratorTestHelper
             .Facts(driver)
             .Should()

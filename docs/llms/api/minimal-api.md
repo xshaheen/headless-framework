@@ -133,7 +133,7 @@ public sealed record ArchiveOrder(Guid Id) : IRequest<Result>;
 
 ### Endpoint groups
 
-Implement `IEndpointGroup` on a class to declare a set of endpoints. The build adds every group of a project to that project's [generated `AppModule`](../core.md#generated-module). Add the module and call `MapEndpoints()`, each once:
+Implement `IEndpointGroup` on a class to declare a set of endpoints. The build adds every group of a project to the [module that project declares](../core.md#generated-module). Declare it once (`public sealed partial class AppModule : IModule;`), then add it and call `MapEndpoints()`, each once:
 
 ```csharp
 // Features/Orders/OrderEndpoints.cs, in the project MyApp
@@ -148,6 +148,7 @@ public sealed class OrderEndpoints : IEndpointGroup
     }
 }
 
+// AppModule.cs, in namespace MyApp: public sealed partial class AppModule : IModule;
 // Program.cs
 builder.Services.AddModule<MyApp.AppModule>();   // using Headless.Hosting;
 // ...
@@ -157,7 +158,7 @@ app.MapEndpoints();
 
 A new group needs no other edit: the next build adds it to the module, and `MapEndpoints()` maps it.
 
-- **`MapEndpoints()` maps the groups of every added module.** For a second project with groups, add its module (`AddModule<Billing.AppModule>()`). Do not call `MapEndpoints()` again: a second call throws `InvalidOperationException`, and so does a call when no added module has a group.
+- **`MapEndpoints()` maps the groups of every added module.** For a second project with groups, add its module (`AddModule<Billing.BillingModule>()`). Do not call `MapEndpoints()` again: a second call throws `InvalidOperationException`, and so does a call when no added module has a group.
 - **An added module with an unmapped group stops the start.** The exception names the groups and the missing `MapEndpoints()` call. A host with no web server, such as a worker that adds the same module, starts normally.
 - **A project whose module you never add is not checked.** Its routes answer 404.
 - **Keep `app.MapHeadlessEndpoints()`.** It maps the framework's own endpoints, and `MapEndpoints()` does not replace it.
@@ -186,7 +187,7 @@ The build reports a mistake in a group or in how it is mapped. HE001 to HE003 ar
 - [HE003](../diagnostics.md#he003): a group that generated code cannot see.
 - [HE005](../diagnostics.md#he005): a group that runs another type's `Map`.
 
-A project that sets `GenerateHeadlessAppModule` to `false` gets HE004 only.
+A project that declares no module gets HE004 only.
 
 If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with `AddModule` and `MapEndpoints()`.
 

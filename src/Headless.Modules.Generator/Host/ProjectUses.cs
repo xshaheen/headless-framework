@@ -9,23 +9,18 @@ namespace Headless.Modules.Generator.Host;
 internal static class ProjectUses
 {
     /// <param name="uses">What the scan found.</param>
-    /// <param name="module">The fully qualified name of the project's own module, or <see langword="null"/>.</param>
     /// <param name="registered">What the sections state.</param>
     /// <param name="unregistered">
-    /// The handlers of a project that turned its module off. Somebody has to register each one, and this build cannot
-    /// always see where, so the request counts as handled.
+    /// The handlers of a project without a module. Somebody has to register each one, and this build cannot always see
+    /// where, so the request counts as handled.
     /// </param>
     public static EquatableArray<ModuleFact> ToFacts(
         EquatableArray<ProjectUse> uses,
-        string? module,
         EquatableArray<ModuleFact> registered,
         EquatableArray<RequestHandler> unregistered
     )
     {
-        var facts = uses.Select(use =>
-                ((use.IsOwnModule ? module : null) ?? use.TypeName) is { } name ? new ModuleFact(use.Kind, name) : null
-            )
-            .OfType<ModuleFact>()
+        var facts = uses.Select(use => new ModuleFact(use.Kind, use.TypeName))
             .Concat(
                 unregistered
                     .Where(handler => handler.IsRequestAccessible)

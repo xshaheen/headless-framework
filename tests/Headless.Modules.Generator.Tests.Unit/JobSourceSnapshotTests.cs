@@ -232,7 +232,7 @@ public sealed class JobSourceSnapshotTests
         );
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]

@@ -4,9 +4,8 @@ using Headless.Generators;
 
 namespace Headless.Modules.Generator.Jobs;
 
-/// <summary>The complete input of the emitter for one assembly. Contains no locations or diagnostics.</summary>
+/// <summary>What the emitter writes for the jobs of one assembly. Contains no locations or diagnostics.</summary>
 internal sealed record JobsRegistrationModel(
-    string AssemblyName,
     EquatableArray<JobModel> Jobs,
     EquatableArray<MiddlewareRegistrationModel> Middleware
 );

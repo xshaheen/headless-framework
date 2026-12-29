@@ -39,7 +39,7 @@ public static class SetupDistributedLocksMessaging
                 {
                     messaging.Message(DistributedLockTopics.Released, MessageLanes.Bus, "1");
                 });
-                GeneratedConsumers.Record<Messaging.AppModule>(services);
+                GeneratedConsumers.Record<DistributedLocksMessagingModule>(services);
             });
 
             return setup;

@@ -256,7 +256,7 @@ public static class SetupFeatures
         // carries no Bus.
         services.ConfigureMessaging(static messaging =>
         {
-            messaging.AddModule<AppModule>();
+            messaging.AddModule<FeaturesModule>();
             messaging.OptionalMessage(FeatureTopics.Changed, MessageLanes.Bus, "1");
         });
 

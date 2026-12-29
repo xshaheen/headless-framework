@@ -97,7 +97,7 @@ public sealed class ModuleEndpointsTests : TestBase
 
         var act = () => app.MapEndpoints();
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*services.AddModule<AppModule>()*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*services.AddModule<TModule>()*");
     }
 
     [Fact]

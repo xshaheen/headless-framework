@@ -22,7 +22,6 @@ internal sealed record DeclaringProject(string Name, TypeName? Module, IReadOnly
     private IEnumerable<TypeName> AddedModules =>
         Facts.Where(fact => fact.Kind is FactReader.ModuleAdded).Select(fact => fact.Subject);
 
-    // A type of the assembly itself has no assembly in its name.
-    private bool _IsOwn(TypeName module) =>
-        module.AssemblyName is null && string.Equals(module.FullName, Module?.FullName, StringComparison.Ordinal);
+    // A type of the assembly itself has no assembly in its name, even when the module is empty or hand-written.
+    private static bool _IsOwn(TypeName module) => module.AssemblyName is null;
 }

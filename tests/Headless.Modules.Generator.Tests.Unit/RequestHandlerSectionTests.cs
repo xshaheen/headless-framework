@@ -127,7 +127,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         );
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
     }
 
     [Fact]

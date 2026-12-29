@@ -24,8 +24,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddHeadless().ConfigureHeadlessMinimalApi();
 
-// One line for each project with features. The build finds everything in it.
-builder.Services.AddModule<Shop.Orders.AppModule>();
+// One line for each project with features. Shop.Orders declares `public sealed partial class OrdersModule : IModule;`,
+// and the build registers everything in that project through it.
+builder.Services.AddModule<Shop.Orders.OrdersModule>();
 
 builder
     .Services.AddHeadlessDbContext<ShopDbContext>(

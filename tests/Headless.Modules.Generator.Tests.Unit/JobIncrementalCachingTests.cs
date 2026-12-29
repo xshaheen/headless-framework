@@ -198,7 +198,7 @@ public sealed class JobIncrementalCachingTests : TestBase
             [producer]
         );
         var driver = GeneratorCompilation
-            .CreateTrackingDriver(new AppModuleGenerator(), GeneratorTestHelper.Options("true"))
+            .CreateTrackingDriver(new AppModuleGenerator(), GeneratorTestHelper.Options())
             .RunGenerators(compilation);
 
         var initial = driver.GetRunResult().Results.Single();

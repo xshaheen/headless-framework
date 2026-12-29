@@ -180,7 +180,7 @@ builder.Services.AddHeadlessBlobs(setup =>
     setup.UseFileSystem(options => options.BaseDirectoryPath = sandbox.ClaimCheckDirectoryPath())
 );
 
-builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
+builder.Services.AddModule<SandboxModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
     // The sandbox jobs fail on purpose, so a failure stays on the board instead of retrying.
@@ -202,7 +202,7 @@ builder.Services.AddHeadlessJobs(options =>
     }
 });
 
-builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
+builder.Services.AddModule<SandboxModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     // The sandbox consumer's failures are deliberate, so they fail terminally instead of following the default

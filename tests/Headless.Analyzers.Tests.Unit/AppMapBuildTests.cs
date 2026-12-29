@@ -14,7 +14,8 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
     private const string _Update = "-p:UpdateAppMap=true";
 
     private static readonly string _OrdersSource =
-        "namespace Orders;\ninternal static class Hidden;\n" + _Job("Sweep", "orders.sweep");
+        "namespace Orders;\npublic sealed partial class AppModule : Headless.Hosting.IModule;\ninternal static class Hidden;\n"
+        + _Job("Sweep", "orders.sweep");
 
     private const string _HostSource = """
         using Headless.Hosting;
@@ -24,7 +25,10 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         """;
 
     private static readonly string _HostWithJobSource =
-        _HostSource + "\nservices.AddModule<Shop.Host.AppModule>();\n" + _Job("Open", "shop.open");
+        _HostSource
+        + "\nservices.AddModule<Shop.Host.AppModule>();\n"
+        + _Job("Open", "shop.open")
+        + "\nnamespace Shop.Host { public sealed partial class AppModule : Headless.Hosting.IModule; }";
 
     [Fact]
     public async Task should_fail_the_build_until_the_committed_map_says_what_the_projects_declare()
@@ -311,10 +315,7 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         #if {{condition}}
         services.AddModule<Extra>();
 
-        public sealed class Extra : IModule
-        {
-            public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
-        }
+        public sealed partial class Extra : IModule;
         #endif
         """;
 

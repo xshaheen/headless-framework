@@ -23,10 +23,10 @@ internal sealed class EndpointSection : ModuleSection
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
             .RolesOf<EndpointGroup>()
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left));
 
-    private static SectionOutput _Create(string assemblyName, EquatableArray<EndpointGroup> all)
+    private static SectionOutput _Create(ModuleTarget? module, EquatableArray<EndpointGroup> all)
     {
         if (all.Count == 0)
         {
@@ -58,7 +58,7 @@ internal sealed class EndpointSection : ModuleSection
         );
 
         return new SectionOutput(
-            declaresGroup ? _Write(assemblyName, mapped) : null,
+            declaresGroup && module is not null ? _Write(module, mapped) : null,
             mapped.Select(typeName => new ModuleFact(_FactKind, typeName)).ToEquatableArray(),
             diagnostics.ToEquatableArray()
         );
@@ -112,9 +112,9 @@ internal sealed class EndpointSection : ModuleSection
         params string[] details
     ) => new(descriptor, group.Location, details.Prepend(TypeNameText.Display(group.TypeName)).ToEquatableArray());
 
-    private static string _Write(string assemblyName, List<string> groups)
+    private static string _Write(ModuleTarget module, List<string> groups)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         writer.Append($"{_Runtime}.Record(services, MapEndpointGroups");
         foreach (var typeName in groups)
@@ -135,9 +135,7 @@ internal sealed class EndpointSection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 }

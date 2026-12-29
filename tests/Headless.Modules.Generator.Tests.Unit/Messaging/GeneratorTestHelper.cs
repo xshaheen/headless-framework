@@ -84,7 +84,8 @@ internal static class GeneratorTestHelper
         string source,
         IReadOnlyCollection<MetadataReference> additionalReferences,
         out ImmutableArray<Diagnostic> compilationDiagnostics,
-        out Compilation outputCompilation
+        out Compilation outputCompilation,
+        bool declareModule = true
     )
     {
         var compilation = GeneratorCompilation.Create(
@@ -92,11 +93,15 @@ internal static class GeneratorTestHelper
             [(assemblyName + ".cs", source)],
             _References.Value.AddRange(additionalReferences)
         );
+        if (declareModule)
+        {
+            compilation = Tests.GeneratorTestHelper.DeclareModule(compilation);
+        }
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new AppModuleGenerator().AsSourceGenerator()],
             parseOptions: GeneratorCompilation.ParseOptions,
-            optionsProvider: Tests.GeneratorTestHelper.Options("true")
+            optionsProvider: Tests.GeneratorTestHelper.Options()
         );
         var result = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
@@ -127,6 +132,11 @@ internal static class GeneratorTestHelper
     /// <summary>A library compilation that references the Messaging runtime and this test assembly.</summary>
     public static CSharpCompilation CreateCompilation(
         string assemblyName,
-        IReadOnlyCollection<(string Path, string Source)> sources
-    ) => GeneratorCompilation.Create(assemblyName, sources, _References.Value);
+        IReadOnlyCollection<(string Path, string Source)> sources,
+        string module = "public"
+    ) =>
+        Tests.GeneratorTestHelper.DeclareModule(
+            GeneratorCompilation.Create(assemblyName, sources, _References.Value),
+            module
+        );
 }

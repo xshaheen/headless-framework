@@ -48,7 +48,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
             {
                 messaging.Message(NotificationTopics.Dispatch, MessageLanes.Queue, "1");
             });
-            GeneratedConsumers.Record<AppModule>(s);
+            GeneratedConsumers.Record<NotificationsModule>(s);
         });
 
         return this;

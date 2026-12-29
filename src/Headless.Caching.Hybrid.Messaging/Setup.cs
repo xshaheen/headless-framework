@@ -40,7 +40,7 @@ public static class SetupHybridCacheMessaging
                 {
                     messaging.Message(HybridCacheTopics.Invalidated, MessageLanes.Bus, "1");
                 });
-                GeneratedConsumers.Record<Hybrid.Messaging.AppModule>(services);
+                GeneratedConsumers.Record<CachingHybridMessagingModule>(services);
             });
 
             return setup;

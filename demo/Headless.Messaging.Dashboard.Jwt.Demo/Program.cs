@@ -47,7 +47,7 @@ builder.Services.AddAuthorizationBuilder().AddPolicy(dashboardPolicy, policy => 
 
 builder.Services.AddHttpClient();
 
-builder.Services.AddModule<Headless.Messaging.Dashboard.Jwt.Demo.AppModule>();
+builder.Services.AddModule<DemoModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.Options.RetryPolicy.MaxPersistedRetries = 0;

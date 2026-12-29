@@ -420,7 +420,7 @@ public sealed class AppMapToolTests : TestBase
     public void should_know_a_host_by_the_modules_it_adds(string host, bool isHost)
     {
         // given a package that adds its own module, which makes nobody a host
-        _app.Library(
+        var package = _app.Compile(
             "Package",
             """
             [assembly: ModuleManifest(1, Module = typeof(Package.AppModule))]
@@ -428,10 +428,18 @@ public sealed class AppMapToolTests : TestBase
             namespace Package { public sealed class AppModule; }
             """
         );
+        _app.Reference(package);
 
         if (isHost)
         {
-            _app.Library("Shop.Setup", _Host);
+            _app.Library(
+                "Shop.Setup",
+                """
+                [assembly: ModuleManifest(1)]
+                [assembly: ModuleFact("module-added", typeof(Package.AppModule))]
+                """,
+                references: package
+            );
         }
 
         _app.Host("Shop.Host", host);
@@ -442,6 +450,29 @@ public sealed class AppMapToolTests : TestBase
         // then
         result.Should().Be((0, ""));
         File.Exists(_app.MapPath).Should().Be(isHost);
+    }
+
+    [Fact]
+    public void should_not_treat_an_executable_as_a_host_when_a_referenced_library_adds_its_own_empty_or_handwritten_module()
+    {
+        // given a library whose manifest omits Module (empty generated or hand-written) while adding its own module
+        _app.Library(
+            "Package",
+            """
+            [assembly: ModuleManifest(1)]
+            [assembly: ModuleFact("module-added", typeof(Package.OwnModule))]
+            namespace Package { public sealed class OwnModule; }
+            """
+        );
+        _app.Library("Shop.Orders", _Orders);
+        _app.Host("Shop.Tool", "");
+
+        // when an update of a whole solution reaches it
+        var result = _app.Run(isUpdate: true);
+
+        // then
+        result.Should().Be((0, ""));
+        File.Exists(_app.MapPath).Should().BeFalse();
     }
 
     [Fact]

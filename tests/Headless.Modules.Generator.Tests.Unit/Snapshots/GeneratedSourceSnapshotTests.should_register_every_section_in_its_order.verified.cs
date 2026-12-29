@@ -11,14 +11,8 @@
 
 namespace Orders.Api
 {
-    /// <summary>
-    /// Everything this project declares, as one registration. The host adds it once, with
-    /// <c>services.AddModule&lt;AppModule&gt;()</c>, and never again when the project gains a feature.
-    /// </summary>
-    public sealed partial class AppModule : global::Headless.Hosting.IModule
+    partial class AppModule : global::Headless.Hosting.IModule
     {
-        private AppModule() { }
-
         static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
         {
             RegisterEndpoints(services);

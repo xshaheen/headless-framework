@@ -276,6 +276,39 @@ public sealed class HostStepTests : TestBase
             .BeEmpty();
     }
 
+    [Theory]
+    [InlineData("public sealed partial class LibModule : IModule;")]
+    [InlineData(
+        "public sealed class LibModule : IModule { public static void Register(IServiceCollection services) { } }"
+    )]
+    public void should_not_treat_a_tool_as_a_host_when_a_referenced_library_adds_its_own_empty_or_handwritten_module(
+        string moduleDeclaration
+    )
+    {
+        // given a library whose own module is omitted from its manifest (empty generated or hand-written) and added in its setup
+        var library = HostTestProjects.Library(
+            "Shop.Library",
+            $$"""
+            namespace Shop.Library;
+            {{moduleDeclaration}}
+            public static class Setup
+            {
+                public static void AddLibrary(this IServiceCollection services) => services.AddModule<LibModule>();
+            }
+            """,
+            module: ""
+        );
+
+        // when a non-host executable references both that library and a real module project
+        HostTestProjects
+            .Host(
+                "await RunHeadlessAsync(args); static Task RunHeadlessAsync(string[] args) => Task.CompletedTask;",
+                [library, _Orders]
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     [Fact]
     public void should_not_check_a_test_host_that_serves_requests_and_adds_nothing()
     {
@@ -335,7 +368,7 @@ public sealed class HostStepTests : TestBase
                 public static void AddSample(this IServiceCollection services) { {{statement}} }
             }
             """,
-            property: "internal"
+            module: "internal"
         );
 
         HostTestProjects.Host(_Empty, [package, _Reports]).Should().BeEmpty();
@@ -354,7 +387,7 @@ public sealed class HostStepTests : TestBase
         var library = HostTestProjects.Library(
             "Shop.Audit",
             "namespace Shop.Audit; public sealed record Audit : IRequest;" + HostTestProjects.Handler("Audit"),
-            property: "internal"
+            module: "internal"
         );
 
         HostTestProjects
@@ -364,7 +397,7 @@ public sealed class HostStepTests : TestBase
             .Which.Should()
             .StartWith("HA021: Nobody adds the module 'Shop.Audit.AppModule'")
             .And.Contain(
-                "only project 'Shop.Audit' can name it, so call services.AddModule<AppModule>() in a setup method"
+                "only project 'Shop.Audit' can name it, so call services.AddModule<Shop.Audit.AppModule>() in a setup method"
             )
             .And.Contain("HostCheckExemption(\"HA021\", \"Shop.Audit.AppModule\", ");
     }
@@ -396,9 +429,9 @@ public sealed class HostStepTests : TestBase
     }
 
     [Fact]
-    public void should_read_the_facts_of_a_project_that_turned_its_module_off()
+    public void should_read_the_facts_of_a_project_that_declares_no_module()
     {
-        // given an infrastructure project that adds the modules and opted out of its own
+        // given an infrastructure project that adds the modules and declares none of its own
         var infrastructure = HostTestProjects.Library(
             "Shop.Infrastructure",
             """
@@ -413,7 +446,7 @@ public sealed class HostStepTests : TestBase
             }
             """,
             [_Orders],
-            property: "false"
+            module: ""
         );
 
         HostTestProjects.Host(_Empty, [_Orders, infrastructure]).Should().BeEmpty();
@@ -426,10 +459,10 @@ public sealed class HostStepTests : TestBase
     }
 
     [Fact]
-    public void should_check_a_host_that_turned_its_own_module_off()
+    public void should_check_a_host_that_declares_no_module()
     {
         HostTestProjects
-            .Host("new ServiceCollection().AddModule<Shop.Orders.AppModule>();", [_Orders, _Reports], property: "false")
+            .Host("new ServiceCollection().AddModule<Shop.Orders.AppModule>();", [_Orders, _Reports], module: "")
             .Should()
             .ContainSingle()
             .Which.Should()
@@ -456,7 +489,7 @@ public sealed class HostStepTests : TestBase
             public static class Old { public static Type Report => typeof(Shop.Reports.MakeReport); }
             """,
             [_Reports],
-            property: ""
+            module: ""
         );
         const string source = """
             new ServiceCollection().AddModule<Shop.Orders.AppModule>();
@@ -507,7 +540,8 @@ public sealed class HostStepTests : TestBase
             }
             """,
             references: null,
-            OutputKind.DynamicallyLinkedLibrary
+            OutputKind.DynamicallyLinkedLibrary,
+            module: ""
         );
         using var image = new MemoryStream();
         checks.Emit(image, cancellationToken: AbortToken).Success.Should().BeTrue();

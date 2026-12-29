@@ -11,7 +11,6 @@ namespace Headless.Modules.Generator;
 /// </remarks>
 internal static class ModuleSource
 {
-    public const string ClassName = "AppModule";
     public const string ServiceCollection = "global::Microsoft.Extensions.DependencyInjection.IServiceCollection";
 
     /// <summary>Raise it when a change to the fact attributes would make an older reader misread them.</summary>
@@ -19,84 +18,62 @@ internal static class ModuleSource
 
     private const string _GeneratorName = "Headless.Modules.Generator";
 
-    /// <summary>The part that declares the module and calls each section that has something to register.</summary>
-    /// <param name="assemblyName">The project's assembly name.</param>
+    /// <summary>
+    /// The part of the declared class that implements the contract and calls each section that has something to register.
+    /// </summary>
+    /// <param name="module">The declared class.</param>
     /// <param name="sections">The sections that have something to register, in order.</param>
-    /// <param name="isInternal">
-    /// Whether only the project itself can name the module. A shared library asks for that, so <c>AppModule</c> in an
-    /// application that imports the library's namespace never binds to the library's module.
-    /// </param>
-    public static string WriteModule(string assemblyName, EquatableArray<string> sections, bool isInternal)
+    /// <param name="extras">The classes beyond the first, which get an empty method.</param>
+    public static string WriteModule(
+        ModuleTarget module,
+        EquatableArray<string> sections,
+        EquatableArray<ModuleTarget> extras
+    )
     {
-        var writer = _Open(assemblyName);
+        var writer = _OpenFile();
+        _WriteContract(writer, module, sections);
 
-        writer.AppendLine("/// <summary>");
-
-        if (isInternal)
+        foreach (var extra in extras)
         {
-            writer.AppendLine(
-                "/// Everything this project declares, as one registration. Only this project can name it, so a setup"
-            );
-            writer.AppendLine("/// method of the project adds it for the host.");
+            writer.NewLine();
+            _WriteContract(writer, extra, EquatableArray<string>.Empty);
         }
-        else
-        {
-            writer.AppendLine("/// Everything this project declares, as one registration. The host adds it once, with");
-            writer.AppendLine(
-                $"/// <c>services.AddModule&lt;{ClassName}&gt;()</c>, and never again when the project gains a feature."
-            );
-        }
-
-        writer.AppendLine("/// </summary>");
-        writer.AppendLine(
-            $"{(isInternal ? "internal" : "public")} sealed partial class {ClassName} : global::Headless.Hosting.IModule"
-        );
-        writer.OpenBracket();
-        writer.AppendLine($"private {ClassName}() {{ }}");
-        writer.NewLine();
-        writer.AppendLine($"static void global::Headless.Hosting.IModule.Register({ServiceCollection} services)");
-        writer.OpenBracket();
-
-        foreach (var section in sections)
-        {
-            writer.AppendLine($"Register{section}(services);");
-        }
-
-        writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
         return writer.ToString();
     }
 
     /// <summary>
     /// Opens a section's part of the module and its <c>Register{Name}</c> method. The caller writes the method's body,
-    /// closes it, writes its other members, and closes the class and the namespace.
+    /// closes it, writes its other members, and ends with <see cref="CloseSection"/>.
     /// </summary>
-    /// <param name="assemblyName">The project's assembly name.</param>
+    /// <param name="module">The declared class.</param>
     /// <param name="section">The section's name.</param>
     /// <param name="interfaces">The interfaces the module implements for this section, fully qualified.</param>
-    public static SourceCodeBuilder OpenSection(string assemblyName, string section, params string[] interfaces)
+    public static SourceCodeBuilder OpenSection(ModuleTarget module, string section, params string[] interfaces)
     {
-        var writer = _Open(assemblyName);
+        var writer = _OpenFile();
         var bases = interfaces.Length == 0 ? "" : " : " + string.Join(", ", interfaces);
 
-        writer.AppendLine($"partial class {ClassName}{bases}");
-        writer.OpenBracket();
+        _OpenClass(writer, module, bases);
         writer.AppendLine($"private static void Register{section}({ServiceCollection} services)");
         writer.OpenBracket();
 
         return writer;
     }
 
-    /// <summary>The fully qualified name of the module of <paramref name="assemblyName"/>.</summary>
-    public static string TypeNameOf(string assemblyName) => $"global::{NamespaceName.From(assemblyName)}.{ClassName}";
+    /// <summary>Closes what <see cref="OpenSection"/> opened around the section's method, and returns the file.</summary>
+    public static string CloseSection(SourceCodeBuilder writer, ModuleTarget module)
+    {
+        _CloseClass(writer, module);
+
+        return writer.ToString();
+    }
 
     /// <summary>The assembly attributes that tell the host's build what this project declares.</summary>
-    public static string WriteFacts(string assemblyName, bool hasModule, EquatableArray<ModuleFact> facts)
+    public static string WriteFacts(string? moduleTypeName, EquatableArray<ModuleFact> facts)
     {
         var writer = _OpenFile();
-        var module = hasModule ? $", Module = typeof({TypeNameOf(assemblyName)})" : "";
+        var module = moduleTypeName is null ? "" : $", Module = typeof({moduleTypeName})";
 
         writer.AppendLine($"[assembly: global::Headless.Hosting.ModuleManifest({FactFormat}{module})]");
 
@@ -144,12 +121,42 @@ internal static class ModuleSource
 
     private static bool _IsPlain(ModuleFact fact) => fact is { Identity: null, Member: null };
 
-    private static SourceCodeBuilder _Open(string assemblyName)
+    private static void _WriteContract(SourceCodeBuilder writer, ModuleTarget module, EquatableArray<string> sections)
     {
-        var writer = _OpenFile();
-        writer.AppendLine($"namespace {NamespaceName.From(assemblyName)}");
+        _OpenClass(writer, module, " : global::Headless.Hosting.IModule");
+        writer.AppendLine($"static void global::Headless.Hosting.IModule.Register({ServiceCollection} services)");
+        writer.OpenBracket();
 
-        return writer.OpenBracket();
+        foreach (var section in sections)
+        {
+            writer.AppendLine($"Register{section}(services);");
+        }
+
+        writer.CloseBracket();
+        _CloseClass(writer, module);
+    }
+
+    // No accessibility and no other modifier, because the declaration of the user owns them.
+    private static void _OpenClass(SourceCodeBuilder writer, ModuleTarget module, string bases)
+    {
+        if (module.Namespace.Length > 0)
+        {
+            writer.AppendLine($"namespace {module.Namespace}");
+            writer.OpenBracket();
+        }
+
+        writer.AppendLine($"partial class {module.Name}{bases}");
+        writer.OpenBracket();
+    }
+
+    private static void _CloseClass(SourceCodeBuilder writer, ModuleTarget module)
+    {
+        writer.CloseBracket();
+
+        if (module.Namespace.Length > 0)
+        {
+            writer.CloseBracket();
+        }
     }
 
     private static SourceCodeBuilder _OpenFile()

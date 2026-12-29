@@ -281,7 +281,7 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
-    /// Maps every endpoint group of the modules added with <c>services.AddModule&lt;AppModule&gt;()</c>. Call it once, on the
+    /// Maps every endpoint group of the modules added with <c>services.AddModule&lt;TModule&gt;()</c>. Call it once, on the
     /// application or on one route group, to put every group under that route group's prefix and conventions.
     /// </summary>
     /// <remarks>

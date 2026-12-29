@@ -36,7 +36,7 @@ setup.Tune(PlaceOrderWorker.Identity, consumer =>
 );
 
 // In the Orders module:
-services.AddModule<Orders.AppModule>();
+services.AddModule<Orders.OrdersModule>();
 services.ConfigureMessaging(messaging =>
     messaging
         .Message(OrderTopics.Place, MessageLanes.Queue)

@@ -1850,7 +1850,7 @@ public sealed class JobsScheduleMiddlewareProbe
 }
 
 /// <summary>
-/// The hand-written equivalent of the jobs in a generated <c>AppModule</c> for the relational conformance suite. Every harness host
+/// The hand-written equivalent of the jobs in a generated module for the relational conformance suite. Every harness host
 /// adds it, because each host builds its own job catalog, and sets a host default failure policy, because these jobs state
 /// none so that the policy suites can exercise the default.
 /// </summary>

@@ -48,14 +48,16 @@ public sealed class TabularImportJobPolicyTests : TestBase
     {
         // given what each call records for the package's module
         var jobs = _Registrations(
-            new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>())
+            new ServiceCollection().ConfigureJobs(static jobs =>
+                jobs.AddModule<Headless.Tabular.TabularImportsModule>()
+            )
         );
         var recorded = new ServiceCollection();
-        GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(recorded);
+        GeneratedConsumers.Record<Headless.Tabular.TabularImportsModule>(recorded);
         var consumers = _Registrations(recorded);
         string[] needed = [.. jobsConfirm ? jobs : [], .. outboxConfirm ? consumers : []];
         // The record of the jobs also brings the shared options services, which every setup adds.
-        var everythingElse = _Registrations(new ServiceCollection().AddModule<Headless.Tabular.Imports.AppModule>())
+        var everythingElse = _Registrations(new ServiceCollection().AddModule<Headless.Tabular.TabularImportsModule>())
             .Except(needed)
             .Where(static registration => registration.Contains("Headless", StringComparison.Ordinal))
             .ToArray();

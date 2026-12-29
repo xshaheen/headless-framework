@@ -4,11 +4,8 @@ using Headless.Generators;
 
 namespace Headless.Modules.Generator.Messaging;
 
-/// <summary>The complete input of the emitter for one assembly. Contains no locations or diagnostics.</summary>
-internal sealed record MessagingRegistrationModel(
-    string AssemblyName,
-    EquatableArray<ConsumerRegistrationModel> Consumers
-)
+/// <summary>What the emitter writes for the consumers of one assembly. Contains no locations or diagnostics.</summary>
+internal sealed record MessagingRegistrationModel(EquatableArray<ConsumerRegistrationModel> Consumers)
 {
     /// <summary>
     /// How generated code names each topic field the project declares. A consumer subscribes to the name its message's topic

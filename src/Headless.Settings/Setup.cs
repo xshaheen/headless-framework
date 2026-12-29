@@ -165,7 +165,7 @@ public static class SetupSettings
             // transport without every-instance support, so only a host that opts into snapshots takes that requirement.
             // Not services.AddModule, which refuses to start a host without AddHeadlessMessaging: such a host still refreshes
             // its snapshots on the backstop. Repeated contributions register the module once.
-            services.ConfigureMessaging(static messaging => messaging.AddModule<AppModule>());
+            services.ConfigureMessaging(static messaging => messaging.AddModule<SettingsModule>());
 
             return services;
         }

@@ -24,19 +24,19 @@ internal sealed class DefinitionKeySection : ModuleSection
         context
             .Syntax.Find(DefinitionKey.IsCandidate, DefinitionKey.Parse)
             .CollectEquatable()
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left));
 
-    private static SectionOutput _Create(string assemblyName, EquatableArray<DefinitionKey> keys)
+    private static SectionOutput _Create(ModuleTarget? module, EquatableArray<DefinitionKey> keys)
     {
-        if (keys.Count == 0)
+        if (keys.Count == 0 || module is null)
         {
             return SectionOutput.Empty;
         }
 
         var ordered = keys.OrderBy(key => key.Family).ThenBy(key => key.Member, StringComparer.Ordinal).ToList();
         var families = ordered.GroupBy(key => key.Family).ToList();
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         foreach (var family in families)
         {
@@ -56,12 +56,10 @@ internal sealed class DefinitionKeySection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
         return SectionOutput.Empty with
         {
-            Source = writer.ToString(),
+            Source = ModuleSource.CloseSection(writer, module),
             // The app map shows them. No host check reads one.
             Facts = ordered
                 .Where(key => key.TypeName is not null)

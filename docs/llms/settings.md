@@ -23,6 +23,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 ```
 
@@ -485,6 +486,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 
 builder.Services.AddSettingsSnapshot<UploadPolicy>(snapshot => snapshot

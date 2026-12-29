@@ -119,7 +119,7 @@ public sealed class MessagingContributionBuilder
 
     /// <summary>
     /// Contributes only the consumers of one generated module, and leaves a host without <c>AddHeadlessMessaging</c>
-    /// running without them. An application calls <c>services.AddModule&lt;Billing.AppModule&gt;()</c> instead, which
+    /// running without them. An application calls <c>services.AddModule&lt;Billing.BillingModule&gt;()</c> instead, which
     /// registers everything the project declares and refuses to start such a host.
     /// </summary>
     /// <remarks>

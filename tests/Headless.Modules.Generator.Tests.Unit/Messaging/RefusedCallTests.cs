@@ -92,7 +92,8 @@ public sealed class RefusedCallTests : TestBase
                     }
                     """
                 ),
-            ]
+            ],
+            module: ""
         );
 
         return compilation

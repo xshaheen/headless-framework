@@ -22,7 +22,7 @@ var host = Host.CreateDefaultBuilder(args)
 
             // Registers everything this project declares, its [Job] classes included; add one line per project that
             // declares any.
-            services.AddModule<Headless.Jobs.Console.Demo.AppModule>();
+            services.AddModule<DemoModule>();
 
             // Configure Jobs with a PostgreSQL operational store.
             services.AddHeadlessJobs(options =>

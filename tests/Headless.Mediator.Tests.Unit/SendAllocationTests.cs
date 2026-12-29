@@ -21,7 +21,7 @@ public sealed class SendAllocationTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddModule<global::Headless.Mediator.Tests.Unit.AppModule>();
+        services.AddModule<TestAssemblyModule>();
 
         for (var i = 0; i < behaviors; i++)
         {

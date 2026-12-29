@@ -5,6 +5,7 @@ using FluentValidation;
 using Headless.Api;
 using Headless.Domain;
 using Headless.Features;
+using Headless.Generators;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Mediator;
@@ -68,28 +69,52 @@ internal static class GeneratorTestHelper
     public static GeneratorDriver Run(
         CSharpCompilation compilation,
         out Compilation outputCompilation,
-        AppModuleGenerator? generator = null,
-        string? property = "true"
+        AppModuleGenerator? generator = null
     ) =>
         CSharpGeneratorDriver
             .Create(
                 [(generator ?? new AppModuleGenerator()).AsSourceGenerator()],
                 parseOptions: GeneratorCompilation.ParseOptions,
-                optionsProvider: Options(property)
+                optionsProvider: Options()
             )
             .RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out _);
 
+    /// <param name="assemblyName">The project's assembly name.</param>
+    /// <param name="sources">The project's files.</param>
+    /// <param name="module">The accessibility of the module the project declares, or empty when it declares none.</param>
     public static CSharpCompilation CreateCompilation(
         string assemblyName,
-        IReadOnlyCollection<(string Path, string Source)> sources
-    ) => GeneratorCompilation.Create(assemblyName, sources, _References.Value);
+        IReadOnlyCollection<(string Path, string Source)> sources,
+        string module = "public"
+    ) => DeclareModule(GeneratorCompilation.Create(assemblyName, sources, _References.Value), module);
 
     /// <summary>
-    /// What the compiler hands the generator for <c>GenerateHeadlessAppModule</c> and for the properties in
-    /// <paramref name="isTrue"/>, which the project sets to <see langword="true"/>.
+    /// Adds the module most tests declare: <c>AppModule</c> in the namespace of the assembly, in a file of its own after
+    /// the project's sources.
     /// </summary>
-    public static AnalyzerConfigOptionsProvider Options(string? property, params string[] isTrue) =>
-        new PropertyOptionsProvider(property, isTrue);
+    public static CSharpCompilation DeclareModule(CSharpCompilation compilation, string accessibility = "public")
+    {
+        if (accessibility.Length == 0)
+        {
+            return compilation;
+        }
+
+        var source = $"""
+            namespace {NamespaceName.From(compilation.AssemblyName!)};
+
+            {accessibility} sealed partial class AppModule : global::Headless.Hosting.IModule;
+            """;
+
+        return compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(source, GeneratorCompilation.ParseOptions, "AppModule.cs")
+        );
+    }
+
+    /// <summary>
+    /// What the compiler hands the generator for the properties in <paramref name="isTrue"/>, which the project sets to
+    /// <see langword="true"/>.
+    /// </summary>
+    public static AnalyzerConfigOptionsProvider Options(params string[] isTrue) => new PropertyOptionsProvider(isTrue);
 
     /// <summary>The text of one generated file, by its hint name.</summary>
     public static string Source(GeneratorDriver driver, string hintName) =>
@@ -118,7 +143,8 @@ internal static class GeneratorTestHelper
     public static IEnumerable<string> Facts(GeneratorDriver driver)
     {
         const string attribute = "[assembly: global::Headless.Hosting.ModuleFact";
-        var lines = Source(driver, "AppModule.Facts.g.cs").Split('\n').Select(line => line.Trim()).ToList();
+        var file = HintNames(driver).Single(name => name.EndsWith("Facts.g.cs", StringComparison.Ordinal));
+        var lines = Source(driver, file).Split('\n').Select(line => line.Trim()).ToList();
 
         for (var i = 0; i < lines.Count; i++)
         {
@@ -147,22 +173,21 @@ internal static class GeneratorTestHelper
     public static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics) =>
         diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-    private sealed class PropertyOptionsProvider(string? property, string[] isTrue) : AnalyzerConfigOptionsProvider
+    private sealed class PropertyOptionsProvider(string[] isTrue) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new PropertyOptions(property, isTrue);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new PropertyOptions(isTrue);
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
     }
 
-    private sealed class PropertyOptions(string? property, string[] isTrue) : AnalyzerConfigOptions
+    private sealed class PropertyOptions(string[] isTrue) : AnalyzerConfigOptions
     {
         public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
         {
-            value =
-                string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal) ? property
-                : isTrue.Any(name => string.Equals(key, "build_property." + name, StringComparison.Ordinal)) ? "true"
+            value = isTrue.Any(name => string.Equals(key, "build_property." + name, StringComparison.Ordinal))
+                ? "true"
                 : null;
 
             return value is not null;

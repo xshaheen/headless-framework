@@ -24,7 +24,7 @@ Registration has four parts:
 
 1. The project that owns the message declares its topic.
 2. A consumer class declares itself with `[BusConsumer(identity)]` or `[QueueConsumer(identity)]` and implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to handle the messages in batches.
-3. The build registers each topic and consumer in its project's generated `AppModule`. The project's setup method adds it with `services.AddModule<Orders.AppModule>()`. It calls `services.ConfigureMessaging(...)` only to give a message settings, such as its lanes or a correlation key.
+3. The project declares one module (`public sealed partial class OrdersModule : IModule;`), and the build registers each of its topics and consumers in it. The project's setup method adds it with `services.AddModule<Orders.OrdersModule>()`. It calls `services.ConfigureMessaging(...)` only to give a message settings, such as its lanes or a correlation key.
 4. The host calls `AddHeadlessMessaging(...)` once for transport, storage, and options, and tunes consumers by identity.
 
 ### Default setup
@@ -64,7 +64,8 @@ public static class OrdersMessaging
 {
     public static IServiceCollection AddOrders(this IServiceCollection services)
     {
-        services.AddModule<Orders.AppModule>(); // generated for the Orders assembly
+        // This project declares, in namespace Orders: public sealed partial class OrdersModule : IModule;
+        services.AddModule<Orders.OrdersModule>();
         services.ConfigureMessaging(messaging =>
             messaging
                 .Message(OrderTopics.Placed, MessageLanes.Bus)
@@ -109,13 +110,13 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 
 - **Install one transport and one storage.** Startup fails with zero or several storage providers. `Headless.Messaging` brings the Bus, Queue, and shared abstractions with it.
 - **Use `InMemory` and `InMemoryStorage` only for development and tests.** All state is lost on restart, and the in-memory storage cannot satisfy a durable inbox guarantee. A host outside `Development` and `Test` that registers either fails to start on the `Messaging.InMemoryTransport` or `Messaging.InMemoryStorage` [development-only rule](utilities.md#development-only-rules).
-- **Libraries reference only the abstractions.** A library that declares contracts, publishes, or ships consumers calls `services.AddModule<X.AppModule>()`, and `services.ConfigureMessaging(...)` for settings, from its own `Add{Module}` entry point and never calls `AddHeadlessMessaging`. `ConfigureMessaging`, the topics, and the consumer attributes live in `Headless.Messaging.Abstractions`, which also brings the generated module. `Tune` needs `Headless.Messaging`.
+- **Libraries reference only the abstractions.** A library that declares contracts, publishes, or ships consumers calls `services.AddModule<...>()` for the module it declares, and `services.ConfigureMessaging(...)` for settings, from its own `Add{Module}` entry point and never calls `AddHeadlessMessaging`. `ConfigureMessaging`, the topics, and the consumer attributes live in `Headless.Messaging.Abstractions`, which also brings the generated module. `Tune` needs `Headless.Messaging`.
 - **Declare one topic per message type, in the project that owns the type.** Write `public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");` with a constant name, and pass the field to every call. Never build a topic where you send: the module registers only a topic that a `static readonly` field holds, and nothing reports any other. A second topic for the type is an error in the same project ([HA031](diagnostics.md#ha031)) and a warning across the projects of a host ([HA033](diagnostics.md#ha033)). See [Topics](messaging/publishing.md#topics).
 - **Give every consumed message a topic.** A consumer whose message has none fails the start, and the error prints the line to add. To consume another service's message, declare its type and a topic with that service's name in your own project.
 - **Declare each consumer with exactly one lane attribute.** Put `[BusConsumer("owner.name")]` or `[QueueConsumer("owner.name")]` on a class that implements `IConsume<T>` or `IConsumeBatch<T>`. No fluent call declares a consumer, and nothing scans assemblies at run time. See [Consumers](messaging/consumers.md#consumer-identity-and-lanes).
 - **Treat the consumer identity as durable.** It is at most 200 characters in `owner.name` form, and it keys the Bus subscription, the inbox rows, the circuit breaker, metrics, `Tune`, and configuration. Renaming it starts a new consumer with no inbox history.
 - **Give a message at most one Queue consumer.** A second one is reported: the error HM004 in one assembly, and the warning [HA020](diagnostics.md#ha020) in the build of the host across assemblies. Use `[BusConsumer]` for fan-out.
-- **Contribute with `ConfigureMessaging`, never a second `AddHeadlessMessaging`.** Nothing registers until `services.AddModule<Orders.AppModule>()` adds the project's generated module. Adding a module twice registers it once. Conflicting contributions fail startup naming both sources.
+- **Contribute with `ConfigureMessaging`, never a second `AddHeadlessMessaging`.** Nothing registers until `services.AddModule<Orders.OrdersModule>()` adds the project's generated module. Adding a module twice registers it once. Conflicting contributions fail startup naming both sources.
 - **Declare a message contract once with explicit lanes.** A topic needs a contract only for a setting or a publish-only host. `m.Message(topic, lanes, version = "1")` requires `MessageLanes.Bus`, `MessageLanes.Queue`, or `MessageLanes.Both` (default `0` is rejected). Share one declaration method between modules. Declarations that differ in topic, allowed lanes, version, selectors, or lane settings conflict. Selectors compare by delegate, so two identical lambdas conflict. A host that uses only one lane of a shared `MessageLanes.Both` contract can call `m.RestrictTo<T>(MessageLane.Queue)` or `m.RestrictTo<T>(MessageLane.Bus)`. See [Message contracts](messaging/consumers.md#message-contracts) and [Restricting a contract to one lane](messaging/consumers.md#restricting-a-contract-to-one-lane).
 - **Never put a secret in a message payload.** A payload is stored in the published and received tables for the retention window (`SucceededMessageRetention` one day, `FailedMessageRetention` 15 days, inbox generations 30 days), re-sent by retries and operator actions, copied to the broker, and shown in full by the dashboard. Send a reference, such as the user ID and the purpose, and let the consumer generate or resolve the secret (a one-time code, a reset token) right before it calls the sender. This covers passwords, one-time codes, reset or invitation tokens, API keys, and connection strings. Messaging has no payload encryption; do not build one for this.
 - **A committed topic goes through `unit.Outbox`, and a signal never does.** `unit.Outbox.PublishAsync(...)` writes inside the unit's transaction and is discarded on rollback. `IBus` and `IQueue` never join a unit of work: their rows survive the caller's rollback. When the compiler refuses a committed topic on `IBus` or `IQueue`, open a unit with `IUnitOfWorkFactory.RunAsync` and publish through its outbox. Do not change the topic to a signal to make the call compile. See [Delivery Modes](messaging/publishing.md#delivery-modes).
@@ -365,7 +366,7 @@ public static class OrderTopics
     public static readonly CommittedTopic<FulfilOrderCommand> Fulfil = new("orders.fulfil");
 }
 
-services.AddModule<Orders.AppModule>();
+services.AddModule<Orders.OrdersModule>();
 services.AddHeadlessMessaging(setup =>
 {
     setup.UseInMemory();
@@ -449,14 +450,14 @@ Registers the messaging services, hosted processors, publishers, consumers, the 
 
 ### Generated registration
 
-The build registers a project's topics, its `[BusConsumer]` classes, and its `[QueueConsumer]` classes in the generated [`AppModule`](core.md#generated-module). Any project that references `Headless.Messaging`, or only `Headless.Messaging.Abstractions`, gets it with no other package.
+The build registers a project's topics, its `[BusConsumer]` classes, and its `[QueueConsumer]` classes in the [module the project declares](core.md#generated-module). Any project that references `Headless.Messaging`, or only `Headless.Messaging.Abstractions`, can declare one with no other package.
 
-- **Topics.** The module also registers the topics its project declares. A project that declares only topics gets a module too: add it on every host that publishes or consumes its messages. The rules `HA030`–`HA032` check the fields of one project ([HA030](diagnostics.md#ha030)), and `HA033` and `HA035` the topics and consumers of a whole host ([host checks](core.md#host-checks)).
+- **Topics.** The module also registers the topics its project declares. A project that declares only topics needs a module too: add it on every host that publishes or consumes its messages. The rules `HA030`–`HA032` check the fields of one project ([HA030](diagnostics.md#ha030)), and `HA033` and `HA035` the topics and consumers of a whole host ([host checks](core.md#host-checks)).
 - **One entry per message.** A class registers an entry for every `IConsume<T>`, `IConsumeBatch<T>`, and `IRespond<TRequest, TResponse>` it implements, with the attribute's identity, lane, `EveryInstance`, and a factory for its `FailurePolicy` type. The host builds the policy once per identity.
 - **Construction.** Each attempt resolves the consumer class from the attempt's DI scope when the application registered it, and otherwise creates it with `ActivatorUtilities.CreateInstance<T>`. Only an instance the dispatcher created is disposed by it. A registered singleton consumer is shared by concurrent deliveries, so it must be thread-safe. Dispatch uses no reflection.
-- **A host without messaging does not start.** `services.AddModule<Orders.AppModule>()` in a host that never calls `AddHeadlessMessaging` fails options validation at startup (`OptionsValidationException`), before any hosted service runs, and names every such module and the call to add. A module that declares only topics is the exception: it does nothing there. The host commands (`check`, `deploy`, `describe`) report it the same way and exit 1. The two calls may come in either order.
-- **Turning the module off.** With `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`, the project's consumers are not registered and the rules below do not run.
+- **A host without messaging does not start.** `services.AddModule<Orders.OrdersModule>()` in a host that never calls `AddHeadlessMessaging` fails options validation at startup (`OptionsValidationException`), before any hosted service runs, and names every such module and the call to add. A module that declares only topics is the exception: it does nothing there. The host commands (`check`, `deploy`, `describe`) report it the same way and exit 1. The two calls may come in either order.
+- **No module, no consumers.** In a project that declares no module, its topics and consumers are not registered and the rules below do not run.
 
 ### Consumer build rules
 
-<a id="messaging-source-generator-diagnostics"></a>The build reports a mistake in a consumer class, or a request call that expects the wrong response type, as one of `HM001`–`HM015`. HM006 and HM014 are warnings; every other rule is an error. [Headless diagnostics](diagnostics.md#hm001) explains each one with the wrong code, the fix, and when suppressing it is fair. The module still holds every consumer no rule reports, or none for HM002, HM004, and HM009, so one broken consumer causes no second error where the host names `AppModule`.
+<a id="messaging-source-generator-diagnostics"></a>The build reports a mistake in a consumer class, or a request call that expects the wrong response type, as one of `HM001`–`HM015`. HM006 and HM014 are warnings; every other rule is an error. [Headless diagnostics](diagnostics.md#hm001) explains each one with the wrong code, the fix, and when suppressing it is fair. The module still holds every consumer no rule reports, or none for HM002, HM004, and HM009, so one broken consumer causes no second error where the host names the module.

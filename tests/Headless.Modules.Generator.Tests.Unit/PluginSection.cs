@@ -22,23 +22,27 @@ internal sealed class PluginSection(bool hasSource, params string[] usedBy) : Mo
         ];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
-        context
-            .RolesOf<Plugin>()
-            .Combine(context.AssemblyName)
-            .Select((source, _) => _Create(source.Right, source.Left));
+        context.RolesOf<Plugin>().Combine(context.Module).Select((source, _) => _Create(source.Right, source.Left));
 
-    private SectionOutput _Create(string assemblyName, EquatableArray<Plugin> plugins)
+    private SectionOutput _Create(ModuleTarget? module, EquatableArray<Plugin> plugins)
     {
         if (plugins.Count == 0)
         {
             return SectionOutput.Empty;
         }
 
-        var writer = ModuleSource.OpenSection(assemblyName, Name);
-        writer.CloseBracket().CloseBracket().CloseBracket();
+        string? source = null;
+
+        // The facts do not depend on the module, so that a test sees whether the generator keeps them without one.
+        if (module is not null && hasSource)
+        {
+            var writer = ModuleSource.OpenSection(module, Name);
+            writer.CloseBracket();
+            source = ModuleSource.CloseSection(writer, module);
+        }
 
         return new SectionOutput(
-            hasSource ? writer.ToString() : null,
+            source,
             plugins
                 .Select(plugin => new ModuleFact(
                     "plugin",

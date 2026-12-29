@@ -31,7 +31,7 @@ namespace Headless.Messaging.Testing;
 /// {
 ///     services.AddHeadlessMessaging(setup =>
 ///     {
-///         setup.AddModule&lt;AppModule&gt;();
+///         setup.AddModule&lt;OrdersModule&gt;();
 ///     });
 /// });
 ///

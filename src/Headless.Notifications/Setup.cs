@@ -93,7 +93,7 @@ public static class SetupNotifications
 
             // The sweep runs through Jobs under either delivery, so this records the jobs of the package's module. AddModule
             // would record everything else the module holds too, and a host that never chose that feature would not start.
-            services.ConfigureJobs(static jobs => jobs.AddModule<AppModule>());
+            services.ConfigureJobs(static jobs => jobs.AddModule<NotificationsModule>());
 
             setup.Deliveries[0](services);
 

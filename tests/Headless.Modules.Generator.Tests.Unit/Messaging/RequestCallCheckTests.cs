@@ -95,6 +95,39 @@ public sealed class RequestCallCheckTests : TestBase
         _HM014(driver).Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_warn_for_a_mismatched_referenced_responder_when_the_caller_declares_no_module()
+    {
+        // given: a thin caller project with no IModule declaration referencing a compiled responder assembly
+        var responders = _Reference(_Generate(_Responder), ReferenceForm.Assembly);
+        var source = _Usings + _Caller("Pricing.OtherQuote");
+
+        // when
+        var driver = GeneratorTestHelper.Run("ThinClient", source, [responders], out _, out _, declareModule: false);
+
+        // then
+        var diagnostic = _Single(driver);
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
+        diagnostic
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("'Pricing.OtherQuote' for 'Pricing.GetQuote'")
+            .And.Contain("with 'Pricing.Quote'");
+    }
+
+    [Fact]
+    public void should_not_warn_against_an_unregistered_local_responder_when_the_project_declares_no_module()
+    {
+        // given: no IModule in this project, so the local responder is not registered by any generated module
+        var source = _Usings + _Contracts + _Responder + _Caller("Pricing.OtherQuote");
+
+        // when
+        var driver = GeneratorTestHelper.Run("Moduleless", source, [], out _, out _, declareModule: false);
+
+        // then
+        _HM014(driver).Should().BeEmpty();
+    }
+
     public static MatrixTheoryData<ReferenceForm, bool, bool> ReferencedResponders { get; } =
         new(Enum.GetValues<ReferenceForm>(), [true, false], [true, false]);
 
@@ -162,7 +195,7 @@ public sealed class RequestCallCheckTests : TestBase
             }
             """;
         var basesReference = _Reference(
-            GeneratorTestHelper.CreateCompilation("Bases", [("Bases.cs", bases)]),
+            GeneratorTestHelper.CreateCompilation("Bases", [("Bases.cs", bases)], module: ""),
             ReferenceForm.Assembly
         );
         var responders = _Reference(_Generate(responder, basesReference), ReferenceForm.Assembly);

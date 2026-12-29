@@ -29,14 +29,14 @@ public sealed class JobsSetupCheckTests : TestBase
 
         if (moduleFirst)
         {
-            builder.Services.AddModule<GeneratedFixture.AppModule>();
+            builder.Services.AddModule<GeneratedFixture.DiscoveryModule>();
         }
 
         builder.Services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
 
         if (!moduleFirst)
         {
-            builder.Services.AddModule<GeneratedFixture.AppModule>();
+            builder.Services.AddModule<GeneratedFixture.DiscoveryModule>();
         }
 
         // when
@@ -60,8 +60,8 @@ public sealed class JobsSetupCheckTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        services.AddModule<GeneratedFixture.AppModule>();
-        services.AddModule<GeneratedFixture.AppModule>();
+        services.AddModule<GeneratedFixture.DiscoveryModule>();
+        services.AddModule<GeneratedFixture.DiscoveryModule>();
 
         // then
         services.Where(x => x.ServiceType == typeof(JobsModuleContribution)).Should().ContainSingle();
@@ -73,8 +73,8 @@ public sealed class JobsSetupCheckTests : TestBase
     {
         // given
         var builder = _WorkerBuilder();
-        builder.Services.AddModule<GeneratedFixture.AppModule>();
-        builder.Services.AddModule<MiddlewareFixture.AppModule>();
+        builder.Services.AddModule<GeneratedFixture.DiscoveryModule>();
+        builder.Services.AddModule<MiddlewareFixture.MiddlewareModule>();
         using var host = builder.Build();
 
         // when
@@ -86,8 +86,8 @@ public sealed class JobsSetupCheckTests : TestBase
             .Should()
             .ContainSingle("one missing call is one failure, however many modules need it")
             .Which.Should()
-            .Contain("Headless.Jobs.GeneratedDiscoveryFixture.AppModule")
-            .And.Contain("Headless.Jobs.DiscoveryFixture.AppModule")
+            .Contain("Headless.Jobs.GeneratedDiscoveryFixture.DiscoveryModule")
+            .And.Contain("Headless.Jobs.DiscoveryFixture.MiddlewareModule")
             .And.Contain("services.AddHeadlessJobs(...)");
     }
 
@@ -99,7 +99,7 @@ public sealed class JobsSetupCheckTests : TestBase
             new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
         );
         builder.WebHost.UseTestServer();
-        builder.Services.AddModule<GeneratedFixture.AppModule>();
+        builder.Services.AddModule<GeneratedFixture.DiscoveryModule>();
         await using var app = builder.Build();
 
         // when
@@ -116,7 +116,7 @@ public sealed class JobsSetupCheckTests : TestBase
     {
         // given
         var builder = _WorkerBuilder();
-        builder.Services.AddModule<GeneratedFixture.AppModule>();
+        builder.Services.AddModule<GeneratedFixture.DiscoveryModule>();
 
         // when
         var exitCode = await builder.Build().RunHeadlessAsync([command], AbortToken);

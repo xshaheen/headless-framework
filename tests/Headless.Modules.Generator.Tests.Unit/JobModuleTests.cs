@@ -64,13 +64,17 @@ public sealed class JobModuleTests : TestBase
     }
 
     [Fact]
-    public void should_emit_and_report_nothing_about_jobs_when_the_project_does_not_ask_for_a_module()
+    public void should_emit_and_report_nothing_about_jobs_when_the_project_declares_no_module()
     {
         // given a job that a rule reports
-        var compilation = _Compile("Shop.App", _Usings + "[Job(\"shop.nothing\")] public sealed class NotAJob;");
+        var compilation = _Compile(
+            "Shop.App",
+            _Usings + "[Job(\"shop.nothing\")] public sealed class NotAJob;",
+            module: ""
+        );
 
         // when
-        var driver = GeneratorTestHelper.Run(compilation, out _, property: "false");
+        var driver = GeneratorTestHelper.Run(compilation, out _);
 
         // then
         GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
@@ -158,10 +162,10 @@ public sealed class JobModuleTests : TestBase
     }
 
     [Theory]
-    [InlineData("true", Accessibility.Public)]
+    [InlineData("public", Accessibility.Public)]
     [InlineData("internal", Accessibility.Internal)]
     public void should_let_a_referencing_project_read_the_same_facts_from_either_module(
-        string property,
+        string modifier,
         Accessibility accessibility
     )
     {
@@ -170,7 +174,7 @@ public sealed class JobModuleTests : TestBase
             "Shop.Package",
             _Usings + _Cleanup.Replace("public sealed class", "internal sealed class", StringComparison.Ordinal),
             out _,
-            property
+            modifier
         );
         const string host =
             _Usings
@@ -210,19 +214,19 @@ public sealed class JobModuleTests : TestBase
     [Theory]
     // A public module takes the name from the host: in silence when the host imports only the package, and with an
     // ambiguity when it imports both.
-    [InlineData("true", "using Shop.Package;", "Shop.Package.AppModule", null)]
-    [InlineData("true", "using Shop.Package; using Shop.App;", null, "CS0104")]
+    [InlineData("public", "using Shop.Package;", "Shop.Package.AppModule", null)]
+    [InlineData("public", "using Shop.Package; using Shop.App;", null, "CS0104")]
     [InlineData("internal", "using Shop.Package;", null, "CS0122")]
     [InlineData("internal", "using Shop.Package; using Shop.App;", "Shop.App.AppModule", null)]
     public void should_never_bind_the_host_to_the_internal_module_of_a_package_it_imports(
-        string property,
+        string modifier,
         string imports,
         string? expectedModule,
         string? expectedError
     )
     {
         // given
-        var package = JobGeneratorTestHelper.EmitReference("Shop.Package", _Usings + _Cleanup, out _, property);
+        var package = JobGeneratorTestHelper.EmitReference("Shop.Package", _Usings + _Cleanup, out _, modifier);
         var source =
             imports
             + _Usings
@@ -259,8 +263,8 @@ public sealed class JobModuleTests : TestBase
         }
     }
 
-    private static CSharpCompilation _Compile(string assembly, string source) =>
-        JobGeneratorTestHelper.CreateCompilation(assembly, [("Jobs.cs", source)], []);
+    private static CSharpCompilation _Compile(string assembly, string source, string module = "public") =>
+        JobGeneratorTestHelper.CreateCompilation(assembly, [("Jobs.cs", source)], [], module);
 
     private static GeneratorDriver _Run(string assembly, string source, out Compilation output) =>
         GeneratorTestHelper.Run(_Compile(assembly, source), out output);

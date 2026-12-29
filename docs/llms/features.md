@@ -29,6 +29,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers MyFeatureDefinitionProvider
 builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());
 ```
@@ -425,6 +426,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 // Add the project's module, which registers its feature definitions
+// The project declares it once, in namespace MyApp: public sealed partial class AppModule : IModule;
 builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 
 // Register the management core + storage in one call

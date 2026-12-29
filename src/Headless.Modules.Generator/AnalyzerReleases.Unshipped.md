@@ -2,13 +2,13 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------
-HA001   | Headless.Modules.Generator | Error | A type of the project has the name of the generated module
 HA003   | Headless.Modules.Generator | Error | Two handlers for one request in one project
 HA004   | Headless.Modules.Generator | Error | Generic request handler, with nothing derived from it
 HA005   | Headless.Modules.Generator | Error | Request handler, its request, or its response is inaccessible to generated code
 HA006   | Headless.Modules.Generator | Error | Struct as a request or a request handler
-HA007   | Headless.Modules.Generator | Error | Unknown value of the property that turns the generated module on or off
 HA008   | Headless.Modules.Generator | Warning | Domain event handler left out of the module, because its constructor takes the handler it implements
+HA009   | Headless.Modules.Generator | Error | Declared module that the generator cannot complete
+HA010   | Headless.Modules.Generator | Error | Two declared modules in one project
 HA014   | Headless.Modules.Generator | Error | Generic domain event handler that is neither a base class nor a handler of every event
 HA015   | Headless.Modules.Generator | Error | Domain event handler or its event is inaccessible to generated code
 HA016   | Headless.Modules.Generator | Error | Struct as a domain event or a domain event handler

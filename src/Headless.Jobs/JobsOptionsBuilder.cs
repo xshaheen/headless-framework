@@ -12,7 +12,7 @@ namespace Headless.Jobs;
 /// <summary>
 /// Fluent builder for configuring the Jobs subsystem, returned by the operational-store registration
 /// extension (e.g., <c>UseEntityFramework</c>) and passed to optional add-ons such as <c>AddDashboard</c>.
-/// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>, not here.
+/// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.OrdersModule&gt;()</c>, not here.
 /// </summary>
 /// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
 /// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
@@ -30,7 +30,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     /// <summary>
     /// Adds one hand-written <see cref="IJobsModule"/>. A project with <c>[Job]</c> classes needs no call here: its
-    /// generated <c>AppModule</c> adds them. Adding a module more than once is harmless.
+    /// generated module adds them. Adding a module more than once is harmless.
     /// </summary>
     /// <remarks>
     /// Modules register into this host's catalog when its job registry is built, so a module can also arrive through

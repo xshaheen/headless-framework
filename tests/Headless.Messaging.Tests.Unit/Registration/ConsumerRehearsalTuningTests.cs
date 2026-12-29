@@ -106,7 +106,7 @@ public sealed class ConsumerRehearsalTuningTests : TestBase
         {
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
-            setup.AddModule<Fixture.AppModule>();
+            setup.AddModule<Fixture.FixtureModule>();
             configure?.Invoke(setup);
         });
 

@@ -21,14 +21,14 @@ internal sealed class ValidatorSection : ModuleSection
         context
             .RolesOf<Validator>()
             .Join(context.HandRegistrations)
-            .Join(context.AssemblyName)
+            .Join(context.Module)
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
     private static bool _IsRegistered(Validator validator, ILookup<string, HandRegistration> byHand) =>
         validator.Problem is null && !byHand[validator.ClassName].Any(hand => hand.Makes(Validator.Contract));
 
     private static SectionOutput _Create(
-        string assemblyName,
+        ModuleTarget? module,
         EquatableArray<Validator> all,
         EquatableArray<HandRegistration> handRegistrations
     )
@@ -67,7 +67,7 @@ internal sealed class ValidatorSection : ModuleSection
         }
 
         return new SectionOutput(
-            registered.Count + diagnostics.Count > 0 ? _Write(assemblyName, registered) : null,
+            registered.Count + diagnostics.Count > 0 && module is not null ? _Write(module, registered) : null,
             registered
                 .Select(validator => new ModuleFact(
                     _FactKind,
@@ -101,9 +101,9 @@ internal sealed class ValidatorSection : ModuleSection
     private static string _ShortNameOf(string typeName) =>
         typeName.IndexOf('<') < 0 ? typeName.Substring(typeName.LastIndexOf('.') + 1) : typeName;
 
-    private static string _Write(string assemblyName, List<Validator> validators)
+    private static string _Write(ModuleTarget module, List<Validator> validators)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name);
+        var writer = ModuleSource.OpenSection(module, _Name);
 
         foreach (var validator in validators)
         {
@@ -115,9 +115,7 @@ internal sealed class ValidatorSection : ModuleSection
         }
 
         writer.CloseBracket();
-        writer.CloseBracket();
-        writer.CloseBracket();
 
-        return writer.ToString();
+        return ModuleSource.CloseSection(writer, module);
     }
 }

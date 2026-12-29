@@ -25,7 +25,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         "src/Headless.Primitives.Generator.Abstractions/Headless.Primitives.Generator.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
 
-    // What every project gets, whether or not it asks for a module.
+    // What every project gets beside the module generator.
     private static readonly string[] _AnalyzerFileNames =
     [
         "Headless.Analyzers.dll",
@@ -222,14 +222,22 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     }
 
     [Theory]
-    [InlineData("", null)] // a consumer gets its module with no setup
-    [InlineData("<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>", null)] // named by its own project
-    [InlineData("<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>", "error CS0234")]
-    [InlineData("<GenerateHeadlessAppModule>private</GenerateHeadlessAppModule>", "error HA007")]
-    public async Task should_generate_the_module_of_a_consumer_as_its_project_asks(string properties, string? error)
+    [InlineData("public sealed partial class AppModule : IModule;", null)]
+    [InlineData("internal sealed partial class AppModule : IModule;", null)]
+    [InlineData(
+        "public sealed class AppModule : IModule { public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }",
+        null
+    )]
+    [InlineData("", "error CS0234")]
+    [InlineData("public sealed class AppModule : IModule;", "error HA009")]
+    [InlineData(
+        "public sealed partial class AppModule : IModule { public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }",
+        "error HA009"
+    )]
+    public async Task should_generate_the_module_that_a_consumer_declares(string declaration, string? error)
     {
         // given a project that adds its own module, beside stand-ins for the endpoint package and ASP.NET Core
-        const string source = """
+        var source = """
             using Headless.Hosting;
 
             public sealed class Orders : Headless.Api.IEndpointGroup
@@ -243,7 +251,12 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                     services.AddModule<Consumer.AppModule>();
             }
 
-            namespace Consumer { public sealed class Marker; }
+            namespace Consumer
+            {
+                public sealed class Marker;
+
+                DECLARATION
+            }
 
             namespace Microsoft.AspNetCore.Routing { public interface IEndpointRouteBuilder; }
 
@@ -262,7 +275,12 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 }
             }
             """;
-        var project = await feed.WriteProjectAsync("Consumer", ["Relay"], source, AbortToken, properties: properties);
+        var project = await feed.WriteProjectAsync(
+            "Consumer",
+            ["Relay"],
+            source.Replace("DECLARATION", declaration, StringComparison.Ordinal),
+            AbortToken
+        );
 
         // when
         var build = await RunDotNetAsync(["build", project, "-nologo"], AbortToken);
@@ -303,6 +321,11 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 public static void Registers<T>() where T : IJobsModule { }
 
                 public static void Prove() => Registers<Consumer.AppModule>();
+            }
+
+            namespace Consumer
+            {
+                public sealed partial class AppModule : IModule;
             }
             """;
         var project = await feed.WriteProjectAsync(
@@ -349,7 +372,8 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         var library = await feed.WriteProjectAsync(
             "Orders",
             ["Headless.Jobs.Abstractions"],
-            "namespace Orders;\n" + job.Replace("PROJECT", "orders", StringComparison.Ordinal),
+            "namespace Orders;\npublic sealed partial class AppModule : Headless.Hosting.IModule;\n"
+                + job.Replace("PROJECT", "orders", StringComparison.Ordinal),
             AbortToken
         );
         var host = await feed.WriteProjectAsync(
@@ -363,6 +387,11 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             services.AddModule<Consumer.AppModule>();
 
             {{job.Replace("PROJECT", "consumer", StringComparison.Ordinal)}}
+
+            namespace Consumer
+            {
+                public sealed partial class AppModule : IModule;
+            }
             """,
             AbortToken,
             $"""<ProjectReference Include="{library}" />""",
@@ -388,7 +417,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     [Theory]
     [InlineData(_EmailProject)]
     [InlineData("tests/Headless.Analyzers.Tests.Unit/Headless.Analyzers.Tests.Unit.csproj")]
-    public async Task should_give_a_project_of_this_repository_the_analyzer_once(string project)
+    public async Task should_give_a_project_of_this_repository_the_analyzers_and_the_generator_once(string project)
     {
         var analyzers = await _GetAnalyzersAsync(
             RepositoryFiles.FullPath(project),
@@ -397,7 +426,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             "-p:BuildProjectReferences=false"
         );
 
-        analyzers.Should().BeEquivalentTo(_AnalyzerFileNames);
+        analyzers.Should().BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
     }
 
     [Fact]
@@ -417,26 +446,6 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         result.ExitCode.Should().Be(0, result.Output.ToString());
         result.Output.ToString().Should().Contain("netstandard2.0").And.NotContain("net11.0");
-    }
-
-    [Theory]
-    [InlineData("true")]
-    [InlineData("internal")]
-    [InlineData("false")] // the build of a host reads what the project adds
-    [InlineData("private")] // the generator reports a value that means nothing
-    public async Task should_give_a_project_of_this_repository_the_generator_when_it_says_which_module_it_wants(
-        string property
-    )
-    {
-        var analyzers = await _GetAnalyzersAsync(
-            RepositoryFiles.FullPath(_EmailProject),
-            "_AddHeadlessAnalyzers",
-            AbortToken,
-            "-p:BuildProjectReferences=false",
-            $"-p:GenerateHeadlessAppModule={property}"
-        );
-
-        analyzers.Should().BeEquivalentTo([.. _AnalyzerFileNames, _GeneratorFileName]);
     }
 
     private static async Task<IReadOnlyList<string>> _GetAnalyzersAsync(

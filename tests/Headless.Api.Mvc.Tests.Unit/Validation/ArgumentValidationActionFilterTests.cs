@@ -136,7 +136,7 @@ public sealed class ArgumentValidationActionFilterTests : TestBase
         // then
         await send.Should()
             .ThrowExactlyAsync<InvalidOperationException>()
-            .WithMessage($"*'{typeof(RenameOrder)}'*AddModule<AppModule>()*");
+            .WithMessage($"*'{typeof(RenameOrder)}'*AddModule<TModule>()*");
     }
 
     [Fact]

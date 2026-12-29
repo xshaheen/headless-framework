@@ -3,7 +3,6 @@
     <Description>Stateful preview-then-confirm tabular import pipeline and multi-part blob export runtime for Headless: Blobs staging, fenced chunked resume via unit.Tabular, Jobs and Messaging outbox confirm adapters, expiry sweep, and lock-free inspection.</Description>
     <PackageTags>headless;tabular;imports;pipeline;blobs;jobs;outbox;unit-of-work;dotnet</PackageTags>
     <RootNamespace>Headless.Tabular</RootNamespace>
-    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory" />

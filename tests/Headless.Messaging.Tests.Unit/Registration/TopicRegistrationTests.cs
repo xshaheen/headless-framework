@@ -52,7 +52,7 @@ public sealed class TopicRegistrationTests : TestBase
             .Should()
             .StartWith(
                 "If a project already declares one, add that project's module, with "
-                    + $"services.AddModule<{typeof(Headless.Messaging.GeneratedModuleFixture.OrderPlaced).Assembly.GetName().Name}.AppModule>(). If none"
+                    + $"services.AddModule<{typeof(Headless.Messaging.GeneratedModuleFixture.OrderPlaced).Assembly.GetName().Name}.FixtureModule>(). If none"
             );
     }
 

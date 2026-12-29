@@ -3,7 +3,6 @@
     <Description>Messaging integration for Headless distributed locks: pushes lock-release wake-ups to every host over the bus.</Description>
     <PackageTags>headless;distributed-locks;messaging;dotnet</PackageTags>
     <RootNamespace>Headless.DistributedLocks</RootNamespace>
-    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.DistributedLocks.Messaging.Tests.Unit" />

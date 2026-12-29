@@ -219,7 +219,7 @@ internal static class WorkloadRun
             }
         });
 
-        builder.Services.AddModule<AppModule>();
+        builder.Services.AddModule<WorkloadModule>();
         builder.Services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -239,7 +239,7 @@ internal static class WorkloadRun
         });
         builder.Services.ConfigureMessaging(messaging => messaging.Message(OrderPlaced.Topic, MessageLanes.Queue));
 
-        builder.Services.AddModule<AppModule>();
+        builder.Services.AddModule<WorkloadModule>();
         builder.Services.AddHeadlessJobs(jobs =>
         {
             if (isPostgreSql)

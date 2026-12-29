@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
+| `HA003`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE008` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF025` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Primitives.Generator` | `Headless.Primitives.Generator`, `Headless.Primitives` |
@@ -20,7 +20,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX101` | `Headless.Resources.Generator` | `Headless.Mediator`, `Headless.Primitives`, `FluentValidation`, and the project's root namespace, where a catalog's classes are generated |
 
-The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file.
+The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file. A project has a [generated module](core.md#generated-module) only when it declares one. A snippet that shows no declaration assumes one; a snippet shows it where the code names the module.
 
 `Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. An error means the build refuses a declaration, or the code throws. A warning means the code compiles and is likely wrong. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3001.severity = error`. HA020 to HA023 are about compiled references and have no place in your source, so a section such as `[*.cs]` does not reach them: write their line in a [global analyzer config](https://learn.microsoft.com/dotnet/fundamentals/code-analysis/configuration-files#global-analyzerconfig), a `.globalconfig` file.
 
@@ -61,43 +61,6 @@ Of the 22, 3 are no longer possible, the build catches 3, 5 stop the start, 1 th
 | 21 | A missing setting makes a deployed host fall back to the in-memory cache, locks, and transport | Start, for the locks and the transport: a [development-only rule](utilities.md#development-only-rules) stops the host. Nothing for a cache alone, which is a normal choice for one process | Throw when the setting is missing. Never fall back. |
 | 22 | A blank broker address makes a deployed host fall back to in-memory messaging | Start, by the same rule | The same as in 21. |
 
-## HA001
-
-**Error.** The project already has a type named `AppModule` in the namespace of the [generated module](core.md#generated-module), which is the assembly name. The build writes no module, so nothing the project declares is registered. The rule is reported only when the project has a class the module would register.
-
-**Wrong**
-
-`Consumer` stands for the assembly name.
-
-```csharp
-namespace Consumer;
-
-public static class AppModule { }
-
-public sealed class OrderEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints) { }
-}
-```
-
-**Right**
-
-Rename the type.
-
-```csharp
-namespace Consumer;
-
-public static class ApplicationDefaults { }
-
-public sealed class OrderEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints) { }
-}
-```
-
-A project that needs no module keeps its type and sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`.
-
-**Suppress:** never. Nothing is registered.
 
 ## HA003
 
@@ -205,7 +168,7 @@ internal sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 }
 ```
 
-**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](mediator.md#register-handlers-without-a-module) sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](mediator.md#register-handlers-without-a-module) declares no `IModule` class instead.
 
 ## HA006
 
@@ -237,30 +200,6 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 
 **Suppress:** never. The handler is not registered.
 
-## HA007
-
-**Error.** The project sets the MSBuild property `GenerateHeadlessAppModule` to a value that means nothing. The property takes `true` (the default), `internal`, or `false`; [Generated module](core.md#generated-module) says what each one writes. The project still gets a `public` module, so this is the only error of the build.
-
-**Wrong**
-
-```xml
-<PropertyGroup>
-  <GenerateHeadlessAppModule>private</GenerateHeadlessAppModule>
-</PropertyGroup>
-```
-
-**Right**
-
-A library that other teams or applications install keeps its module to itself:
-
-```xml
-<PropertyGroup>
-  <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
-</PropertyGroup>
-```
-
-**Suppress:** never. The module is `public`, whatever the value was meant to say.
-
 ## HA008
 
 **Warning.** The constructor of a [domain event handler](core.md#dispatching-domain-events) takes the same `IDomainEventHandler<T>` that the class implements, as a decorator does, or a collection of them, as a composite does. The container cannot choose the handler it wraps, so the module leaves the class out, and it does not run for that event. A class that takes a handler of another event is registered and not reported.
@@ -285,7 +224,7 @@ public sealed class LoggedHandler(IDomainEventHandler<OrderPlaced> inner) : IDom
 
 **Right**
 
-A class that wraps no handler does not need the parameter: take it away, and the module registers the class. Register a decorator by hand, after the module, and suppress the warning on the class. `TryDecorateWith` of `Headless.Hosting` wraps every handler registered for exactly that event and replaces its registration, so no handler runs twice. `Consumer` stands for the assembly name.
+A class that wraps no handler does not need the parameter: take it away, and the module registers the class. Register a decorator by hand, after the module, and suppress the warning on the class. `TryDecorateWith` of `Headless.Hosting` wraps every handler registered for exactly that event and replaces its registration, so no handler runs twice.
 
 ```csharp
 using Headless.Hosting;
@@ -306,11 +245,13 @@ public sealed class LoggedHandler(IDomainEventHandler<OrderPlaced> inner) : IDom
         inner.HandleAsync(context, cancellationToken);
 }
 
+public sealed partial class OrdersModule : IModule;
+
 public static class SetupOrders
 {
     public static void AddOrders(IServiceCollection services)
     {
-        services.AddModule<Consumer.AppModule>();
+        services.AddModule<OrdersModule>();
         services.TryDecorateWith<IDomainEventHandler<OrderPlaced>>((inner, _) => new LoggedHandler(inner));
     }
 }
@@ -319,6 +260,54 @@ public static class SetupOrders
 `AddDomainEventHandler<OrderPlaced, LoggedHandler>()` is no way out. The class then depends on itself, and the first event throws the container's circular dependency error, which names `IDomainEventHandler<OrderPlaced>` and not the fix. When another handler of the event is registered after it, there is no error: the class wraps that handler, which then runs twice.
 
 **Suppress:** fair when the class is a decorator that you register by hand, as above.
+
+## HA009
+
+**Error.** The build cannot complete a class that implements `IModule`. A [generated module](core.md#generated-module) is a top-level, non-generic, non-abstract `partial` class, `public` or `internal`, with no `Register` method of its own. A non-partial type that already writes its own `Register` method is treated as a hand-written module and left alone. The message names the class and says what is wrong. The project has no module until it is corrected, so nothing it declares is registered.
+
+**Wrong**
+
+```csharp
+namespace Orders.Application;
+
+public sealed class OrdersModule : IModule;
+```
+
+**Right**
+
+```csharp
+namespace Orders.Application;
+
+public sealed partial class OrdersModule : IModule;
+```
+
+**Suppress:** never. Either fix the `partial` declaration for generation or remove `partial` and write `Register` by hand.
+
+## HA010
+
+**Error.** Two classes of one project implement `IModule`, and a project has one [generated module](core.md#generated-module). The build registers everything into the class whose full name sorts first, and nothing into the other one.
+
+**Wrong**
+
+```csharp
+namespace Orders.Application;
+
+public sealed partial class OrdersModule : IModule;
+
+public sealed partial class ReportingModule : IModule;
+```
+
+**Right**
+
+Keep one. A feature that needs a module of its own goes into a project of its own.
+
+```csharp
+namespace Orders.Application;
+
+public sealed partial class OrdersModule : IModule;
+```
+
+**Suppress:** never. Nothing is registered into the second class.
 
 ## HA014
 
@@ -394,7 +383,7 @@ internal sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
 }
 ```
 
-**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](core.md#registering-a-handler-by-hand) sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](core.md#registering-a-handler-by-hand) declares no `IModule` class instead.
 
 ## HA016
 
@@ -503,7 +492,7 @@ public static class OrderSetup
 }
 ```
 
-**Suppress:** fair when another validator or provider creates the class, such as a base set of rules that one validator includes, or when another project registers it. It is also fair in a test project whose tests create their own validators and providers. A test project that needs no module can turn it off with `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`.
+**Suppress:** fair when another validator or provider creates the class, such as a base set of rules that one validator includes, or when another project registers it. It is also fair in a test project whose tests create their own validators and providers. A test project that needs no module declares none.
 
 ## HA020
 
@@ -519,6 +508,8 @@ using Headless.Jobs;
 
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 [Job("shop.clean-up")]
 public sealed class CleanUpOrders : IJob
 {
@@ -532,6 +523,8 @@ using Headless.Jobs;
 
 namespace Billing.Application;
 
+public sealed partial class BillingModule : IModule;
+
 [Job("shop.clean-up")]
 public sealed class CleanUpInvoices : IJob
 {
@@ -543,8 +536,8 @@ public sealed class CleanUpInvoices : IJob
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
-builder.Services.AddModule<Billing.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
+builder.Services.AddModule<Billing.Application.BillingModule>();
 ```
 
 **Right**
@@ -559,6 +552,8 @@ using Headless.Jobs;
 
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 [Job("orders.clean-up")]
 public sealed class CleanUpOrders : IJob
 {
@@ -572,6 +567,8 @@ using Headless.Jobs;
 
 namespace Billing.Application;
 
+public sealed partial class BillingModule : IModule;
+
 [Job("billing.clean-up")]
 public sealed class CleanUpInvoices : IJob
 {
@@ -583,8 +580,8 @@ public sealed class CleanUpInvoices : IJob
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
-builder.Services.AddModule<Billing.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
+builder.Services.AddModule<Billing.Application.BillingModule>();
 ```
 
 **Suppress:** fair when the host adds one module or the other and never both, such as in the two branches of an `if`: the rule reads that a module is added and not under which condition. Exempt that one identity with the `HostCheckExemption` line in the message, not the rule. See [host checks](core.md#host-checks).
@@ -601,6 +598,8 @@ A module that holds only [permission, setting, or feature keys](core.md#keys-tha
 // Orders.Application/CancelOrder.cs
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
@@ -612,6 +611,8 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 ```csharp
 // Billing.Application/PayInvoice.cs
 namespace Billing.Application;
+
+public sealed partial class BillingModule : IModule;
 
 public sealed record PayInvoice(Guid Id) : IRequest;
 
@@ -625,7 +626,7 @@ public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 **Right**
@@ -638,6 +639,8 @@ The rule can be wrong where the host does not reference every project it runs, s
 // Orders.Application/CancelOrder.cs
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
@@ -649,6 +652,8 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 ```csharp
 // Billing.Application/PayInvoice.cs
 namespace Billing.Application;
+
+public sealed partial class BillingModule : IModule;
 
 public sealed record PayInvoice(Guid Id) : IRequest;
 
@@ -662,16 +667,16 @@ public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
-builder.Services.AddModule<Billing.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
+builder.Services.AddModule<Billing.Application.BillingModule>();
 ```
 
-An `internal` module can be added by its own project only. Call `services.AddModule<AppModule>()` in a setup method of that project, and call that method in the host.
+An `internal` module can be added by its own project only. Call `services.AddModule<BillingModule>()` in a setup method of that project, and call that method in the host.
 
 **Suppress:** fair when this host leaves the feature out on purpose, such as a worker that runs the jobs and maps no endpoints. Exempt that one module, so the next forgotten one is still reported:
 
 ```csharp
-[assembly: HostCheckExemption("HA021", typeof(Billing.Application.AppModule), "The billing host runs it.")]
+[assembly: HostCheckExemption("HA021", typeof(Billing.Application.BillingModule), "The billing host runs it.")]
 ```
 
 ## HA022
@@ -693,6 +698,8 @@ using Orders.Contracts;
 
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record ExpireOrder(Guid Id) : IRequest;
 
 public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
@@ -706,7 +713,7 @@ public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireO
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 **Right**
@@ -726,6 +733,8 @@ using Orders.Contracts;
 
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record ExpireOrder(Guid Id) : IRequest;
 
 public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
@@ -744,10 +753,10 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
-A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, or in a project that sets `GenerateHeadlessAppModule` to `false`. A registration of the interface alone, such as `AddScoped<IRequestHandler<CancelOrder>, CancelOrderHandler>()`, does not count, because the send throws without `AddRequestHandler<CancelOrder, CancelOrderHandler>()`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
+A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, or in a project that declares no module. A registration of the interface alone, such as `AddScoped<IRequestHandler<CancelOrder>, CancelOrderHandler>()`, does not count, because the send throws without `AddRequestHandler<CancelOrder, CancelOrderHandler>()`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
 
 The rule is silent about a request it cannot name, such as one that is sent as an `IRequest` parameter. It reads the request and not the response type, so a request with two response types counts as handled when one of them is.
 
@@ -780,6 +789,8 @@ The host adds the module, so there is nothing to exempt.
 // Orders.Application/CancelOrder.cs
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
@@ -790,11 +801,11 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 
 ```csharp
 // Shop.Api/Program.cs
-[assembly: HostCheckExemption("HA021", typeof(Orders.Application.AppModule), "The orders host runs it.")]
+[assembly: HostCheckExemption("HA021", typeof(Orders.Application.OrdersModule), "The orders host runs it.")]
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 **Right**
@@ -805,6 +816,8 @@ Delete the line, or correct its ID, name, or reason.
 // Orders.Application/CancelOrder.cs
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
@@ -817,7 +830,7 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 **Suppress:** never. Deleting the line changes nothing else.
@@ -929,6 +942,8 @@ public static class OrderTopics
 // Orders.Contracts/OrderPlaced.cs
 namespace Orders.Contracts;
 
+public sealed partial class ContractsModule : IModule;
+
 public sealed record OrderPlaced(Guid OrderId);
 
 public static class OrderTopics
@@ -942,6 +957,8 @@ public static class OrderTopics
 using Orders.Contracts;
 
 namespace Billing.Application;
+
+public sealed partial class BillingModule : IModule;
 
 public static class BillingTopics
 {
@@ -960,8 +977,8 @@ public sealed class OnOrderPlaced : IConsume<OrderPlaced>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Contracts.AppModule>();
-builder.Services.AddModule<Billing.Application.AppModule>();
+builder.Services.AddModule<Orders.Contracts.ContractsModule>();
+builder.Services.AddModule<Billing.Application.BillingModule>();
 ```
 
 **Right**
@@ -971,6 +988,8 @@ Keep the topic of the project that owns the message, and use that field everywhe
 ```csharp
 // Orders.Contracts/OrderPlaced.cs
 namespace Orders.Contracts;
+
+public sealed partial class ContractsModule : IModule;
 
 public sealed record OrderPlaced(Guid OrderId);
 
@@ -986,6 +1005,8 @@ using Orders.Contracts;
 
 namespace Billing.Application;
 
+public sealed partial class BillingModule : IModule;
+
 [BusConsumer("orders.on-placed")]
 public sealed class OnOrderPlaced : IConsume<OrderPlaced>
 {
@@ -998,8 +1019,8 @@ public sealed class OnOrderPlaced : IConsume<OrderPlaced>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Contracts.AppModule>();
-builder.Services.AddModule<Billing.Application.AppModule>();
+builder.Services.AddModule<Orders.Contracts.ContractsModule>();
+builder.Services.AddModule<Billing.Application.BillingModule>();
 ```
 
 Two topics of the same kind with the same name are one topic, so the rule does not report them.
@@ -1016,6 +1037,8 @@ Two topics of the same kind with the same name are one topic, so the rule does n
 // Orders.Application/OnOrderPlaced.cs
 namespace Orders.Application;
 
+public sealed partial class OrdersModule : IModule;
+
 public sealed record OrderPlaced(Guid OrderId);
 
 [BusConsumer("orders.on-placed")]
@@ -1030,7 +1053,7 @@ public sealed class OnOrderPlaced : IConsume<OrderPlaced>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 **Right**
@@ -1040,6 +1063,8 @@ Declare the topic in the project that owns the message type. The error prints th
 ```csharp
 // Orders.Application/OnOrderPlaced.cs
 namespace Orders.Application;
+
+public sealed partial class OrdersModule : IModule;
 
 public sealed record OrderPlaced(Guid OrderId);
 
@@ -1060,7 +1085,7 @@ public sealed class OnOrderPlaced : IConsume<OrderPlaced>
 // Shop.Api/Program.cs
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 When another service publishes the message and you share no project with it, declare the topic beside your consumer, with the publisher's name and kind.
@@ -1587,7 +1612,7 @@ public sealed class RebuildOrders : IJob
 
 ## HF014
 
-**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of neither this project nor any referenced project registers. Check the spelling, that the declaring project is this project or a referenced one, and that it does not set `GenerateHeadlessAppModule` to `false`.
+**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of neither this project nor any referenced project registers. Check the spelling, that the declaring project is this project or a referenced one, and that it declares a module.
 
 **Wrong**
 

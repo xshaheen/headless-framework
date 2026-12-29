@@ -10,7 +10,7 @@ packages: Checks, Domain
 ## Orientation
 
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
-- **Generated module.** The build writes one `AppModule` per project from the classes that declare its features, and `services.AddModule<AppModule>()` registers them all. See [Generated module](#generated-module).
+- **Generated module.** A project declares one `partial class OrdersModule : IModule;`, the build fills it from the classes that declare the project's features, and `services.AddModule<OrdersModule>()` registers them all. See [Generated module](#generated-module).
 - **Build rules.** `Headless.Checks` also carries the framework's own analyzers. A project that references any package that depends on it, directly or not, gets them with no setup. See [Build rules](#build-rules).
 - **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To handle one in process, implement `IDomainEventHandler<TPayload>`; the project's [generated module](#generated-module) registers the class and the `IDomainEventDispatcher` that runs it.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
@@ -19,13 +19,13 @@ packages: Checks, Domain
 ## Agent Rules
 
 - Declare each typed key and topic in a `static readonly` field with a constant name. The start checks a permission, setting, or feature key against its definitions only when a static field or property holds it, and the module registers a topic only when a `static readonly` field holds it. Nothing reports one made anywhere else. Call `FromRuntimeName` for a name that comes from data: `SignalTopic.FromRuntimeName<T>(name)` or `CommittedTopic.FromRuntimeName<T>(name)` for a topic. A `CacheEntry` or `LockKey` has no such call: give the part that varies as its key.
-- Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
+- Declare one module in each project that has framework roles, `public sealed partial class OrdersModule : IModule;`, and add it once, with `services.AddModule<Orders.OrdersModule>()`, instead of registering its classes by hand or scanning assemblies. Write no `Register` method in it: the build writes the body.
 - When the build says that `AppMap.txt` is not what a host declares, read the lines it lists. Run the command it names only if you meant each change. Never edit the file by hand. See [App map](#app-map).
 - When the build reports `HF3001`, handle the returned value: return the result, check the outcome, throw its error, or assign the returned query. Write `_ =` only where dropping the value is intentional, never to get past the warning.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
 - Treat an event payload as immutable after you raise it. The framework does not copy it.
-- Do not register a domain event handler with `AddScoped<IDomainEventHandler<TPayload>, THandler>()`. The project's `AppModule` registers it. A project without a module calls `AddDomainEventHandler<TPayload, THandler>()`.
+- Do not register a domain event handler with `AddScoped<IDomainEventHandler<TPayload>, THandler>()`. The project's module registers it. A project without a module calls `AddDomainEventHandler<TPayload, THandler>()`.
 - To dispatch a domain event yourself, capture it first: `dispatcher.DispatchAsync(EventContext.Capture(payload), ct)`. `IDomainEventDispatcher` has no synchronous `Publish` and no overload that takes a bare payload.
 - Inherit an audited base (`AuditedEntity`, `AuditedAggregateRoot`, `SoftDeletableEntity`, `SoftDeletableAggregateRoot`) instead of re-declaring the audit properties. When you implement the audit interfaces by hand, give each property a `private` setter on the entity class itself, or a `protected` setter on a base class you write: the save pipeline cannot see a `private` setter declared on a base class.
 - Soft delete is the only lifecycle state the framework audits and filters. Model other states, such as suspension or blocking, as your own properties and filter them with explicit query predicates.
@@ -100,7 +100,17 @@ Every `Argument` method captures the argument expression as `paramName` through 
 
 ### Generated module
 
-The build writes one class per project, `<AssemblyName>.AppModule`. It registers every class of that project that has one of these roles:
+A project gets a generated module by declaring it: one `partial` class that implements `IModule`, from the `Headless.Hosting` namespace. Its name and namespace are yours, and the build writes its body:
+
+```csharp
+using Headless.Hosting;
+
+namespace Orders.Application;
+
+public sealed partial class OrdersModule : IModule;
+```
+
+The module registers every class of that project that has one of these roles:
 
 | A class that implements | Guide |
 | --- | --- |
@@ -119,28 +129,22 @@ Add the module of each such project once, before the application is built:
 ```csharp
 using Headless.Hosting;
 
-builder.Services.AddModule<MyApp.AppModule>();
-builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<MyApp.AppModule>(); // the host's own module
+builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
 - **The call never changes.** The next build adds a new class to the module of its project. Nothing scans assemblies at startup.
-- **A project with no such class and no such key has no `AppModule`**, so naming it does not compile. Write the class or the key first.
+- **A project with no `IModule` class registers nothing**, however many role classes it has, and no rule about what a module registers runs in it. So declare the module when you create a feature project. The [host checks](#host-checks) still see what such a project adds, sends, and handles.
+- **A module with nothing to register is valid.** Adding it does nothing until the project gains a class with a role.
+- **A project declares at most one generated module**: a top-level, non-generic, non-abstract `partial` class, `public` or `internal`, with no `Register` method of its own. [HA009](diagnostics.md#ha009) reports a class that the build cannot complete, and [HA010](diagnostics.md#ha010) a second generated module. A non-`partial` type that writes its own `Register` method is left alone as a hand-written module.
 - **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
-- **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`. Write it in the call when several projects of an application have a module: after `using Orders.Application;`, a bare `AppModule` is the module of that project.
-- **`GenerateHeadlessAppModule`** in a project file says what the build writes:
-
-  | Value | Module |
-  | --- | --- |
-  | `true`, the default | `public`, so a host adds the module of another project. |
-  | `internal` | `internal`. Only the project itself can name it. |
-  | `false` | None, and no rule about what a module registers. The [host checks](#host-checks) still see what the project adds, sends, and handles. |
-
-- **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
+- **Accessibility says who can add it.** A host adds the `public` module of another project. Only the project itself can name an `internal` one.
+- **A library that other teams or applications install declares its module `internal`** and adds it in its own setup method, so an application composes it only through that method. The setup method calls `services.AddModule<SampleModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<SampleModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<SampleModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
 - The `ModuleManifest`, `ModuleFact`, `ModuleFacts`, and `ModuleFactPairs` attributes the build adds to the assembly are for build tools: the [host checks](#host-checks) and the [app map](#app-map). The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA019](diagnostics.md#ha019) names a validator or definition provider that the module cannot register. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
+A mistake here shows in the build: [HA019](diagnostics.md#ha019) names a validator or definition provider that the module cannot register. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
-**Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class or key.
+**Verify:** build the host. [HA021](diagnostics.md#ha021) names a referenced module that you have not added.
 
 ### Host checks
 
@@ -157,13 +161,13 @@ The build of the host reads what every referenced project declares, and warns ab
 | [HA035](diagnostics.md#ha035) | A consumer of a message that has no topic. |
 
 - **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. An application that calls `UseHeadless()` and adds no module gets HA021 alone, so the build reports a host that lost its only `AddModule` line. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a worker, a migration tool, or a console tool that adds no module and does not call `UseHeadless()`.
-- **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as a type argument of a wrapper of your own, such as `AddFeature<Orders.Application.AppModule>()`. So every module that a generic call names counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
+- **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as a type argument of a wrapper of your own when the module's name ends in `Module`, such as `AddFeature<Orders.Application.OrdersModule>()`. So every module that a generic call names counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
 - **To leave something out on purpose, exempt it by name, with the reason.** The message ends with the line to paste, in any file of the host. The rule stays on for everything else:
 
   ```csharp
   using Headless.Hosting;
 
-  [assembly: HostCheckExemption("HA021", typeof(Reports.AppModule), "The reports worker runs it.")]
+  [assembly: HostCheckExemption("HA021", typeof(Reports.ReportsModule), "The reports worker runs it.")]
   [assembly: HostCheckExemption("HA020", "orders.clean-up", "The host adds one of the two modules, by region.")]
   ```
 
@@ -187,8 +191,8 @@ Orders.Contracts
   committed topic "orders.placed": Orders.Contracts.OrderTopics.Placed for Orders.Contracts.OrderPlaced
 
 Shop.Api
-  adds module: Orders.Application.AppModule
-  adds module: Orders.Contracts.AppModule
+  adds module: Orders.Application.OrdersModule
+  adds module: Orders.Contracts.ContractsModule
 ```
 
 Create the file, and update it after a change you meant:
@@ -227,7 +231,7 @@ The module registers each validator and each definition provider of its project.
 - **To put a decorator around a validator**, remove what the module registered and add the decorator after it:
 
   ```csharp
-  builder.Services.AddModule<Orders.Application.AppModule>();
+  builder.Services.AddModule<Orders.Application.OrdersModule>();
   builder.Services.RemoveAll<IValidator<PlaceOrder>>();
   builder.Services.AddScoped<IValidator<PlaceOrder>>(provider =>
       new AuditedValidator<PlaceOrder>(provider.GetRequiredService<PlaceOrderValidator>()));
@@ -248,11 +252,11 @@ No definition provider defines a permission that the code declares:
 
 - **Define a key in every environment.** A definition behind a condition that is false is a missing one. To turn a permission off, define it with `isEnabled: false`. Give a setting or a feature a default value instead. A definition from a loop or from another project counts, because the start looks at the finished definitions.
 - **Only a family that the host sets up is checked.** A worker that never calls `AddHeadlessPermissions` starts with permission keys that nothing defines.
-- **Only keys of an added module are checked.** A project that holds only keys has a module too: add it. Nothing checks the keys of a project that sets `GenerateHeadlessAppModule` to `false`.
+- **Only keys of an added module are checked.** A project that holds only keys declares a module too: add it. Nothing checks the keys of a project that declares none.
 - **Give each application its own project of keys.** When two applications share one, each start asks for the keys of the other. Split the project by the application that defines the keys. An application that checks a key of another one needs its definition: store the definitions in the database. When neither fits, and the project holds only keys, leave its module out of the host with an [exemption](#host-checks). The start then checks none of its keys, not even the ones this host uses:
 
   ```csharp
-  [assembly: HostCheckExemption("HA021", typeof(Shop.Contracts.AppModule), "The billing host defines its keys.")]
+  [assembly: HostCheckExemption("HA021", typeof(Shop.Contracts.ContractsModule), "The billing host defines its keys.")]
   ```
 
 - **A name from `FromRuntimeName` is not checked.**
@@ -422,7 +426,7 @@ using Headless.Hosting;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddModule<Orders.AppModule>();
+builder.Services.AddModule<Orders.OrdersModule>();
 
 public sealed record OrderCreatedEvent(Guid OrderId);
 
@@ -465,7 +469,7 @@ public sealed class OrderNotifier(IDomainEventDispatcher dispatcher)
 - **Order.** Handlers run one at a time, in ascending `DomainEventHandlerOrder` (default `0`). Equal orders run in the order their projects' modules were added, and then by type name. A project without a module comes last. The order of registrations inside a project changes nothing.
 - **Once per event.** A class that the module or `AddDomainEventHandler` registered runs once for each event, however often it is registered. The last registration of it wins, so a test can add its own instance after the module, and two instances of the class count as one handler. The container still creates each registered handler. Any other class, such as a decorator or a mock, runs once for each of its registrations.
 - **Every event.** A class `EventLog<T> : IDomainEventHandler<T> where T : class` handles every domain event. Every saved entity that emits domain events then raises its lifecycle events, and every save that raises an event opens a transaction. A stricter constraint on `T` skips the events that do not satisfy it.
-- **Decorators.** The module leaves out a class whose constructor takes the `IDomainEventHandler<T>` that the class itself implements, or a collection of them, and the build warns with [HA008](diagnostics.md#ha008), which shows how to register it. The `DomainEventHandlerOrder` of the decorator then counts, not that of the handlers it wraps. A project whose only role is a decorator has no `AppModule`.
+- **Decorators.** The module leaves out a class whose constructor takes the `IDomainEventHandler<T>` that the class itself implements, or a collection of them, and the build warns with [HA008](diagnostics.md#ha008), which shows how to register it. The `DomainEventHandlerOrder` of the decorator then counts, not that of the handlers it wraps. The module of a project whose only role is a decorator registers nothing.
 - **Base classes.** Make a class that other handlers derive from `abstract`. A concrete one is a handler too, and it runs beside them.
 - **Lineage.** Each handler receives the same immutable `EventContext<TPayload>`. Events a handler raises take that event as their `CausationId` and keep its `CorrelationId` and `TenantId`.
 - **Exceptions.** A failing handler does not stop the others. After all handlers run, one failure is rethrown as the original exception, and two or more are thrown as one `AggregateException`.
@@ -474,7 +478,7 @@ public sealed class OrderNotifier(IDomainEventDispatcher dispatcher)
 
 #### Registering a handler by hand
 
-A project that sets `GenerateHeadlessAppModule` to `false`, and a test that needs a handler of its own, registers each one with one call. The module makes the same calls, and each of them also registers the dispatcher.
+A project that declares no module, and a test that needs a handler of its own, registers each one with one call. The module makes the same calls, and each of them also registers the dispatcher.
 
 ```csharp
 services.AddDomainEventHandler<OrderCreatedEvent, OrderCreatedHandler>();
@@ -487,7 +491,7 @@ To create a handler of a module yourself, register it with a factory that names 
 
 ```csharp
 services.AddScoped<IDomainEventHandler<OrderCreatedEvent>, WebhookHandler>(_ => new WebhookHandler(webhookUrl));
-services.AddModule<Orders.AppModule>();
+services.AddModule<Orders.OrdersModule>();
 ```
 
 `AddHeadlessDomainEventDispatcher()` registers the dispatcher alone, for a library that dispatches events and has no handler. `.AddDomainEvents()` calls it.
@@ -503,7 +507,7 @@ A mistake in a handler fails the build. [Headless diagnostics](diagnostics.md#ha
 
 A handler whose constructor takes the handler it implements, or a collection of them, reports the warning [HA008](diagnostics.md#ha008), because the module leaves it out.
 
-One source generator cannot see what another one writes. When a generator writes the event type itself, the build can fail with CS0246 in `AppModule.DomainEventHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
+One source generator cannot see what another one writes. When a generator writes the event type itself, the build can fail with CS0246 in `OrdersModule.DomainEventHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 
 ### Configuration
 

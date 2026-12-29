@@ -3,7 +3,6 @@
     <Description>Core services, options, and setup primitives for Headless settings packages.</Description>
     <PackageTags>headless;settings;dotnet</PackageTags>
     <RootNamespace>Headless.Settings</RootNamespace>
-    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Management.Benchmarks" />

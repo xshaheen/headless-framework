@@ -43,9 +43,10 @@ internal sealed class AppMapWorkspace : IDisposable
     /// <param name="name">The assembly name.</param>
     /// <param name="source">What it states.</param>
     /// <param name="checks">The package with the attributes, when it is another version.</param>
-    public AppMapWorkspace Library(string name, string source, string? checks = null)
+    /// <param name="references">Additional assemblies this library references.</param>
+    public AppMapWorkspace Library(string name, string source, string? checks = null, params string[] references)
     {
-        _references.Add(Compile(name, source, checks));
+        _references.Add(Compile(name, source, checks, references));
 
         return this;
     }
@@ -93,14 +94,18 @@ internal sealed class AppMapWorkspace : IDisposable
         return (exitCode, output.ToString());
     }
 
-    public string Compile(string name, string source, string? checks = null)
+    public string Compile(string name, string source, string? checks = null, params string[] references)
     {
         var path = Path.Combine(_folder, name + ".dll");
         var result = CSharpCompilation
             .Create(
                 name,
                 [CSharpSyntaxTree.ParseText(source), CSharpSyntaxTree.ParseText("global using Headless.Hosting;")],
-                [.. _Runtime, MetadataReference.CreateFromFile(checks ?? typeof(IModule).Assembly.Location)],
+                [
+                    .. _Runtime,
+                    MetadataReference.CreateFromFile(checks ?? typeof(IModule).Assembly.Location),
+                    .. references.Select(reference => MetadataReference.CreateFromFile(reference)),
+                ],
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
             )
             .Emit(path);

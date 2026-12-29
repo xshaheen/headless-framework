@@ -1,11 +1,10 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
     <IsPackable>false</IsPackable>
-    <!-- The generated module is named after the assembly: Shop.Orders.AppModule. The guide card shows this code, and an
-         application's own name keeps a reader from taking it for a package of the framework. -->
+    <!-- The guide card shows this code under this name, and an application's own name keeps a reader from taking it
+         for a package of the framework. -->
     <AssemblyName>Shop.Orders</AssemblyName>
     <RootNamespace>Shop.Orders</RootNamespace>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

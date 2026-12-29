@@ -12,13 +12,17 @@ namespace Headless.Modules.Generator.Host;
 /// <see langword="null"/>.
 /// </param>
 /// <param name="Member">The member of <paramref name="Subject"/> that holds the declaration, or <see langword="null"/>.</param>
+/// <param name="SubjectIsOwnAssembly">
+/// Whether <paramref name="Subject"/> is declared in the same assembly that stated this fact.
+/// </param>
 internal sealed record HostFact(
     string Kind,
     HostType Subject,
     string? Identity = null,
     HostType? Related = null,
     HostType? RelatedArgument = null,
-    string? Member = null
+    string? Member = null,
+    bool SubjectIsOwnAssembly = false
 )
 {
     /// <summary>A fact that the project that is being built states about itself.</summary>

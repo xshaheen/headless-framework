@@ -1,7 +1,7 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
-    <Description>Roslyn source generator that writes one AppModule per project from the classes that declare its features.</Description>
+    <Description>Roslyn source generator that completes the IModule class of a project from the classes that declare its features.</Description>
     <!-- Headless.Checks packs this assembly and hands it to every project that reaches it, so it is not a package of its own. -->
     <IsPackable>false</IsPackable>
     <GenerateSBOM>false</GenerateSBOM>

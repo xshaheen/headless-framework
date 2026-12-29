@@ -21,15 +21,11 @@ public sealed class AppModuleGeneratorTests : TestBase
 
     private const string _PluginInterface = "public interface IPlugin<T>;";
 
-    [Theory]
-    [InlineData("false")]
-    [InlineData("False")]
-    [InlineData("")]
-    [InlineData(null)]
-    public void should_emit_and_report_nothing_when_the_project_does_not_ask_for_a_module(string? property)
+    [Fact]
+    public void should_emit_and_report_nothing_when_the_project_declares_no_module()
     {
-        // given a mappable group, one that a rule reports, and a class with the module's name
-        var compilation = _Compile(
+        // given a mappable group, one that a rule reports, and a class that only has a module's name
+        var compilation = _CompileWithoutModule(
             "Orders.Api",
             _Group,
             "file sealed class Local : Headless.Api.IEndpointGroup { public static void Map(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints) { } }",
@@ -37,11 +33,12 @@ public sealed class AppModuleGeneratorTests : TestBase
         );
 
         // when
-        var driver = GeneratorTestHelper.Run(compilation, out _, property: property);
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
 
         // then
         GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
     }
 
     [Fact]
@@ -77,90 +74,182 @@ public sealed class AppModuleGeneratorTests : TestBase
         driver.GetRunResult().Results.Single().GeneratedSources.Select(source => source.SourceText.ToString());
 
     [Theory]
-    [InlineData("true", Accessibility.Public)]
+    [InlineData("public", Accessibility.Public)]
     [InlineData("internal", Accessibility.Internal)]
-    [InlineData(" Internal ", Accessibility.Internal)]
-    public void should_give_the_module_the_accessibility_the_project_asks_for(string property, Accessibility expected)
+    [InlineData("", Accessibility.Internal)]
+    public void should_complete_the_class_the_project_declares(string modifier, Accessibility expected)
     {
+        // given a module of the project's own name, outside the namespace of the assembly
+        var compilation = _CompileWithoutModule(
+            "Orders.Api",
+            _Group,
+            $"namespace Shop.Orders.Registration; {modifier} sealed partial class OrdersModule : Headless.Hosting.IModule;"
+        );
+
         // when
-        var driver = GeneratorTestHelper.Run(_Compile("Orders.Api", _Group), out var output, property: property);
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
 
         // then
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
-        output.GetTypeByMetadataName("Orders.Api.AppModule")!.DeclaredAccessibility.Should().Be(expected);
+        GeneratorTestHelper
+            .HintNames(driver)
+            .Should()
+            .BeEquivalentTo("OrdersModule.g.cs", "OrdersModule.Endpoints.g.cs", "OrdersModule.Facts.g.cs");
+        GeneratorTestHelper
+            .Source(driver, "OrdersModule.Facts.g.cs")
+            .Should()
+            .Contain("ModuleManifest(1, Module = typeof(global::Shop.Orders.Registration.OrdersModule))");
+        output
+            .GetTypeByMetadataName("Shop.Orders.Registration.OrdersModule")!
+            .DeclaredAccessibility.Should()
+            .Be(expected);
+        output.GetTypeByMetadataName("Orders.Api.AppModule").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("public sealed partial class OrdersModule : Headless.Hosting.IModule;")]
+    // An interface of the project that extends the contract declares a module too.
+    [InlineData(
+        "public interface IShopModule : Headless.Hosting.IModule; public partial class OrdersModule : IShopModule;"
+    )]
+    // The parts of one class are one module.
+    [InlineData(
+        "public partial class OrdersModule : Headless.Hosting.IModule; public partial class OrdersModule : Headless.Hosting.IModule;"
+    )]
+    public void should_complete_a_module_in_the_global_namespace(string declaration)
+    {
+        var driver = GeneratorTestHelper.Run(_CompileWithoutModule("Orders.Api", _Group, declaration), out var output);
+
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper
+            .HintNames(driver)
+            .Should()
+            .BeEquivalentTo("OrdersModule.g.cs", "OrdersModule.Endpoints.g.cs", "OrdersModule.Facts.g.cs");
+        GeneratorTestHelper.Source(driver, "OrdersModule.g.cs").Should().NotContain("namespace");
     }
 
     [Fact]
-    public void should_report_a_property_value_that_means_nothing_and_still_emit_the_module()
+    public void should_complete_a_module_that_has_nothing_to_register_yet()
     {
-        // given a host that names the module, so a missing one would be a second error
-        var compilation = _Compile(
-            "Orders.Api",
-            _Group,
-            "public static class Host { public static object Module => typeof(Orders.Api.AppModule); }"
-        );
+        var driver = GeneratorTestHelper.Run(_Compile("Orders.Api", "public sealed class Order;"), out var output);
+
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.g.cs");
+        GeneratorTestHelper.Source(driver, "AppModule.g.cs").Should().NotContain("Register(services)");
+    }
+
+    [Theory]
+    [InlineData("public sealed class Broken : Headless.Hosting.IModule;", "it is not partial")]
+    [InlineData("public abstract partial class Broken : Headless.Hosting.IModule;", "it is abstract")]
+    [InlineData("public static partial class Broken : Headless.Hosting.IModule;", "it is static")]
+    [InlineData("public sealed partial class Broken<T> : Headless.Hosting.IModule;", "it is generic")]
+    [InlineData("file sealed partial class Broken : Headless.Hosting.IModule;", "it is file-local")]
+    [InlineData(
+        "public static class Outer { public sealed partial class Broken : Headless.Hosting.IModule; }",
+        "it is nested in another type"
+    )]
+    [InlineData(
+        "public static class Outer { private sealed partial class Broken : Headless.Hosting.IModule; }",
+        "it is nested in another type"
+    )]
+    [InlineData("public partial record Broken : Headless.Hosting.IModule;", "it is a record, not a class")]
+    [InlineData("public partial struct Broken : Headless.Hosting.IModule;", "it is not a class")]
+    [InlineData(
+        "public sealed partial class Broken : Headless.Hosting.IModule { static void Headless.Hosting.IModule.Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }",
+        "it declares a 'Register' method of its own"
+    )]
+    [InlineData(
+        "public sealed partial class Broken : Headless.Hosting.IModule { public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }",
+        "it declares a 'Register' method of its own"
+    )]
+    public void should_report_a_module_it_cannot_complete_and_register_nothing(string declaration, string reason)
+    {
+        // given
+        var compilation = _CompileWithoutModule("Orders.Api", _Group, declaration);
 
         // when
-        var driver = GeneratorTestHelper.Run(compilation, out var output, property: "private");
+        var driver = GeneratorTestHelper.Run(compilation, out _);
 
         // then
         var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
-        diagnostic.Id.Should().Be("HA007");
+        diagnostic.Id.Should().Be("HA009");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
-        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'private'").And.Contain("internal");
-        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty("HA007 must be the only error");
-        output.GetTypeByMetadataName("Orders.Api.AppModule")!.DeclaredAccessibility.Should().Be(Accessibility.Public);
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("Broken").And.Contain(reason);
+        diagnostic.Location.SourceTree!.FilePath.Should().Be("1.cs");
+        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
     }
 
-    [Fact]
-    public void should_report_a_property_value_that_means_nothing_in_a_project_that_declares_nothing()
+    [Theory]
+    [InlineData(
+        "public sealed class ManualModule : Headless.Hosting.IModule { static void Headless.Hosting.IModule.Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }"
+    )]
+    [InlineData(
+        "public sealed class ManualModule : Headless.Hosting.IModule { public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } }"
+    )]
+    [InlineData(
+        "public static class Outer { private sealed class FakeModule : Headless.Hosting.IModule { static void Headless.Hosting.IModule.Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } } }"
+    )]
+    public void should_ignore_a_hand_written_non_partial_module(string declaration)
     {
-        var driver = GeneratorTestHelper.Run(
-            _Compile("Orders.Api", "public sealed class Order;"),
-            out _,
-            property: "yes"
-        );
+        var driver = GeneratorTestHelper.Run(_CompileWithoutModule("Orders.Api", _Group, declaration), out var output);
 
-        driver.GetRunResult().Diagnostics.Should().ContainSingle().Which.Id.Should().Be("HA007");
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
         GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
     }
 
     [Fact]
-    public void should_report_a_type_that_has_the_name_of_the_module_and_emit_nothing()
+    public void should_generate_a_partial_module_alongside_a_hand_written_non_partial_module()
     {
-        var compilation = _Compile(
-            "Orders.class",
+        var compilation = _CompileWithoutModule(
+            "Orders.Api",
             _Group,
-            "namespace Orders.@class { public sealed class AppModule; }"
+            "namespace Shop; public sealed partial class OrdersModule : Headless.Hosting.IModule;",
+            "namespace Shop; public static class Tests { private sealed class FakeModule : Headless.Hosting.IModule { static void Headless.Hosting.IModule.Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { } } }"
         );
 
         var driver = GeneratorTestHelper.Run(compilation, out var output);
 
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper
+            .HintNames(driver)
+            .Should()
+            .BeEquivalentTo("OrdersModule.g.cs", "OrdersModule.Endpoints.g.cs", "OrdersModule.Facts.g.cs");
+    }
+
+    [Fact]
+    public void should_register_into_the_first_of_two_modules_and_report_the_second()
+    {
+        // given two modules, declared in the order their names do not sort in
+        var compilation = _CompileWithoutModule(
+            "Orders.Api",
+            _Group,
+            "namespace Shop; public sealed partial class SecondModule : Headless.Hosting.IModule;",
+            "namespace Shop; public sealed partial class FirstModule : Headless.Hosting.IModule;"
+        );
+
+        // when
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
+
+        // then
         var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
-        diagnostic.Id.Should().Be("HA001");
+        diagnostic.Id.Should().Be("HA010");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()
-            .Contain("'Orders.@class.AppModule'")
-            .And.Contain("GenerateHeadlessAppModule");
+            .Contain("Shop.SecondModule")
+            .And.Contain("Shop.FirstModule");
         diagnostic.Location.SourceTree!.FilePath.Should().Be("1.cs");
-        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
-        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty("HA001 must be the only error");
-    }
-
-    [Theory]
-    // With no role class there is no module to clash with.
-    [InlineData("Orders.Api", "namespace Orders.Api { public sealed class AppModule; }")]
-    // A type of that name elsewhere is another type.
-    [InlineData("Orders.Api", "namespace Orders { public sealed class AppModule; }", _Group)]
-    public void should_accept_a_type_named_like_the_module_that_does_not_clash(string assembly, params string[] sources)
-    {
-        var driver = GeneratorTestHelper.Run(_Compile(assembly, sources), out var output);
-
-        driver.GetRunResult().Diagnostics.Should().BeEmpty();
-        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty("HA010 must be the only error");
+        GeneratorTestHelper
+            .HintNames(driver)
+            .Should()
+            .BeEquivalentTo("FirstModule.g.cs", "FirstModule.Endpoints.g.cs", "FirstModule.Facts.g.cs");
     }
 
     [Fact]
@@ -215,7 +304,7 @@ public sealed class AppModuleGeneratorTests : TestBase
     }
 
     [Fact]
-    public void should_state_facts_without_a_module_when_no_section_registers_anything()
+    public void should_state_facts_that_name_no_module_when_no_section_registers_anything()
     {
         // given a section that finds something to state and nothing to register
         var compilation = _Compile("Shop.App", _Plugin, $"namespace Shop {{ {_PluginInterface} }}");
@@ -229,39 +318,8 @@ public sealed class AppModuleGeneratorTests : TestBase
 
         // then
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
+        GeneratorTestHelper.HintNames(driver).Should().BeEquivalentTo("AppModule.g.cs", "AppModule.Facts.g.cs");
         GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs").Should().Contain("ModuleManifest(1)]");
-    }
-
-    [Theory]
-    [InlineData("true")]
-    [InlineData("internal")]
-    [InlineData("private", "HA007")] // a wrong value means a public module, so the facts are the same
-    public void should_state_facts_beside_a_type_named_like_the_module_when_no_section_registers_anything(
-        string property,
-        params string[] expected
-    )
-    {
-        // given
-        var compilation = _Compile(
-            "Shop.App",
-            _Plugin,
-            $"namespace Shop {{ {_PluginInterface} }}",
-            "namespace Shop.App { public sealed class AppModule; }"
-        );
-
-        // when
-        var driver = GeneratorTestHelper.Run(
-            compilation,
-            out var output,
-            new AppModuleGenerator([new PluginSection(hasSource: false)]),
-            property
-        );
-
-        // then
-        driver.GetRunResult().Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal(expected);
-        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
-        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
     }
 
     [Theory]
@@ -305,6 +363,13 @@ public sealed class AppModuleGeneratorTests : TestBase
         GeneratorTestHelper.CreateCompilation(
             assembly,
             [.. sources.Select((source, index) => ($"{index}.cs", source))]
+        );
+
+    private static CSharpCompilation _CompileWithoutModule(string assembly, params string[] sources) =>
+        GeneratorTestHelper.CreateCompilation(
+            assembly,
+            [.. sources.Select((source, index) => ($"{index}.cs", source))],
+            module: ""
         );
 
     private static GeneratorDriver _RunWithPlugins(CSharpCompilation compilation, out Compilation output) =>

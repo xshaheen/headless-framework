@@ -78,7 +78,7 @@ public sealed class GeneratedJobInvocationTests : TestBase
         services.AddLogging();
         services.AddSingleton<GeneratedFixture.DiscoveryProbe>();
         // The module brings the schedule middleware that the job names, so nothing here registers it.
-        services.AddModule<GeneratedFixture.AppModule>();
+        services.AddModule<GeneratedFixture.DiscoveryModule>();
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         return services.BuildServiceProvider();
     }

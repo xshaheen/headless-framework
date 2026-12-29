@@ -69,11 +69,11 @@ internal static class ProjectUseScan
         type.Parent is TypeArgumentListSyntax { Parent: GenericNameSyntax method } arguments
         && (
             (method.Identifier.ValueText is "AddModule" && arguments.Arguments.Count == 1)
-            // A wrapper of the application, such as AddFeature<Reports.AppModule>().
+            // A wrapper of the application, such as AddFeature<Reports.ReportsModule>().
             || (_IsModuleName(type) && _IsMethod(method))
         );
 
-    // ILogger<Reports.AppModule> and Cache<Reports.AppModule>.Clear() name a type. A method is called or handed over.
+    // ILogger<Reports.ReportsModule> and Cache<Reports.ReportsModule>.Clear() name a type. A method is called or handed over.
     private static bool _IsMethod(GenericNameSyntax name)
     {
         ExpressionSyntax expression = name.Parent switch
@@ -86,8 +86,9 @@ internal static class ProjectUseScan
         return expression.Parent is InvocationExpressionSyntax or ArgumentSyntax;
     }
 
+    // Only a filter before binding: a wrapper's type argument counts by this name, and AddModule<T>() takes any name.
     private static bool _IsModuleName(TypeSyntax type) =>
-        string.Equals(SyntaxNames.LastPartOf(type), ModuleSource.ClassName, StringComparison.Ordinal);
+        SyntaxNames.LastPartOf(type)?.EndsWith("Module", StringComparison.Ordinal) is true;
 
     // MapPostRequest<TRequest, TResponse> and its siblings, such as MapPutRequestFromParameters, send what the route
     // receives. A method of the application with such a name counts only when it takes a request too.
@@ -244,60 +245,12 @@ internal static class ProjectUseScan
         && !UnresolvedDependency.HasErrorType(type)
         && HostType.UnreachablePartOf(type, compilation) is null;
 
-    private static ProjectUse? _ParseModule(SemanticModel model, TypeSyntax syntax)
-    {
-        var type = SyntaxNames.Bind(model, syntax);
-
-        if (type is null or IErrorTypeSymbol)
-        {
-            // The name behind an alias is the one of the error, so using Own = Orders.AppModule counts too.
-            return _IsModuleName(syntax) || type?.Name is ModuleSource.ClassName
-                ? new ProjectUse(HostFactKinds.ModuleAdded, TypeName: null, IsOwnModule: true)
-                : null;
-        }
-
-        if (
-            !type.AllInterfaces.Any(_IsModuleContract)
-            || _Use(HostFactKinds.ModuleAdded, type, model.Compilation) is not { } use
-        )
-        {
-            return null;
-        }
-
-        return use with
-        {
-            IsOwnModule =
-                syntax is IdentifierNameSyntax { Identifier.ValueText: ModuleSource.ClassName }
-                && _IsHiddenByOwnModule(type, model, syntax.SpanStart),
-        };
-    }
+    private static ProjectUse? _ParseModule(SemanticModel model, TypeSyntax syntax) =>
+        SyntaxNames.Bind(model, syntax) is { } type && type.AllInterfaces.Any(_IsModuleContract)
+            ? _Use(HostFactKinds.ModuleAdded, type, model.Compilation)
+            : null;
 
     private static bool _IsModuleContract(INamedTypeSymbol type) =>
         type is { Name: "IModule", ContainingType: null }
         && string.Equals(type.ContainingNamespace.ToDisplayString(), "Headless.Hosting", StringComparison.Ordinal);
-
-    // A name binds to the innermost namespace that holds it. In the namespace of the project's own module, or in one
-    // inside it, that is the own module, unless the found one is in a namespace between the two.
-    private static bool _IsHiddenByOwnModule(ITypeSymbol found, SemanticModel model, int position)
-    {
-        var own = NamespaceName.From(model.Compilation.AssemblyName ?? "");
-        var isInsideOwn = false;
-        var enclosing = model.GetEnclosingSymbol(position);
-
-        for (
-            var scope = enclosing as INamespaceSymbol ?? enclosing?.ContainingNamespace;
-            scope is { IsGlobalNamespace: false };
-            scope = scope.ContainingNamespace
-        )
-        {
-            if (SymbolEqualityComparer.Default.Equals(scope, found.ContainingNamespace) && !isInsideOwn)
-            {
-                return false;
-            }
-
-            isInsideOwn |= string.Equals(scope.ToDisplayString(), own, StringComparison.Ordinal);
-        }
-
-        return isInsideOwn;
-    }
 }

@@ -260,10 +260,12 @@ public sealed class GeneratedSourceCompilationTests : TestBase
                 public static void Configure(IServiceCollection services) => services.AddModule<global::Billing.Module.AppModule>();
             }
             """;
-        var compilation = GeneratorCompilation.Create(
-            "Billing.Module",
-            [("Billing.cs", source)],
-            GeneratorTestHelper.ContractsOnlyReferences()
+        var compilation = Tests.GeneratorTestHelper.DeclareModule(
+            GeneratorCompilation.Create(
+                "Billing.Module",
+                [("Billing.cs", source)],
+                GeneratorTestHelper.ContractsOnlyReferences()
+            )
         );
 
         // when

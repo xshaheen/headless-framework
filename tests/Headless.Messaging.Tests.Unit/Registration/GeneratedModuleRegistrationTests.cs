@@ -9,7 +9,7 @@ using Fixture = Headless.Messaging.GeneratedModuleFixture;
 namespace Tests.Registration;
 
 /// <summary>
-/// Drives consumers compiled by the real source generator: a module adds the generated <c>AppModule</c>, its
+/// Drives consumers compiled by the real source generator: a module adds the generated module, its
 /// consumers register with the identity, lane, and data their attributes declare, and a delivery runs the generated
 /// dispatcher through the consume pipeline, which builds the consumer from the delivery's scope.
 /// </summary>
@@ -20,7 +20,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
 
         // when
@@ -33,7 +33,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         projection.Lane.Should().Be(MessageLane.Bus);
         projection.ConsumerIdentity.Should().Be(Fixture.InvoiceProjection.Identity);
         projection.EveryInstance.Should().BeTrue();
-        projection.DeclaringModule.Should().Be(typeof(Fixture.AppModule).FullName);
+        projection.DeclaringModule.Should().Be(typeof(Fixture.FixtureModule).FullName);
 
         var issue = consumers.Single(x => x.ConsumerType == typeof(Fixture.IssueInvoice));
         issue.MessageType.Should().Be<Fixture.IssueInvoiceCommand>();
@@ -65,10 +65,10 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         // given
         using var provider = _BuildProvider(services =>
         {
-            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.AppModule>());
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>());
+            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.FixtureModule>());
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>());
             services.ConfigureMessaging(messaging =>
-                messaging.AddModule<Fixture.AppModule>().AddModule<Fixture.AppModule>()
+                messaging.AddModule<Fixture.FixtureModule>().AddModule<Fixture.FixtureModule>()
             );
         });
 
@@ -106,7 +106,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given: the host declares no contract, and this project never states a name
         using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
 
         // when
@@ -134,7 +134,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
             services.ConfigureMessaging(messaging =>
             {
                 messaging.Message(Fixture.FixtureTopics.InvoiceIssued, MessageLanes.Bus, "2");
-                messaging.AddModule<Fixture.AppModule>();
+                messaging.AddModule<Fixture.FixtureModule>();
             });
             services.AddHeadlessMessaging(_ => { });
         });
@@ -152,7 +152,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.InvoiceProjection.Identity);
 
@@ -173,7 +173,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.IssueInvoice.Identity);
 
@@ -194,7 +194,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.FixtureModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.OrderProjection.Identity);
         var batch = new ConsumeBatchContext<Fixture.OrderPlaced>

@@ -3,7 +3,6 @@
     <RootNamespace>Headless.Mediator.Benchmarks</RootNamespace>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
-    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />

@@ -86,7 +86,7 @@ public sealed class ConsumerRegistryEffectiveSettingsTests : TestBase
         {
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
-            setup.AddModule<Fixture.AppModule>();
+            setup.AddModule<Fixture.FixtureModule>();
             configure?.Invoke(setup);
         });
 

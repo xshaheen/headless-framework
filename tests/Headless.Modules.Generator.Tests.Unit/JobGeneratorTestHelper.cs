@@ -53,15 +53,14 @@ internal static class JobGeneratorTestHelper
     public static GeneratorDriver Run(
         CSharpCompilation compilation,
         out Compilation outputCompilation,
-        out ImmutableArray<Diagnostic> compilationDiagnostics,
-        string property = "true"
+        out ImmutableArray<Diagnostic> compilationDiagnostics
     )
     {
         var driver = CSharpGeneratorDriver
             .Create(
                 [new AppModuleGenerator().AsSourceGenerator()],
                 parseOptions: GeneratorCompilation.ParseOptions,
-                optionsProvider: GeneratorTestHelper.Options(property)
+                optionsProvider: GeneratorTestHelper.Options()
             )
             .RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out var generatorDiagnostics);
         compilationDiagnostics = outputCompilation.GetDiagnostics().AddRange(generatorDiagnostics);
@@ -74,14 +73,13 @@ internal static class JobGeneratorTestHelper
         string assemblyName,
         string source,
         out ImmutableArray<Diagnostic> compilationDiagnostics,
-        string property = "true"
+        string module = "public"
     )
     {
         Run(
-            CreateCompilation(assemblyName, [($"{assemblyName}.cs", source)], []),
+            CreateCompilation(assemblyName, [($"{assemblyName}.cs", source)], [], module),
             out var outputCompilation,
-            out compilationDiagnostics,
-            property
+            out compilationDiagnostics
         );
 
         using var stream = new MemoryStream();
@@ -97,8 +95,13 @@ internal static class JobGeneratorTestHelper
     public static CSharpCompilation CreateCompilation(
         string assemblyName,
         IReadOnlyCollection<(string Path, string Source)> sources,
-        IReadOnlyCollection<MetadataReference> additionalReferences
-    ) => GeneratorCompilation.Create(assemblyName, sources, [.. _Contracts.Value, .. additionalReferences]);
+        IReadOnlyCollection<MetadataReference> additionalReferences,
+        string module = "public"
+    ) =>
+        GeneratorTestHelper.DeclareModule(
+            GeneratorCompilation.Create(assemblyName, sources, [.. _Contracts.Value, .. additionalReferences]),
+            module
+        );
 
     /// <summary>The jobs part of the module, or an empty string when the project has none.</summary>
     public static string JobsSource(GeneratorDriver driver) => _Source(driver, JobsHintName);

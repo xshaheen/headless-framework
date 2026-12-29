@@ -19,21 +19,13 @@
     >
       <Output TaskParameter="TargetOutputs" ItemName="Analyzer" />
     </MSBuild>
-    <!--
-      A consumer gets a generated AppModule unless its project turns it off. Here a project turns it on, so the packages
-      and test projects that declare no module do not run the generator. Any value reaches the generator, as it does in a
-      consumer: false still states what the project adds, sends, and handles, and one that means nothing is reported.
-    -->
-    <ItemGroup Condition="'$(GenerateHeadlessAppModule)' == ''">
-      <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', 'Headless.Modules.Generator'))" />
-    </ItemGroup>
   </Target>
   <ItemGroup>
-    <CompilerVisibleProperty Include="GenerateHeadlessAppModule;IsTestProject;IsTestingPlatformApplication" />
+    <CompilerVisibleProperty Include="IsTestProject;IsTestingPlatformApplication" />
   </ItemGroup>
   <!--
     A consumer gets these targets with the package. Here the tool comes from its project, which Headless.Checks builds.
-    Only a project that runs the module generator states facts, and an update must not run the tool while it is built.
+    No project under src/ is a host, and an update must not run the tool in the build of what the tool needs.
   -->
   <PropertyGroup>
     <HeadlessAppMapDependsOn>_FindHeadlessAppMapTool</HeadlessAppMapDependsOn>
@@ -49,6 +41,6 @@
   </Target>
   <Import
     Project="src\Headless.Checks\buildTransitive\Headless.AppMap.targets"
-    Condition="'$(GenerateHeadlessAppModule)' != ''"
+    Condition="!$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src'))"
   />
 </Project>

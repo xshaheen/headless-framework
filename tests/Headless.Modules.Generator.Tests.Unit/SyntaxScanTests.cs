@@ -17,7 +17,8 @@ public sealed class SyntaxScanTests : TestBase
         // given one scan for every class, one for the classes named B, and one for enums
         var compilation = GeneratorTestHelper.CreateCompilation(
             "Shop",
-            [("Shop.cs", "public class A; public class B; public enum C;")]
+            [("Shop.cs", "public class A; public class B; public enum C;")],
+            module: ""
         );
 
         // when

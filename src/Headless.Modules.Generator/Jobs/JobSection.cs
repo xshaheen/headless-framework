@@ -81,7 +81,13 @@ internal sealed class JobSection : ModuleSection
         var registration = generation
             .Select(static (result, _) => result.Model)
             .WithTrackingName(TrackingNames.RegistrationModel)
-            .Select(static (model, _) => model is null ? null : JobsSourceEmitter.Emit(model))
+            .Join(context.Module)
+            .Select(
+                static (source, _) =>
+                    source.Left is { } model && source.Right is { } module
+                        ? JobsSourceEmitter.Emit(module, model)
+                        : null
+            )
             .WithTrackingName(TrackingNames.RegistrationSource);
 
         return registration
