@@ -92,6 +92,35 @@ public sealed class NatsConsumerClientTests : TestBase
         client.BrokerAddress.Endpoint.Should().Be("nats://app-host:4222");
     }
 
+    [Theory]
+    [InlineData(null, 1_000)] // NATS.Net's own default, five seconds
+    [InlineData(10_000, 1_000)]
+    [InlineData(1_000, 1_000)]
+    [InlineData(250, 250)]
+    [InlineData(-1, 1_000)] // Timeout.InfiniteTimeSpan, which compares below any positive cap
+    public async Task should_cap_the_drain_ping_timeout_of_the_consumer_connection(int? configuredMs, int expectedMs)
+    {
+        // given
+        var options = _Options(o =>
+            o.ConfigureConnection = opts =>
+                configuredMs is { } ms ? opts with { DrainPingTimeout = TimeSpan.FromMilliseconds(ms) } : opts
+        );
+        NatsOpts? connectedOpts = null;
+
+        await using var client = _CreateClient(options: options, connect: connection =>
+        {
+            connectedOpts = connection.Opts;
+            return Task.CompletedTask;
+        });
+
+        // when
+        await client.ConnectAsync(AbortToken);
+
+        // then
+        connectedOpts.Should().NotBeNull();
+        connectedOpts!.DrainPingTimeout.Should().Be(TimeSpan.FromMilliseconds(expectedMs));
+    }
+
     [Fact]
     public void should_throw_when_options_value_is_null()
     {

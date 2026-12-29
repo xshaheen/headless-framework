@@ -82,6 +82,9 @@ internal sealed class NatsConsumerClient(
     // The first server release that parses "+TERM <reason>"; earlier ones match the exact "+TERM" bytes only.
     private static readonly Version _TerminateReasonServerVersion = new(2, 10, 4);
 
+    // The longest a drain waits for the server to confirm the unsubscribe; see ConnectAsync.
+    private static readonly TimeSpan _MaxDrainPingTimeout = TimeSpan.FromSeconds(1);
+
     // How long one pull request lives on the server. The consume loop re-pulls before it expires, so this bounds only
     // how long a pull the server lost stays unnoticed; 30 s is the nats.go and NATS.Net default.
     private static readonly TimeSpan _PullExpires = TimeSpan.FromSeconds(30);
@@ -164,7 +167,15 @@ internal sealed class NatsConsumerClient(
         var baseOpts = _natsOptions.ConnectionFactory is null
             ? _natsOptions.BuildNatsOpts()
             : serviceProvider.GetRequiredService<INatsConnectionPool>().ConnectionOpts;
-        var opts = baseOpts with { MaxReconnectRetry = 0 };
+        // A pause or shutdown drains each pull (DrainOnCancel), and NATS.Net waits up to DrainPingTimeout for the
+        // server's PONG under no caller token. Its five-second default outlasts a short shutdown budget, so it is
+        // capped here; a message still on the wire when the cap expires redelivers after AckWait. The range check
+        // also caps Timeout.InfiniteTimeSpan, which is negative.
+        var drainPingTimeout =
+            baseOpts.DrainPingTimeout >= TimeSpan.Zero && baseOpts.DrainPingTimeout < _MaxDrainPingTimeout
+                ? baseOpts.DrainPingTimeout
+                : _MaxDrainPingTimeout;
+        var opts = baseOpts with { MaxReconnectRetry = 0, DrainPingTimeout = drainPingTimeout };
 
         var connection = new NatsConnection(opts);
         _connection = connection;
