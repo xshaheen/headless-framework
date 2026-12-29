@@ -533,6 +533,7 @@ public sealed class XlsxTabularTests : TestBase
     [InlineData("MM:SS", "32994.5", "32994.5")]
     [InlineData("[mm]:ss", "32994.5", "32994.5")]
     [InlineData("#,##0;[Red]d", "32994.5", "32994.5")]
+    [InlineData("#,##0 AED", "32994", "32994")]
     [InlineData("mmmm", "32994", "1990-05-01")]
     [InlineData("[$-409]yyyy-mm-dd;[Red]\"N/A\"", "32994", "1990-05-01")]
     [InlineData("h:mm \\d", "32994.5", "32994.5")]

@@ -768,6 +768,9 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
                 case ';':
                     i = format.Length;
                     break;
+                // Digit placeholders that no date format uses, so "#,##0 AED" stays a number.
+                case '#' or '?':
+                    return false;
                 case 'd' or 'D' or 'y' or 'Y':
                     return true;
                 case 'm' or 'M':
