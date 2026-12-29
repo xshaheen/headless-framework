@@ -2,14 +2,18 @@
 
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Testing.Tests;
 
 namespace Tests;
 
 // An ordinary edit may only touch a job no node has started: an idle unclaimed row, or a queued row whose claim the
 // edit releases. A stale copy of a running or finished row must never overwrite what the executing node writes.
-public abstract partial class JobsCoordinationConformanceTests<TFixture>
+public abstract class JobsTimeJobUpdateConformanceTests<TFixture>(TFixture fixture) : TestBase
+    where TFixture : class, IJobsCoordinationFixture
 {
     private const string _GuardedOwner = "node-a@1";
+
+    protected TFixture Fixture => fixture;
 
     [Theory]
     [InlineData((int)JobStatus.Idle)]

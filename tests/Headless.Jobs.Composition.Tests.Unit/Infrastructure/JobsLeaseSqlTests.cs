@@ -41,9 +41,79 @@ public sealed class JobsLeaseSqlTests : TestBase
             SqliteDialect.Instance,
             db => db.UseSqlite("Data Source=:memory:"),
             "strftime(",
-            "rtrim(rtrim(strftime(",
+            "rtrim(rtrim(max(strftime('%Y-%m-%d %H:%M:%f', 'now'), strftime('%Y-%m-%d %H:%M:%f', \"ChangedAt\", '+0.001 seconds')), '0'), '.')",
             usesReturning: true
         );
+
+    [Fact]
+    public void sqlite_model_configures_parenthesized_millisecond_insert_default_on_every_changed_at_column()
+    {
+        using var provider = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions())
+            .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder<JobsDbContext>()
+            .UseApplicationServiceProvider(provider)
+            .UseSqlite("Data Source=:memory:");
+        using var context = new JobsDbContext(options.Options);
+
+        var changedAtProperties = context
+            .Model.GetEntityTypes()
+            .Select(entity => entity.FindProperty(nameof(BaseJobEntity.ChangedAt)))
+            .Where(static prop => prop is not null)
+            .ToArray();
+
+        changedAtProperties.Should().HaveCount(4);
+        foreach (var property in changedAtProperties)
+        {
+            property!
+                .GetDefaultValueSql()
+                .Should()
+                .Be("(rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.'))");
+        }
+
+        var nextMarkerQuery = context
+            .Set<TimeJobEntity>()
+            .Select(job => JobsChangeMarker.Next(job.ChangedAt))
+            .ToQueryString();
+        nextMarkerQuery
+            .Should()
+            .Contain(
+                "rtrim(rtrim(max(strftime('%Y-%m-%d %H:%M:%f', 'now'), strftime('%Y-%m-%d %H:%M:%f', \"t\".\"ChangedAt\", '+0.001 seconds')), '0'), '.')"
+            );
+    }
+
+    [Fact]
+    public void other_store_keeps_current_timestamp_default_and_translation_when_sqlite_converter_is_not_applied()
+    {
+        var options = new DbContextOptionsBuilder<UnfinalizedOtherStoreDbContext>().UseSqlite("Data Source=:memory:");
+        using var context = new UnfinalizedOtherStoreDbContext(options.Options);
+
+        var changedAtProperty = context
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .FindProperty(nameof(BaseJobEntity.ChangedAt))!;
+        changedAtProperty.GetDefaultValueSql().Should().Be("CURRENT_TIMESTAMP");
+
+        var nextMarkerQuery = context
+            .Set<TimeJobEntity>()
+            .Select(job => JobsChangeMarker.Next(job.ChangedAt))
+            .ToQueryString();
+        nextMarkerQuery.Should().Contain("CURRENT_TIMESTAMP");
+    }
+
+    private sealed class UnfinalizedOtherStoreDbContext(DbContextOptions<UnfinalizedOtherStoreDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(
+                new TimeJobConfigurations<TimeJobEntity>(
+                    Headless.Hosting.HeadlessStorageDefaults.Schema,
+                    Headless.Hosting.StorageNamingStyle.PascalCase
+                )
+            );
+        }
+    }
 
     [Fact]
     public void unsupported_provider_fails_before_resolving_a_dialect()

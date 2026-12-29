@@ -259,19 +259,17 @@ internal sealed class JobsRowSet
             return null;
         }
 
+        if (_provider is JobsSqlDialects.Sqlite)
+        {
+            return $"{column} = {JobsChangeMarker.SqliteNextSql(column)}";
+        }
+
         var now = DatabaseNowSql(nameof(BaseJobEntity.ChangedAt));
 
         if (_provider is JobsSqlDialects.PostgreSql)
         {
             // PostgreSQL timestamps count microseconds, its smallest step.
             return $"{column} = GREATEST({now}, {column} + INTERVAL '1 microsecond')";
-        }
-
-        if (_provider is JobsSqlDialects.Sqlite)
-        {
-            // SQLite stores the marker as text and has no tick arithmetic on it, so the clock alone stamps it, as the
-            // EF Core translation does there.
-            return $"{column} = {now}";
         }
 
         // datetimeoffset counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.

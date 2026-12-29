@@ -9,6 +9,11 @@ namespace Tests;
 public sealed class PostgreSqlConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
     : JobsCoordinationConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);
 
+/// <summary>Runs the guarded time-job update conformance suite against Postgres.</summary>
+[Collection<PostgreSqlJobsSchedulingCollection>]
+public sealed class PostgreSqlTimeJobUpdateTests(PostgreSqlJobsCoordinationFixture fixture)
+    : JobsTimeJobUpdateConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);
+
 /// <summary>Runs native Jobs claim conformance through PostgreSQL production registration.</summary>
 [Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
