@@ -26,9 +26,9 @@ namespace Headless.Tus;
 /// implements the first; any other store deletes in one call that names no upload. Otherwise the first pass runs
 /// immediately at startup (reclaiming
 /// uploads that expired while the app was down, matching tusdotnet's sample cleanup service),
-/// then every <see cref="TusExpiredUploadsCleanupOptions.Interval"/>; failures are logged and
-/// the loop continues. When a cleanup gate is registered (by <c>UseDistributedLocks</c>),
-/// a node runs a pass only when it claims it, so one node sweeps per interval.
+/// then each next pass runs <see cref="TusExpiredUploadsCleanupOptions.Interval"/> after the previous one ends,
+/// measured on the registered <see cref="TimeProvider"/>; failures are logged and the loop continues.
+/// When a cleanup gate is registered (by <c>UseDistributedLocks</c>), a node runs a pass only when it claims it, so one node sweeps per interval.
 /// </remarks>
 internal sealed partial class TusExpiredUploadsCleanupService(
     ITusStore store,
@@ -64,10 +64,11 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         // Immediate first pass: reclaim uploads that expired while the app was down.
         await _RunPassAsync(stoppingToken).ConfigureAwait(false);
 
-        using var timer = new PeriodicTimer(options.Value.Interval, timeProvider);
-
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        while (true)
         {
+            // One delay per pass, not a PeriodicTimer: when a test moves a fake clock years ahead, a periodic timer
+            // fires once for every interval the jump passed over, which stalls the caller. A delay fires once.
+            await Task.Delay(options.Value.Interval, timeProvider, stoppingToken).ConfigureAwait(false);
             await _RunPassAsync(stoppingToken).ConfigureAwait(false);
         }
     }
@@ -77,7 +78,7 @@ internal sealed partial class TusExpiredUploadsCleanupService(
         try
         {
             // Hold the claim for most of the interval so the other nodes skip their ticks in it, but not all of it,
-            // so this node's own next tick is not refused by its still-live claim.
+            // so this node's own next pass is not refused by its still-live claim.
             var interval = options.Value.Interval;
 
             await using var claim = gate is not null
@@ -222,7 +223,7 @@ public sealed class TusExpiredUploadsCleanupOptions
     /// the lease for 90% of the interval (clamped below <see cref="int.MaxValue"/> ms) so the store is swept about
     /// once per interval across the cluster; on connection-scoped database lock providers (PostgreSQL, SQL Server)
     /// it releases the lock when the pass finishes so no database connection is leaked. Without it, every node
-    /// sweeps on every tick: deletions are idempotent so this is safe, but the scan load multiplies and the logged
+    /// sweeps once per interval: deletions are idempotent so this is safe, but the scan load multiplies and the logged
     /// removal counts are per-node.
     /// </remarks>
     public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(5);
@@ -230,7 +231,7 @@ public sealed class TusExpiredUploadsCleanupOptions
 
 internal sealed class TusExpiredUploadsCleanupOptionsValidator : AbstractValidator<TusExpiredUploadsCleanupOptions>
 {
-    // PeriodicTimer rejects periods below 1 ms or above uint.MaxValue - 1 ms (~49.7 days).
+    // Task.Delay truncates sub-millisecond waits to 0 ms (tight loop) and rejects delays above uint.MaxValue - 1 ms (~49.7 days).
     private static readonly TimeSpan _MinInterval = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan _MaxInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
