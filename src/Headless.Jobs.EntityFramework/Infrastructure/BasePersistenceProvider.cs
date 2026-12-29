@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
@@ -1765,96 +1766,218 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
     // abandoned so the post-reclaim reconcile runs matching children and skips mismatched subtrees; an ungated child
     // is skipped with its subtree. Any child holding a live lease is untouched so its owner's generation fence stays
     // intact, and a never-claimed row (RowLeaseState.Idle, such as a node below MaxChainDepth) is never promoted.
-    private async Task _SettleStrandedUntimedChildrenAsync(
+    internal async Task SettleStrandedUntimedChildrenAsync(
         TDbContext dbContext,
         List<Guid>? deferredSkippedCollector = null
     )
     {
         var jobs = dbContext.Set<TimeJobEntity>();
-        var stranded = jobs.Where(
-                JobsLeaseExpressions.Expand<TimeJobEntity>(x =>
-                    x.Status == JobStatus.Idle
-                    && x.ScheduledAt == null
-                    && x.ParentId != null
-                    && x.Function != JobContract.WorkflowWaitFunction
-                    && x.Lease.State != RowLeaseState.Idle
-                    && !JobsLeaseExpressions.IsLive(x.Lease)
-                )
-            )
-            .Where(x =>
-                jobs.Any(parent =>
-                    parent.Id == x.ParentId
-                    && (
-                        parent.Status == JobStatus.Succeeded
-                        || parent.Status == JobStatus.DueDone
-                        || parent.Status == JobStatus.Failed
-                        || parent.Status == JobStatus.Cancelled
-                        || parent.Status == JobStatus.Skipped
-                    )
-                )
-            );
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
+        var isSqlServer = string.Equals(
+            dbContext.Database.ProviderName,
+            JobsSqlDialects.SqlServer,
+            StringComparison.Ordinal
+        );
+        var isStranded = JobsLeaseExpressions.Expand<TimeJobEntity>(x =>
+            x.Status == JobStatus.Idle
+            && x.ScheduledAt == null
+            && x.ParentId != null
+            && x.Function != JobContract.WorkflowWaitFunction
+            && x.Lease.State != RowLeaseState.Idle
+            && !JobsLeaseExpressions.IsLive(x.Lease)
+        );
 
-        var strandedNow = await GetStoreUtcNowAsync(dbContext, CancellationToken.None).ConfigureAwait(false);
-        await stranded
-            .Where(x =>
-                x.RunCondition == RunCondition.OnSuccess
-                || x.RunCondition == RunCondition.OnFailure
-                || x.RunCondition == RunCondition.OnCancelled
-                || x.RunCondition == RunCondition.OnFailureOrCancelled
-                || x.RunCondition == RunCondition.OnAnyCompletedStatus
-                || x.RunCondition == RunCondition.OnDecision
-            )
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetChangedAt()
-                        .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
-                        .SetProperty(
-                            x => x.EligibleAt,
-                            x =>
-                                x.WorkflowId != null
-                                && x.Function != JobContract.WorkflowCompletionFunction
-                                && x.Function != JobContract.WorkflowWaitFunction
-                                    ? x.EligibleAt ?? strandedNow
-                                    : x.EligibleAt
-                        )
-                        .EndLease(RowLeaseState.Abandoned)
-                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
-
-        var ungatedIds = await stranded
-            .AsNoTracking()
-            .Where(x => x.RunCondition == null || x.RunCondition == RunCondition.InProgress)
-            .Select(x => x.Id)
+        // This sweep already holds the rows its earlier statements wrote, so on SQL Server a search that waits for
+        // another transaction's row deadlocks. Both searches skip locked rows and leave them to the next sweep, and
+        // only the rows they return are written, so a sweep with nothing to settle issues no UPDATE.
+        var candidates = await JobsSqlDialects
+            .SkippingLocked<TimeJobEntity>(dbContext)
+            .Where(isStranded)
+            .Select(x => new
+            {
+                x.Id,
+                ParentId = x.ParentId!.Value,
+                x.RunCondition,
+            })
             .ToArrayAsync(CancellationToken.None)
             .ConfigureAwait(false);
+
+        if (candidates.Length == 0)
+        {
+            return;
+        }
+
+        var parentLookup = jobs.AsNoTracking();
+        var parentGuard = jobs.AsNoTracking();
+
+        if (isSqlServer)
+        {
+            var columns = JobsEntityTable.For<TimeJobEntity>(dbContext).RawQueryColumns;
+            var lookupSql =
+                $"SELECT {columns} FROM {mapping.Table} {JobsSqlDialects.SqlServerSkipLockedHint(mapping.IdIndex)}";
+            // READCOMMITTEDLOCK makes the guard read the parent as it is now under read committed snapshot too, so a
+            // workflow retry that committed after the search keeps its child untimed. A parent another transaction
+            // holds is skipped with its children, so the sweep never waits for it while holding them.
+            var guardSql =
+                $"SELECT {columns} FROM {mapping.Table} WITH (INDEX({mapping.IdIndex}), FORCESEEK, READPAST, ROWLOCK, READCOMMITTEDLOCK)";
+            parentLookup = jobs.FromSqlRaw(lookupSql).AsNoTracking();
+            parentGuard = jobs.FromSqlRaw(guardSql).AsNoTracking();
+        }
+
+        parentLookup = parentLookup.Where(parent =>
+            parent.Status == JobStatus.Succeeded
+            || parent.Status == JobStatus.DueDone
+            || parent.Status == JobStatus.Failed
+            || parent.Status == JobStatus.Cancelled
+            || parent.Status == JobStatus.Skipped
+        );
+        parentGuard = parentGuard.Where(parent =>
+            parent.Status == JobStatus.Succeeded
+            || parent.Status == JobStatus.DueDone
+            || parent.Status == JobStatus.Failed
+            || parent.Status == JobStatus.Cancelled
+            || parent.Status == JobStatus.Skipped
+        );
+
+        var terminalParentIds = new HashSet<Guid>();
+
+        foreach (
+            var parentChunk in candidates
+                .Select(x => x.ParentId)
+                .Distinct()
+                .Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement)
+        )
+        {
+            terminalParentIds.UnionWith(
+                await parentLookup
+                    .Where(parent => parentChunk.Contains(parent.Id))
+                    .Select(parent => parent.Id)
+                    .ToArrayAsync(CancellationToken.None)
+                    .ConfigureAwait(false)
+            );
+        }
+
+        // Writers take the rows in primary key order, which SQL Server sorts unlike .NET.
+        var settleable = candidates.Where(x => terminalParentIds.Contains(x.ParentId)).ToArray();
+        settleable = isSqlServer ? [.. settleable.OrderBy(x => new SqlGuid(x.Id))] : [.. settleable.OrderBy(x => x.Id)];
+
+        if (settleable.Length > 0 && OnBeforeSettleStrandedUntimedChildrenAsync is { } beforeSettle)
+        {
+            await beforeSettle().ConfigureAwait(false);
+        }
+
+        if (isSqlServer && settleable.Length > 0)
+        {
+            // The searches above lock nothing, so another node's sweep can return the same rows. Lock them before the
+            // writes, skipping the ones it holds, so that no write below waits for it. The lock is exclusive from the
+            // start: a reader holding a shared lock on a row would otherwise block the upgrade while it waits for a
+            // row this sweep already wrote.
+            var columns = JobsEntityTable.For<TimeJobEntity>(dbContext).RawQueryColumns;
+            var lockSql =
+                $"SELECT {columns} FROM {mapping.Table} WITH (INDEX({mapping.IdIndex}), FORCESEEK, XLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)";
+            var lockedIds = new HashSet<Guid>();
+
+            foreach (var chunk in settleable.Select(x => x.Id).Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+            {
+                lockedIds.UnionWith(
+                    await jobs.FromSqlRaw(lockSql)
+                        .AsNoTracking()
+                        .Where(x => chunk.Contains(x.Id))
+                        .Select(x => x.Id)
+                        .ToArrayAsync(CancellationToken.None)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            settleable = [.. settleable.Where(x => lockedIds.Contains(x.Id))];
+        }
+
+        Guid[] gatedIds =
+        [
+            .. settleable
+                .Where(x =>
+                    x.RunCondition
+                        is RunCondition.OnSuccess
+                            or RunCondition.OnFailure
+                            or RunCondition.OnCancelled
+                            or RunCondition.OnFailureOrCancelled
+                            or RunCondition.OnAnyCompletedStatus
+                            or RunCondition.OnDecision
+                )
+                .Select(x => x.Id),
+        ];
+        Guid[] ungatedIds =
+        [
+            .. settleable.Where(x => x.RunCondition is null or RunCondition.InProgress).Select(x => x.Id),
+        ];
+
+        // SQL Server reads a small table from end to end for a list of ids, and waits on every row another
+        // transaction holds. One id per statement is always a seek.
+        var idsPerUpdate = isSqlServer ? 1 : JobsLeaseGrant.MaxVersionTokensPerStatement;
+
+        if (gatedIds.Length > 0)
+        {
+            var strandedNow = await GetStoreUtcNowAsync(dbContext, CancellationToken.None).ConfigureAwait(false);
+
+            foreach (var chunk in gatedIds.Chunk(idsPerUpdate))
+            {
+                await jobs.Where(x => chunk.Contains(x.Id))
+                    .Where(isStranded)
+                    .Where(x => parentGuard.Any(parent => parent.Id == x.ParentId))
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
+                                .SetProperty(
+                                    x => x.EligibleAt,
+                                    x =>
+                                        x.WorkflowId != null
+                                        && x.Function != JobContract.WorkflowCompletionFunction
+                                        && x.Function != JobContract.WorkflowWaitFunction
+                                            ? x.EligibleAt ?? strandedNow
+                                            : x.EligibleAt
+                                )
+                                .EndLease(RowLeaseState.Abandoned)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
 
         if (ungatedIds.Length > 0)
         {
             var skippedCollector = new List<Guid>(ungatedIds.Length);
-            var skippedIds = await _SkipIdleRowsAsync(
-                    dbContext,
-                    ungatedIds,
-                    ChainRunConditionRules.RunConditionMismatchReason,
-                    RowLeaseState.Abandoned,
-                    excludeLiveLeases: true,
-                    SkipIdleGuardKind.StrandedUntimedUngated,
-                    CancellationToken.None
-                )
-                .ConfigureAwait(false);
 
-            if (skippedIds.Length > 0)
+            // One id per statement on SQL Server, for the same reason as the gated writes.
+            foreach (var chunk in ungatedIds.Chunk(idsPerUpdate))
             {
-                skippedCollector.AddRange(skippedIds);
+                skippedCollector.AddRange(
+                    await _SkipIdleRowsAsync(
+                            dbContext,
+                            chunk,
+                            ChainRunConditionRules.RunConditionMismatchReason,
+                            RowLeaseState.Abandoned,
+                            excludeLiveLeases: true,
+                            SkipIdleGuardKind.StrandedUntimedUngated,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false)
+                );
+            }
+
+            if (skippedCollector.Count > 0)
+            {
+                Guid[] skippedIds = [.. skippedCollector];
                 await _CascadeSkipSubtreeAsync(
                         dbContext,
                         skippedIds,
                         _AncestorSkippedReason,
                         excludeUngatedTimed: false,
                         CancellationToken.None,
-                        skippedCollector
+                        skippedCollector,
+                        idsPerUpdate
                     )
                     .ConfigureAwait(false);
             }
@@ -2025,10 +2148,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         string reason,
         bool excludeUngatedTimed,
         CancellationToken cancellationToken,
-        List<Guid>? skippedCollector = null
+        List<Guid>? skippedCollector = null,
+        int idsPerSkip = JobsLeaseGrant.MaxVersionTokensPerStatement
     )
     {
-        var jobs = dbContext.Set<TimeJobEntity>();
+        // Pinned to the parent index: a scan for children waits on every row another transaction holds.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
+        var jobsByParent = JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.ParentIdIndex);
         var skipped = 0;
         var frontier = rootIds;
 
@@ -2037,8 +2163,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
             var nextFrontier = new List<Guid>();
             foreach (var parentChunk in frontier.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
             {
-                IQueryable<TimeJobEntity> query = jobs.AsNoTracking()
-                    .Where(x => x.ParentId != null && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value))
+                // No separate "ParentId is not null" test: SQL Server satisfies the forced seek with that test alone,
+                // and then reads every child in the table.
+                var query = jobsByParent
+                    .Where(x => ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId!.Value))
                     .Where(x => x.Status == JobStatus.Idle);
 
                 if (excludeUngatedTimed)
@@ -2060,25 +2188,29 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                 break;
             }
 
-            var actualSkipped = await _SkipIdleRowsAsync(
-                    dbContext,
-                    [.. nextFrontier],
-                    reason,
-                    RowLeaseState.Revoked,
-                    excludeLiveLeases: false,
-                    excludeUngatedTimed
-                        ? SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant
-                        : SkipIdleGuardKind.SkippedParentDescendant,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            skipped += actualSkipped.Length;
-            if (skippedCollector is not null && actualSkipped.Length > 0)
+            var actualSkipped = new List<Guid>(nextFrontier.Count);
+
+            foreach (var chunk in nextFrontier.Chunk(idsPerSkip))
             {
-                skippedCollector.AddRange(actualSkipped);
+                actualSkipped.AddRange(
+                    await _SkipIdleRowsAsync(
+                            dbContext,
+                            chunk,
+                            reason,
+                            RowLeaseState.Revoked,
+                            excludeLiveLeases: false,
+                            excludeUngatedTimed
+                                ? SkipIdleGuardKind.SkippedParentGatedOrUntimedDescendant
+                                : SkipIdleGuardKind.SkippedParentDescendant,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                );
             }
 
-            frontier = actualSkipped;
+            skipped += actualSkipped.Count;
+            skippedCollector?.AddRange(actualSkipped);
+            frontier = [.. actualSkipped];
         }
 
         return skipped;
@@ -2087,6 +2219,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
     // Test seam: invoked right between the mismatched-child SELECT and _SkipIdleRowsAsync so tests can inject a
     // concurrent settle + RetryWorkflowAsync and prove the UPDATE's parent-mismatch guard prevents stale skips.
     internal Func<Task>? OnBeforeReconcileMismatchSkipAsync { get; set; }
+
+    // Test seam: invoked after the stranded-child search and before that sweep locks or writes a row, so tests can
+    // commit a RetryWorkflowAsync there and prove the writes' parent guard keeps the retried child untimed.
+    internal Func<Task>? OnBeforeSettleStrandedUntimedChildrenAsync { get; set; }
 
     protected enum SkipIdleGuardKind
     {
@@ -2221,7 +2357,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
         // Under SQL Server READ_COMMITTED_SNAPSHOT, the UPDATE target uses locking reads (so after blocking on a
         // concurrent RetryWorkflowAsync it sees the newly reset Idle child), whereas an unhinted parent subquery
         // reads the pre-retry statement snapshot (Failed) and would wrongly skip the retried child.
-        var parentTableHint = isSqlServer ? " WITH (READCOMMITTEDLOCK)" : string.Empty;
+        // The seek keeps the parent lookup from scanning into rows other transactions hold.
+        // The stranded sweep also skips a locked parent, as its other guards do: it holds the child while it checks, and
+        // a skipped parent only leaves the child to the next pass.
+        var skipLockedParent = guardKind is SkipIdleGuardKind.StrandedUntimedUngated ? " READPAST, ROWLOCK," : "";
+        var parentTableHint = isSqlServer
+            ? $" WITH (INDEX({mapping.IdIndex}), FORCESEEK,{skipLockedParent} READCOMMITTEDLOCK)"
+            : string.Empty;
 
         var outerIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -4580,7 +4722,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
                     await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended, deferredSkippedIds)
                         .ConfigureAwait(false);
 
-                    await _SettleStrandedUntimedChildrenAsync(dbContext, deferredSkippedIds).ConfigureAwait(false);
+                    await SettleStrandedUntimedChildrenAsync(dbContext, deferredSkippedIds).ConfigureAwait(false);
 
                     // Level 2: settle stranded-wait skips and lock to-arm wait subtrees before Level 3 completion updates
                     // so bringing completions forward never precedes stranded-wait Level 2 locks.

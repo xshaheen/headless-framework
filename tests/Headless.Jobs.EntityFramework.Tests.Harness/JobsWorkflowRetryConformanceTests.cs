@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
@@ -73,6 +74,156 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
             hook => provider.OnRetryWorkflowBeforeCommit = hook,
             AbortToken
         );
+    }
+
+    [Fact]
+    public virtual async Task stale_stranded_child_sweep_cannot_time_child_after_workflow_retry()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("retry-stranded-guard", ct);
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)store;
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
+        var wfId = Guid.NewGuid();
+        var gatedId = Guid.NewGuid();
+        var ungatedId = Guid.NewGuid();
+        Guid[] childIds = [gatedId, ungatedId];
+
+        TimeJobEntity child(Guid id, RunCondition runCondition) =>
+            new()
+            {
+                Id = id,
+                ParentId = wfId,
+                WorkflowId = wfId,
+                Function = WorkflowRetryTestModule.StepFunction,
+                RunCondition = runCondition,
+                Status = JobStatus.Idle,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = wfId,
+                Name = "ef-stale-stranded",
+                RootFunction = WorkflowRetryTestModule.StepFunction,
+                Status = JobWorkflowStatus.Running,
+                Revision = 1,
+                CreatedAt = now,
+                ChangedAt = now,
+            },
+            new TimeJobEntity
+            {
+                Id = wfId,
+                WorkflowId = wfId,
+                Function = WorkflowRetryTestModule.StepFunction,
+                Status = JobStatus.Failed,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+                Children = [child(gatedId, RunCondition.OnSuccess), child(ungatedId, RunCondition.InProgress)],
+            },
+            new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = wfId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                ScheduledAt = now,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+            },
+            [],
+            null,
+            null,
+            ct
+        );
+
+        // Strand both children: untimed and idle under an ended parent, still carrying a lease nobody holds. The
+        // generation keeps the lease non-idle through the retry reset, so only the parent guard protects them.
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            await db.Set<TimeJobEntity>()
+                .Where(x => childIds.Contains(x.Id))
+                .ExecuteUpdateAsync(
+                    s =>
+                        s.SetProperty(x => x.ScheduledAt, (DateTimeOffset?)null)
+                            .SetProperty(x => x.Lease.State, RowLeaseState.Revoked)
+                            .SetProperty(x => x.Lease.Generation, 1L),
+                    ct
+                );
+        }
+
+        var retried = new List<(Guid Id, JobStatus Status, DateTimeOffset? ScheduledAt, DateTimeOffset? EligibleAt)>();
+
+        async Task<List<(Guid, JobStatus, DateTimeOffset?, DateTimeOffset?)>> readChildrenAsync()
+        {
+            var rows = new List<(Guid, JobStatus, DateTimeOffset?, DateTimeOffset?)>();
+
+            foreach (var id in childIds)
+            {
+                var row = (await store.GetTimeJobByIdAsync(id, ct))!;
+                rows.Add((row.Id, row.Status, row.ScheduledAt, row.EligibleAt));
+            }
+
+            return rows;
+        }
+
+        provider.OnBeforeSettleStrandedUntimedChildrenAsync = async () =>
+        {
+            provider.OnBeforeSettleStrandedUntimedChildrenAsync = null;
+
+            // Another node settles the children and ends the run, then an operator retries it.
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                await db.Set<TimeJobEntity>()
+                    .Where(x => childIds.Contains(x.Id))
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
+                                .SetProperty(x => x.ExecutedAt, now),
+                        ct
+                    );
+                await db.Set<JobWorkflowInstanceEntity>()
+                    .Where(x => x.Id == wfId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobWorkflowStatus.Failed)
+                                .SetProperty(x => x.EndReason, JobWorkflowEndReason.Failure)
+                                .SetProperty(x => x.CompletedAt, now),
+                        ct
+                    );
+            }
+
+            var revision = (await store.GetWorkflowAsync(wfId, ct))!.Revision;
+            var result = await store.RetryWorkflowAsync(
+                wfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = revision,
+                    Actor = "ops",
+                    Reason = "retry during stalled sweep",
+                },
+                null,
+                false,
+                ct
+            );
+            result.Accepted.Should().BeTrue();
+            retried.AddRange(await readChildrenAsync());
+        };
+
+        await store.ReclaimStalledTimeJobsAsync(ct);
+
+        retried.Should().HaveCount(2, "the sweep must have reached the seam");
+        retried.Should().OnlyContain(x => x.Status == JobStatus.Idle && x.ScheduledAt == null);
+        (await readChildrenAsync()).Should().Equal(retried);
     }
 
     [Fact]
