@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Caching;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
@@ -25,7 +26,6 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
 {
     private const int _ConcurrentUnits = 10;
     private const int _InjectedTransientErrorNumber = 50001;
-    private const int _DeadlockVictimErrorNumber = 1205;
     private const int _MaxRetryCount = 15;
 
     [Fact]
@@ -321,29 +321,7 @@ public sealed class SqlServerSinglePoolIntegrationTests(SqlServerSharedSchemaFix
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
-    private static bool _IsDeadlockVictim(Exception exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is not SqlException sqlException)
-            {
-                continue;
-            }
-
-            if (sqlException.Number == _DeadlockVictimErrorNumber)
-            {
-                return true;
-            }
-
-            for (var i = 0; i < sqlException.Errors.Count; i++)
-            {
-                if (sqlException.Errors[i].Number == _DeadlockVictimErrorNumber)
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    private static bool _IsDeadlockVictim(Exception exception) =>
+        RelationalFaults.FindDatabaseException(exception) is { } dbException
+        && RelationalFaults.GetSqlServerErrorNumbers(dbException).Contains(SqlErrorCodes.SqlServer.DeadlockVictim);
 }
