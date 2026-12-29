@@ -120,9 +120,14 @@ function Page({ filter, searchKey, counters }: { filter: CounterFilter; searchKe
   const summary = useSummary(filter)
   const rows = counters.kind === 'read' ? counters.list.rows : []
   const frame = usePageFrame({ viewId: 'sequences.counters', rows })
-  // Choosing Tenant keeps the list until an id is submitted; keying by searchKey resets the transient choice
-  // automatically on any external URL change (stat card link, chip click, or Back/Forward).
+  // Choosing Tenant keeps the list until an id is submitted; clearing the recorded searchKey once the URL moves away
+  // keeps an abandoned choice from coming back when a panel closes or history navigates back.
   const [choosingTenantFor, setChoosingTenantFor] = useState<string | null>(null)
+
+  if (choosingTenantFor !== null && choosingTenantFor !== searchKey) {
+    setChoosingTenantFor(null)
+  }
+
   const isChoosingTenant = choosingTenantFor === searchKey
   const scopeChoice: ScopeChoice = isChoosingTenant ? 'tenant' : (filter.scope ?? 'all')
   const active = [filter.mode, filter.scope, filter.current, filter.q].filter(Boolean).length

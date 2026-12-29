@@ -165,17 +165,25 @@ internal sealed class RelationalSequenceStore(
         if (value <= baseline)
         {
             // A value at or below the baseline can never be accepted on a new counter, so read without creating a row;
-            // if one already exists, lock it and return its stored value so Previous reflects the live counter.
-            await using var read = _Command(connection, transaction, _advanceReadSql, key);
-            await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            // if one already exists, lock it and return early only when it is already at or above the reported value.
+            long? existing;
 
-            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
+            await using (var read = _Command(connection, transaction, _advanceReadSql, key))
+            await using (var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+            {
+                existing = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
+            }
+
+            if (existing is null || value <= existing.Value)
+            {
+                return existing;
+            }
         }
-
-        // Insert the accepted value directly when no row exists so two racing first reports serialize on the key and a
-        // rejected first report never leaves a sentinel row behind.
-        await using (var insert = _Command(connection, transaction, _advanceInsertSql, key))
+        else
         {
+            // Insert the accepted value directly when no row exists so two racing first reports serialize on the key
+            // and a rejected first report never leaves a sentinel row behind.
+            await using var insert = _Command(connection, transaction, _advanceInsertSql, key);
             _dialect.AddParameter(insert, "Value", SqlColumnType.Int64, value);
 
             var inserted = await SqlFencedCommand
@@ -305,11 +313,15 @@ internal sealed class RelationalSequenceStore(
 
     private static string _BuildAdvanceReadSql(ISqlDialect dialect, RelationalSequencesOptions options)
     {
+        // A value at or below the baseline never inserts when the row is absent, so lock only a row that exists:
+        // holding a key-range lock on an absent key inside a caller's unit would block neighboring counters until
+        // commit.
         return dialect.Render(
             new SqlLockedRead(
                 dialect.Qualify(options.Schema, options.TableName),
                 _Key(dialect),
-                [SequencesColumns.Value(dialect)]
+                [SequencesColumns.Value(dialect)],
+                LockAbsentKey: false
             )
         );
     }

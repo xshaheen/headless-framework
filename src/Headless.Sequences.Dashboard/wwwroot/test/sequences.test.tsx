@@ -301,6 +301,48 @@ describe('the counter list', () => {
     expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('does not resurrect an abandoned Tenant scope choice after opening and closing a detail panel', async () => {
+    const actor = user()
+    open(fake, { path: '?scope=host' })
+    await findRow(/ticket/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    await actor.click(getRow(/ticket/))
+    const panel = await findPanel('ticket')
+    await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull())
+
+    await actor.click(panel.getByRole('button', { name: 'Close details' }))
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Sequence counter ticket' })).toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice after following a stat card link and going back', async () => {
+    const actor = user()
+    const view = open(fake, { path: '?scope=host' })
+    await findRow(/ticket/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    const fastLink = within(screen.getByRole('region', { name: 'Sequences at a glance' })).getByRole('link', {
+      name: /^Fast/,
+    })
+    await actor.click(fastLink)
+    await waitFor(() => expect(view.location().search).toContain('mode=Fast'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+
+    await act(() => view.go(-1))
+    await waitFor(() => expect(view.location().search).toBe('?scope=host'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('lists only current partitions when asked', async () => {
     const actor = user()
     const view = open(fake)

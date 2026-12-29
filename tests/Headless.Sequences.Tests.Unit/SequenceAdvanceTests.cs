@@ -80,6 +80,27 @@ public sealed class SequenceAdvanceTests : TestBase
     }
 
     [Fact]
+    public async Task should_classify_an_advance_above_stored_value_when_reported_value_is_at_or_below_raised_baseline()
+    {
+        // given: counter holds 90 from an earlier policy; Start was raised to 100 (baseline 95) and 95 is reported
+        var context = new SequenceTestContext();
+        context.Options.Policies["pos"] = new SequencePolicy
+        {
+            Mode = SequenceMode.Reported,
+            Start = 100,
+            Step = 5,
+        };
+        var (unit, _) = SequenceTestContext.ActiveUnit();
+        context.Store.AdvanceEnlistedAsync(unit, Arg.Any<SequenceKey>(), 95, 95, AbortToken).Returns(90L);
+
+        // when
+        var advance = await context.Feature.AdvanceToAsync(unit, "pos", 95, cancellationToken: AbortToken);
+
+        // then
+        advance.Should().Be(new SequenceAdvance(SequenceAdvanceStatus.Next, Previous: 90L));
+    }
+
+    [Fact]
     public async Task should_refuse_a_counter_not_registered_as_reported_before_the_store()
     {
         // given
