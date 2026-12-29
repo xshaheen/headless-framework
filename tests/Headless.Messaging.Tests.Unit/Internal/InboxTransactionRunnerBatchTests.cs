@@ -90,7 +90,7 @@ public sealed class InboxTransactionRunnerBatchTests : TestBase
 
         // then: the handler's writes and every row's outcome are rolled back together
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler");
-        _calls.Should().Equal("begin", "handler", "dispose");
+        _calls.Should().Equal("begin", "handler", "rollback", "unit-rollback", "dispose");
     }
 
     [Fact]

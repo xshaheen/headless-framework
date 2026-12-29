@@ -171,6 +171,67 @@ public sealed class AdoNetInboxTransactionRunnerTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_roll_back_transaction_before_draining_on_failed_on_pre_commit_fault()
+    {
+        // given: a real observed-mode unit enlisted over the ADO.NET transaction
+        await using var connection = new FakeConnection();
+        var unitOfWorkFactory = new UnitOfWorkFactory(NullLogger<UnitOfWorkFactory>.Instance);
+        var runner = new AdoNetInboxTransactionRunner(
+            () => connection,
+            (conn, tx) => unitOfWorkFactory.Enlist(new ObservedAdoResource(conn, tx)),
+            _resolver,
+            _storage,
+            NullLogger.Instance
+        );
+        _resolver
+            .Resolve(Arg.Any<IUnitOfWork>())
+            .Returns(call => DeliveryCoordination.Compatible(call.Arg<IUnitOfWork>(), connection.Transaction));
+
+        UnitOfWorkFailureReason? observedReason = null;
+        bool? transactionRolledBackDuringCallback = null;
+
+        // when
+        var act = () =>
+            runner.ExecuteAsync(
+                _message,
+                (unitOfWork, _) =>
+                {
+                    unitOfWork.OnFailed(failure =>
+                    {
+                        observedReason = failure.Reason;
+                        transactionRolledBackDuringCallback = connection.Transaction!.RolledBack;
+                        return ValueTask.CompletedTask;
+                    });
+                    throw new InvalidOperationException("handler boom");
+                },
+                AbortToken
+            );
+
+        // then: OnFailed runs after the database transaction rolled back and observes RolledBack, not Abandoned
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("handler boom");
+        observedReason.Should().Be(UnitOfWorkFailureReason.RolledBack);
+        transactionRolledBackDuringCallback.Should().BeTrue();
+        connection.Transaction!.WasDisposed.Should().BeTrue();
+        connection.WasDisposed.Should().BeTrue();
+    }
+
+    private sealed class ObservedAdoResource(DbConnection connection, DbTransaction transaction)
+        : IRelationalUnitOfWorkResource
+    {
+        public bool IsOwned => false;
+
+        public DbConnection Connection => connection;
+
+        public DbTransaction Transaction => transaction;
+
+        public bool IsTransactionCompleted => false;
+
+        public ValueTask CommitAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
     private Task _RunAsync(AdoNetInboxTransactionRunner runner, bool batch, Func<Task> handler)
     {
         return batch
@@ -271,6 +332,8 @@ public sealed class AdoNetInboxTransactionRunnerTests : TestBase
     {
         public bool Committed { get; private set; }
 
+        public bool RolledBack { get; private set; }
+
         public bool WasDisposed { get; private set; }
 
         public override IsolationLevel IsolationLevel => isolationLevel;
@@ -279,7 +342,7 @@ public sealed class AdoNetInboxTransactionRunnerTests : TestBase
 
         public override void Commit() => Committed = true;
 
-        public override void Rollback() { }
+        public override void Rollback() => RolledBack = true;
 
         protected override void Dispose(bool disposing)
         {

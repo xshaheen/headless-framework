@@ -1002,6 +1002,18 @@ internal static partial class LoggerExtensions
     );
 
     [LoggerMessage(
+        EventId = 4169,
+        EventName = "InboxPreCommitRollbackFaulted",
+        Level = LogLevel.Warning,
+        Message = "Rolling back the transactional inbox attempt for message {MessageId} after a pre-commit fault failed; the original fault is preserved."
+    )]
+    internal static partial void InboxPreCommitRollbackFaulted(
+        this ILogger logger,
+        Exception exception,
+        Guid messageId
+    );
+
+    [LoggerMessage(
         EventId = 99,
         EventName = "ReceiveMessageSkipped",
         Level = LogLevel.Information,

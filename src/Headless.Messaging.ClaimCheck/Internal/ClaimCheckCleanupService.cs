@@ -35,6 +35,9 @@ internal sealed partial class ClaimCheckCleanupService(
     internal const string DutyPrefix = "messaging.claim-check:";
 
     private const int _PageSize = 500;
+    private const int _MaxConsecutiveFailedPages = 5;
+
+    private string? _continuationToken;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -62,6 +65,7 @@ internal sealed partial class ClaimCheckCleanupService(
     {
         if (!duty.ShouldRun())
         {
+            _continuationToken = null;
             return;
         }
 
@@ -98,27 +102,55 @@ internal sealed partial class ClaimCheckCleanupService(
         }
     }
 
-    /// <summary>Lists every page of the claim prefix and deletes the bodies older than the retention.</summary>
+    /// <summary>
+    /// Lists up to <see cref="ClaimCheckCleanupOptions.MaxBatchesPerRun"/> pages of the claim prefix within
+    /// <see cref="ClaimCheckCleanupOptions.MaxRunDuration"/>, deleting bodies older than the retention and stopping
+    /// early if consecutive pages fail every delete.
+    /// </summary>
     /// <returns>How many bodies were deleted, how many deletes the store refused, and the first refusal.</returns>
     internal async Task<ClaimCheckSweep> SweepAsync(CancellationToken cancellationToken)
     {
         var storage = claimCheck.Storage;
         var container = claimCheck.Container;
-        var retention = options.Value.Retention;
+        var settings = options.Value;
+        var retention = settings.Retention;
+        var maxBatches = settings.Cleanup.MaxBatchesPerRun;
+        var maxRunDuration = settings.Cleanup.MaxRunDuration;
         var now = timeProvider.GetUtcNow();
+        var startedAt = timeProvider.GetTimestamp();
         var deleted = 0;
         var failed = 0;
+        var pagesListed = 0;
+        var consecutiveFailedPages = 0;
         Exception? firstFailure = null;
-        string? continuationToken = null;
+        var continuationToken = _continuationToken;
 
         do
         {
-            var page = await storage
-                .ListAsync(
-                    new BlobQuery(container, ClaimCheckBlobPath.Prefix, _PageSize, continuationToken),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            if (pagesListed > 0 && timeProvider.GetElapsedTime(startedAt) >= maxRunDuration)
+            {
+                break;
+            }
+
+            BlobPage page;
+            try
+            {
+                page = await storage
+                    .ListAsync(
+                        new BlobQuery(container, ClaimCheckBlobPath.Prefix, _PageSize, continuationToken),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                _continuationToken = null;
+                throw;
+            }
+
+            pagesListed++;
+            continuationToken = page.ContinuationToken;
+            _continuationToken = continuationToken;
 
             var expired = page
                 .Items.Where(blob =>
@@ -133,22 +165,37 @@ internal sealed partial class ClaimCheckCleanupService(
                     .BulkDeleteAsync(container, expired, cancellationToken)
                     .ConfigureAwait(false);
 
+                var pageDeleted = 0;
+                var pageFailed = 0;
                 foreach (var result in results)
                 {
                     if (result.IsFailed)
                     {
                         failed++;
+                        pageFailed++;
                         firstFailure ??= result.Exception;
                     }
                     else if (result.Outcome is BlobBulkOutcome.Succeeded)
                     {
                         deleted++;
+                        pageDeleted++;
+                    }
+                }
+
+                if (pageDeleted > 0)
+                {
+                    consecutiveFailedPages = 0;
+                }
+                else if (pageFailed > 0)
+                {
+                    consecutiveFailedPages++;
+                    if (consecutiveFailedPages >= _MaxConsecutiveFailedPages)
+                    {
+                        break;
                     }
                 }
             }
-
-            continuationToken = page.ContinuationToken;
-        } while (continuationToken is not null);
+        } while (continuationToken is not null && pagesListed < maxBatches);
 
         return new ClaimCheckSweep(deleted, failed, firstFailure);
     }

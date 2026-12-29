@@ -155,6 +155,22 @@ internal sealed class RuntimeConsumerRegistry(
         var identity = string.IsNullOrWhiteSpace(options?.Identity)
             ? MessagingConventions.NormalizeSegment(handlerId)
             : options.Identity;
+        Argument.IsNotNullOrWhiteSpace(identity, paramName: nameof(options));
+        Argument.HasMaxLength(
+            identity,
+            ConsumerMetadata.ConsumerIdentityMaxLength,
+            $"Runtime subscription identity must be {ConsumerMetadata.ConsumerIdentityMaxLength} characters or fewer.",
+            nameof(options)
+        );
+        Argument.IsPortableKey(identity, paramName: nameof(options));
+        if (Headers.HasControlCharacter(identity))
+        {
+            throw new ArgumentException(
+                "Runtime subscription identity cannot contain control characters.",
+                nameof(options)
+            );
+        }
+
         var concurrency = Argument.IsPositive(options?.Concurrency ?? 1);
 
         // Checked before the registration exists, so a transport without Bus or every-instance support rejects the
@@ -165,6 +181,30 @@ internal sealed class RuntimeConsumerRegistry(
             (
                 capabilityGate ?? throw new InvalidOperationException("Messaging capabilities are not available.")
             ).EnsureEveryInstanceSupported(identity);
+        }
+
+        // ConsumerServiceSelector puts active compiled descriptors before runtime ones and deduplicates on
+        // (Lane, MessageName, SubscriptionName, EveryInstance, TransportName). Rejecting a collision with an active
+        // compiled consumer on the default transport prevents a dead runtime subscription that can never receive.
+        var compiledConflict = hostRegistry
+            ?.GetAll()
+            .FirstOrDefault(consumer =>
+                consumer.Lane == lane
+                && consumer.EveryInstance == everyInstance
+                && consumer.TransportName is null
+                && hostRegistry.ConsumeFilter.Allows(consumer)
+                && string.Equals(consumer.MessageName, messageName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(consumer.SubscriptionName, identity, StringComparison.Ordinal)
+            );
+
+        if (compiledConflict is not null)
+        {
+            throw new InvalidOperationException(
+                $"Runtime subscription collides with an active compiled Bus consumer for messageName='{messageName}', "
+                    + $"identity='{identity}', everyInstance={everyInstance}, "
+                    + $"compiledConsumer='{compiledConflict.ConsumerType.FullName ?? compiledConflict.ConsumerType.Name}'. "
+                    + "Use a distinct identity or remove the compiled consumer."
+            );
         }
 
         var invoker = new RuntimeMessageHandlerInvoker<TMessage>(handler);

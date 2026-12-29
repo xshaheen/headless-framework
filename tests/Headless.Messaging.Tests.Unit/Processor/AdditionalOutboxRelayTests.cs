@@ -134,7 +134,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             Substitute.For<IDispatcher, ICommittedDelayedMessageDispatcher>(),
             Options.Create(new MessagingOptions())
         );
-        var collector = new CollectorProcessor(
+        using var collector = new CollectorProcessor(
             NullLogger<CollectorProcessor>.Instance,
             Options.Create(new MessagingOptions()),
             provider
@@ -262,7 +262,7 @@ public sealed class AdditionalOutboxRelayTests : TestBase
             .AddSingleton(_primary)
             .AddSingleton(AdditionalOutboxDoubles.CreateOutboxes(_primary, _billing))
             .BuildServiceProvider();
-        var sut = new CollectorProcessor(
+        using var sut = new CollectorProcessor(
             NullLogger<CollectorProcessor>.Instance,
             Options.Create(new MessagingOptions()),
             provider

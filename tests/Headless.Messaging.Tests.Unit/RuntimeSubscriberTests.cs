@@ -283,6 +283,82 @@ public sealed class RuntimeSubscriberTests : TestBase
         runtimeRegistry.GetDescriptors().Should().BeEmpty();
     }
 
+    public static TheoryData<string> InvalidRuntimeSubscriptionIdentities =>
+        [
+            new string('a', ConsumerMetadata.ConsumerIdentityMaxLength + 1),
+            " leading.space",
+            "trailing.space ",
+            "bad\0identity",
+            "bad\nidentity",
+            "bad\uD800identity",
+            "bad\uDC00identity",
+        ];
+
+    [Theory]
+    [MemberData(nameof(InvalidRuntimeSubscriptionIdentities))]
+    public async Task should_reject_invalid_runtime_subscription_identity_before_registering(string identity)
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.invalid-identity"),
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions { Identity = identity },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_derived_runtime_subscription_identity_exceeding_max_length_before_registering()
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var longHandlerId = new string('h', ConsumerMetadata.ConsumerIdentityMaxLength + 1);
+
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.long-derived-identity"),
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions { HandlerId = longHandlerId },
+                    AbortToken
+                )
+                .AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_accept_runtime_subscription_identity_at_max_length_boundary()
+    {
+        await using var provider = _CreateProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var boundaryIdentity = new string('a', ConsumerMetadata.ConsumerIdentityMaxLength);
+
+        await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.boundary-identity"),
+            handler.HandleAsync,
+            new RuntimeSubscriptionOptions { Identity = boundaryIdentity },
+            AbortToken
+        );
+
+        handle.IsAttached.Should().BeTrue();
+        handle.Identity.Should().Be(boundaryIdentity);
+    }
+
     [Fact]
     public async Task should_keep_runtime_registry_consistent_under_concurrent_subscribe_and_unsubscribe()
     {
@@ -480,6 +556,122 @@ public sealed class RuntimeSubscriberTests : TestBase
         await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*queue-only-test*Bus*");
         runtimeRegistry.GetDescriptors().Should().BeEmpty("rejected subscriptions must not mutate the registry");
         await consumerRegister.DidNotReceive().OnTopologyChangedAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(RuntimeSubscriptionDuplicateBehavior.Reject)]
+    [InlineData(RuntimeSubscriptionDuplicateBehavior.Replace)]
+    [InlineData(RuntimeSubscriptionDuplicateBehavior.Ignore)]
+    public async Task should_reject_runtime_subscription_colliding_with_active_compiled_bus_consumer(
+        RuntimeSubscriptionDuplicateBehavior duplicateBehavior
+    )
+    {
+        // given — a compiled Bus consumer owns ("runtime.compiled", "compiled.group") on the default transport
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<NamedRuntimeHandler>();
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.compiled"), MessageLanes.Bus)
+        );
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddConsumer<CompiledBusConsumer>();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var runtimeRegistry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+
+        // when
+        var act = () =>
+            runtimeSubscriber
+                .SubscribeAsync<RuntimeMessage>(
+                    SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.compiled"),
+                    handler.HandleAsync,
+                    new RuntimeSubscriptionOptions
+                    {
+                        Identity = "compiled.group",
+                        DuplicateBehavior = duplicateBehavior,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*compiled*");
+        runtimeRegistry.GetDescriptors().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_allow_runtime_subscription_when_compiled_consumer_has_different_every_instance_or_is_filtered_by_consume_only()
+    {
+        // given — compiled competing consumer filtered out by ConsumeOnly on this host, plus a competing consumer
+        // whose identity is reused for an every-instance runtime subscription
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<NamedRuntimeHandler>();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message(SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.compiled"), MessageLanes.Bus);
+            messaging.Message(SignalTopic.FromRuntimeName<OtherRuntimeMessage>("runtime.other"), MessageLanes.Bus);
+        });
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddConsumer<CompiledBusConsumer>();
+            setup.AddConsumer<AlternateCompiledBusConsumer>();
+            setup.ConsumeOnly("other.group");
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var handler = provider.GetRequiredService<NamedRuntimeHandler>();
+
+        // when — filtered-out compiled consumer does not run here; every-instance on active compiled competing consumer
+        // is a distinct subscription kind
+        await using var filteredHandle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.compiled"),
+            handler.HandleAsync,
+            new RuntimeSubscriptionOptions { Identity = "compiled.group" },
+            AbortToken
+        );
+        await using var everyInstanceHandle = await runtimeSubscriber.SubscribeAsync<OtherRuntimeMessage>(
+            SignalTopic.FromRuntimeName<OtherRuntimeMessage>("runtime.other"),
+            (_, _, _) => ValueTask.CompletedTask,
+            new RuntimeSubscriptionOptions
+            {
+                Identity = "other.group",
+                HandlerId = "runtime.other.every-instance",
+                EveryInstance = true,
+            },
+            AbortToken
+        );
+
+        // then
+        filteredHandle.IsAttached.Should().BeTrue();
+        everyInstanceHandle.IsAttached.Should().BeTrue();
+    }
+
+    private sealed record OtherRuntimeMessage(string Id);
+
+    [BusConsumer("compiled.group")]
+    private sealed class CompiledBusConsumer : IConsume<RuntimeMessage>
+    {
+        public ValueTask ConsumeAsync(ConsumeContext<RuntimeMessage> context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    [BusConsumer("other.group")]
+    private sealed class AlternateCompiledBusConsumer : IConsume<OtherRuntimeMessage>
+    {
+        public ValueTask ConsumeAsync(
+            ConsumeContext<OtherRuntimeMessage> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
     }
 
     private sealed record QueueOnlyRuntimeMessage(string Id);

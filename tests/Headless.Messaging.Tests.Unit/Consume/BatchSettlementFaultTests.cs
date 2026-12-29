@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -990,6 +991,133 @@ public sealed class BatchSettlementFaultTests : TestBase
         // then: the half-open probe is free again
         circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
         circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_stop_lease_renewal_before_catch_filters_when_durable_batch_handler_throws()
+    {
+        // given: a renewal tick is in flight and will report Lost when released; the durable batch handler throws
+        // while that renewal is still in flight
+        var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Synchronous continuation: throwing inside the handler immediately reaches either StopAsync (fixed) or the
+        // catch handler's state write (unfixed) before the next line releases the in-flight renewal.
+        var throwFromHandler = new TaskCompletionSource();
+        var renewalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRenewal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renewalEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stateWriteWhileRenewalRunning = false;
+
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 2);
+
+        var innerStorage = host.GetRequiredService<IDataStorage>();
+        var gateStorage = Substitute.For<IDataStorage>();
+        gateStorage
+            .LeaseReceivesAndReserveAttemptsAsync(
+                Arg.Any<IReadOnlyList<MediumMessage>>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+                innerStorage.LeaseReceivesAndReserveAttemptsAsync(
+                    call.ArgAt<IReadOnlyList<MediumMessage>>(0),
+                    call.ArgAt<TimeSpan>(1),
+                    call.ArgAt<CancellationToken>(2)
+                )
+            );
+        gateStorage
+            .RenewReceiveLeasesAsync(
+                Arg.Any<IReadOnlyList<MediumMessage>>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => new ValueTask<IReadOnlyList<ReceivedRowResult>>(renewAsync(call)));
+
+        async Task<IReadOnlyList<ReceivedRowResult>> renewAsync(NSubstitute.Core.CallInfo call)
+        {
+            var targets = call.ArgAt<IReadOnlyList<MediumMessage>>(0);
+            renewalStarted.TrySetResult();
+            await releaseRenewal.Task.WaitAsync(AbortToken);
+            renewalEnded.TrySetResult();
+
+            return targets
+                .Select(static row => new ReceivedRowResult
+                {
+                    StorageId = row.StorageId,
+                    Outcome = ReceivedRowOutcome.Stale,
+                })
+                .ToArray();
+        }
+
+        gateStorage
+            .ChangeReceiveRetryStatesAsync(
+                Arg.Any<IReadOnlyList<ReceiveRetryStateChange>>(),
+                Arg.Any<DbTransaction?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (!renewalEnded.Task.IsCompleted)
+                {
+                    stateWriteWhileRenewalRunning = true;
+                }
+
+                return innerStorage.ChangeReceiveRetryStatesAsync(
+                    call.ArgAt<IReadOnlyList<ReceiveRetryStateChange>>(0),
+                    call.ArgAt<DbTransaction?>(1),
+                    call.ArgAt<CancellationToken>(2)
+                );
+            });
+        gateStorage
+            .ReleaseReceiveLeasesAsync(Arg.Any<IReadOnlyList<MediumMessage>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                innerStorage.ReleaseReceiveLeasesAsync(
+                    call.ArgAt<IReadOnlyList<MediumMessage>>(0),
+                    call.ArgAt<CancellationToken>(1)
+                )
+            );
+
+        var renewalInterval = host.GetRequiredService<IOptions<MessagingOptions>>()
+            .Value.RetryPolicy.ResolveLeaseRenewalInterval();
+
+        _probe.Behavior = async (_, _, _) =>
+        {
+            handlerEntered.TrySetResult();
+            await throwFromHandler.Task;
+            throw new InvalidOperationException("handler boom");
+        };
+
+        await using var executor = ActivatorUtilities.CreateInstance<BatchSubscribeExecutor>(
+            host.Services,
+            gateStorage,
+            host.GetRequiredService<IOptions<MessagingOptions>>(),
+            _circuit
+        );
+
+        // when
+        var mark = host.Clock.WaitMark;
+        var execution = executor.ExecuteAsync(_Batch(host, rows), AbortToken).AsTask();
+        await handlerEntered.Task.WaitAsync(AbortToken);
+        await host.WhenWaitArmedAsync(mark, due => due > TimeSpan.Zero && due <= renewalInterval, AbortToken);
+        host.Advance(renewalInterval);
+        await renewalStarted.Task.WaitAsync(AbortToken);
+
+        throwFromHandler.TrySetResult();
+        releaseRenewal.TrySetResult();
+        await execution.WaitAsync(AbortToken);
+
+        // then: renewal stopped before catch filters evaluated, IsLost was observed, and no failure state was written
+        stateWriteWhileRenewalRunning.Should().BeFalse();
+        await gateStorage
+            .DidNotReceive()
+            .ChangeReceiveRetryStatesAsync(
+                Arg.Any<IReadOnlyList<ReceiveRetryStateChange>>(),
+                Arg.Any<DbTransaction?>(),
+                Arg.Any<CancellationToken>()
+            );
+        await gateStorage
+            .Received(1)
+            .ReleaseReceiveLeasesAsync(Arg.Any<IReadOnlyList<MediumMessage>>(), Arg.Any<CancellationToken>());
     }
 
     private Task<SimulationHost> _StartAsync(

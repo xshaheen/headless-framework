@@ -328,27 +328,81 @@ internal sealed partial class InMemoryDataStorage
         var delayedBefore = now.AddMinutes(2);
         var queuedBefore = now.AddMinutes(-1);
         var batchSize = messagingOptions.Value.SchedulerBatchSize;
-        var result = new List<MediumMessage>(batchSize);
 
+        List<(MemoryMessage Row, DateTimeOffset ExpiresAt)> candidates = [];
         foreach (var message in PublishedMessages.Values)
         {
+            var lockTaken = false;
+            try
+            {
+                Monitor.TryEnter(message, ref lockTaken);
+                if (lockTaken)
+                {
+                    if (
+                        _IsSupportedLane(message.Lane)
+                        && message.ExpiresAt is { } expiresAt
+                        && (
+                            (message.StatusName == StatusName.Delayed && expiresAt < delayedBefore)
+                            || (message.StatusName == StatusName.Queued && expiresAt < queuedBefore)
+                        )
+                    )
+                    {
+                        candidates.Add((message, expiresAt));
+                    }
+                }
+                else
+                {
+                    // Avoid reading mutable multi-word fields unlocked or blocking during pre-scan; the snapshot loop
+                    // acquires the row lock and re-checks eligibility.
+                    candidates.Add((message, DateTimeOffset.MinValue));
+                }
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    Monitor.Exit(message);
+                }
+            }
+        }
+
+        candidates.Sort(
+            static (left, right) =>
+            {
+                var cmp = left.ExpiresAt.CompareTo(right.ExpiresAt);
+                return cmp != 0 ? cmp : left.Row.StorageId.CompareTo(right.Row.StorageId);
+            }
+        );
+
+        var result = new List<MediumMessage>(Math.Min(batchSize, candidates.Count));
+        foreach (var (candidate, _) in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (result.Count >= batchSize)
             {
                 break;
             }
 
-            lock (message)
+            lock (candidate)
             {
                 if (
-                    _IsSupportedLane(message.Lane)
-                    && (
-                        (message.StatusName == StatusName.Delayed && message.ExpiresAt < delayedBefore)
-                        || (message.StatusName == StatusName.Queued && message.ExpiresAt < queuedBefore)
+                    !PublishedMessages.TryGetValue(candidate.StorageId, out var stored)
+                    || !ReferenceEquals(stored, candidate)
+                    || !_IsSupportedLane(candidate.Lane)
+                    || candidate.ExpiresAt is null
+                    || MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
+                    || (
+                        (candidate.StatusName != StatusName.Delayed || candidate.ExpiresAt >= delayedBefore)
+                        && (candidate.StatusName != StatusName.Queued || candidate.ExpiresAt >= queuedBefore)
                     )
                 )
                 {
-                    result.Add(message);
+                    continue;
                 }
+
+                // Return a snapshot so caller mutations before writes cannot corrupt stored rows or break CAS checks.
+                result.Add(_ToSnapshot(candidate));
             }
         }
 

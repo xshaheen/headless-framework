@@ -155,17 +155,14 @@ public sealed record MessageChangeCursor
     {
         Argument.IsPositiveOrZero(overlapWindow);
 
+        var through = PassThrough.ToUniversalTime();
         var after =
-            PassThrough.UtcTicks - DateTimeOffset.MinValue.UtcTicks < overlapWindow.Ticks
+            through.UtcTicks - DateTimeOffset.MinValue.UtcTicks < overlapWindow.Ticks
                 ? DateTimeOffset.MinValue
-                : PassThrough - overlapWindow;
-        var latest = latestChangedAt is { } value ? value.ToUniversalTime() : PassThrough;
+                : through - overlapWindow;
+        var latest = latestChangedAt is { } value ? value.ToUniversalTime() : through;
 
-        return new MessageChangeCursor
-        {
-            PassAfter = after.ToUniversalTime(),
-            PassThrough = latest > PassThrough ? latest : PassThrough,
-        };
+        return new MessageChangeCursor { PassAfter = after, PassThrough = latest > through ? latest : through };
     }
 
     /// <summary>Formats the cursor as a string <see cref="TryParse"/> reads back.</summary>

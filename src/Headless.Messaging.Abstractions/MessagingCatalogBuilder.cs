@@ -346,6 +346,7 @@ public sealed class MessagingCatalogBuilder
         // or stale module from reaching durable storage with an identity it cannot hold.
         Argument.IsNotNullOrWhiteSpace(identity);
         Argument.HasMaxLength(identity, ConsumerIdentityMaxLength);
+        Argument.IsPortableKey(identity);
 
         // A batch entry carries its batch dispatch instead; the batch methods check that one.
         if (batchDispatch is null)

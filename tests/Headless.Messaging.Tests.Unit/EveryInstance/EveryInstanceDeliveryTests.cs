@@ -256,6 +256,53 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         logs.Entries.Should().Contain(x => x.EventId.Id == 4132).And.NotContain(x => x.EventId.Id == 4126);
     }
 
+    [Fact]
+    public async Task should_reject_without_fault_telemetry_when_every_instance_receive_middleware_cancels_swapped_token()
+    {
+        // given — receive middleware swaps the delivery token for a request-local token and cancels it while the host
+        // is still running
+        var factory = new RecordingFactory();
+        var outcomes = new ConcurrentBag<string>();
+        using var logs = new RecordingLoggerProvider();
+        using var listener = _ListenToEveryInstanceOutcomes(PriceCache.Identity, outcomes);
+        using var swappedCts = new CancellationTokenSource();
+        var middlewareState = new DeliverByMiddlewareState
+        {
+            Action = ctx =>
+            {
+                ctx.SetCancellationToken(swappedCts.Token);
+                swappedCts.Cancel();
+            },
+        };
+
+        await using var provider = _BuildHost(factory, configure: services =>
+        {
+            services
+                .ConfigureMessaging(m => m.AddModule<PriceCacheModule>())
+                .AddSingleton<ILoggerProvider>(logs)
+                .AddSingleton(middlewareState);
+            new MessagingBuilder(services).AddReceiveMiddleware<DeliverByOverrideMiddleware>();
+        });
+        await provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+        var probe = provider.GetRequiredService<EveryInstanceProbe>();
+        var client = factory.LatestClient(PriceCache.Identity);
+        var messageName = probe.Established[0].MessageNames[0];
+
+        // when
+        await client.DeliverAsync(
+            _PriceMessage("cancelled-1", messageName, "sku-1", deliverBy: null),
+            RecordingClient.OutOfBandSender
+        );
+
+        // then — treated as a cancelled delivery, rejected back without fault telemetry or dropped outcome
+        factory.Rejects(PriceCache.Identity).Should().Be(1);
+        factory.Commits(PriceCache.Identity).Should().Be(0);
+        probe.Consumed.Should().BeEmpty();
+        outcomes.Should().BeEmpty();
+        logs.Entries.Should()
+            .NotContain(x => string.Equals(x.EventId.Name, "EveryInstanceDeliveryFaulted", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -352,6 +352,73 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         scheduled.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_yield_snapshots_in_due_time_order_from_schedule_messages_of_delayed()
+    {
+        var now = TimeProvider.GetUtcNow();
+        _messagingOptions!.Value.SchedulerBatchSize = 2;
+
+        var late = await _StoreDelayedRowAsync("delayed-late", now.AddSeconds(30));
+        var earliest = await _StoreDelayedRowAsync("delayed-earliest", now.AddSeconds(10));
+        var middle = await _StoreDelayedRowAsync("delayed-middle", now.AddSeconds(20));
+
+        List<MediumMessage> yielded = [];
+        await _storage!.ScheduleMessagesOfDelayedAsync(
+            (_, messages) =>
+            {
+                yielded.AddRange(messages);
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
+
+        yielded.Select(static m => m.StorageId).Should().Equal(earliest.StorageId, middle.StorageId);
+        yielded.Should().NotContain(m => m.StorageId == late.StorageId);
+
+        var first = yielded[0];
+        var stored = _storage.PublishedMessages[first.StorageId];
+        ReferenceEquals(first, stored).Should().BeFalse();
+
+        // Simulate pre-write mutation performed by Dispatcher / IMessageSender before reserving an inline attempt.
+        var originalExpiresAt = stored.ExpiresAt;
+        first.ExpiresAt = now.AddMinutes(5);
+        first.InlineAttempts++;
+
+        stored.ExpiresAt.Should().Be(originalExpiresAt);
+        stored.InlineAttempts.Should().Be(0);
+        (
+            await _storage.LeasePublishAndReserveAttemptAsync(
+                first,
+                TimeSpan.FromMinutes(1),
+                originalInlineAttempts: 0,
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        async Task<MediumMessage> _StoreDelayedRowAsync(string name, DateTimeOffset expiresAt)
+        {
+            var storedRow = await _storage!.StoreMessageAsync(
+                name,
+                new MediumMessage
+                {
+                    StorageId = Guid.Empty,
+                    Origin = CreateMessage(),
+                    Content = string.Empty,
+                    Lane = MessageLane.Bus,
+                    ExpiresAt = expiresAt,
+                },
+                cancellationToken: AbortToken
+            );
+            storedRow.ExpiresAt = expiresAt;
+            (await _storage.ChangePublishStateAsync(storedRow, StatusName.Delayed, cancellationToken: AbortToken))
+                .Should()
+                .BeTrue();
+            return storedRow;
+        }
+    }
+
     #region Data Storage Tests (DataStorageTestsBase parity matrix)
 
     [Fact]

@@ -58,6 +58,8 @@ dotnet MyApp.dll resources provision -k MessagingClaimCheck
 | `StorageKey` | `null` | The service key of a keyed `IBlobStorage` registration; `null` uses the unkeyed one. |
 | `Cleanup.Enabled` | `true` | Whether this host runs the pass that deletes bodies older than `Retention`. |
 | `Cleanup.Interval` | 1 hour | How often the pass runs (between 1 ms and `uint.MaxValue - 1` ms, ~49.7 days). Each pass lists the prefix, a billed call on most object stores. |
+| `Cleanup.MaxBatchesPerRun` | `20` | Maximum listing pages processed in a single pass (1 to 1,000), bounding listing and delete volume before yielding to the next interval. |
+| `Cleanup.MaxRunDuration` | 30 seconds | Soft monotonic time budget for one pass (greater than zero, at most 10 minutes) before yielding to the next interval. |
 
 `UseClaimCheck()` binds `Headless:Messaging:ClaimCheck` (`ClaimCheckOptions.SectionPath`); `UseClaimCheck` also takes an `IConfiguration` section, `Action<ClaimCheckOptions>`, or `Action<ClaimCheckOptions, IServiceProvider>`. `Headless.Messaging.ClaimCheck` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:ClaimCheck`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion).
 
@@ -79,7 +81,7 @@ These windows are not computable, so `Retention` does not cover them. Size it wi
 
 Give every host that shares a container the same `Retention`, sized to the longest replay window of any of them. The host that holds the cleanup duty deletes by its own `Retention`, so a host with a shorter one deletes bodies another host still needs.
 
-With `Cleanup.Enabled` (the default), one host of the cluster lists the `headless-claim-check/` prefix every `Interval` and deletes each body older than `Retention`. The first pass runs one interval after the host starts. A body whose store reports neither a created nor a modified time is kept, never deleted. A pass that deletes bodies logs EventId 4301 with the count, a failed pass logs EventId 4302, and a pass whose store refused some deletes logs EventId 4303 with the count and the first error. Each tries again next interval. With cleanup disabled, the host logs EventId 4300 once at start.
+With `Cleanup.Enabled` (the default), one host of the cluster lists up to `Cleanup.MaxBatchesPerRun` pages of the `headless-claim-check/` prefix every `Interval` within `Cleanup.MaxRunDuration` and deletes each body older than `Retention`, stopping the pass early after 5 consecutive pages whose deletes all fail. The first pass runs one interval after the host starts. A body whose store reports neither a created nor a modified time is kept, never deleted. A pass that deletes bodies logs EventId 4301 with the count, a failed pass logs EventId 4302, and a pass whose store refused some deletes logs EventId 4303 with the count and the first error. Each tries again next interval. With cleanup disabled, the host logs EventId 4300 once at start.
 
 An object-store lifecycle rule is cheaper than listing. To use one, set `Cleanup.Enabled = false` and add an expiration rule scoped to the `headless-claim-check/` prefix of the container, at least `Retention` days: an S3 lifecycle rule with that prefix filter, or an Azure Blob Storage lifecycle management rule with that `prefixMatch`. `Retention` is still checked at startup.
 

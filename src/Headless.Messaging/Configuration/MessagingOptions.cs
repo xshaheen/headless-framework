@@ -662,11 +662,15 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .WithMessage("SubscriptionEstablishedTimeout must be greater than zero.")
             .LessThanOrEqualTo(TimeSpan.FromMinutes(5))
             .WithMessage("SubscriptionEstablishedTimeout must not exceed 5 minutes.");
-        // The upper bound is not validated here: it comes from the coordination options, so the reclaimer clamps it.
+        // Coordination clamps to DeadRetentionWindow / 2 at runtime, but NullNodeMembership passes the configured
+        // interval straight to TimeProvider.Delay, so values above Task.Delay's ceiling still fail at startup.
         RuleFor(x => x.DeadNodeReconcileInterval)
             .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(_MaxCleanupInterval)
             .When(x => x.DeadNodeReconcileInterval.HasValue)
-            .WithMessage("DeadNodeReconcileInterval must be greater than zero when set.");
+            .WithMessage(
+                "DeadNodeReconcileInterval must be greater than zero and at most 4294967294 milliseconds when set."
+            );
         // Kafka blocks in one poll for the whole timeout without observing cancellation, so a long value would hold
         // shutdown; the bound keeps it inside the default ShutdownTimeout.
         RuleFor(x => x.ConsumerPollTimeout)
@@ -680,11 +684,12 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .LessThanOrEqualTo(RelationalDataStorage.DelayedMessageLookahead)
             .WithMessage("DelayedMessagePollInterval must not exceed 2 minutes, the window each poll claims ahead.");
         // Every tick is a storage query per outbox, so a sub-second cadence would load the database for no reading a
-        // metrics pipeline can use.
+        // metrics pipeline can use, and values past Task.Delay's ceiling would throw on every sampler tick.
         RuleFor(x => x.BacklogSamplingInterval)
             .GreaterThanOrEqualTo(TimeSpan.FromSeconds(1))
+            .LessThanOrEqualTo(_MaxCleanupInterval)
             .When(x => x.BacklogSamplingInterval.HasValue)
-            .WithMessage("BacklogSamplingInterval must be at least one second when set.");
+            .WithMessage("BacklogSamplingInterval must be between one second and 4294967294 milliseconds when set.");
         RuleFor(x => x.DefaultDeliveryMode).IsInEnum();
         RuleFor(x => x.MinimumInboxGuarantee)
             .IsInEnum()
@@ -720,7 +725,8 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .InclusiveBetween(1, 100_000)
             .WithMessage("RetryBatchSize must be between 1 and 100,000.");
         RuleFor(x => x).Custom((_, _) => _ValidateMiddlewareDescriptors(middlewareDescriptorRegistry));
-        RuleFor(x => x.OrphanProbeInterval).GreaterThan(TimeSpan.Zero);
+        // Added to the current clock when deferring an orphaned row, so an unbounded value overflows timestamps.
+        RuleFor(x => x.OrphanProbeInterval).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
         RuleFor(x => x.OrphanProbeBatchSize).InclusiveBetween(1, 100_000);
         // The stores subtract the limit from their clock, so a value near TimeSpan.MaxValue would leave the range of a
         // database instant and fail every retry pickup.

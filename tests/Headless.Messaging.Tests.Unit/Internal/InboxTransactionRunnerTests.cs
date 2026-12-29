@@ -362,7 +362,7 @@ public sealed class InboxTransactionRunnerTests : TestBase
 
         // then: the retry wrapper never sees the refusal, so the handler ran once
         (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which.Error.Should().BeSameAs(refused);
-        _calls.Should().Equal("begin", "handler", "dispose");
+        _calls.Should().Equal("begin", "handler", "rollback", "unit-rollback", "dispose");
     }
 
     [Theory]
@@ -384,7 +384,7 @@ public sealed class InboxTransactionRunnerTests : TestBase
 
         // then: a fault of the same flush does not hide the refusal
         (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which.Error.Should().BeSameAs(refused);
-        _calls.Should().Equal("begin", "handler", "flush", "dispose");
+        _calls.Should().Equal("begin", "handler", "flush", "rollback", "unit-rollback", "dispose");
     }
 
     [Fact]
@@ -396,7 +396,59 @@ public sealed class InboxTransactionRunnerTests : TestBase
         var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
 
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(fault);
-        _calls.Should().Equal("begin", "handler", "flush", "dispose");
+        _calls.Should().Equal("begin", "handler", "flush", "rollback", "unit-rollback", "dispose");
+    }
+
+    [Fact]
+    public async Task should_roll_back_transaction_before_unit_on_pre_commit_handler_fault_and_preserve_original_error()
+    {
+        // given: handler throws, and transaction rollback also faults
+        var handlerFault = new InvalidOperationException("handler boom");
+        var attempt = new FakeAttempt(this) { RollbackFault = new TimeoutException("rollback failed") };
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(handlerFault), AbortToken);
+
+        // then: transaction rollback runs before unit rollback, both run before dispose, and the handler error wins
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(handlerFault);
+        _calls.Should().Equal("begin", "handler", "rollback", "unit-rollback", "dispose");
+    }
+
+    [Fact]
+    public async Task should_roll_back_transaction_before_unit_when_completion_loses_its_fence()
+    {
+        // given
+        _storage
+            .CompleteReceivedInboxAsync(_message, _transaction, Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(false));
+        var runner = _CreateRunner();
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<StaleInboxAttemptException>();
+        _calls.Should().Equal("begin", "handler", "flush", "rollback", "unit-rollback", "dispose");
+    }
+
+    [Fact]
+    public async Task should_not_roll_back_unit_when_post_commit_probe_throws()
+    {
+        // given: commit faults on a connection drop, and the subsequent commit probe throws on the same outage
+        var probeFault = new TimeoutException("probe timed out");
+        var attempt = new FakeAttempt(this) { CommitFault = new IOException("connection dropped during commit") };
+        _storage
+            .ProbeReceivedInboxCommitAsync(_message, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<InboxCommitProbe>>(_ => ValueTask.FromException<InboxCommitProbe>(probeFault));
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then: the probe fault propagates without running pre-commit rollback or draining OnFailed as RolledBack
+        (await act.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(probeFault);
+        _calls.Should().Equal("begin", "handler", "flush", "complete", "commit", "dispose");
     }
 
     #region Helpers

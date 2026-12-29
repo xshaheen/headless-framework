@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using Headless.Checks;
 using Headless.Coordination;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -13,7 +14,7 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Processor;
 
-internal sealed class CollectorProcessor : IProcessor
+internal sealed class CollectorProcessor : IProcessor, IDisposable
 {
     internal const string PrimaryDuty = "messaging.collector";
     internal const string OutboxDutyPrefix = PrimaryDuty + ":";
@@ -47,6 +48,9 @@ internal sealed class CollectorProcessor : IProcessor
     // each store is elected on its own so their cleanup spreads across hosts.
     private readonly Lock _dutyGate = new();
     private readonly Dictionary<string, IClusterDuty> _duties = [with(StringComparer.Ordinal)];
+    private CancellationToken _stopToken;
+    private CancellationTokenRegistration _stopRegistration;
+    private bool _disposed;
 
     public CollectorProcessor(
         ILogger<CollectorProcessor> logger,
@@ -71,6 +75,7 @@ internal sealed class CollectorProcessor : IProcessor
     {
         try
         {
+            _EnsureStopHook(context.CancellationToken);
             context.ThrowIfStopping();
             var cleanedOutbox = await _CollectAdditionalOutboxesAsync(context).ConfigureAwait(false);
             var cleanedPrimary = await _CollectPrimaryAsync(context).ConfigureAwait(false);
@@ -91,11 +96,26 @@ internal sealed class CollectorProcessor : IProcessor
         }
     }
 
+    public void Dispose()
+    {
+        CancellationTokenRegistration registration;
+        lock (_dutyGate)
+        {
+            _disposed = true;
+            registration = _stopRegistration;
+            _stopRegistration = default;
+            _stopToken = default;
+        }
+
+        registration.Dispose();
+        _WithdrawDuties();
+    }
+
     private async Task<bool> _CollectPrimaryAsync(ProcessingContext context)
     {
-        var duty = _GetDuty(PrimaryDuty, primary: true);
+        var duty = _GetDuty(PrimaryDuty, primary: true, context.CancellationToken);
 
-        if (!duty.ShouldRun())
+        if (!_ShouldRun(duty, context))
         {
             return false;
         }
@@ -156,7 +176,7 @@ internal sealed class CollectorProcessor : IProcessor
             // Record progress only after every category in the round succeeded, so a category that keeps throwing
             // behind one that succeeded does not hide the failure from standby takeover, while a long multi-round
             // drain still reports progress every round.
-            duty.RecordProgress();
+            _RecordProgress(duty, context);
             rounds++;
         } while (deletedInRound && rounds < _maxBatchesPerRun);
 
@@ -170,20 +190,75 @@ internal sealed class CollectorProcessor : IProcessor
             : OutboxDutyPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(outboxName)));
     }
 
-    private IClusterDuty _GetDuty(string name, bool primary)
+    private IClusterDuty _GetDuty(string name, bool primary, CancellationToken stoppingToken)
     {
-        lock (_dutyGate)
+        IClusterDuty? orphaned = null;
+        try
         {
-            if (_duties.TryGetValue(name, out var duty))
+            lock (_dutyGate)
             {
+                Ensure.NotDisposed(_disposed, this);
+                stoppingToken.ThrowIfCancellationRequested();
+
+                if (_duties.TryGetValue(name, out var duty))
+                {
+                    return duty;
+                }
+
+                duty = _ElectionFor(primary).Declare(name, _waitingInterval);
+                if (stoppingToken.IsCancellationRequested || _disposed)
+                {
+                    orphaned = duty;
+                    stoppingToken.ThrowIfCancellationRequested();
+                    Ensure.NotDisposed(_disposed, this);
+                }
+
+                _duties.Add(name, duty);
+
                 return duty;
             }
-
-            duty = _ElectionFor(primary).Declare(name, _waitingInterval);
-            _duties.Add(name, duty);
-
-            return duty;
         }
+        finally
+        {
+            orphaned?.Dispose();
+        }
+    }
+
+    // Registers once per server run so shutdown during InfiniteRetryProcessor backoff or between passes withdraws
+    // duties even when ProcessAsync is never re-entered.
+    private void _EnsureStopHook(CancellationToken stoppingToken)
+    {
+        if (!stoppingToken.CanBeCanceled)
+        {
+            return;
+        }
+
+        lock (_dutyGate)
+        {
+            if (_disposed || _stopToken == stoppingToken)
+            {
+                return;
+            }
+        }
+
+        var registration = stoppingToken.Register(static state => ((CollectorProcessor)state!)._WithdrawDuties(), this);
+
+        CancellationTokenRegistration toDispose;
+        lock (_dutyGate)
+        {
+            if (_disposed || _stopToken == stoppingToken)
+            {
+                toDispose = registration;
+            }
+            else
+            {
+                toDispose = _stopRegistration;
+                _stopToken = stoppingToken;
+                _stopRegistration = registration;
+            }
+        }
+
+        toDispose.Dispose();
     }
 
     // Without coordination every host cleans every store, as before. A process-local primary storage is cleaned only
@@ -201,16 +276,56 @@ internal sealed class CollectorProcessor : IProcessor
             : _serviceProvider.GetService<IClusterDutyElection>() ?? new LocalClusterDutyElection();
     }
 
-    private void _WithdrawDuties()
+    private bool _ShouldRun(IClusterDuty duty, ProcessingContext context)
+    {
+        try
+        {
+            return duty.ShouldRun();
+        }
+        catch (ObjectDisposedException) when (context.IsStopping || _IsDisposed())
+        {
+            context.ThrowIfStopping();
+            return false;
+        }
+    }
+
+    private void _RecordProgress(IClusterDuty duty, ProcessingContext context)
+    {
+        try
+        {
+            duty.RecordProgress();
+        }
+        catch (ObjectDisposedException) when (context.IsStopping || _IsDisposed())
+        {
+            context.ThrowIfStopping();
+        }
+    }
+
+    private bool _IsDisposed()
     {
         lock (_dutyGate)
         {
-            foreach (var duty in _duties.Values)
+            return _disposed;
+        }
+    }
+
+    private void _WithdrawDuties()
+    {
+        IClusterDuty[] duties;
+        lock (_dutyGate)
+        {
+            if (_duties.Count == 0)
             {
-                duty.Dispose();
+                return;
             }
 
+            duties = [.. _duties.Values];
             _duties.Clear();
+        }
+
+        foreach (var duty in duties)
+        {
+            duty.Dispose();
         }
     }
 
@@ -232,9 +347,9 @@ internal sealed class CollectorProcessor : IProcessor
             var category = $"{nameof(CleanupCategory.Published)} ({outbox.Name})";
             try
             {
-                var duty = _GetDuty(_OutboxDuty(outbox.Name), primary: false);
+                var duty = _GetDuty(_OutboxDuty(outbox.Name), primary: false, context.CancellationToken);
 
-                if (!duty.ShouldRun())
+                if (!_ShouldRun(duty, context))
                 {
                     continue;
                 }
@@ -252,7 +367,7 @@ internal sealed class CollectorProcessor : IProcessor
                     deletedCount = await outbox
                         .Storage.DeleteExpiresAsync(table, time, _ItemBatch, context.CancellationToken)
                         .ConfigureAwait(false);
-                    duty.RecordProgress();
+                    _RecordProgress(duty, context);
                     rounds++;
 
                     if (deletedCount != 0)

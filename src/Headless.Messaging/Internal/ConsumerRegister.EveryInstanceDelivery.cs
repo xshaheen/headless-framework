@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -143,6 +144,7 @@ internal sealed partial class ConsumerRegister
     {
         var commitAttempted = false;
         var consumeOutcomeRecorded = false;
+        var receiveOutcomeCancelled = new StrongBox<bool>(value: false);
         MessagingTraceHandle traceHandle = default;
         var lane = subscriptionKey.Lane;
         var consumerIdentity = subscriptionKey.SubscriptionName;
@@ -235,6 +237,7 @@ internal sealed partial class ConsumerRegister
                         runtimeHandler,
                         transportMessage,
                         traceHandle,
+                        receiveOutcomeCancelled,
                         hostShutdownToken
                     )
                     .ConfigureAwait(false);
@@ -244,10 +247,11 @@ internal sealed partial class ConsumerRegister
             commitAttempted = true;
             await client.CommitAsync(sender, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (OperationCanceledException e) when (hostShutdownToken.IsCancellationRequested && !commitAttempted)
+        catch (OperationCanceledException e)
+            when ((receiveOutcomeCancelled.Value || hostShutdownToken.IsCancellationRequested) && !commitAttempted)
         {
-            // The only reject: the consumer was stopped mid-delivery, not failed by the message, so this process may
-            // still take it if its subscription survives the stop.
+            // Reject when the host is stopping or receive middleware handed the delivery back: the message did not
+            // fail, so this process may still take it if its subscription survives.
             _logger.LogProcessReceivedMessageFailed(e, transportMessage);
             await client.RejectAsync(sender, CancellationToken.None).ConfigureAwait(false);
             traceHandle.Activity?.Dispose();
@@ -305,6 +309,7 @@ internal sealed partial class ConsumerRegister
         IRuntimeMessageHandlerInvoker? runtimeHandler,
         TransportMessage transportMessage,
         MessagingTraceHandle traceHandle,
+        StrongBox<bool> receiveOutcomeCancelled,
         CancellationToken hostShutdownToken
     )
     {
@@ -340,11 +345,21 @@ internal sealed partial class ConsumerRegister
                 _TracingAfter(traceHandle, transportMessage, client.BrokerAddress);
                 return true;
             case ReceiveRingResult.Cancelled:
+                receiveOutcomeCancelled.Value = true;
                 _telemetry.Metrics.RecordReceiveOutcome(MessagingMetrics.ReceiveOutcomeCancelled);
                 traceHandle.Activity?.SetTag(
                     MessagingMetrics.TagReceiveOutcome,
                     MessagingMetrics.ReceiveOutcomeCancelled
                 );
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.ReceiveOutcomeCancelled(
+                        LogSanitizer.Sanitize(transportMessage.Id),
+                        LogSanitizer.Sanitize(transportMessage.Name),
+                        LogSanitizer.Sanitize(consumerIdentity)
+                    );
+                }
+
                 throw receiveOutcome.Exception!;
             case ReceiveRingResult.Rejected:
             {
