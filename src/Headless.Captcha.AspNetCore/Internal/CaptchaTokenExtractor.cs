@@ -20,7 +20,7 @@ internal static class CaptchaTokenExtractor
             return CaptchaToken.Unreadable;
         }
 
-        if (header.Count == 1 && !string.IsNullOrEmpty(header[0]))
+        if (header.Count == 1 && !string.IsNullOrWhiteSpace(header[0]))
         {
             return CaptchaToken.Found(header[0]!);
         }
@@ -70,7 +70,7 @@ internal static class CaptchaTokenExtractor
                 return CaptchaToken.Unreadable;
             }
 
-            if (values.Count == 1 && !string.IsNullOrEmpty(values[0]))
+            if (values.Count == 1 && !string.IsNullOrWhiteSpace(values[0]))
             {
                 return CaptchaToken.Found(values[0]!);
             }

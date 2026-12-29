@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -187,11 +188,13 @@ public static class SetupReCaptcha
             .AddHttpClient(name, (sp, client) =>
             {
                 var options = sp.GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>().Get(name);
-                client.BaseAddress = new Uri(options.VerifyBaseUrl);
+                client.BaseAddress = new Uri(options.VerifyBaseUrl.TrimEnd('/') + "/");
             })
             // reCAPTCHA tokens are single-use: a replayed siteverify POST is rejected as a duplicate. Declaring the
             // effect also removes a host-wide resilience handler, whose retry would otherwise wrap this one.
             .AddEffectResilienceHandler(OutboundEffect.Unsafe);
+
+        _DisableAutoRedirect(services, name);
 
         services.AddKeyedSingleton<IReCaptchaV3Verifier>(name, (sp, key) =>
             new ReCaptchaSiteVerifyV3(
@@ -225,11 +228,13 @@ public static class SetupReCaptcha
             .AddHttpClient(name, (sp, client) =>
             {
                 var options = sp.GetRequiredService<IOptionsMonitor<ReCaptchaOptions>>().Get(name);
-                client.BaseAddress = new Uri(options.VerifyBaseUrl);
+                client.BaseAddress = new Uri(options.VerifyBaseUrl.TrimEnd('/') + "/");
             })
             // reCAPTCHA tokens are single-use: a replayed siteverify POST is rejected as a duplicate. Declaring the
             // effect also removes a host-wide resilience handler, whose retry would otherwise wrap this one.
             .AddEffectResilienceHandler(OutboundEffect.Unsafe);
+
+        _DisableAutoRedirect(services, name);
 
         services.AddKeyedSingleton<ICaptchaVerifier>(name, (sp, key) =>
             new ReCaptchaSiteVerifyV2(
@@ -247,6 +252,26 @@ public static class SetupReCaptcha
         }
 
         return services;
+    }
+
+    private static void _DisableAutoRedirect(IServiceCollection services, string name)
+    {
+        // Siteverify POSTs carry the site secret in the form body and never legitimately redirect; following one could
+        // leak credentials or turn POST into GET. Adjust the effective primary handler so host transport settings survive.
+        services.PostConfigure<HttpClientFactoryOptions>(name, static options =>
+            options.HttpMessageHandlerBuilderActions.Add(static builder =>
+            {
+                switch (builder.PrimaryHandler)
+                {
+                    case SocketsHttpHandler sockets:
+                        sockets.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler clientHandler:
+                        clientHandler.AllowAutoRedirect = false;
+                        break;
+                }
+            })
+        );
     }
 }
 

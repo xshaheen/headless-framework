@@ -127,6 +127,32 @@ public sealed class CloudflareCachePurgerTests : CloudflareTestBase
     }
 
     [Fact]
+    public async Task should_throw_cloudflare_api_exception_when_response_content_type_has_invalid_charset()
+    {
+        // given 31 URLs (2 batches): batch 1 succeeds, batch 2 returns an error page with a bogus charset.
+        var urls = Enumerable.Range(0, 31).Select(i => $"https://www.example.com/page/{i}").ToList();
+        var invalidCharset = new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            Content = new ByteArrayContent("<html>waf blocked</html>"u8.ToArray()),
+        };
+        invalidCharset.Content.Headers.TryAddWithoutValidation("Content-Type", "text/html; charset=bogus");
+        invalidCharset.Headers.Add("CF-RAY", "8a1b2c3d-CAI");
+        using var handler = StubHttpMessageHandler.FromSequence(Success(), invalidCharset);
+        var purger = _DefaultPurger(handler);
+
+        // when
+        var act = () => purger.PurgeUrlsAsync(urls, AbortToken);
+
+        // then
+        var error = (await act.Should().ThrowExactlyAsync<CloudflareApiException>()).Which;
+        error.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        error.CfRay.Should().Be("8a1b2c3d-CAI");
+        error.CompletedBatchCount.Should().Be(1);
+        error.TotalBatchCount.Should().Be(2);
+        error.Errors.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_stop_remaining_batches_and_propagate_a_transport_failure()
     {
         // given 61 URLs (3 batches): batch 1 succeeds, batch 2 hits a transport error, batch 3 must not be sent.

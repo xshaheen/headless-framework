@@ -55,19 +55,23 @@ internal sealed class CloudflareProxyMiddleware
         ];
 
         if (
-            string.Equals(
-                configuration?["ASPNETCORE_FORWARDEDHEADERS_ENABLED"],
-                "true",
-                StringComparison.OrdinalIgnoreCase
+            (
+                string.Equals(configuration?["ForwardedHeaders_Enabled"], "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(
+                    configuration?["ASPNETCORE_FORWARDEDHEADERS_ENABLED"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                )
             )
             && _secretHashes.Length == 0
         )
         {
             throw new InvalidOperationException(
-                "ASPNETCORE_FORWARDEDHEADERS_ENABLED is true while CloudflareProxyOptions.OriginSecrets is empty. "
-                    + "ASP.NET Core's startup forwarded-headers filter runs before UseCloudflareProxy() with cleared "
-                    + "KnownProxies, letting a direct client spoof a Cloudflare edge address through X-Forwarded-For. "
-                    + "Unset ASPNETCORE_FORWARDEDHEADERS_ENABLED or configure OriginSecretHeader and OriginSecrets."
+                "ForwardedHeaders_Enabled (or ASPNETCORE_FORWARDEDHEADERS_ENABLED) is true while "
+                    + "CloudflareProxyOptions.OriginSecrets is empty. ASP.NET Core's startup forwarded-headers filter "
+                    + "runs before UseCloudflareProxy() with cleared KnownProxies, letting a direct client spoof a "
+                    + "Cloudflare edge address through X-Forwarded-For. Disable ForwardedHeaders_Enabled / "
+                    + "ASPNETCORE_FORWARDEDHEADERS_ENABLED or configure OriginSecretHeader and OriginSecrets."
             );
         }
     }
@@ -259,8 +263,8 @@ internal sealed class CloudflareProxyMiddleware
 
     private static string? _Single(IHeaderDictionary headers, string name)
     {
-        return headers.TryGetValue(name, out var values) && values.Count == 1 && values[0] is { Length: > 0 } value
-            ? value.Trim()
+        return headers.TryGetValue(name, out var values) && values.Count == 1 && !string.IsNullOrWhiteSpace(values[0])
+            ? values[0]!.Trim()
             : null;
     }
 
@@ -315,7 +319,7 @@ internal sealed class CloudflareProxyMiddleware
 
     private static (string? RayId, string? Colo) _SplitRay(string? ray)
     {
-        if (ray is null)
+        if (string.IsNullOrWhiteSpace(ray))
         {
             return (null, null);
         }

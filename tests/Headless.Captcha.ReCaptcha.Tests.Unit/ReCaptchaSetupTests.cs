@@ -1,14 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using Headless.Captcha;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
 
 /// <summary>Builder/DI behavior for reCAPTCHA: default resolution and the IConfiguration overload binding.</summary>
-public sealed class ReCaptchaSetupTests
+public sealed class ReCaptchaSetupTests : TestBase
 {
     [Theory]
     [InlineData("action")]
@@ -184,6 +187,173 @@ public sealed class ReCaptchaSetupTests
 
         _Options(sp, CaptchaConstants.ReCaptchaV3Provider).VerifyBaseUrl.Should().Be(verifyBaseUrl);
     }
+
+    [Fact]
+    public void null_verify_base_url_fails_options_validation()
+    {
+        using var sp = _BuildProvider(builder =>
+            builder.UseReCaptchaV3(options =>
+            {
+                options.SiteKey = "k";
+                options.SiteSecret = "s";
+                options.VerifyBaseUrl = null!;
+            })
+        );
+
+        var act = () => _Options(sp, CaptchaConstants.ReCaptchaV3Provider);
+
+        act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task verify_base_url_without_trailing_slash_preserves_path_prefix(bool isV3)
+    {
+        using var stub = new StubSiteVerifyHandler();
+        stub.EnqueueJson(HttpStatusCode.OK, isV3 ? """{"success":true,"score":0.9}""" : """{"success":true}""");
+
+        var providerName = isV3 ? CaptchaConstants.ReCaptchaV3Provider : CaptchaConstants.ReCaptchaV2Provider;
+        var services = new ServiceCollection();
+        services.AddHeadlessCaptcha(builder =>
+        {
+            if (isV3)
+            {
+                builder.UseReCaptchaV3(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                    o.VerifyBaseUrl = "https://proxy.example.com/captcha";
+                });
+            }
+            else
+            {
+                builder.UseReCaptchaV2(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                    o.VerifyBaseUrl = "https://proxy.example.com/captcha";
+                });
+            }
+        });
+        services.AddHttpClient(providerName).ConfigurePrimaryHttpMessageHandler(() => stub);
+
+        await using var sp = services.BuildServiceProvider();
+        var verifier = sp.GetRequiredService<ICaptchaVerifier>();
+
+        var result = await verifier.VerifyAsync(new CaptchaVerifyRequest { Response = "token" }, AbortToken);
+
+        result.Success.Should().BeTrue();
+        stub.LastRequest!.RequestUri!.AbsoluteUri.Should()
+            .Be("https://proxy.example.com/captcha/recaptcha/api/siteverify");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void primary_handler_disables_auto_redirect_including_host_handlers(bool isV3)
+    {
+        var providerName = isV3 ? CaptchaConstants.ReCaptchaV3Provider : CaptchaConstants.ReCaptchaV2Provider;
+
+        using var defaultProvider = _BuildProvider(builder =>
+        {
+            if (isV3)
+            {
+                builder.UseReCaptchaV3(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+            else
+            {
+                builder.UseReCaptchaV2(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+        });
+
+        using var defaultHandler = _BuildPrimaryHandler(defaultProvider, providerName);
+        _GetAllowAutoRedirect(defaultHandler).Should().BeFalse();
+
+        using var socketsHandler = new SocketsHttpHandler { AllowAutoRedirect = true };
+        var socketsServices = new ServiceCollection();
+        socketsServices.AddHeadlessCaptcha(builder =>
+        {
+            if (isV3)
+            {
+                builder.UseReCaptchaV3(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+            else
+            {
+                builder.UseReCaptchaV2(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+        });
+        socketsServices.AddHttpClient(providerName).ConfigurePrimaryHttpMessageHandler(() => socketsHandler);
+
+        using var socketsProvider = socketsServices.BuildServiceProvider();
+        _BuildPrimaryHandler(socketsProvider, providerName).Should().BeSameAs(socketsHandler);
+        socketsHandler.AllowAutoRedirect.Should().BeFalse();
+
+        using var clientHandler = new HttpClientHandler { AllowAutoRedirect = true };
+        var clientServices = new ServiceCollection();
+        clientServices.AddHeadlessCaptcha(builder =>
+        {
+            if (isV3)
+            {
+                builder.UseReCaptchaV3(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+            else
+            {
+                builder.UseReCaptchaV2(o =>
+                {
+                    o.SiteKey = "k";
+                    o.SiteSecret = "s";
+                });
+            }
+        });
+        clientServices.AddHttpClient(providerName).ConfigurePrimaryHttpMessageHandler(() => clientHandler);
+
+        using var clientProvider = clientServices.BuildServiceProvider();
+        _BuildPrimaryHandler(clientProvider, providerName).Should().BeSameAs(clientHandler);
+        clientHandler.AllowAutoRedirect.Should().BeFalse();
+    }
+
+    private static HttpMessageHandler _BuildPrimaryHandler(ServiceProvider sp, string name)
+    {
+        var factoryOptions = sp.GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>().Get(name);
+        var builder = sp.GetRequiredService<HttpMessageHandlerBuilder>();
+        builder.Name = name;
+
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        return builder.PrimaryHandler;
+    }
+
+    private static bool _GetAllowAutoRedirect(HttpMessageHandler handler) =>
+        handler switch
+        {
+            SocketsHttpHandler sockets => sockets.AllowAutoRedirect,
+            HttpClientHandler client => client.AllowAutoRedirect,
+            _ => throw new InvalidOperationException($"Unexpected primary handler type: {handler.GetType().Name}"),
+        };
 
     private static ServiceProvider _BuildProvider(Action<HeadlessCaptchaSetupBuilder> configure)
     {

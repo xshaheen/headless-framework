@@ -331,9 +331,10 @@ internal sealed class CloudflareCachePurger(
                 )
                 .ConfigureAwait(false);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
-            // A proxy error page or an empty body: the status code alone then decides, and the body is never logged.
+            // A proxy error page, an unknown Content-Type charset, or an empty body: the status code alone then decides,
+            // and the body is never logged.
             return null;
         }
     }

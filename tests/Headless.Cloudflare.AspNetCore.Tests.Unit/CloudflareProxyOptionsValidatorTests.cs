@@ -137,6 +137,18 @@ public sealed class CloudflareProxyOptionsValidatorTests : TestBase
             .Contain("matches every address");
     }
 
+    [Fact]
+    public void should_reject_null_collection_options_without_throwing()
+    {
+        var originSecretsErrors = _Errors(new CloudflareProxyOptions { OriginSecrets = null! });
+        var trustedProxiesErrors = _Errors(new CloudflareProxyOptions { AdditionalTrustedProxies = null! });
+        var bypassNetworksErrors = _Errors(new CloudflareProxyOptions { BypassNetworks = null! });
+
+        originSecretsErrors.Should().NotBeEmpty();
+        trustedProxiesErrors.Should().NotBeEmpty();
+        bypassNetworksErrors.Should().NotBeEmpty();
+    }
+
     private static List<string> _Errors(CloudflareProxyOptions options) =>
         [.. new CloudflareProxyOptionsValidator().Validate(options).Errors.Select(static error => error.ErrorMessage)];
 }

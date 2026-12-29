@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -300,6 +301,17 @@ public sealed class CloudflareEdgeCacheTests : TestBase
     }
 
     [Fact]
+    public async Task should_write_no_store_when_authorization_filter_short_circuits_an_mvc_action_with_no_cloudflare_cache()
+    {
+        await using var app = await _StartAsync(app => app.MapControllers(), typeof(CfAuthShortCircuitController));
+
+        using var response = await app.GetTestClient().GetAsync("/mvc/cf-auth-short-circuit/secret", AbortToken);
+
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.Forbidden);
+        _Header(response, CloudflareHeaders.CloudflareCdnCacheControl).Should().Be("no-store");
+    }
+
+    [Fact]
     public void should_reject_a_negative_attribute_lifetime()
     {
         var maxAge = () => new CloudflareCacheControlAttribute(-1);
@@ -423,4 +435,21 @@ public sealed class CfPlainController : ControllerBase
 
         return "ok";
     }
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+public sealed class CfShortCircuitAuthorizationFilterAttribute : Attribute, IAuthorizationFilter
+{
+    public void OnAuthorization(AuthorizationFilterContext context) =>
+        context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+}
+
+[ApiController]
+[Route("mvc/cf-auth-short-circuit")]
+public sealed class CfAuthShortCircuitController : ControllerBase
+{
+    [HttpGet("secret")]
+    [CfShortCircuitAuthorizationFilter]
+    [NoCloudflareCache]
+    public string Secret() => "ok";
 }
