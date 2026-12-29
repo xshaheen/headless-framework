@@ -2949,9 +2949,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     Renewed: true,
                     CancellationRequested: updatedTicker.CancelRequested,
                     DeadlineExpired: deadlineExpired,
-                    HasWorkflowDeadline: hasWorkflowDeadline,
-                    LatenessExpired: !deadlineExpired && neverAttempted && _IsPastMaxLateness(updatedTicker, now)
-                );
+                    HasWorkflowDeadline: hasWorkflowDeadline
+                )
+                {
+                    LatenessExpired = !deadlineExpired && neverAttempted && _IsPastMaxLateness(updatedTicker, now),
+                };
             }
         }
 

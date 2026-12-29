@@ -25,19 +25,20 @@ namespace Headless.Jobs;
 /// member whose workflow declares a deadline (expired or not); otherwise <see langword="false"/>. Lets the executor
 /// skip extra retry-time deadline renewals for workflows that have no deadline.
 /// </param>
-/// <param name="LatenessExpired">
-/// <see langword="true"/> when <paramref name="Renewed"/> is <see langword="true"/>, the row has never been attempted,
-/// and it is past its maximum lateness on the store clock; otherwise <see langword="false"/>.
-/// </param>
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobLeaseRenewalResult(
     bool Renewed,
     bool CancellationRequested,
     bool DeadlineExpired,
-    bool HasWorkflowDeadline = false,
-    bool LatenessExpired = false
+    bool HasWorkflowDeadline = false
 )
 {
+    /// <summary>
+    /// <see langword="true"/> when <see cref="Renewed"/> is <see langword="true"/>, the row has never been attempted,
+    /// and it is past its maximum lateness on the store clock; otherwise <see langword="false"/>.
+    /// </summary>
+    public bool LatenessExpired { get; init; }
+
     /// <summary>
     /// Creates a renewal result with <see cref="DeadlineExpired"/> and <see cref="HasWorkflowDeadline"/> set to
     /// <see langword="false"/>.

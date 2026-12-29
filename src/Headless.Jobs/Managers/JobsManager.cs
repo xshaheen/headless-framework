@@ -1349,10 +1349,7 @@ internal partial class JobsManager(
                 if (ticks <= 0 || ticks > JobContract.MaxSafeWaitTimeout.Ticks)
                 {
                     errors.Add(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Maximum lateness must be positive and at most {JobContract.MaxSafeWaitTimeout} for function '{job.Function}'."
-                        )
+                        $"Maximum lateness must be positive and at most {JobContract.MaxSafeWaitTimeout} for function '{job.Function}'."
                     );
                 }
                 else if (!ReferenceEquals(job, root))

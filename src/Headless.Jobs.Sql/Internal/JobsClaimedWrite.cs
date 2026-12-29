@@ -417,9 +417,11 @@ internal static class JobsClaimedWrite
                         Renewed: true,
                         CancellationRequested: reader.GetBoolean(0),
                         DeadlineExpired: deadlineState == 2,
-                        HasWorkflowDeadline: deadlineState > 0,
-                        LatenessExpired: isLate && deadlineState != 2
-                    );
+                        HasWorkflowDeadline: deadlineState > 0
+                    )
+                    {
+                        LatenessExpired = isLate && deadlineState != 2,
+                    };
                 },
                 cancellationToken
             )
