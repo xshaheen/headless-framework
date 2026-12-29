@@ -211,8 +211,7 @@ internal sealed class AzureBlobStorage(
                         results[response.Index] = MapDeleteResponse(response.Location, response.Response);
                     }
                 }
-                catch (OperationCanceledException oce)
-                    when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -295,8 +294,7 @@ internal sealed class AzureBlobStorage(
                     .SubmitBatchAsync(batch, throwOnAnyFailure: false, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException oce)
-                when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }

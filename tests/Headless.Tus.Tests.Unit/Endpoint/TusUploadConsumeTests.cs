@@ -291,6 +291,80 @@ public sealed class TusUploadConsumeTests : TestBase
         (await _ExistsAsync(host, location)).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_throw_claim_lost_when_lease_is_lost_after_callback_already_deleted_upload(
+        bool throwAfterDelete
+    )
+    {
+        // given - plain store with a leased file lock; callback deletes the upload while the lease is still healthy,
+        // and the lease is lost only after deletion completes
+        using var lockLost = new CancellationTokenSource();
+        var lockProvider = new ControlledLeasedLockProvider(lockLost.Token);
+        var setup = new TusEndpointTestHostSetup
+        {
+            CreateStore = static directory => new TusDiskStore(directory),
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<TimeProvider>(_clock);
+                services.AddSingleton<ILoggerProvider>(_log);
+                services.AddSingleton<tusdotnet.Interfaces.ITusFileLockProvider>(lockProvider);
+            },
+            ConfigureTus = static (tus, store) =>
+                tus.UseStore(store)
+                    .ConfigureExpiredUploadsCleanup(static options => options.Enabled = false)
+                    .AddUploadEndpoint(static options =>
+                    {
+                        options.MaxSize = TusEndpointTestHost.DefaultMaxSize;
+                    }),
+            Map = endpoints =>
+            {
+                endpoints.MapHeadlessTus(TusEndpointTestHost.Route);
+                endpoints.MapPost(_Consume + "/{fileId}", (string fileId, ITusUploads uploads, HttpContext context) =>
+                    _call(uploads, fileId, context.RequestAborted)
+                );
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+
+        // when
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    async (upload, _, _) =>
+                    {
+                        await upload.DeleteAsync(AbortToken);
+                        await lockLost.CancelAsync();
+
+                        if (throwAfterDelete)
+                        {
+                            throw new InvalidOperationException("post-delete application error");
+                        }
+
+                        return TusConsumeDecision.Remove("done");
+                    },
+                    token
+                )
+            );
+
+        // then
+        if (throwAfterDelete)
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("post-delete application error");
+        }
+        else
+        {
+            var result = await act();
+            result.Outcome.Should().Be(TusConsumeOutcome.Removed);
+            result.Value.Should().Be("done");
+        }
+
+        (await _ExistsAsync(host, location)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_propagate_caller_cancellation_when_leased_file_lock_is_not_lost()
     {

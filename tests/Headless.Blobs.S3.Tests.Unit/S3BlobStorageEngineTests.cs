@@ -317,8 +317,10 @@ public sealed class S3BlobStorageEngineTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    [Fact]
-    public async Task bulk_upload_records_backend_timeout_cancellation_as_that_items_failure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task bulk_upload_records_backend_timeout_cancellation_as_that_items_failure(bool useDefaultToken)
     {
         using var cts = new CancellationTokenSource();
 
@@ -336,7 +338,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
             new("ok.txt", new MemoryStream("x"u8.ToArray())),
         ];
 
-        var results = await sut.BulkUploadAsync("bucket", blobs, cts.Token);
+        var results = await sut.BulkUploadAsync("bucket", blobs, useDefaultToken ? CancellationToken.None : cts.Token);
 
         results.Should().HaveCount(2);
         results[0].Path.Should().Be("timeout.txt");
@@ -438,8 +440,12 @@ public sealed class S3BlobStorageEngineTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    [Fact]
-    public async Task bulk_delete_records_backend_timeout_cancellation_on_head_as_that_items_failure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task bulk_delete_records_backend_timeout_cancellation_on_head_as_that_items_failure(
+        bool useDefaultToken
+    )
     {
         _s3.GetObjectMetadataAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(ci =>
@@ -459,8 +465,9 @@ public sealed class S3BlobStorageEngineTests : TestBase
             );
 
         var sut = _CreateSut();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
 
-        var results = await sut.BulkDeleteAsync("bucket", ["timeout.txt", "ok.txt"], AbortToken);
+        var results = await sut.BulkDeleteAsync("bucket", ["timeout.txt", "ok.txt"], token);
 
         results.Should().HaveCount(2);
         results[0].Path.Should().Be("timeout.txt");
@@ -470,8 +477,12 @@ public sealed class S3BlobStorageEngineTests : TestBase
         results[1].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
     }
 
-    [Fact]
-    public async Task bulk_delete_records_backend_timeout_cancellation_on_delete_chunk_as_chunk_failure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task bulk_delete_records_backend_timeout_cancellation_on_delete_chunk_as_chunk_failure(
+        bool useDefaultToken
+    )
     {
         _s3.GetObjectMetadataAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(new GetObjectMetadataResponse { HttpStatusCode = HttpStatusCode.OK });
@@ -497,8 +508,9 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         var paths = Enumerable.Range(0, 1001).Select(static i => $"item-{i:D4}.txt").ToArray();
         var sut = _CreateSut();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
 
-        var results = await sut.BulkDeleteAsync("bucket", paths, AbortToken);
+        var results = await sut.BulkDeleteAsync("bucket", paths, token);
 
         deleteCalls.Should().Be(2);
         results.Should().HaveCount(1001);
@@ -506,8 +518,12 @@ public sealed class S3BlobStorageEngineTests : TestBase
         results[1000].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
     }
 
-    [Fact]
-    public async Task delete_all_records_backend_timeout_cancellation_and_continues_remaining_pages()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task delete_all_records_backend_timeout_cancellation_and_continues_remaining_pages(
+        bool useDefaultToken
+    )
     {
         var listCalls = 0;
         _s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
@@ -548,16 +564,21 @@ public sealed class S3BlobStorageEngineTests : TestBase
             );
 
         var sut = _CreateSut();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
 
-        var act = () => sut.DeleteAllAsync(new BlobQuery("bucket", pageSize: 1), AbortToken).AsTask();
+        var act = () => sut.DeleteAllAsync(new BlobQuery("bucket", pageSize: 1), token).AsTask();
 
         var assertion = await act.Should().ThrowAsync<AggregateException>();
         assertion.Which.InnerExceptions.Should().ContainSingle().Which.Should().BeOfType<TaskCanceledException>();
         deleteCalls.Should().Be(2);
     }
 
-    [Fact]
-    public async Task delete_all_records_backend_timeout_cancellation_on_retry_and_continues_remaining_pages()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task delete_all_records_backend_timeout_cancellation_on_retry_and_continues_remaining_pages(
+        bool useDefaultToken
+    )
     {
         var listCalls = 0;
         _s3.ListObjectsV2Async(Arg.Any<ListObjectsV2Request>(), Arg.Any<CancellationToken>())
@@ -603,8 +624,9 @@ public sealed class S3BlobStorageEngineTests : TestBase
             });
 
         var sut = _CreateSut();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
 
-        var act = () => sut.DeleteAllAsync(new BlobQuery("bucket", pageSize: 1), AbortToken).AsTask();
+        var act = () => sut.DeleteAllAsync(new BlobQuery("bucket", pageSize: 1), token).AsTask();
 
         var assertion = await act.Should().ThrowAsync<AggregateException>();
         assertion.Which.InnerExceptions.Should().ContainSingle();

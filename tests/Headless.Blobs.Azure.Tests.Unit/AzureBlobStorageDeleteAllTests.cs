@@ -261,8 +261,12 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
         chunk2Attempts.Should().Be(1);
     }
 
-    [Fact]
-    public async Task bulk_delete_records_backend_timeout_cancellation_per_chunk_and_propagates_caller_cancellation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task bulk_delete_records_backend_timeout_cancellation_per_chunk_and_propagates_caller_cancellation(
+        bool useDefaultToken
+    )
     {
         var batchCalls = 0;
         var logger = new RecordingLogger<AzureBlobStorage>();
@@ -291,8 +295,9 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
         );
 
         var paths = Enumerable.Range(0, 257).Select(static i => $"item-{i:D3}.txt").ToArray();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
 
-        var results = await sut.BulkDeleteAsync("mycontainer", paths, AbortToken);
+        var results = await sut.BulkDeleteAsync("mycontainer", paths, token);
 
         results.Should().HaveCount(257);
         results.Take(256).Should().AllSatisfy(r => r.Exception.Should().BeOfType<TaskCanceledException>());
@@ -313,10 +318,12 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public async Task delete_all_continues_across_pages_when_a_batch_submit_throws_transport_or_timeout_exception(
-        bool throwTimeout
+        bool throwTimeout,
+        bool useDefaultToken
     )
     {
         var batchCalls = 0;
@@ -356,7 +363,8 @@ public sealed class AzureBlobStorageDeleteAllTests : TestBase
             logger
         );
 
-        var act = () => sut.DeleteAllAsync(new BlobQuery("mycontainer", pageSize: 2), AbortToken).AsTask();
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
+        var act = () => sut.DeleteAllAsync(new BlobQuery("mycontainer", pageSize: 2), token).AsTask();
 
         var assertion = await act.Should().ThrowAsync<AggregateException>();
         assertion

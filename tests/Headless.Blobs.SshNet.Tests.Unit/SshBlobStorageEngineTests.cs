@@ -240,8 +240,12 @@ public sealed class SshBlobStorageEngineTests : TestBase
         deletedPaths.Should().NotContain("docs/a.txt.hlmeta");
     }
 
-    [Fact]
-    public async Task delete_all_records_backend_timeout_cancellation_and_continues_remaining_blobs()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task delete_all_records_backend_timeout_cancellation_and_continues_remaining_blobs(
+        bool useDefaultToken
+    )
     {
         // given - a.txt hits an internal timeout cancellation, b.txt still deletes
         var (storage, _, pool, client) = _CreateSut();
@@ -269,8 +273,10 @@ public sealed class SshBlobStorageEngineTests : TestBase
                 return Task.CompletedTask;
             });
 
+        var token = useDefaultToken ? CancellationToken.None : AbortToken;
+
         // when
-        var act = async () => await storage.DeleteAllAsync(new BlobQuery("docs"), AbortToken);
+        var act = async () => await storage.DeleteAllAsync(new BlobQuery("docs"), token);
 
         // then
         var ex = await act.Should().ThrowAsync<AggregateException>();

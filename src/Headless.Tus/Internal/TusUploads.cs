@@ -488,7 +488,7 @@ internal sealed class TusUploads(
                 decision = await _ProcessAsync(upload, consume, options.RequireSeekable, workToken)
                     .ConfigureAwait(false);
             }
-            catch (Exception failure) when (lockLostToken.IsCancellationRequested)
+            catch (Exception failure) when (!isRemoved && lockLostToken.IsCancellationRequested)
             {
                 if (
                     failure is TusUploadClaimLostException lost
@@ -501,7 +501,7 @@ internal sealed class TusUploads(
                 throw new TusUploadClaimLostException(fileId, failure);
             }
 
-            if (lockLostToken.IsCancellationRequested)
+            if (!isRemoved && lockLostToken.IsCancellationRequested)
             {
                 throw new TusUploadClaimLostException(fileId);
             }

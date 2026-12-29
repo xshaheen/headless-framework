@@ -350,12 +350,13 @@ public static class BlobStorageHelpers
                         ? BlobBulkResult.Succeeded(location)
                         : BlobBulkResult.NotFound(location);
                 }
-                catch (OperationCanceledException oce)
-                    when (oce.CancellationToken == cancellationToken || oce.CancellationToken == ct)
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested || ct.IsCancellationRequested)
                 {
                     // Only the caller's cancellation aborts the batch (ct is the loop token linked to it). A
                     // backend-internal timeout also surfaces as an OCE (for example HttpClient's
-                    // TaskCanceledException) but carries a foreign/default token — that is the item's failure, not a batch abort.
+                    // TaskCanceledException) while neither caller token is cancelled — that is the item's failure,
+                    // not a batch abort.
                     throw;
                 }
                 catch (Exception e)

@@ -33,7 +33,10 @@ internal sealed class CequensSmsSender(
     // Snapshot for this instance's options name — never CurrentValue, which binds the default options and
     // would bleed configuration across keyed instances.
     private readonly CequensSmsOptions _options = optionsMonitor.Get(optionsName);
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _tokenLock under a cancelled async waiter nulls m_asyncHead and hangs SemaphoreSlim.WaitUntilCountOrTimeoutAsync, and disposing _disposeCts races with callers linking its token; neither allocates a timer or WaitHandle.
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+#pragma warning restore CA2213
     private int _disposed;
 
     public async ValueTask<SendSingleSmsResponse> SendAsync(
@@ -233,7 +236,19 @@ internal sealed class CequensSmsSender(
             return TokenAcquireResult.Succeeded(cached.Token, cached);
         }
 
-        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
+        {
+            try
+            {
+                await _tokenLock.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+                when (Volatile.Read(ref _disposed) != 0 && !cancellationToken.IsCancellationRequested)
+            {
+                Ensure.NotDisposed(disposed: true, this);
+                throw;
+            }
+        }
         try
         {
             // Double-check after acquiring lock
@@ -309,19 +324,7 @@ internal sealed class CequensSmsSender(
         }
         finally
         {
-            _ReleaseTokenLock();
-        }
-    }
-
-    private void _ReleaseTokenLock()
-    {
-        try
-        {
             _tokenLock.Release();
-        }
-        catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) != 0)
-        {
-            // Shutdown disposed the semaphore while a caller held it; do not mask the caller's outcome.
         }
     }
 
@@ -411,7 +414,7 @@ internal sealed class CequensSmsSender(
             return;
         }
 
-        _tokenLock.Dispose();
+        _disposeCts.Cancel();
     }
 
     #endregion

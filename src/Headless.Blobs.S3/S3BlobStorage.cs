@@ -716,11 +716,8 @@ internal class S3BlobStorage(
                         results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
-                catch (OperationCanceledException oce)
-                    when (oce.CancellationToken == cancellationToken
-                        || oce.CancellationToken == ct
-                        || cancellationToken.IsCancellationRequested
-                    )
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested || ct.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -781,8 +778,7 @@ internal class S3BlobStorage(
                         results[entry.Index] = BlobBulkResult.NotFound(entry.Location);
                     }
                 }
-                catch (OperationCanceledException oce)
-                    when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -858,8 +854,7 @@ internal class S3BlobStorage(
             {
                 deleteResponse = await _DeleteObjectsAsync(deleteRequest, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException oce)
-                when (oce.CancellationToken == cancellationToken || cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
@@ -905,9 +900,7 @@ internal class S3BlobStorage(
                     }
                 }
                 catch (Exception e)
-                    when (e is not OperationCanceledException oce
-                        || (oce.CancellationToken != cancellationToken && !cancellationToken.IsCancellationRequested)
-                    )
+                    when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     // If the retry request fails as a whole, keep the first response's per-key errors as the failures.
                     failures ??= [];
