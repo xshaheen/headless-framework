@@ -521,6 +521,38 @@ internal sealed partial class IdempotencyMiddleware(
 
             _RestoreResponseBody(context, originalBodyFeature, originalBody);
 
+            // Both are read before the start below: a wrapping middleware's Response.OnStarting or compressor adds its
+            // own Cache-Control and Content-Encoding, which describe neither what the endpoint asked for nor the bytes
+            // that were captured.
+            var endpointCacheControl = _EndpointCacheControl(context, captureStream);
+            var endpointContentEncoding = captureStream.Forwarded
+                ? captureStream.ContentEncodingOfCapture
+                : context.Response.Headers.ContentEncoding;
+
+            // A success with no body (204, an empty 200) has not started yet, so a cookie that a wrapping middleware
+            // adds from Response.OnStarting would be missing when the predicate decides, and the replay would drop it.
+            // Other statuses stay unstarted so an outer UseStatusCodePages can still write their body.
+            if (
+                !context.Response.HasStarted
+                && flushException is null
+                && !captureStream.TruncatedCapture
+                && context.Response.StatusCode is >= 200 and <= 299
+            )
+            {
+                try
+                {
+                    // CancellationToken.None: the handler already succeeded, so a client disconnect must not turn its
+                    // response into an unreplayable one.
+                    await context.Response.StartAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // A failed start is settled below like a failed flush, before propagating.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    flushException = ex;
+                }
+            }
+
             // Stop renewing before settling, so a renewal cannot race the completion that ends the lease.
             // The loop catches its own failures, so awaiting it only waits for the in-flight renewal to finish.
             await renewalStop.CancelAsync().ConfigureAwait(false);
@@ -528,7 +560,7 @@ internal sealed partial class IdempotencyMiddleware(
 
             var cacheable = options.ShouldCacheResponse is { } shouldCacheResponse
                 ? shouldCacheResponse(context)
-                : DefaultCachePredicate.ShouldCache(context, _EndpointCacheControl(context, captureStream));
+                : DefaultCachePredicate.ShouldCache(context, endpointCacheControl);
 
             if (cacheable && (captureStream.TruncatedCapture || flushException is not null))
             {
@@ -583,15 +615,14 @@ internal sealed partial class IdempotencyMiddleware(
                 // sit beside plain bytes. Left off, the replay goes through that compressor again, which encodes it for
                 // whatever the retry accepts.
                 if (
-                    captureStream.Forwarded
-                    && string.Equals(
+                    string.Equals(
                         header.Key,
                         Microsoft.Net.Http.Headers.HeaderNames.ContentEncoding,
                         StringComparison.OrdinalIgnoreCase
                     )
                 )
                 {
-                    values = captureStream.ContentEncodingOfCapture;
+                    values = endpointContentEncoding;
                     if (StringValues.IsNullOrEmpty(values))
                     {
                         continue;

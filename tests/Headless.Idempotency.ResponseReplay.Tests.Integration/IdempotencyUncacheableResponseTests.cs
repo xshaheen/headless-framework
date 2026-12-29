@@ -1,12 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Runtime.CompilerServices;
 using Headless.Api;
 using Headless.Http;
 using Headless.Idempotency;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 #pragma warning disable CA2025 // False positive: _PostAsync awaits SendAsync before its request disposes; tests only hold the outer task.
 
@@ -15,7 +19,8 @@ namespace Tests;
 /// <summary>
 /// The default cache predicate on a real host and the in-memory provider: a keyed response that forbids storing
 /// (<c>Cache-Control: no-store</c> or <c>private</c>) or that sets a cookie runs its handler again on retry, while a
-/// plain keyed 2xx still replays.
+/// plain keyed 2xx still replays. A bodyless 2xx is started before that decision, so headers a wrapping middleware
+/// adds as the response starts take part in it.
 /// </summary>
 public sealed class IdempotencyUncacheableResponseTests : TestBase
 {
@@ -99,6 +104,153 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
         await _ShouldHaveRunTwiceAsync(first, second);
     }
 
+    [Fact]
+    public async Task should_run_the_handler_again_when_an_outer_on_starting_callback_sets_a_cookie_on_a_204()
+    {
+        var invocations = new StrongBox<int>();
+        await using var app = await _CreateAppAsync(
+            static app =>
+                app.Use(
+                    static (context, next) =>
+                    {
+                        context.Response.OnStarting(() =>
+                        {
+                            context.Response.Cookies.Append("refresh", Guid.NewGuid().ToString("N"));
+                            return Task.CompletedTask;
+                        });
+
+                        return next(context);
+                    }
+                ),
+            invocations
+        );
+        using var client = IdempotencyTestApp.CreateClient(app);
+        var key = _UniqueKey();
+
+        using var first = await _PostAsync(client, "/no-content", key);
+        using var second = await _PostAsync(client, "/no-content", key);
+
+        invocations.Value.Should().Be(2);
+        second.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        second.Headers.Contains(HttpHeaderNames.IdempotentReplayed).Should().BeFalse();
+        first.Headers.GetValues("Set-Cookie").Should().ContainSingle().Which.Should().StartWith("refresh=");
+        second.Headers.GetValues("Set-Cookie").Should().ContainSingle().Which.Should().StartWith("refresh=");
+    }
+
+    [Fact]
+    public async Task should_replay_a_204_behind_the_no_cache_default()
+    {
+        var invocations = new StrongBox<int>();
+        await using var app = await _CreateAppAsync(static app => app.UseNoCacheWhenMissingCacheHeaders(), invocations);
+        using var client = IdempotencyTestApp.CreateClient(app);
+        var key = _UniqueKey();
+
+        using var first = await _PostAsync(client, "/no-content", key);
+        using var second = await _PostAsync(client, "/no-content", key);
+
+        first.Headers.CacheControl!.NoStore.Should().BeTrue("the no-cache default applied to the response");
+        second.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        second.Headers.GetValues(HttpHeaderNames.IdempotentReplayed).Should().ContainSingle().Which.Should().Be("true");
+        invocations.Value.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_store_a_content_encoding_for_an_empty_compressible_response()
+    {
+        var invocations = new StrongBox<int>();
+        await using var app = await _CreateAppAsync(
+            static app => app.UseResponseCompression(),
+            invocations,
+            static services =>
+            {
+                services.AddHeadlessApiResponseCompression();
+                services.Configure<ResponseCompressionOptions>(static o => o.EnableForHttps = true);
+            }
+        );
+        using var client = IdempotencyTestApp.CreateClient(app);
+        var key = _UniqueKey();
+
+        using var first = await _PostAsync(client, "/empty-json", key, acceptEncoding: "br");
+        using var second = await _PostAsync(client, "/empty-json", key);
+
+        // The compressor labels the response as it starts, though no byte ever goes through it.
+        first.Content.Headers.ContentEncoding.Should().Equal("br");
+        second.Headers.GetValues(HttpHeaderNames.IdempotentReplayed).Should().ContainSingle().Which.Should().Be("true");
+        second.Content.Headers.ContentEncoding.Should().BeEmpty("the stored body is not compressed");
+        (await second.Content.ReadAsByteArrayAsync(AbortToken)).Should().BeEmpty();
+        invocations.Value.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(404)]
+    [InlineData(500)]
+    public async Task should_leave_a_bodyless_error_for_status_code_pages(int statusCode)
+    {
+        await using var app = await _CreateAppAsync(static app => app.UseStatusCodePages());
+        using var client = IdempotencyTestApp.CreateClient(app);
+
+        using var response = await _PostAsync(client, $"/status?code={statusCode}", _UniqueKey());
+
+        ((int)response.StatusCode).Should().Be(statusCode);
+        (await response.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .NotBeEmpty("status code pages only write to a response that has not started");
+    }
+
+    [Fact]
+    public async Task should_answer_204_when_storing_it_fails_and_on_store_error_is_throw()
+    {
+        var operations = Substitute.For<IIdempotentOperations>();
+        operations
+            .AdmitAsync(
+                Arg.Any<string>(),
+                Arg.Any<IdempotencyFingerprint>(),
+                Arg.Any<string?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => new ValueTask<IdempotentAdmission>(
+                IdempotentAdmission.Admitted(
+                    new IdempotencyKey("tenant", call.ArgAt<string>(0)),
+                    call.ArgAt<IdempotencyFingerprint>(1),
+                    7,
+                    new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero),
+                    false,
+                    TimeSpan.FromHours(1)
+                )
+            ));
+        operations
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<ValueTask>(static _ => throw new InvalidOperationException("store down"));
+        var invocations = new StrongBox<int>();
+        await using var app = await _CreateAppAsync(invocations: invocations, configureServices: services =>
+            services.Replace(ServiceDescriptor.Singleton(operations))
+        );
+        using var client = IdempotencyTestApp.CreateClient(app);
+
+        using var response = await _PostAsync(client, "/no-content", _UniqueKey());
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        invocations.Value.Should().Be(1);
+        await operations
+            .Received(1)
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private static async Task _ShouldHaveRunTwiceAsync(HttpResponseMessage first, HttpResponseMessage second)
     {
         first.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -109,8 +261,14 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
             .NotBe(await first.Content.ReadAsStringAsync(AbortToken), "the handler ran again instead of replaying");
     }
 
-    private static Task<WebApplication> _CreateAppAsync(Action<WebApplication>? configureOuterPipeline = null)
+    private static Task<WebApplication> _CreateAppAsync(
+        Action<WebApplication>? configureOuterPipeline = null,
+        StrongBox<int>? invocations = null,
+        Action<IServiceCollection>? configureServices = null
+    )
     {
+        var counter = invocations ?? new StrongBox<int>();
+
         return IdempotencyTestApp.CreateAsync(
             static services =>
                 services.AddHeadlessIdempotency(static setup =>
@@ -118,8 +276,19 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
                     setup.UseInMemory();
                     setup.ConfigureOptions(static options => options.PurgeInterval = null);
                 }),
-            mapAdditionalEndpoints: static app =>
+            mapAdditionalEndpoints: app =>
             {
+                app.MapPost("/no-content", () =>
+                {
+                    Interlocked.Increment(ref counter.Value);
+                    return Results.NoContent();
+                });
+                app.MapPost("/empty-json", (HttpResponse response) =>
+                {
+                    Interlocked.Increment(ref counter.Value);
+                    response.ContentType = "application/json";
+                    return Task.CompletedTask;
+                });
                 app.MapPost("/no-store", static (HttpResponse response) => _Invocation(response, "no-store"));
                 app.MapPost("/private", static (HttpResponse response) => _Invocation(response, "private"));
                 app.MapPost("/set-cookie", static (HttpResponse response) =>
@@ -129,7 +298,8 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
                 });
                 app.MapPost("/plain", static () => Guid.NewGuid().ToString("N"));
             },
-            configureOuterPipeline: configureOuterPipeline
+            configureOuterPipeline: configureOuterPipeline,
+            configureServices: configureServices
         );
     }
 
@@ -145,11 +315,21 @@ public sealed class IdempotencyUncacheableResponseTests : TestBase
         return $"k-{Guid.NewGuid():N}";
     }
 
-    private static async Task<HttpResponseMessage> _PostAsync(HttpClient client, string path, string key)
+    private static async Task<HttpResponseMessage> _PostAsync(
+        HttpClient client,
+        string path,
+        string key,
+        string? acceptEncoding = null
+    )
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, path);
         request.Content = new StringContent("");
         request.Headers.Add(HttpHeaderNames.IdempotencyKey, key);
+
+        if (acceptEncoding is not null)
+        {
+            request.Headers.Add("Accept-Encoding", acceptEncoding);
+        }
 
         return await client.SendAsync(request, cancellationToken: AbortToken);
     }
