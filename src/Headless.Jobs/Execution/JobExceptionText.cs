@@ -29,6 +29,9 @@ internal static class JobExceptionText
     private const string _GeneratedInvokerParameters =
         "(IServiceProvider serviceProvider, JobContext context, CancellationToken cancellationToken)";
 
+    // Native AOT writes the parameter types without their names.
+    private const string _GeneratedInvokerParameterTypes = "(IServiceProvider, JobContext, CancellationToken)";
+
     // The types that only carry a run to its handler. Listed one by one: a handler may throw from any other
     // Headless.Jobs member, such as JobContext, and that frame is the one a reader needs.
     private static readonly string[] _DispatchPrefixes =
@@ -130,7 +133,7 @@ internal static class JobExceptionText
     }
 
     // The generated invoker lives in the application's module, so it is known by its name and signature. Native AOT
-    // does not map an async state machine back to its method, so there the frame names the state machine instead.
+    // does not map an async state machine back to its method, so there a state-machine frame names the state machine.
     private static bool _IsGeneratedInvokerFrame(ReadOnlySpan<char> frame)
     {
         if (
@@ -142,7 +145,10 @@ internal static class JobExceptionText
         }
 
         return frame.Contains(_GeneratedInvokerName, StringComparison.Ordinal)
-            && frame.Contains(_GeneratedInvokerParameters, StringComparison.Ordinal);
+            && (
+                frame.Contains(_GeneratedInvokerParameters, StringComparison.Ordinal)
+                || frame.Contains(_GeneratedInvokerParameterTypes, StringComparison.Ordinal)
+            );
     }
 
     // The runtime adds its own await frame between two async calls; between two dispatch calls it is noise too.

@@ -144,6 +144,20 @@ public sealed class JobExceptionTextTests : TestBase
     }
 
     [Fact]
+    public void the_generated_invoker_frame_without_parameter_names_is_removed()
+    {
+        // Native AOT writes parameter types only.
+        var trace = _Trace(
+            "   at Shop.ShipOrder.ExecuteAsync(JobContext`1, CancellationToken)",
+            "   at Shop.ShopModule.InvokeJob_Shop_ShipOrder(IServiceProvider, JobContext, CancellationToken)"
+        );
+
+        var stripped = JobExceptionText.StripDispatchFrames(trace);
+
+        stripped.Should().Be("   at Shop.ShipOrder.ExecuteAsync(JobContext`1, CancellationToken)");
+    }
+
+    [Fact]
     public void each_exception_of_a_chain_is_cleaned_and_keeps_only_boundaries_between_frames()
     {
         var trace = _Trace(
