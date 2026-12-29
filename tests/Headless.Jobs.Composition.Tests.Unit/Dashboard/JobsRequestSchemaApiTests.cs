@@ -129,6 +129,28 @@ public sealed class JobsRequestSchemaApiTests : TestBase
         (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"Value":{"type":"string"}}}""", true)]
+    [InlineData("""{"type":"object","properties":{"InvoiceId":{"type":"string"}}}""", false)]
+    [InlineData("""{"type":"array","items":{"type":"object","properties":{"InvoiceId":{}}}}""", false)]
+    [InlineData("""{"$ref":"#/$defs/A","$defs":{"A":{"type":"object","properties":{"InvoiceId":{}}}}}""", false)]
+    public void should_refuse_a_schema_whose_names_a_snake_case_serializer_would_drop(string schema, bool read)
+    {
+        // given
+        var serialization = new JobsRequestSerializationOptions
+        {
+            SerializerOptions = new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+                PropertyNameCaseInsensitive = true,
+            },
+        };
+        using var document = JsonDocument.Parse(schema);
+
+        // when, then
+        serialization.ReadsSchemaNames(document.RootElement).Should().Be(read);
+    }
+
     private Task<WebApplication> _StartAsync(Action<JobsOptionsBuilder>? configureJobs = null) =>
         JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken, addJobs: false, configure: services =>
         {

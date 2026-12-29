@@ -246,19 +246,24 @@ export function TimeJobForm({
     }
   }
 
+  // Errors are named by field path, which another function or a removed list item no longer matches.
+  const clearArgumentErrors = (key: number) =>
+    setErrors((current) => ({ ...current, [key]: { ...current[key], arguments: undefined } }))
+
   const stepFields = (step: Step) => (
     <>
       <SelectField
         label="Function"
         isRequired
         value={step.function}
-        onChange={(value) =>
+        onChange={(value) => {
+          clearArgumentErrors(step.key)
           update(step.key, (current) => ({
             ...current,
             ...changeFunction(functions.named(current.function), functions.named(value), current),
             function: value,
           }))
-        }
+        }}
         options={functions.options}
         error={errors[step.key]?.function}
       />
@@ -266,7 +271,10 @@ export function TimeJobForm({
         key={step.function}
         item={functions.named(step.function)}
         draft={step}
-        onChange={(draft) => update(step.key, (current) => ({ ...current, ...draft }))}
+        onChange={(draft) => {
+          clearArgumentErrors(step.key)
+          update(step.key, (current) => ({ ...current, ...draft }))
+        }}
         errors={errors[step.key]?.arguments}
       />
       {errors[step.key]?.other ? (
@@ -452,14 +460,10 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
       })
       onCreated(created.id)
     } catch (caught) {
-      const refused = caught instanceof DashboardApiError ? caught.errors : {}
-      const bound = {
-        function: refused['function']?.join(' '),
-        arguments: refused['request'] ? { request: refused['request'].join(' ') } : undefined,
-        timeZoneId: refused['timeZoneId']?.join(' '),
-      }
-      setFieldErrors(bound)
-      setError(bound.function || bound.arguments || bound.timeZoneId ? undefined : submitError(caught))
+      const step = { ...newStep(), function: fn, ...draft }
+      const refused = bindErrors(caught, step, false)
+      setFieldErrors({ ...refused.steps[step.key], timeZoneId: refused.fields.timeZoneId })
+      setError(refused.rest)
     } finally {
       setBusy(false)
     }
@@ -500,6 +504,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           isRequired
           value={fn}
           onChange={(value) => {
+            setFieldErrors((current) => ({ ...current, arguments: undefined }))
             setDraft(changeFunction(functions.named(fn), functions.named(value), draft))
             setFunction(value)
           }}
@@ -527,7 +532,10 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           key={fn}
           item={functions.named(fn)}
           draft={draft}
-          onChange={setDraft}
+          onChange={(next) => {
+            setFieldErrors((current) => ({ ...current, arguments: undefined }))
+            setDraft(next)
+          }}
           errors={fieldErrors.arguments}
         />
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />

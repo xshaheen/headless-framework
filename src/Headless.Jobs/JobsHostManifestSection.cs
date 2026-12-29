@@ -18,6 +18,7 @@ namespace Headless.Jobs;
 /// </remarks>
 /// <param name="registry">The host's frozen job registry.</param>
 /// <param name="schedulerOptions">The scheduler options whose cron defaults seed an undeclared policy.</param>
+/// <param name="serialization">The request serializer the schema and example must agree with.</param>
 /// <param name="runsJobs">
 /// Whether this host runs background services. A host without them claims nothing, so no function runs here even when
 /// the run filter admits it.
@@ -25,11 +26,13 @@ namespace Headless.Jobs;
 internal sealed class JobsHostManifestSection(
     JobFunctionRegistry registry,
     SchedulerOptionsBuilder schedulerOptions,
+    JobsRequestSerializationOptions serialization,
     bool runsJobs
 ) : IHostManifestSection
 {
     private readonly JobFunctionRegistry _registry = Argument.IsNotNull(registry);
     private readonly SchedulerOptionsBuilder _schedulerOptions = Argument.IsNotNull(schedulerOptions);
+    private readonly JobsRequestSerializationOptions _serialization = Argument.IsNotNull(serialization);
 
     public string Name => "jobs";
 
@@ -57,8 +60,7 @@ internal sealed class JobsHostManifestSection(
         if (_registry.Descriptors.TryGetValue(name, out var descriptor))
         {
             writer.WriteString("contractVersion", descriptor.ContractVersion);
-            _WriteJson(writer, "requestSchema", descriptor.RequestJsonSchema);
-            _WriteJson(writer, "requestExample", descriptor.RequestExampleJson);
+            _WriteRequestShape(writer, descriptor);
         }
 
         // An empty expression is how the registry marks a job that runs only when scheduled, never on a cadence.
@@ -106,17 +108,29 @@ internal sealed class JobsHostManifestSection(
         writer.WriteEndObject();
     }
 
-    // Written as a value rather than as a string, so a reader of the manifest does not parse it twice.
-    private static void _WriteJson(Utf8JsonWriter writer, string name, string? json)
+    // Written as values rather than as strings, so a reader of the manifest does not parse them twice.
+    private void _WriteRequestShape(Utf8JsonWriter writer, JobFunctionDescriptor descriptor)
     {
-        if (json is null)
+        using var schema = descriptor.RequestJsonSchema is { } text ? JsonDocument.Parse(text) : null;
+
+        if (schema is not null)
         {
-            return;
+            // The same gate as the dashboard's, so no reader builds a request the host would silently drop.
+            if (!_serialization.ReadsSchemaNames(schema.RootElement))
+            {
+                return;
+            }
+
+            writer.WritePropertyName("requestSchema");
+            schema.RootElement.WriteTo(writer);
         }
 
-        using var document = JsonDocument.Parse(json);
-        writer.WritePropertyName(name);
-        document.RootElement.WriteTo(writer);
+        if (descriptor.RequestExampleJson is { } json)
+        {
+            using var example = JsonDocument.Parse(json);
+            writer.WritePropertyName("requestExample");
+            example.RootElement.WriteTo(writer);
+        }
     }
 
     // A value this binary does not name, such as a member added later, is written as its number rather than failing

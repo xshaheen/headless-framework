@@ -152,7 +152,9 @@ A run with a pending cancel reads `Cancelling…` until the job stops, and a run
 
 ### Arguments form
 
-The add forms draw the chosen function's `requestSchema` as typed fields, each labelled by its path (`lines[0].sku`): a checkbox for a boolean, a list of values for an enum, add and remove buttons for an array, and a JSON text area for a dictionary. `Form | Raw JSON` switches between the fields and the JSON text they write, and `Fill example` loads `requestExample`. A function with no request type shows no arguments. A function with a request type and no schema, or a schema the form cannot draw (a recursive type, which uses `$ref`), takes raw JSON.
+The add forms draw the chosen function's `requestSchema` as typed fields, each labelled by its path (`lines[0].sku`): a checkbox for a boolean, a list of values for an enum, add and remove buttons for an array, and a JSON text area for a dictionary. `Form | Raw JSON` switches between the fields and the JSON text they write, and `Fill example` loads `requestExample`. A function with no request type shows no arguments. A function with a request type and no schema, or a schema the form cannot draw (a recursive type, which uses `$ref`), takes raw JSON. The form stays in raw JSON while the text holds something it has no field for, such as an unknown member. Changing the function drops what the fields held and keeps typed raw JSON.
+
+An optional boolean is `Not set`, `True`, or `False`, so a default declared in code still applies when it is not set. A whole number too large for the browser to send exactly is refused.
 
 The form checks required fields and value types before it sends. The server still binds the arguments to the request type, and a refusal shows on the step its path names, such as `children[0].request`.
 

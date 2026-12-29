@@ -45,28 +45,43 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
         field ??= [
             .. Registry
                 .Descriptors.Values.OrderBy(static descriptor => descriptor.FunctionName, StringComparer.Ordinal)
-                .Select(descriptor => new JobsDashboardFunction(
-                    descriptor.FunctionName,
-                    descriptor.ContractVersion,
-                    descriptor.Priority,
-                    descriptor.MaxConcurrency,
-                    Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
-                    string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
-                    Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
-                        ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
-                        : null,
-                    _RequestShape(descriptor.RequestJsonSchema),
-                    _RequestShape(descriptor.RequestExampleJson)
-                )),
+                .Select(_DashboardFunction),
         ];
 
-    // The generated schema and example name each member as declared. A host whose serializer renames members and
-    // matches case exactly would drop every value sent under those names, so it is offered no shape at all.
-    private JsonElement? _RequestShape(string? json)
+    private JobsDashboardFunction _DashboardFunction(JobFunctionDescriptor descriptor)
     {
-        var options = Serialization.SerializerOptions;
+        var (schema, example) = _RequestShape(descriptor);
 
-        if (json is null || (options.PropertyNamingPolicy is not null && !options.PropertyNameCaseInsensitive))
+        return new(
+            descriptor.FunctionName,
+            descriptor.ContractVersion,
+            descriptor.Priority,
+            descriptor.MaxConcurrency,
+            Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
+            string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
+            Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
+                ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
+                : null,
+            schema,
+            example
+        );
+    }
+
+    private (JsonElement? Schema, JsonElement? Example) _RequestShape(JobFunctionDescriptor descriptor)
+    {
+        if (descriptor.RequestJsonSchema is null)
+        {
+            return (null, _Parse(descriptor.RequestExampleJson));
+        }
+
+        var schema = _Parse(descriptor.RequestJsonSchema)!.Value;
+
+        return Serialization.ReadsSchemaNames(schema) ? (schema, _Parse(descriptor.RequestExampleJson)) : (null, null);
+    }
+
+    private static JsonElement? _Parse(string? json)
+    {
+        if (json is null)
         {
             return null;
         }

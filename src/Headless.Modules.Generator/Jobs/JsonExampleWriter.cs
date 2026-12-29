@@ -11,6 +11,10 @@ namespace Headless.Modules.Generator.Jobs;
 /// </summary>
 internal static class JsonExampleWriter
 {
+    // An example is read by a person, so a huge declared minimum is not honored.
+    private const int _MaxItems = 20;
+    private const int _MaxTextLength = 256;
+
     public static string Write(RequestShapeDocument document)
     {
         var builder = new StringBuilder();
@@ -64,12 +68,16 @@ internal static class JsonExampleWriter
 
                 if (!_Closes(shape.Item!, open))
                 {
-                    for (
-                        var index = 0;
-                        index < Math.Max(shape.MinItems ?? 1, 1) && index < (shape.MaxItems ?? 1);
-                        index++
-                    )
+                    // As few items as the bounds allow, but one where the array may hold any.
+                    var count = Math.Min(Math.Max(shape.MinItems ?? 1, 1), shape.MaxItems ?? int.MaxValue);
+
+                    for (var index = 0; index < Math.Min(count, _MaxItems); index++)
                     {
+                        if (index > 0)
+                        {
+                            builder.Append(',');
+                        }
+
                         _Append(builder, shape.Item!, document, open);
                     }
                 }
@@ -115,7 +123,7 @@ internal static class JsonExampleWriter
     {
         if (shape.MinLength is { } minimum && value.Length < minimum)
         {
-            value += new string('a', minimum - value.Length);
+            value += new string('a', Math.Min(minimum, _MaxTextLength) - value.Length);
         }
 
         return shape.MaxLength is { } maximum && value.Length > maximum ? value.Substring(0, maximum) : value;

@@ -51,11 +51,20 @@ function parseRequest(text: string): { value?: unknown; error?: string } {
     return {}
   }
 
+  let value: unknown
+
   try {
-    return { value: JSON.parse(text) as unknown }
+    value = JSON.parse(text)
   } catch {
     return { error: 'Arguments must be JSON, such as {"invoiceId": 42}.' }
   }
+
+  // Parsing rounds such a number without saying so, and the job would act on a different one.
+  const rounded = (text.match(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? []).find(
+    (token) => /^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token)),
+  )
+
+  return rounded ? { error: `${rounded} is too large a whole number to send exactly.` } : { value }
 }
 
 /** The schema to draw a form from, when the typed text can be shown in it. */
@@ -172,6 +181,11 @@ export function ArgumentsFields({ item, draft, onChange, errors }: ArgumentsFiel
           ) : null}
         </Actions>
       ) : null}
+      {switchError ? (
+        <Text as="p" tone="error" role="alert">
+          {switchError}
+        </Text>
+      ) : null}
       {form ? (
         <>
           <SchemaField
@@ -199,9 +213,10 @@ export function ArgumentsFields({ item, draft, onChange, errors }: ArgumentsFiel
           value={draft.request}
           onChange={(request) => {
             setSwitchError(undefined)
-            onChange({ ...draft, request })
+            // Typing here is choosing raw JSON: the box must not turn into fields under the caret.
+            onChange({ ...draft, request, raw: true })
           }}
-          error={switchError ?? errors?.request}
+          error={errors?.request}
         />
       )}
     </FieldGroup>
@@ -347,7 +362,9 @@ function SchemaField({ node, path, value, required, errors, onChange }: SchemaFi
             </FieldGroup>
           ))}
           <Actions>
-            <Button onPress={() => onChange([...items, emptyItem(node.item)])}>{`Add to ${label}`}</Button>
+            <Button
+              onPress={() => onChange([...items, defaultValue(node.item) ?? emptyItem(node.item)])}
+            >{`Add to ${label}`}</Button>
           </Actions>
         </FieldGroup>
       )
@@ -355,7 +372,22 @@ function SchemaField({ node, path, value, required, errors, onChange }: SchemaFi
     case 'map':
       return <MapField label={label} value={value} error={error} onChange={onChange} />
     case 'boolean':
-      return <CheckboxField label={label} value={value === true} onChange={onChange} error={error} />
+      // A box cannot show "not set", and sending nothing lets a default declared in code apply.
+      return required && !node.nullable ? (
+        <CheckboxField label={label} value={value === true} onChange={onChange} error={error} />
+      ) : (
+        <SelectField
+          label={label}
+          value={typeof value === 'boolean' ? String(value) : ''}
+          emptyLabel="Not set"
+          options={[
+            { value: 'true', label: 'True' },
+            { value: 'false', label: 'False' },
+          ]}
+          onChange={(chosen) => onChange(chosen === '' ? undefined : chosen === 'true')}
+          error={error}
+        />
+      )
     case 'choice':
       return (
         <SelectField
@@ -416,7 +448,8 @@ function MapField({
   // The typed text shows only while the request still holds what it says: a filled example or a removed list item
   // changes the value underneath it.
   const current = typed !== undefined && JSON.stringify(mapValue(typed)) === JSON.stringify(value)
-  const shown = current ? typed : value === undefined || value === null ? '' : JSON.stringify(value)
+  const served = typeof value === 'string' ? value : JSON.stringify(value)
+  const shown = current ? typed : value === undefined || value === null ? '' : served
 
   return (
     <TextInputField

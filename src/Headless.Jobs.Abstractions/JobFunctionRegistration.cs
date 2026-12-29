@@ -128,8 +128,8 @@ public readonly record struct JobFunctionRegistration
     public string? RequestJsonSchema { get; init; }
 
     /// <summary>
-    /// One example request that satisfies the shape, generated beside <see cref="RequestJsonSchema"/>. Optional by the
-    /// additive-only policy above.
+    /// One example request of the shape, generated beside <see cref="RequestJsonSchema"/>. It honors no pattern and
+    /// ends a self-reference empty. Optional by the additive-only policy above.
     /// </summary>
     public string? RequestExampleJson { get; init; }
 }

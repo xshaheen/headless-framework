@@ -162,14 +162,16 @@ Treat `(Function, ContractVersion, Request bytes)` as a durable executable contr
 The module generator writes a [JSON Schema 2020-12](https://json-schema.org/draft/2020-12/schema) document and one example request for every `IJob<TArgs>` class. `describe` prints both, `JobFunctionDescriptor.RequestJsonSchema` and `RequestExampleJson` expose them, and the Jobs dashboard builds its argument form from them. Nothing validates a request against the schema: the request is accepted when it deserializes into `TArgs`.
 
 ```csharp
+using System.ComponentModel.DataAnnotations;
+
 public sealed record ExportRequest(string Folder, [property: Range(1, 500)] int BatchSize = 100);
 ```
 
-- **Names.** A member is named as declared, or as `[JsonPropertyName]` says. A naming policy set with `ConfigureRequestJsonOptions` is not applied. When that policy renames members and `PropertyNameCaseInsensitive` is off, the dashboard is served no schema or example.
+- **Names.** A member is named as declared, or as `[JsonPropertyName]` says. A naming policy set with `ConfigureRequestJsonOptions` is not applied. `describe` and the dashboard leave the schema and example out when the policy would change a member's name by more than case, or changes it at all while `PropertyNameCaseInsensitive` is off.
 - **Required members.** Only a `required` member or one with `[JsonRequired]` is listed as required. A constructor parameter the request omits takes its default.
 - **Read from the type:** reference nullability, constructor defaults, `[JsonIgnore]`, `[JsonInclude]`, `[Range]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`, `[RegularExpression]`, and primitive value objects, which appear as their underlying value.
-- **Enums** are numbers, with each member's name as the `title` of its value. With `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` they are names.
-- **No schema.** A custom `[JsonConverter]` ([HF026](../diagnostics.md#hf026)) and a shape JSON Schema cannot describe ([HF027](../diagnostics.md#hf027)) warn at build time. The job is registered and runs.
+- **Enums** are numbers, with each member's name as the `title` of its value. With `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` they are names. The schema does not reflect `AddHeadlessEnumNaming`: under it the stored request carries names, and a number is still accepted.
+- **No schema.** A custom `[JsonConverter]` ([HF026](../diagnostics.md#hf026)) and a shape the generator cannot describe, a `[JsonNamingPolicy]` attribute included, ([HF027](../diagnostics.md#hf027)) warn at build time. The job is registered and runs.
 
 **Verify:** the job's entry in the `jobs` section of `describe` has `requestSchema`.
 

@@ -325,9 +325,12 @@ function RequestContract({ item }: { item: JobFunction }) {
 
   return (
     <Fields label="Request">
+      <Text as="h3" tone="label">
+        Request
+      </Text>
       {parts.map((part) => (
         <div key={part.heading}>
-          <Text as="h3" tone="label">
+          <Text as="p" tone="hint">
             {part.heading}
           </Text>
           <PayloadView content={JSON.stringify(part.content)} contentType="application/json" />

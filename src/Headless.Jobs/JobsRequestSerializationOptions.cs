@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -48,4 +50,52 @@ public sealed class JobsRequestSerializationOptions
     /// Defaults to <see cref="DefaultMaxDecompressedRequestBytes"/> (64 MiB).
     /// </summary>
     public int MaxDecompressedRequestBytes { get; init; } = DefaultMaxDecompressedRequestBytes;
+
+    /// <summary>
+    /// Whether this serializer reads the member names a generated schema declares. The schema names each member as
+    /// declared, so a naming policy that changes more than case, or changes case on an exact-match serializer, drops
+    /// every value sent under those names without an error.
+    /// </summary>
+    internal bool ReadsSchemaNames(JsonElement schema)
+    {
+        var policy = SerializerOptions.PropertyNamingPolicy;
+
+        return policy is null || (SerializerOptions.PropertyNameCaseInsensitive && _Survives(schema, policy));
+    }
+
+    private static bool _Survives(JsonElement node, JsonNamingPolicy policy)
+    {
+        if (node.ValueKind != JsonValueKind.Object)
+        {
+            return true;
+        }
+
+        if (node.TryGetProperty("properties", out var properties))
+        {
+            foreach (var property in properties.EnumerateObject())
+            {
+                if (
+                    !string.Equals(policy.ConvertName(property.Name), property.Name, StringComparison.OrdinalIgnoreCase)
+                    || !_Survives(property.Value, policy)
+                )
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (node.TryGetProperty("$defs", out var definitions))
+        {
+            foreach (var definition in definitions.EnumerateObject())
+            {
+                if (!_Survives(definition.Value, policy))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return (!node.TryGetProperty("items", out var items) || _Survives(items, policy))
+            && (!node.TryGetProperty("additionalProperties", out var values) || _Survives(values, policy));
+    }
 }

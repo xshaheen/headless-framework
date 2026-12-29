@@ -86,16 +86,15 @@ internal sealed class RequestShapeReader
         {
             var value = _ReadNonNullable(valueType);
 
-            if (_Attribute(type, "Headless.Primitives.Generator", "SerializationFormatAttribute") is not null)
+            if (_Attribute(type, "Headless.Primitives.Generator", "SerializationFormatAttribute") is { } format)
             {
-                value.Format = null;
-                value.Example = null;
+                _ApplySerializationFormat(value, valueType, _Argument(format) as string, type);
             }
 
             return value;
         }
 
-        if (_Attribute(type, _JsonNamespace, "JsonConverterAttribute") is { } converter)
+        if (_ConverterAttribute(type) is { } converter)
         {
             return type is INamedTypeSymbol { TypeKind: TypeKind.Enum } named && _IsStringEnumConverter(converter)
                 ? _StringEnum(named)
@@ -150,8 +149,39 @@ internal sealed class RequestShapeReader
         return _Object(symbol);
     }
 
+    // A declared format replaces the standard one, so the standard format and pattern would refuse what is accepted.
+    private static void _ApplySerializationFormat(
+        RequestShape shape,
+        ITypeSymbol valueType,
+        string? format,
+        ITypeSymbol declaring
+    )
+    {
+        IFormattable sample = valueType.Name switch
+        {
+            "DateOnly" or "DateTime" => new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            "DateTimeOffset" => new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            "TimeOnly" or "TimeSpan" => TimeSpan.FromMinutes(1),
+            _ => throw new Refusal(isConverter: false, declaring),
+        };
+
+        try
+        {
+            shape.Example = JsonText.String(sample.ToString(format, CultureInfo.InvariantCulture));
+        }
+        catch (FormatException)
+        {
+            throw new Refusal(isConverter: false, declaring);
+        }
+
+        shape.Format = null;
+        shape.Pattern = null;
+    }
+
     private RequestShape _Object(INamedTypeSymbol type)
     {
+        _RefuseNamingPolicy(type, type);
+
         if (_open.Contains(type))
         {
             _recursive.Add(type);
@@ -249,7 +279,22 @@ internal sealed class RequestShapeReader
                         continue;
                 }
 
-                if (!seen.Add(member.Name) || _IsNeverRead(member))
+                if (!seen.Add(member.Name))
+                {
+                    continue;
+                }
+
+                var parameter = parameters.FirstOrDefault(candidate =>
+                    string.Equals(candidate.Name, member.Name, StringComparison.OrdinalIgnoreCase)
+                );
+
+                // An ignored member still answers to its constructor parameter.
+                if (parameter is not null)
+                {
+                    bound.Add(parameter);
+                }
+
+                if (_IsNeverRead(member))
                 {
                     continue;
                 }
@@ -259,21 +304,25 @@ internal sealed class RequestShapeReader
                     continue;
                 }
 
-                var parameter = parameters.FirstOrDefault(candidate =>
-                    string.Equals(candidate.Name, member.Name, StringComparison.OrdinalIgnoreCase)
-                );
+                if (parameter is null && !isSettable)
+                {
+                    // A referenced assembly hides private setters, so an included member may or may not be read.
+                    if (included && member is IPropertySymbol { SetMethod: null, DeclaringSyntaxReferences.Length: 0 })
+                    {
+                        throw new Refusal(isConverter: false, type);
+                    }
 
-                if (parameter is not null)
-                {
-                    bound.Add(parameter);
-                }
-                else if (!isSettable)
-                {
                     continue;
                 }
 
-                var name =
-                    _Argument(_Attribute(member, _JsonNamespace, "JsonPropertyNameAttribute")) as string ?? member.Name;
+                var declaredName = _Argument(_Attribute(member, _JsonNamespace, "JsonPropertyNameAttribute")) as string;
+
+                if (declaredName is null)
+                {
+                    _RefuseNamingPolicy(member, type);
+                }
+
+                var name = declaredName ?? member.Name;
                 var memberShape = _MemberShape(member, memberType, annotation);
                 _ApplyAnnotations(memberShape, member);
 
@@ -307,7 +356,7 @@ internal sealed class RequestShapeReader
 
     private RequestShape _MemberShape(ISymbol member, ITypeSymbol type, NullableAnnotation annotation)
     {
-        if (_Attribute(member, _JsonNamespace, "JsonConverterAttribute") is not { } converter)
+        if (_ConverterAttribute(member) is not { } converter)
         {
             return _Read(type, annotation);
         }
@@ -366,6 +415,39 @@ internal sealed class RequestShapeReader
         // only change what is written.
         return condition is null or 1 or 5;
     }
+
+    // A declared naming policy renames members in ways this reader does not reproduce.
+    private static void _RefuseNamingPolicy(ISymbol symbol, ITypeSymbol owner)
+    {
+        if (_Attribute(symbol, _JsonNamespace, "JsonNamingPolicyAttribute") is not null)
+        {
+            throw new Refusal(isConverter: false, owner);
+        }
+    }
+
+    // The serializer honors any attribute derived from JsonConverterAttribute.
+    private static AttributeData? _ConverterAttribute(ISymbol symbol) =>
+        symbol
+            .GetAttributes()
+            .FirstOrDefault(static a =>
+            {
+                for (var current = a.AttributeClass; current is not null; current = current.BaseType)
+                {
+                    if (
+                        string.Equals(current.Name, "JsonConverterAttribute", StringComparison.Ordinal)
+                        && string.Equals(
+                            current.ContainingNamespace.ToDisplayString(),
+                            _JsonNamespace,
+                            StringComparison.Ordinal
+                        )
+                    )
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
 
     private RequestShape _ArrayOf(ITypeSymbol element, NullableAnnotation annotation) =>
         new(RequestShapeKind.Array) { Item = _Read(element, annotation) };
@@ -527,21 +609,26 @@ internal sealed class RequestShapeReader
         // A flags value is written as a comma-separated list of names, which no enumeration of names describes.
         if (_Attribute(type, "System", "FlagsAttribute") is not null)
         {
-            return new RequestShape(RequestShapeKind.String);
+            var first = _EnumMembers(type).FirstOrDefault();
+
+            return new RequestShape(RequestShapeKind.String)
+            {
+                Example = JsonText.String(first is null ? "0" : _EnumMemberName(first)),
+            };
         }
 
         var shape = new RequestShape(RequestShapeKind.Enum);
 
         foreach (var field in _EnumMembers(type))
         {
-            var name =
-                _Argument(_Attribute(field, _JsonNamespace, "JsonStringEnumMemberNameAttribute")) as string
-                ?? field.Name;
-            shape.EnumValues.Add(new(JsonText.String(name), field.Name));
+            shape.EnumValues.Add(new(JsonText.String(_EnumMemberName(field)), field.Name));
         }
 
         return shape;
     }
+
+    private static string _EnumMemberName(IFieldSymbol field) =>
+        _Argument(_Attribute(field, _JsonNamespace, "JsonStringEnumMemberNameAttribute")) as string ?? field.Name;
 
     private static RequestShape _NumberEnum(INamedTypeSymbol type)
     {
@@ -599,15 +686,18 @@ internal sealed class RequestShapeReader
                     shape.Maximum = _NumberLiteral(bounds.Item2) ?? shape.Maximum;
                     break;
                 case "StringLengthAttribute" when shape.Kind == RequestShapeKind.String:
-                    shape.MaxLength = arguments.Length == 1 ? arguments[0].Value as int? : shape.MaxLength;
+                    shape.MaxLength = _Argument(attribute) is int longest and >= 0 ? longest : shape.MaxLength;
                     shape.MinLength = _Named(attribute, "MinimumLength") is int length and > 0
                         ? length
                         : shape.MinLength;
                     break;
-                case "MinLengthAttribute" when _Argument(attribute) is int minimum:
+                case "MinLengthAttribute"
+                    when shape.ContentEncoding is null && _Argument(attribute) is int minimum and >= 0:
                     _SetMinimumSize(shape, minimum);
                     break;
-                case "MaxLengthAttribute" when _Argument(attribute) is int maximum:
+                // -1 stands for the longest a store allows, and a byte count says nothing about its base64 text.
+                case "MaxLengthAttribute"
+                    when shape.ContentEncoding is null && _Argument(attribute) is int maximum and >= 0:
                     _SetMaximumSize(shape, maximum);
                     break;
                 case "RegularExpressionAttribute"

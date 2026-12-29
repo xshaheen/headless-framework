@@ -185,6 +185,77 @@ public sealed class JobRequestSchemaTests : TestBase
         generated.Registration.Should().Contain("JobType = typeof(").And.NotContain("RequestJsonSchema");
     }
 
+    [Theory]
+    [InlineData("[MinLength(2), MaxLength(5)] public int[] Value { get; set; } = [];", "[0,0]")]
+    [InlineData("[MinLength(2)] public int[] Value { get; set; } = [];", "[0,0]")]
+    [InlineData("[MaxLength(-1)] public string Value { get; set; } = \"\";", "\"string\"")]
+    [InlineData("[MaxLength(1)] public byte[] Value { get; set; } = [];", "\"aGVsbG8=\"")]
+    [InlineData("[JsonConverter(typeof(JsonStringEnumConverter))] public Access Value { get; set; }", "\"Read\"")]
+    public void should_write_an_example_within_the_declared_bounds(string member, string expected)
+    {
+        var generated = _Generate(
+            "[System.Flags] public enum Access { Read = 1, Write = 2 } public sealed class Request { " + member + " }"
+        );
+
+        generated.Diagnostics.Should().BeEmpty();
+        using var example = JsonDocument.Parse(generated.Example!);
+        example.RootElement.GetProperty("Value").GetRawText().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("System.DateOnly", @"dd/MM/yyyy", "01/01/2026")]
+    [InlineData("System.TimeSpan", @"hh\-mm", "00-01")]
+    public void should_write_the_example_of_a_value_object_in_its_declared_format(
+        string valueType,
+        string format,
+        string expected
+    )
+    {
+        var generated = _Generate(
+            $$"""
+            [Headless.Primitives.Generator.SerializationFormat(@"{{format}}")]
+            public readonly struct Value : Headless.Primitives.Generator.IPrimitive<{{valueType}}>;
+
+            public sealed record Request(Value Moment);
+            """
+        );
+
+        generated.Diagnostics.Should().BeEmpty();
+        generated.Schema.Should().NotContain("\"format\"").And.NotContain("\"pattern\"");
+        using var example = JsonDocument.Parse(generated.Example!);
+        example.RootElement.GetProperty("Moment").GetString().Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_bind_a_constructor_parameter_whose_member_is_never_read()
+    {
+        var generated = _Generate("public sealed record Request(int A, [property: JsonIgnore] int B = 3);");
+
+        generated.Diagnostics.Should().BeEmpty();
+        generated.Example.Should().Be("""{"A":0}""");
+    }
+
+    [Theory]
+    [InlineData(
+        "public sealed class Odd : JsonConverterAttribute; public sealed class Request { [Odd] public int Value { get; set; } }",
+        "HF026"
+    )]
+    [InlineData(
+        "public sealed class Request { [JsonNamingPolicy(JsonKnownNamingPolicy.SnakeCaseLower)] public int TheValue { get; set; } }",
+        "HF027"
+    )]
+    [InlineData(
+        "[JsonNamingPolicy(JsonKnownNamingPolicy.SnakeCaseLower)] public sealed class Request { public int TheValue { get; set; } }",
+        "HF027"
+    )]
+    public void should_omit_the_schema_when_an_attribute_changes_the_wire_shape(string declarations, string id)
+    {
+        var generated = _Generate(declarations);
+
+        generated.Diagnostics.Should().ContainSingle().Which.Id.Should().Be(id);
+        generated.Registration.Should().NotContain("RequestJsonSchema");
+    }
+
     private static string _Raw(JsonElement properties, string name) => properties.GetProperty(name).GetRawText();
 
     private static Generated _Generate(string declarations)
@@ -202,6 +273,11 @@ public sealed class JobRequestSchemaTests : TestBase
             namespace Headless.Primitives.Generator
             {
                 public interface IPrimitive<T>;
+
+                public sealed class SerializationFormatAttribute(string format) : System.Attribute
+                {
+                    public string Format => format;
+                }
             }
 
             namespace App

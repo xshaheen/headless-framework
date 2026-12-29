@@ -52,7 +52,27 @@ const mapped = jobFunction({
   },
   requestExample: { labels: { team: 'billing' } },
 })
-const functions = [typed, unshaped, requestless, mapped]
+const defaulted = jobFunction({
+  name: 'billing.notify',
+  requestType: 'Billing.NotifyRequest',
+  requestSchema: {
+    type: 'object',
+    properties: {
+      amount: { type: 'number' },
+      attempts: { type: 'integer', default: 3 },
+      notify: { type: 'boolean' },
+      override: { type: ['object', 'null'], properties: { force: { type: 'boolean', default: true } } },
+      urgent: { type: 'boolean' },
+    },
+    required: ['urgent'],
+  },
+})
+const recursive = jobFunction({
+  name: 'billing.tree',
+  requestType: 'Billing.TreeRequest',
+  requestSchema: { $ref: '#/$defs/Node', $defs: { Node: { type: 'object', properties: {} } } },
+})
+const functions = [typed, unshaped, requestless, mapped, defaulted, recursive]
 
 /** The add form for one time job, with the chosen function; `refusal` answers its submit. */
 async function addJob(name: string, refusal?: DashboardApiError) {
@@ -141,6 +161,55 @@ describe('jobs request form', () => {
     expect(labels.value).toBe('{"team":"billing"}')
   })
 
+  it('sends what the fields show: schema defaults, a required box, and nothing for what is not set', async () => {
+    const { actor, form, submitted } = await addJob('billing.notify')
+
+    await actor.type(within(form).getByRole('textbox', { name: /amount/ }), '1.50')
+    await actor.click(within(form).getByRole('button', { name: 'Create job' }))
+
+    await waitFor(() => expect(submitted()).toBeTruthy())
+    expect((submitted() as { request: unknown }).request).toEqual({ amount: 1.5, attempts: 3, urgent: false })
+  })
+
+  it('refuses a whole number it cannot send exactly', async () => {
+    const { actor, form, submitted } = await addJob('billing.raw')
+
+    await actor.type(within(form).getByRole('textbox', { name: /Arguments/ }), '{{"id": 9007199254740993}')
+    await actor.click(within(form).getByRole('button', { name: 'Create job' }))
+
+    expect(within(form).getByText('9007199254740993 is too large a whole number to send exactly.')).toBeTruthy()
+    expect(submitted()).toBeUndefined()
+  })
+
+  it('stays in Raw JSON for a member the schema does not name', async () => {
+    const { actor, form } = await addJob('billing.invoice')
+
+    await actor.click(within(form).getByRole('button', { name: 'Raw JSON' }))
+    const raw = within(form).getByRole('textbox', { name: /Arguments/ }) as HTMLTextAreaElement
+    await actor.clear(raw)
+    await actor.type(raw, '{{"InvoiceId": 5}')
+    await actor.click(within(form).getByRole('button', { name: 'Form' }))
+
+    expect(within(form).getByRole('alert').textContent).toContain('the form cannot show')
+    expect(raw.value).toBe('{"InvoiceId": 5}')
+  })
+
+  it('drops the old fields’ values when the function changes', async () => {
+    const { actor, form } = await addJob('billing.invoice')
+
+    await actor.type(within(form).getByRole('textbox', { name: /invoiceId/ }), '7')
+    await actor.selectOptions(within(form).getByRole('combobox', { name: 'Function' }), 'billing.raw')
+
+    expect((within(form).getByRole('textbox', { name: /Arguments/ }) as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('takes raw JSON for a type that holds itself', async () => {
+    const { form } = await addJob('billing.tree')
+
+    expect(within(form).getByRole('textbox', { name: /Arguments \(JSON\)/ })).toBeTruthy()
+    expect(within(form).queryByRole('button', { name: 'Form' })).toBeNull()
+  })
+
   it('keeps unreadable JSON as typed and stays in Raw JSON', async () => {
     const { actor, form } = await addJob('billing.invoice')
 
@@ -151,7 +220,7 @@ describe('jobs request form', () => {
     await actor.click(within(form).getByRole('button', { name: 'Form' }))
 
     expect(raw.value).toBe('{"invoiceId":')
-    expect(raw.getAttribute('aria-invalid')).toBe('true')
+    expect(within(form).getByRole('alert').textContent).toContain('Arguments must be JSON')
     expect(within(form).queryByRole('textbox', { name: /invoiceId/ })).toBeNull()
   })
 
@@ -202,8 +271,9 @@ describe('jobs request form', () => {
     open({ functions }, { path: 'functions/billing.invoice' })
 
     const preview = await screen.findByRole('region', { name: 'Request' })
-    expect(within(preview).getByRole('heading', { name: 'Schema' })).toBeTruthy()
-    expect(within(preview).getByRole('heading', { name: 'Example' })).toBeTruthy()
+    expect(within(preview).getByRole('heading', { name: 'Request' })).toBeTruthy()
+    expect(within(preview).getByText('Schema')).toBeTruthy()
+    expect(within(preview).getByText('Example')).toBeTruthy()
     expect(preview.textContent).toContain('"invoiceId"')
   })
 })

@@ -177,24 +177,25 @@ export function defaultValue(node: SchemaNode): unknown {
     return undefined
   }
 
+  // An optional object is not part of the request until the operator fills it, so its nested defaults stay out.
   const entries = node.properties
-    .map(({ name, node: property }) => [name, defaultValue(property)] as const)
+    .map(({ name, node: property, required }) => {
+      const given = property.default !== undefined || (required && !property.nullable)
+
+      return [name, given ? defaultValue(property) : undefined] as const
+    })
     .filter(([, value]) => value !== undefined)
 
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
 /**
- * Whether the form can show `value` without dropping part of it: a container of the wrong kind has no fields, and an
- * integer past what JavaScript holds exactly would change when the form writes the JSON again.
+ * Whether the form can show `value` in full. A container of the wrong kind, a member the schema does not name, or a
+ * choice it does not list has no field, so the text stays raw rather than being sent unseen.
  */
 export function fitsForm(value: unknown, node: SchemaNode): boolean {
   if (value === undefined || value === null) {
     return true
-  }
-
-  if (typeof value === 'number') {
-    return !Number.isInteger(value) || Number.isSafeInteger(value)
   }
 
   switch (node.kind) {
@@ -204,7 +205,7 @@ export function fitsForm(value: unknown, node: SchemaNode): boolean {
         Object.entries(value).every(([name, entry]) => {
           const property = node.properties.find((candidate) => candidate.name === name)
 
-          return !property || fitsForm(entry, property.node)
+          return property !== undefined && fitsForm(entry, property.node)
         })
       )
     case 'array':
@@ -212,9 +213,29 @@ export function fitsForm(value: unknown, node: SchemaNode): boolean {
     // Its own JSON text box shows any value, including text that does not parse yet.
     case 'map':
       return true
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'choice':
+      return node.options.some((option) => option.value === value)
     default:
       return typeof value !== 'object'
   }
+}
+
+/**
+ * A typed number such as `1.50` or `.5`, read where it can be sent exactly. Anything longer than a double holds stays
+ * text, which the check then refuses.
+ */
+function typedNumber(text: string, integer: boolean): number | string {
+  const match = /^-?(\d*)(?:\.(\d*))?(?:[eE][+-]?\d+)?$/.exec(text)
+  const digits = `${match?.[1] ?? ''}${match?.[2] ?? ''}`
+  const value = Number(text)
+
+  if (!match || !digits || !Number.isFinite(value) || digits.replace(/^0+|0+$/g, '').length > 15) {
+    return integer && Number.isSafeInteger(value) && String(value) === text ? value : text
+  }
+
+  return integer && !Number.isSafeInteger(value) ? text : value
 }
 
 /** What a field the form shows as empty, but the request cannot omit, sends. */
@@ -255,6 +276,10 @@ export function completeValue(value: unknown, node: SchemaNode, required: boolea
     }
 
     return completed
+  }
+
+  if (node.kind === 'number' && typeof value === 'string') {
+    return typedNumber(value, node.integer)
   }
 
   if (node.kind === 'array' && Array.isArray(value)) {
