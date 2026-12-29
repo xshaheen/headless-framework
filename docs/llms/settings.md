@@ -37,7 +37,7 @@ Declare each setting once, as a [`Setting<T>` key](#setting-keys) in a `static r
 - Register a caching provider (`AddHeadlessCaching`), an `IDistributedLock` provider, and a `TimeProvider` before the host starts. A missing cache fails the start with `MissingRequiredServiceException`.
 - Call `AddHeadlessSettings(...)` with exactly one storage provider. A second storage provider throws at startup. Calling `AddHeadlessSettings` again registers the core only once.
 - Do not register an `ISettingDefinitionProvider` by hand. The [generated module](core.md#generated-module) of its project registers it. Call `services.AddSettingDefinitionProvider<T>()` only in a project that has no module.
-- Declare a setting as `public static readonly Setting<int> GracePeriodDays = new("Billing.GracePeriodDays", SettingScope.Tenant);`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, call `Setting.FromRuntimeName<T>(name)`. See [Setting keys](#setting-keys).
+- Declare a setting as `public static readonly Setting<int> GracePeriodDays = new("Billing.GracePeriodDays", SettingScope.Tenant);`. The start checks only a key that a static field or property holds with a constant name. A key made anywhere else goes unchecked, and nothing reports it. For a name that exists only at run time, call `Setting.FromRuntimeName<T>(name)`. See [Setting keys](#setting-keys).
 - State the narrowest level that may hold a value: `SettingScope.Global`, `Tenant`, or `User`. A tenant or user value of a `Global` setting is never read, and a write of one throws `ConflictException` with `g:setting_scope_not_allowed`. Choose `Global` for a policy a tenant must not change.
 - Read with `GetAsync(key)`, `GetGlobalAsync(key)`, `GetForTenantAsync(key, tenantId)`, or `GetForUserAsync(key, userId)`. Each returns the typed value. An undefined setting throws `ConflictException` (`g:setting_not_defined`, `SettingErrors.Codes.SettingNotDefined`). To see the stored text and the provider that resolved it, call `GetValueAsync(key)`.
 - Write with a scoped helper such as `SetForTenantAndCommitAsync(key, value, tenantId)`, or `SetAndCommitAsync(key, value, providerName, providerKey)` for a custom provider. To clear one value, call the matching `Unset*`. To write several values that form one policy (a limit and its window), call the dictionary `SetAndCommitAsync` or `SetAllGlobalAndCommitAsync` once, not one `SetGlobalAndCommitAsync` per value. See [Writing values](#writing-values).
@@ -250,7 +250,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) fails the build on it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) warns about it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 **Verify:** in a test, throw after `unit.Settings.SetForTenantAsync` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 

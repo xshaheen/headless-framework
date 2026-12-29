@@ -41,7 +41,6 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
 
         List<RoleModel>? roles = null;
         var constructors = new ClassConstructors(type, context.SemanticModel.Compilation, cancellationToken);
-        var isConstructed = false;
 
         foreach (var implemented in type.AllInterfaces)
         {
@@ -61,17 +60,11 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
                 if (role.Parse(candidate, cancellationToken) is { } model)
                 {
                     (roles ??= []).Add(model);
-                    isConstructed |= role.IsConstructed;
                 }
             }
         }
 
-        return roles is null
-            ? null
-            : new RoleClass(
-                roles.ToEquatableArray(),
-                isConstructed ? UnresolvedDependency.Find(type, constructors, cancellationToken) : null
-            );
+        return roles is null ? null : new RoleClass(roles.ToEquatableArray());
     }
 
     /// <summary>

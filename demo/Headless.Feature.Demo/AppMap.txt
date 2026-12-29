@@ -3,14 +3,14 @@
 
 Headless.Permissions
   adds module: Headless.Permissions.AppModule
-  signal topic "headless.permissions.definitions-changed": Headless.Permissions.PermissionTopics.DefinitionsChanged for Headless.Permissions.DynamicPermissionDefinitionsChanged, consumed elsewhere
-  signal topic "headless.permissions.grant-changed": Headless.Permissions.PermissionTopics.GrantChanged for Headless.Permissions.PermissionGrantChangedMessage, consumed elsewhere
+  signal topic "headless.permissions.definitions-changed": Headless.Permissions.PermissionTopics.DefinitionsChanged for Headless.Permissions.DynamicPermissionDefinitionsChanged
+  signal topic "headless.permissions.grant-changed": Headless.Permissions.PermissionTopics.GrantChanged for Headless.Permissions.PermissionGrantChangedMessage
   validator: Headless.Permissions.PermissionManagementOptionsValidator for Headless.Permissions.PermissionManagementOptions
 
 Headless.Settings
   adds module: Headless.Settings.AppModule
   bus consumer "headless.settings.snapshot": Headless.Settings.SettingsSnapshotChangeConsumer for Headless.Settings.SettingChangedMessage
-  signal topic "headless.settings.changed": Headless.Settings.SettingTopics.Changed for Headless.Settings.SettingChangedMessage, consumed elsewhere
+  signal topic "headless.settings.changed": Headless.Settings.SettingTopics.Changed for Headless.Settings.SettingChangedMessage
   validator: Headless.Settings.SettingManagementOptionsValidator for Headless.Settings.SettingManagementOptions
 
 Shop.Api

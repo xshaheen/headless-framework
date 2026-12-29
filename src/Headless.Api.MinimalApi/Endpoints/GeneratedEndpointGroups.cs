@@ -38,8 +38,6 @@ public static class GeneratedEndpointGroups
     {
         Argument.IsNotNull(endpoints);
 
-#pragma warning disable HE006 // The generated module is the one caller that maps a group, and a constrained call reaches an explicit Map.
         TGroup.Map(endpoints);
-#pragma warning restore HE006
     }
 }

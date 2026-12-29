@@ -38,7 +38,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 ## Agent Rules
 
 - Inject `IFeatureManager` to read and write feature values. Do not use `Microsoft.FeatureManagement`. It is a separate system with a different model.
-- Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
+- Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. The start checks only a key that a static field or property holds with a constant name. A key made anywhere else goes unchecked, and nothing reports it. For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
 - Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Do not register it by hand: the [generated module](core.md#generated-module) of its project does. Call `services.AddFeatureDefinitionProvider<T>()` only in a project that has no module.
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
@@ -312,7 +312,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) fails the build on it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) warns about it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 - **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw ADO.NET unit (`RunAsync(connection, …)`), on all three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Features` also throws `InvalidOperationException` when `AddHeadlessFeatures` was not called.
 - **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.

@@ -53,10 +53,6 @@ internal static class ConsumerParser
 
         ConsumerValidator.ValidateClass(classSymbol, classIdentifier, diagnostics);
         var constructors = new ClassConstructors(classSymbol, compilation, cancellationToken);
-        if (UnresolvedDependency.Find(classSymbol, constructors, cancellationToken) is { } unresolved)
-        {
-            diagnostics.Add(unresolved);
-        }
 
         var messageTypes = _ResolveMessageTypes(compilation, classSymbol);
         var batchMessageTypes = _ResolveBatchMessageTypes(compilation, classSymbol);

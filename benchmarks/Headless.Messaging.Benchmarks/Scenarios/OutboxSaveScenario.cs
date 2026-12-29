@@ -17,12 +17,6 @@ using Testcontainers.PostgreSql;
 
 #pragma warning disable CA1303, MA0076 // Console report of a standalone scenario: not localized, and the invariant-culture numbers are only read by a person.
 
-[assembly: HostCheckExemption(
-    "HA034",
-    typeof(Headless.Messaging.Benchmarks.Scenarios.OutboxSaveScenario.OrderPlaced),
-    "The scenario measures the send alone."
-)]
-
 namespace Headless.Messaging.Benchmarks.Scenarios;
 
 /// <summary>

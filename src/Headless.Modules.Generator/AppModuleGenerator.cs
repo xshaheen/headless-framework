@@ -94,19 +94,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             .WithTrackingName(TrackingNames.HandRegistrations);
 
         var sectionContext = new ModuleSectionContext(context, syntax, assemblyName, roleClasses, handRegistrations);
-        var project = roleClasses
-            .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
-            .WhereNotNull()
-            .CollectEquatable()
-            .Join(request)
-            .Join(assemblyName)
-            .Select(
-                static (source, _) =>
-                    ProjectModel.Start(
-                        source.Right,
-                        source.Left.Right.IsEnabled ? source.Left.Left : EquatableArray<DiagnosticInfo>.Empty
-                    )
-            );
+        var project = assemblyName.Select(static (name, _) => ProjectModel.Start(name));
 
         foreach (var section in _sections)
         {
@@ -241,12 +229,12 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
 
         private string? ModuleTypeName => HasModule ? ModuleSource.TypeNameOf(AssemblyName) : null;
 
-        public static ProjectModel Start(string assemblyName, IEnumerable<DiagnosticInfo> diagnostics) =>
+        public static ProjectModel Start(string assemblyName) =>
             new(
                 assemblyName,
                 EquatableArray<string>.Empty,
                 EquatableArray<ModuleFact>.Empty,
-                diagnostics.ToEquatableArray()
+                EquatableArray<DiagnosticInfo>.Empty
             );
 
         public ProjectModel With(string section, SectionOutput output) =>

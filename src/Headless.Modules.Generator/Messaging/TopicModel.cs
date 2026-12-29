@@ -10,14 +10,12 @@ namespace Headless.Modules.Generator.Messaging;
 /// <param name="FieldName">The field's name, as metadata has it.</param>
 /// <param name="MessageTypeName">The message type.</param>
 /// <param name="Name">The literal message name.</param>
-/// <param name="IsConsumedElsewhere">Whether another host or service consumes the message.</param>
 internal sealed record TopicModel(
     string FactKind,
     string HolderTypeName,
     string FieldName,
     string MessageTypeName,
-    string Name,
-    bool IsConsumedElsewhere
+    string Name
 )
 {
     /// <summary>How generated code names the field.</summary>

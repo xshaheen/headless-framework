@@ -37,18 +37,6 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
-    public static readonly DiagnosticDescriptor UnresolvedDependency = new(
-        "HA002",
-        _Resource("UnresolvedDependencyTitle"),
-        _Resource("UnresolvedDependencyMessage"),
-        _Category,
-        DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: _Resource("UnresolvedDependencyMessage"),
-        helpLinkUri: _HelpLinkBase + "ha002",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor UnknownModuleRequest = new(
         "HA007",
         _Resource("UnknownModuleRequestTitle"),
@@ -210,7 +198,7 @@ internal static class DiagnosticDescriptors
         _Resource("BorrowedEndpointGroupMapTitle"),
         _Resource("BorrowedEndpointGroupMapMessage"),
         _Category,
-        DiagnosticSeverity.Error,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: _Resource("BorrowedEndpointGroupMapMessage"),
         helpLinkUri: _HelpLinkBase + "he005",

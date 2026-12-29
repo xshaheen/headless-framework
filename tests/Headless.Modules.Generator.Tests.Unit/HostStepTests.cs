@@ -502,7 +502,7 @@ public sealed class HostStepTests : TestBase
                     public string? Identity { get; set; }
                     public Type? Related { get; set; }
                     public string? Member { get; set; }
-                    public bool ConsumedElsewhere { get; set; }
+                    public bool Retired { get; set; }
                 }
             }
             """,
@@ -518,8 +518,8 @@ public sealed class HostStepTests : TestBase
             """
             [assembly: ModuleManifest(1)]
             [assembly: ModuleFact("committed-topic", typeof(string), Identity = "orders.placed", Member = "Placed")]
-            [assembly: ModuleFact("signal-topic", typeof(string), ConsumedElsewhere = true)]
-            [assembly: ModuleFact("job", typeof(string), Identity = "a.b", Member = "Placed", ConsumedElsewhere = true)]
+            [assembly: ModuleFact("signal-topic", typeof(string), Retired = true)]
+            [assembly: ModuleFact("job", typeof(string), Identity = "a.b", Member = "Placed", Retired = true)]
             """,
             references: null,
             OutputKind.DynamicallyLinkedLibrary

@@ -28,7 +28,7 @@ public sealed class TopicTests : TestBase
 
             public static class SalesTopics
             {
-                public static readonly CommittedTopic<OrderPlaced> OrderPlaced = new("sales.order-placed", consumedElsewhere: true);
+                public static readonly CommittedTopic<OrderPlaced> OrderPlaced = new("sales.order-placed");
                 public static readonly SignalTopic<PricesReloaded> PricesReloaded = new("sales.prices-reloaded");
             }
             """;
@@ -60,7 +60,7 @@ public sealed class TopicTests : TestBase
     }
 
     [Fact]
-    public void should_state_the_holder_the_field_the_message_the_name_and_the_opt_out_of_each_topic()
+    public void should_state_the_holder_the_field_the_message_and_the_name_of_each_topic()
     {
         // when
         var driver = GeneratorTestHelper.Run(_Contracts);
@@ -70,7 +70,7 @@ public sealed class TopicTests : TestBase
             .GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs")
             .Should()
             .Contain(
-                """ModuleFact("committed-topic", typeof(global::Sales.Contracts.SalesTopics), Identity = "sales.order-placed", Related = typeof(global::Sales.Contracts.OrderPlaced), Member = "OrderPlaced", ConsumedElsewhere = true)]"""
+                """ModuleFact("committed-topic", typeof(global::Sales.Contracts.SalesTopics), Identity = "sales.order-placed", Related = typeof(global::Sales.Contracts.OrderPlaced), Member = "OrderPlaced")]"""
             )
             .And.Contain(
                 """ModuleFact("signal-topic", typeof(global::Sales.Contracts.SalesTopics), Identity = "sales.prices-reloaded", Related = typeof(global::Sales.Contracts.PricesReloaded), Member = "PricesReloaded")]"""
@@ -80,7 +80,6 @@ public sealed class TopicTests : TestBase
     [Theory]
     [InlineData("new CommittedTopic<OrderPlaced>(\"sales.order-placed\")")]
     [InlineData("new(name: \"sales.order-placed\")")]
-    [InlineData("new(consumedElsewhere: false, name: \"sales.order-placed\")")]
     [InlineData("new(Names.OrderPlaced)")]
     [InlineData("new(\"sales.\" + \"order-placed\")")]
     public void should_read_the_name_however_the_constant_is_written(string creation)
@@ -112,8 +111,7 @@ public sealed class TopicTests : TestBase
         Tests
             .GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs")
             .Should()
-            .Contain("Identity = \"sales.order-placed\"")
-            .And.NotContain("ConsumedElsewhere");
+            .Contain("Identity = \"sales.order-placed\"");
     }
 
     [Theory]

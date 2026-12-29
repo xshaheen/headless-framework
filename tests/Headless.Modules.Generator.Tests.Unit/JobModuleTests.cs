@@ -110,7 +110,7 @@ public sealed class JobModuleTests : TestBase
     }
 
     [Fact]
-    public void should_warn_about_a_job_that_needs_a_type_that_does_not_exist_and_still_register_it()
+    public void should_register_a_job_that_needs_a_type_that_does_not_exist()
     {
         // given a type that another source generator writes
         const string source =
@@ -127,9 +127,7 @@ public sealed class JobModuleTests : TestBase
         var driver = _Run("Shop.App", source, out _);
 
         // then
-        var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
-        diagnostic.Id.Should().Be("HA002");
-        diagnostic.Severity.Should().Be(DiagnosticSeverity.Warning);
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
         JobGeneratorTestHelper.JobsSource(driver).Should().Contain("\"shop.report\"");
     }
 

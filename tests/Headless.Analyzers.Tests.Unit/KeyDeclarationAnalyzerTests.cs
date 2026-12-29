@@ -33,64 +33,11 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("static Feature<bool> Make(string name) => Feature.FromRuntimeName<bool>(name);")]
     [InlineData("static object Make(string name) => new List<Permission>();")]
     [InlineData("public static readonly CommittedTopic<Version> Released = new(\"app_v2.version-released\");")]
-    [InlineData("static readonly SignalTopic<Version> Released = new(consumedElsewhere: true, name: \"released\");")]
+    [InlineData("static readonly SignalTopic<Version> Released = new(name: \"released\");")]
     [InlineData("static SignalTopic<Version> Make(string name) => SignalTopic.FromRuntimeName<Version>(name);")]
     public async Task should_accept_a_declared_key_and_a_run_time_name(string member)
     {
         (await _AnalyzeAsync(member)).Should().BeEmpty();
-    }
-
-    [Theory]
-    [InlineData("static Permission Make() => new(\"Orders.Edit\");", "Permission")]
-    [InlineData("static Permission Edit { get; } = new(\"Orders.Edit\");", "Permission")]
-    [InlineData("static Permission Edit => new(\"Orders.Edit\");", "Permission")]
-    [InlineData("static Permission Edit = new(\"Orders.Edit\");", "Permission")]
-    [InlineData("readonly Permission Edit = new(\"Orders.Edit\");", "Permission")]
-    [InlineData("static readonly Permission[] All = [new(\"Orders.Edit\")];", "Permission")]
-    [InlineData(
-        "static void M(Setting<int> x) { } static void N() => M(new(\"A\", SettingScope.User));",
-        "Setting<int>"
-    )]
-    [InlineData("static object Make() => new Feature<bool>(\"Orders.Export\");", "Feature<bool>")]
-    [InlineData("static object Make() => new CacheEntry<int, string>(\"orders\");", "CacheEntry<int, string>")]
-    [InlineData("static object Make() => new CacheEntry<int>(\"latest\");", "CacheEntry<int>")]
-    [InlineData("static readonly LockKey<Guid>[] All = [new(\"wallet\")];", "LockKey<Guid>")]
-    [InlineData("static object Make() => new LockKey(\"seed\");", "LockKey")]
-    [InlineData("static CommittedTopic<Version> Released => new(\"released\");", "CommittedTopic<Version>")]
-    [InlineData("static object Make() => new SignalTopic<Version>(\"released\");", "SignalTopic<Version>")]
-    public async Task should_report_a_key_made_outside_a_static_readonly_field(string member, string type)
-    {
-        _ShouldReport(await _AnalyzeAsync(member), type, "outside a 'static readonly' field");
-    }
-
-    [Theory]
-    [InlineData("static readonly CommittedTopic<Version> Released; static Keys() { Released = new(\"released\"); }")]
-    [InlineData(
-        "static readonly Topic<Version> Released; static Keys() { Released = new CommittedTopic<Version>(\"released\"); }"
-    )]
-    public async Task should_report_a_topic_that_a_static_constructor_assigns(string member)
-    {
-        _ShouldReport(
-            await _AnalyzeAsync(member),
-            "CommittedTopic<Version>",
-            "in a static constructor, where the generated module cannot find it"
-        );
-    }
-
-    [Theory]
-    [InlineData("static string Name() => \"A\"; static readonly Permission Edit = new(Name());", "Permission")]
-    [InlineData("static readonly string Name = \"A\"; static readonly Permission Edit = new(Name);", "Permission")]
-    [InlineData("static readonly Feature<bool> Export = new($\"Orders.{Environment.MachineName}\");", "Feature<bool>")]
-    [InlineData(
-        "static readonly Setting<int> Limit = new(scope: SettingScope.User, name: Environment.MachineName);",
-        "Setting<int>"
-    )]
-    [InlineData("static readonly LockKey Node = new(Environment.MachineName);", "LockKey")]
-    [InlineData("static readonly SignalTopic<Version> Node = new(Environment.MachineName);", "SignalTopic<Version>")]
-    [InlineData("static readonly CacheEntry<int, int> Node = new(Environment.MachineName);", "CacheEntry<int, int>")]
-    public async Task should_report_a_field_whose_name_is_not_a_constant(string member, string type)
-    {
-        _ShouldReport(await _AnalyzeAsync(member), type, "with a name that is not a constant");
     }
 
     [Theory]
@@ -191,25 +138,6 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
             """;
 
         (await AnalyzerHarness.AnalyzeAsync(source, AbortToken, new KeyDeclarationAnalyzer())).Should().BeEmpty();
-    }
-
-    private static void _ShouldReport(ImmutableArray<Diagnostic> diagnostics, string type, string problem)
-    {
-        var diagnostic = diagnostics.Should().ContainSingle().Subject;
-
-        diagnostic.Id.Should().Be("HF3006");
-        diagnostic
-            .GetMessage(CultureInfo.InvariantCulture)
-            .Should()
-            .StartWith($"This '{type}' is created {problem}")
-            .And.EndWith(
-                type.Split('<')[0] switch
-                {
-                    "CacheEntry" => "or pass the part that varies as the key of a 'CacheEntry<TKey, TValue>'",
-                    "LockKey" => "or pass the part that varies as the key of a 'LockKey<TKey>'",
-                    var definition => $"or call '{definition}.FromRuntimeName' when the name exists only at run time",
-                }
-            );
     }
 
     private static Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(string members)

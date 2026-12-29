@@ -67,7 +67,7 @@ await scheduler.CancelAsync(previousReminderId, cancellationToken);
 - Inject `IUnitOfWorkFactory` anywhere. It is a singleton with no scope-bound state, so a hosted service or another singleton depends on it directly, with no `IServiceScopeFactory`. `IBus`, `IQueue`, `IJobScheduler`, and the Jobs managers are also singletons, and all of them are autonomous.
 - To enlist a write, call it on the handle: `unit.Outbox.PublishAsync(...)`, `unit.Jobs.ScheduleAsync(...)`, `unit.TimeJobs<T>().AddAsync(...)`. The injected publishers and schedulers never enlist, whatever scope they came from. Read the accessors at each call site; each binds once per unit. An accessor read on a unit that already completed, failed, or rolled back throws, and a binding kept past that point throws on its next use, before anything is stored.
 - Do not use a `TransactionScope` to commit a framework call with your own writes. An injected service that stores in a relational database, and a PostgreSQL or SQL Server lock, works on its own connection outside your scope. When your scope rolls back, what the call wrote stays. The call also does not see what your scope has not committed. Use the unit's accessor instead. Two services differ. A write through the injected settings, features, or permissions services on EF Core storage throws `InvalidOperationException` inside a scope. `IAuditLog<TContext>` follows [the transaction on its context](audit-log.md#transaction-enrollment-on-raw-storage).
-- The build fails on an injected call made while you hold a unit, on a send inside a block, and on an enqueue after it. The error names the enlisted receiver, or says that the operation has none and must move after the unit, and a code fix rewrites the one-to-one calls. See [Build errors for a write that leaves the unit](#build-errors-for-a-write-that-leaves-the-unit). A `RunAsync(db, …)` on a context that the same method may already have left tracking entities is a build warning, [HF2006](diagnostics.md#hf2006).
+- The build warns about an injected call made while you hold a unit, a send inside a block, and an enqueue after it. The warning names the enlisted receiver, or says that the operation has none and must move after the unit, and a code fix rewrites the one-to-one calls. See [Build warnings for a write that leaves the unit](#build-warnings-for-a-write-that-leaves-the-unit). A `RunAsync(db, …)` on a context that the same method may already have left tracking entities is a warning too, [HF2006](diagnostics.md#hf2006).
 - To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `Enlist` in a callee to "get one": on a context or connection that already carries a live unit, `Enlist` throws and names the join.
 - To fail a block, return a failed `Result` or `Result<T>`, or throw. Both roll back everything the block wrote. See [Return an error from a block](#return-an-error-from-a-block).
 - To keep a write and still answer with an error (a failed attempt, a payment outcome, a recovery point), return the outcome as a plain value, let the block commit, and turn it into an error after `RunAsync` returns. A block that writes the row and then returns the error loses the row.
@@ -285,7 +285,7 @@ public Task<Result<OrderId>> PlaceAsync(PlaceOrder command, CancellationToken ct
 
 `UnitOfWorkRollbackOnlyException` carries the joined block's error (`IHasError.Error`), so the API error handler answers with that error. It still marks a bug in the owner: read the joined block's result and return its error.
 
-- **Only a failed `Result`, `Result<T>`, or another `IResultOutcome` counts.** The Minimal API results that `ToHttpResult()` returns count too. A failure inside a tuple or a record, a `bool`, and an ASP.NET Core result such as `TypedResults.Conflict()` are ordinary values, and the block commits, also when the block returns `IResult`. A block that returns `Results<...>` or an MVC action result fails the build with [`HF3003`](diagnostics.md#hf3003), because neither shows its error to the unit. Return the `Result` itself from the block and map it to a response after `RunAsync`.
+- **Only a failed `Result`, `Result<T>`, or another `IResultOutcome` counts.** The Minimal API results that `ToHttpResult()` returns count too. A failure inside a tuple or a record, a `bool`, and an ASP.NET Core result such as `TypedResults.Conflict()` are ordinary values, and the block commits, also when the block returns `IResult`. The build warns with [`HF3003`](diagnostics.md#hf3003) about a block that returns `Results<...>` or an MVC action result, because neither shows its error to the unit. Return the `Result` itself from the block and map it to a response after `RunAsync`.
 - **An exception your code catches does not mark the unit.** When a joined block throws and the owner swallows the exception, the owner still commits what the joined block wrote. Return a failed result, or let the exception reach the owner.
 - **A block that ended its own unit keeps that outcome.** A failed result returned after the block called `CompleteAsync` itself rolls nothing back, because the commit already happened, and the usual warning is logged.
 - **`IUnitOfWork.MarkRollbackOnly(error)`** refuses the commit from code that holds the unit but does not own it, such as a guard in a shared service. It throws once the unit is no longer active.
@@ -933,9 +933,9 @@ dotnet add package Headless.Sql.Sqlite
 
 ---
 
-## Build errors for a write that leaves the unit
+## Build warnings for a write that leaves the unit
 
-The build of every project that references a Headless package with these rules fails when a write or a send escapes the unit of work. There is nothing to install: the analyzers arrive with `Headless.Checks`, which every unit-of-work package brings. One more rule, HF2006, warns about a unit that would begin on a context already tracking entities.
+The build of every project that references a Headless package with these rules warns when a write or a send escapes the unit of work. There is nothing to install: the analyzers arrive with `Headless.Checks`, which every unit-of-work package brings. One more rule, HF2006, reports a unit that would begin on a context already tracking entities.
 
 | Rule | Reports |
 |---|---|
@@ -945,7 +945,7 @@ The build of every project that references a Headless package with these rules f
 | [HF2008](diagnostics.md#hf2008) | A job operation that has no transactional form, while a unit is in scope. |
 | [HF2009](diagnostics.md#hf2009) | A message or a job enqueued after the block, where a stopped process loses it. |
 
-**Verify:** call `IBus.PublishAsync` inside a `RunAsync(db, (unit, ct) => …)` block. The build fails with HF2001.
+**Verify:** call `IBus.PublishAsync` inside a `RunAsync(db, (unit, ct) => …)` block. The build warns with HF2001.
 
 ### When a unit is in scope
 
@@ -976,7 +976,7 @@ HF2001–HF2005, HF2008, and HF2010 report a call only when the code at the call
 
 ### Severity and suppression
 
-Every rule is an error by default, except HF2006. That one is a warning, because the path that tracks may never reach the call. Some autonomous calls inside a unit are correct, such as a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. Keep each one with an inline reason: `#pragma warning disable HF2001 // The alert must go out even when the order rolls back.` No attribute or option marks a call site or a message type as autonomous: the receiver at the call site is the declaration.
+Every one of these rules is a warning by default. To fail the build on one, set its severity to `error`. Some autonomous calls inside a unit are correct, such as a lock that must outlive the transaction, or a notification that must go out even if the unit rolls back. Keep each one with an inline reason: `#pragma warning disable HF2001 // The alert must go out even when the order rolls back.` No attribute or option marks a call site or a message type as autonomous: the receiver at the call site is the declaration.
 
 Where a rule does not fit a whole host, change it by ID in `.editorconfig`:
 

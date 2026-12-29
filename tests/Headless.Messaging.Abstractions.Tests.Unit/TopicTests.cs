@@ -16,13 +16,6 @@ public sealed class TopicTests : TestBase
     }
 
     [Fact]
-    public void should_say_whether_a_service_outside_the_solution_consumes_the_message()
-    {
-        OrderTopics.Placed.IsConsumedElsewhere.Should().BeFalse();
-        OrderTopics.Exported.IsConsumedElsewhere.Should().BeTrue();
-    }
-
-    [Fact]
     public void should_keep_the_capture_apart_by_type()
     {
         OrderTopics.Placed.Capture.Should().Be(TopicCapture.Committed);
@@ -106,15 +99,12 @@ public sealed class TopicTests : TestBase
     private static class OrderTopics
     {
         public static readonly CommittedTopic<Placed> Placed = new("orders.placed");
-        public static readonly CommittedTopic<Exported> Exported = new("orders.exported", consumedElsewhere: true);
         public static readonly SignalTopic<Viewed> Viewed = new("orders.viewed");
     }
 
     private record Placed(string Id);
 
     private sealed record PlacedByPartner(string Id, string Partner) : Placed(Id);
-
-    private sealed record Exported(string Id);
 
     private sealed record Viewed(string Id);
 

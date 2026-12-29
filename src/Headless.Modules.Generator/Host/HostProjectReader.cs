@@ -101,7 +101,6 @@ internal static class HostProjectReader
             fact.Related is INamedTypeSymbol { IsUnboundGenericType: false, TypeArguments.Length: > 0 } closed
                 ? types.Of(closed.TypeArguments[0])
                 : null,
-            fact.Member,
-            fact.IsConsumedElsewhere
+            fact.Member
         );
 }

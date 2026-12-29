@@ -84,13 +84,13 @@ public sealed partial class JobSectionTests
             .OfType<DiagnosticDescriptor>()
             .Select(descriptor => descriptor.Id);
 
-        // HF002, HF006, and HF010 governed job methods and constructor selection, which no longer exist.
+        // A retired number is not used again.
         diagnosticIds
             .Should()
             .BeEquivalentTo(
                 Enumerable
                     .Range(1, 25)
-                    .Where(number => number is not (2 or 6 or 10))
+                    .Where(number => number is not (2 or 6 or 10 or 18))
                     .Select(number => $"HF{number:000}")
             );
     }
@@ -741,7 +741,7 @@ public sealed partial class JobSectionTests
     }
 
     [Fact]
-    public void should_reject_assembly_fallback_to_a_local_job()
+    public void should_register_assembly_middleware_that_targets_a_job_of_the_same_project()
     {
         var driver = JobGeneratorTestHelper.Run(
             """
@@ -762,15 +762,17 @@ public sealed partial class JobSectionTests
                 public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
             }
             """,
-            out _
+            out var compilationDiagnostics
         );
-        var diagnostics = driver.GetRunResult().Diagnostics;
 
-        diagnostics
-            .Where(diagnostic => string.Equals(diagnostic.Id, "HF018", StringComparison.Ordinal))
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        compilationDiagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        _RegistrationLines(driver)
             .Should()
-            .ContainSingle();
-        _RegistrationLines(driver).Should().BeEmpty();
+            .ContainSingle()
+            .Which.Should()
+            .StartWith("catalog.AddExecuteMiddleware(")
+            .And.Contain("\"local.run\", ");
     }
 
     [Fact]

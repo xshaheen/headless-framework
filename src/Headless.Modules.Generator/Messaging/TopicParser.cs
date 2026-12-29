@@ -19,7 +19,7 @@ internal static class TopicParser
     /// <summary>
     /// A syntax-only filter: a <c>static readonly</c> field whose type, or whose <see langword="new"/> expression, spells the
     /// topic's name or is one plain name. A plain name may be a <see langword="using"/> alias, also one that another file
-    /// declares for the whole project. A topic that is created anywhere else already has an error of its own.
+    /// declares for the whole project. A topic that is created anywhere else is not registered.
     /// </summary>
     public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
         node
@@ -85,10 +85,6 @@ internal static class TopicParser
             );
         }
 
-        var isConsumedElsewhere =
-            _Argument(creation!, "consumedElsewhere", position: 1) is { } argument
-            && SyntaxNames.IsTrue(model, argument, cancellationToken);
-
         return new TopicResult(
             diagnostics.Count > 0
                 ? null
@@ -97,8 +93,7 @@ internal static class TopicParser
                     RoleTypeNames.Of(field.ContainingType),
                     field.Name,
                     RoleTypeNames.Of(message),
-                    name,
-                    isConsumedElsewhere
+                    name
                 ),
             LocationInfo.From(location),
             diagnostics.ToEquatableArray()

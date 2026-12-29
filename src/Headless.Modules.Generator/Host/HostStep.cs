@@ -29,7 +29,6 @@ internal static class HostStep
         new UnhandledRequestCheck(),
         new FactFormatCheck(),
         new TwoTopicsCheck(),
-        new UnconsumedTopicCheck(),
         new MissingTopicCheck(),
     ];
 

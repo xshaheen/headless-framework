@@ -194,18 +194,6 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
-    public static readonly DiagnosticDescriptor LocalAssemblyMiddlewareTarget = new(
-        "HF018",
-        _Resource("LocalAssemblyMiddlewareTargetTitle"),
-        _Resource("LocalAssemblyMiddlewareTargetMessage"),
-        _Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        description: _Resource("LocalAssemblyMiddlewareTargetMessage"),
-        helpLinkUri: _HelpLinkBase + "hf018",
-        customTags: _CustomTags
-    );
-
     public static readonly DiagnosticDescriptor InaccessibleMiddlewareType = new(
         "HF019",
         _Resource("InaccessibleMiddlewareTypeTitle"),

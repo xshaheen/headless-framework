@@ -35,8 +35,4 @@ internal readonly struct ConstructorParameter
             .Any(attribute =>
                 attribute.AttributeClass is { Name: "FromKeyedServicesAttribute" or "ServiceKeyAttribute" }
             );
-
-    /// <summary>Where it is declared, or <see langword="null"/> when no message can be about it.</summary>
-    public Location? FindLocation(CancellationToken cancellationToken) =>
-        _symbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken).GetLocation();
 }

@@ -15,8 +15,7 @@ internal sealed class ValidatorSection : ModuleSection
 
     public override string Name => _Name;
 
-    public override ImmutableArray<RoleInterface> Roles =>
-        [new("FluentValidation", "IValidator`1", IsConstructed: true, Validator.Parse)];
+    public override ImmutableArray<RoleInterface> Roles => [new("FluentValidation", "IValidator`1", Validator.Parse)];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
